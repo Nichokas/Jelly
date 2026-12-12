@@ -77,13 +77,31 @@ Use a UTF-8 XML file of up to 1 MiB. Place `Film.nfo` beside `Film.mp4` or use `
 
 For TV, use `<tvshow>` in `tvshow.nfo`, `<season>` in `season.nfo`, and `<episodedetails>` in an NFO named after each episode. With episodes directly in the show directory, use `season01.nfo` for season 1. Episode numbers still come from video filenames.
 
-Refresh the library after an edit. A new title changes search results while retaining the item ID, favorites, and playback position. Removing the NFO restores the filename or folder title. Jelly ignores malformed XML, DTDs, oversized files, and symlinks. IMDb, TMDb, and TVDB IDs are local data. Jelly does not download metadata or images.
+Refresh the library after an edit. A new title changes search results while retaining the item ID, favorites, and playback position. Removing the NFO restores the filename or folder title. Jelly ignores malformed XML, DTDs, oversized files, and symlinks. By default, IMDb, TMDb, and TVDB IDs stay local.
 
 Use `/Genres`, `/Studios`, and `/Persons` to discover names and IDs. Try `/Items?genres=Drama&years=2024` or `/Items?personIds=<id>`. Request `fields=Overview&fields=People` to include plots and cast in lists.
 
 ### Edit a catalog entry
 
 Set `JFRS_ADMIN=1` only for a trusted `JFRS_USER`. That account can use `POST /Items/{id}` to update titles, dates, overviews, ratings, credits, genres, tags, studios, and provider IDs. Omitted fields keep their values. Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Without `JFRS_ADMIN=1`, all accounts have read-only access to these metadata fields.
+
+## Identify movies and series with TMDb
+
+Remote lookup is off by default. To enable it, set `JFRS_TMDB_TOKEN` to a [TMDb API read access token](https://developer.themoviedb.org/docs/authentication-application) in the server environment. Keep credentials out of shell history, URLs and logs. The default language is `en-US`. Set `JFRS_TMDB_LANGUAGE=es-ES` for Spanish.
+
+With lookup enabled, signed-in users can send movie, series and collection queries to TMDb. An administrator can also search for people and apply a movie or series result. Applying a result replaces the catalog metadata. Jelly downloads the available poster and backdrop and stores them in SQLite. Pass `replaceAllImages=false` to keep existing pictures. Use `POST /Items/{id}/Refresh?replaceAllImages=true` to discard downloaded images for one item and return to local artwork.
+
+For automatic matching, also set `JFRS_TMDB_AUTO=1`. After startup and library refresh, a background worker sends eligible titles and years to TMDb. Use names such as `Movie Title (2024).mp4` or `Show Title (2024)/Season 01/`. The worker skips entries with metadata and requires a single matching normalized title and year in the returned results. Review ambiguous matches manually. A provider failure can pause matching until the next refresh. Playback and local browsing remain available.
+
+Jelly limits each downloaded image to 8 MiB. For thumbnails, try `/Items/{id}/Images/Primary?maxWidth=320&format=Webp`. Jelly processes one conversion at a time and caches up to 128 results totaling at most 16 MiB in memory. It accepts up to 16 MiB of input for conversion, 8192 pixels per edge and 12 million pixels per image. The disk space for downloaded originals grows with your library.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+## Organize collections and playlists
+
+An administrator can create collections and manage their membership. All users can browse them. A playlist belongs to its creator and may contain duplicate items. **Playlists default to public within the server.** Send `"IsPublic": false` when creating a private playlist. Its owner can grant read or edit access to other accounts.
+
+Jellyfin Web shows Collections and Playlists when at least one group of that type is visible to the current account. Removing a member or deleting a group leaves the original files in place. The item deletion endpoint only deletes groups.
 
 ## Add subtitles
 

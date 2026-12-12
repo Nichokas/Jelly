@@ -22,6 +22,8 @@ JFRS_SDK_CHECK=1 python3 scripts/check.py
 
 The Python check starts temporary loopback servers and generates MP4, FLAC, PNG, and NFO files. It checks playback, conversion, state after restarts, TV navigation, image access, metadata edits, filters, and similar titles. It compares paginated search results to a scan of the fixture titles. We wrote these tests for Jelly.
 
+The suites in `scripts/check_*.py` also cover administrator permissions, collection membership, private playlists, concurrent edits, and image conversion. The TMDb suite uses a loopback HTTP fixture. The test launcher removes inherited provider credentials and administrator settings. To use a local TMDb gateway outside tests, set `JFRS_TMDB_GATEWAY` to a loopback address and port, with `JFRS_TMDB_TOKEN` unset. The gateway must serve the API under `/3/` and original images under `/t/p/original/`.
+
 ## Check the contract
 
 Use Python 3.12, `uv`, and the release build. From the repository root:
@@ -50,6 +52,6 @@ python -m playwright install chromium
 JFRS_WEB=/path/to/jellyfin-web python scripts/web_smoke.py
 ```
 
-The browser test signs in, searches for an episode by substring, loads a poster, checks the NFO title, plot and actor, and plays a movie and a selected episode. It checks that the video has dimensions, the playback clock advances, and a subtitle cue appears. Optional requests can still return 404. The test does not establish compatibility with other devices or codecs.
+The browser test signs in, searches for an episode by substring, loads a poster, checks the NFO title, plot and actor, and plays a movie and a selected episode. It checks that the video has dimensions, the playback clock advances, and a subtitle cue appears. It also opens a private playlist and a shared collection and checks the movie in each. Optional requests can still return 404. The test does not establish compatibility with other devices or codecs.
 
 For performance changes, include the hardware limits, library size, sample count, and spread. See the [benchmark procedure](benchmarks/README.md#reproduce).
