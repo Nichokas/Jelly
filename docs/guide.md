@@ -20,11 +20,35 @@ The server prints its listening address after scanning. `JFRS_BIND` defaults to 
 
 Existing installations can keep their `JFRS_*` settings. Without `JFRS_DB`, Jelly reuses `jellyfin-rs.db` in the working directory if present. Otherwise it creates `jelly.db`. Back up the database before upgrading.
 
-Each start provisions the named account. Changing its password revokes its sessions. Changing the username adds another account and leaves existing accounts active. All users can read all media and trigger a refresh. Each user has separate favorites and playback history. Sessions expire after 30 days. Prefer the `Authorization` header over streaming URL tokens because proxies can log URLs.
+Each start provisions the `JFRS_USER` account. Changing its password revokes its sessions. Changing the username adds another account and leaves existing accounts active. A disabled account is enabled again when it becomes `JFRS_USER`. All users can read all media and trigger a refresh. To add more accounts, see [Manage accounts](#manage-accounts). Each user has separate favorites and playback history. Sessions expire after 30 days. Prefer the `Authorization` header over streaming URL tokens because proxies can log URLs.
 
 ## Sign in with Quick Connect
 
 Quick Connect is off by default. Set `JFRS_QUICKCONNECT=1` to enable it. A new device shows a six-digit code. Approve the code from a signed-in account, and the device signs in as that account. Only an administrator can approve a code for another account. A code expires after 10 minutes and works once. The approved device must use the same `DeviceId` that requested the code. Changing the account password revokes approved codes that have not been used.
+
+## Manage accounts
+
+Set `JFRS_ADMIN=1` only for a trusted `JFRS_USER`. That account is then an administrator and cannot be demoted. An administrator can promote other accounts. A promoted account stays an administrator after a restart without `JFRS_ADMIN=1`. Without `JFRS_ADMIN=1`, the `JFRS_USER` account is an administrator only if an administrator promoted it. Policy changes apply to signed-in sessions at once.
+
+| Request | Who | Effect |
+| --- | --- | --- |
+| `POST /Users/New` | Administrator | Creates an account with `Name` and `Password`. A password is required. Names are unique regardless of case. |
+| `GET /Users` | Signed in | Lists every account for an administrator, otherwise only the caller. Filter with `isHidden` and `isDisabled`. |
+| `GET /Users/Public` | Anyone | Lists names and profile picture tags of enabled accounts that are not hidden. New accounts are hidden. |
+| `POST /Users?userId=<id>` | Administrator | Renames an account. Existing sessions continue. Any account can save its own `Configuration` here. |
+| `POST /Users/Configuration` | The account or an administrator | Replaces the whole configuration. Missing fields return to their defaults. `EnableLocalPassword` must stay `false`. |
+| `POST /Users/{id}/Policy` | Administrator | Changes the stored policy flags described below. |
+| `DELETE /Users/{id}` | Administrator | Deletes the account. |
+
+Jelly stores four policy flags for each account: `IsAdministrator`, `IsDisabled`, `IsHidden`, and `EnableContentDownloading`. Every other policy field reports what Jelly does for all accounts. A policy update may repeat the reported value or send an empty value, such as `false`, `0`, `-1`, `null`, or an empty list. Any other value returns 400 and changes nothing.
+
+**Jelly does not support per-account access restrictions.** Every account can browse, search, and directly play all indexed media. Jelly rejects requests for library or folder limits, parental ratings, blocked or allowed tags, device limits, session limits, login lockout, access schedules, remote access limits, content deletion, transcoding or remuxing toggles, Live TV, SyncPlay, and password reset providers.
+
+Disabling an account revokes its sessions and its unused Quick Connect approvals. The account then cannot sign in, use an existing token, or redeem a Quick Connect code. You cannot disable your own account or the `JFRS_USER` account.
+
+Deleting an account removes its sessions, devices, display preferences, playlists, Quick Connect approvals, profile picture, favorites, ratings, and playback history. Media files stay in place. You cannot delete the `JFRS_USER` account. Without `JFRS_ADMIN=1`, Jelly refuses to demote, disable, or delete the last enabled administrator.
+
+To change your own password, send `CurrentPw` and `NewPw` to `POST /Users/Password`. Jelly keeps the current session and revokes your other sessions. An administrator can add `?userId=<id>` and omit `CurrentPw` to set another account's password. That revokes every session of the account. Both changes revoke unused Quick Connect approvals. `ResetPassword` returns 400 because every account needs a password. The `JFRS_USER` password comes only from the environment, so this endpoint returns 403 for that account. `POST /Users/ForgotPassword` always tells the user to contact an administrator.
 
 ## Use Jellyfin Web
 
@@ -39,6 +63,12 @@ Open [localhost:8096](http://127.0.0.1:8096/) and sign in. Jelly redirects to `/
 ## Playback and scanning
 
 Set `JFRS_TRANSCODE=1` to allow one on-demand software video conversion. The fallback is progressive MPEG-TS over HTTP with H.264 video and AAC audio. It requires Linux procfs and FFmpeg with `libx264`. Clients can request `POST /Items/{id}/PlaybackInfo` with `EnableDirectPlay` set to `false` and follow `TranscodingUrl` with authentication. The stream accepts `maxHeight` from 64 to 1080, `videoBitRate` from 100000 to 12000000, and `startTimeTicks`. The bitrate is an encoder target, not a strict network cap. A second conversion returns 429. No hardware acceleration, HLS, or adaptive bitrate switching.
+
+### Download original files
+
+`GET /Items/{id}/Download` returns the original media file as an attachment with its file name. `GET /Items/{id}/File` returns the same file without a download name. Both accept `HEAD` and one byte range. Only administrators and accounts with `EnableContentDownloading` can use them. New accounts start without it. Other accounts get 403 before Jelly looks up the ID. Send the token in a header. `api_key` URL parameters and image cookies do not authorize these routes.
+
+**`EnableContentDownloading` is not an access control.** Direct playback through `/Videos/{id}/stream` and `/Audio/{id}/stream` needs no download permission and returns the same bytes. The flag controls only the two download routes.
 
 SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a single catalog update. The scanner still keeps a path inventory in memory. It runs at most two probes at once. Corrupt media can appear with no streams. Fix or replace the file and refresh. Do not refresh while the library is unmounted.
 
@@ -69,7 +99,13 @@ For movies, use `Movie Name-poster.jpg` next to `Movie Name.mp4`. A folder can s
 
 Administrators can upload, reorder, or hide images for movies, episodes, series, and seasons. Jelly stores edits in SQLite and leaves the original files untouched. A regular library refresh keeps your edits. To discard edits and downloaded images for one item, send `POST /Items/{id}/Refresh?replaceAllImages=true`. Jelly then shows the local artwork again.
 
-Users can manage their own profile picture through `/UserImage`. Administrators can also manage another user's picture. Each uploaded image must be at most 10 MiB and 12 megapixels, with neither side longer than 8192 pixels.
+Users can manage their own profile picture through `/UserImage`. Administrators can also manage another user's picture. Account listings and sign-in responses report the picture as `PrimaryImageTag`. Deleting an account deletes its picture. Each uploaded image must be at most 10 MiB and 12 megapixels, with neither side longer than 8192 pixels.
+
+## Browse a local TV guide
+
+Put an XMLTV file at `.jelly/LiveTv/guide.xml` under the media root. Jelly reads local files up to 32 MiB and ignores external icons. The guide can list up to 2,000 channels and 100,000 programs. Replace the file to update listings. Jelly checks the file size and modification time on each request.
+
+An absent, invalid, oversized or symlinked guide produces empty listings. Multiple selected categories match any of those categories. A channel needs a separate source for playback. Jelly currently provides listings only.
 
 ## Organize music
 
@@ -136,11 +172,11 @@ Use `/Genres`, `/Studios`, `/Persons`, and `/Years` to discover names and IDs. T
 
 ### Edit a catalog entry
 
-Set `JFRS_ADMIN=1` only for a trusted `JFRS_USER`. That account can use `POST /Items/{id}` to update titles, dates, overviews, ratings, credits, genres, tags, studios, and provider IDs. Omitted fields keep their values. Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Without `JFRS_ADMIN=1`, all accounts have read-only access to these metadata fields.
+An administrator can use `POST /Items/{id}` to update titles, dates, overviews, ratings, credits, genres, tags, studios, and provider IDs. Omitted fields keep their values. Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Other accounts have read-only access to these metadata fields.
 
 ## Administer the server
 
-The administrator from `JFRS_ADMIN=1` can manage the following settings.
+Administrators can manage the following settings.
 
 - **Devices.** `/Devices` lists signed-in devices by `DeviceId`. `POST /Devices/Options?id=<device>` sets a custom name of up to 128 characters. `DELETE /Devices?id=<device>` signs that device out.
 - **Branding.** `POST /System/Configuration/Branding` sets the login disclaimer, custom CSS, and splash screen option. `POST /Branding/Splashscreen` accepts a PNG or JPEG of up to 16 MiB. `DELETE` restores the default image. Branding is public and persists in SQLite.

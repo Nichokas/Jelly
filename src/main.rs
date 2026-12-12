@@ -7,6 +7,7 @@ mod editor;
 mod extras;
 mod fonts;
 mod library;
+mod livetv;
 mod localization;
 mod metadata;
 mod nfo;
@@ -100,6 +101,7 @@ fn router(app: App, address: SocketAddr) -> Router {
         .merge(diagnostics::routes())
         .merge(editor::routes(&app))
         .merge(fonts::routes())
+        .merge(livetv::routes())
         .merge(localization::routes())
         .merge(tmdb::routes(&app))
         .merge(playback::routes())
