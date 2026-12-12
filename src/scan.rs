@@ -223,10 +223,14 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
 }
 
 pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
-    scan_with_reset(app, None).await
+    scan_with_reset(app, None, None).await
 }
 
-pub async fn scan_with_reset(app: &crate::App, reset: Option<&str>) -> anyhow::Result<Stats> {
+pub async fn scan_with_reset(
+    app: &crate::App,
+    reset: Option<&str>,
+    reset_images: Option<&str>,
+) -> anyhow::Result<Stats> {
     let _guard = app
         .scan_lock
         .try_lock()
@@ -267,7 +271,12 @@ pub async fn scan_with_reset(app: &crate::App, reset: Option<&str>) -> anyhow::R
             .fetch_optional(&app.db)
             .await?;
     let update_subtitles = previous.as_ref() != Some(&subtitle_key) || !changed.is_empty();
-    if !update_subtitles && missing.is_empty() && new_artwork.is_none() && sources.is_none() {
+    if !update_subtitles
+        && missing.is_empty()
+        && new_artwork.is_none()
+        && sources.is_none()
+        && reset_images.is_none()
+    {
         return Ok(stats);
     }
     let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(2));
@@ -304,6 +313,12 @@ pub async fn scan_with_reset(app: &crate::App, reset: Option<&str>) -> anyhow::R
     use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
+    if let Some(owner) = reset_images {
+        sqlx::query("DELETE FROM downloaded_images WHERE owner=?")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams)
         SELECT * FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
         size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams")

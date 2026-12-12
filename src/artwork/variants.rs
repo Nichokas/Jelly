@@ -6,11 +6,7 @@ use image::{
     imageops::FilterType,
 };
 use std::{collections::VecDeque, io::Cursor, sync::Arc};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt},
-    sync::Mutex,
-    task,
-};
+use tokio::{sync::Mutex, task};
 
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
 const MAX_EDGE: u32 = 8192;
@@ -126,22 +122,17 @@ impl Cache {
         self,
         variant: Variant,
         source: ImageFormat,
-        mut reader: impl AsyncRead + Unpin,
+        input: impl Future<Output = ApiResult<Vec<u8>>>,
         length: u64,
     ) -> ApiResult<Bytes> {
         if length > MAX_INPUT {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
-        // Keep one decode in flight, even if the client disconnects during spawn_blocking.
         let mut entries = self.0.lock_owned().await;
         if let Some((_, bytes)) = entries.iter().find(|(key, _)| *key == variant) {
             return Ok(bytes.clone());
         }
-        let mut input = vec![0; length as usize];
-        reader
-            .read_exact(&mut input)
-            .await
-            .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+        let input = input.await?;
         task::spawn_blocking(move || {
             let bytes = variant.encode(source, input)?;
             if bytes.len() <= CACHE_BYTES {

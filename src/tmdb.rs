@@ -189,6 +189,12 @@ async fn identify(app: &App, item: &Record, id: u64, replace: bool) -> ApiResult
         return Err(ApiError(StatusCode::CONFLICT));
     }
     metadata::store(&mut tx, &item.id, "tmdb", &item.fallback, details).await?;
+    if replace {
+        sqlx::query("DELETE FROM downloaded_images WHERE owner=?")
+            .bind(&item.id)
+            .execute(&mut *tx)
+            .await?;
+    }
     for picture in pictures {
         picture.save(&mut tx, &item.id).await?;
     }

@@ -127,6 +127,13 @@ def run(check, directory):
             assert all('Local' not in str(params) and auth is None for _, params, auth in log)
         gateway.shutdown()
         worker.join()
-    with check.server(directory, password) as (address, _):
+    with check.server(directory, password, 'editor', settings={'JFRS_ADMIN': '1'}) as (address, _):
         assert get(route) == info and get(route + '/Images/Primary')[1] == png
+        original, _ = get(route + '/Images/Primary', method='HEAD')
+        assert int(original['Content-Length']) == len(png)
+        get(route + '/Images/Primary', status=304, **{'If-None-Match': original['ETag']})
+        get(route + '/Refresh?replaceAllImages=true', method='POST', status=204)
+        assert get(route)['Name'] == info['Name'] and not get(route)['ImageTags']
+        get(route + '/Images/Primary', status=404)
+        assert all(get('/Items/' + row['Id'])['ImageTags'] for row in results['Items'] if row['Id'] != item['Id'])
     print('PASS: simulated TMDb search, identify, images, automatic matches, rollback and offline restart')

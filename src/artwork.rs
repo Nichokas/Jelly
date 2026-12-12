@@ -215,34 +215,28 @@ async fn image(
     .await?
     .ok_or(ApiError(StatusCode::NOT_FOUND))?;
 
-    let (file, length): (Box<dyn tokio::io::AsyncRead + Send + Unpin>, u64) = if downloaded {
-        let bytes: Vec<u8> = sqlx::query_scalar(
-            "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?",
+    let length = u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+    let (source, local) = if downloaded {
+        (
+            ImageFormat::from_path(&path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
+            None,
         )
-        .bind(&owner)
-        .bind(kind)
-        .bind(&tag)
-        .fetch_optional(&app.db)
-        .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-        let length = bytes.len() as u64;
-        (Box::new(std::io::Cursor::new(bytes)), length)
     } else {
         let local = path.clone();
-        let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &local))
+        let (file, actual) = task::spawn_blocking(move || open_media(&app.media_dir, &local))
             .await
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-        (Box::new(file), length)
+        if actual != length {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        }
+        let mut reader = BufReader::new(file);
+        let prefix = reader
+            .fill_buf()
+            .await
+            .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+        let source = image_format(&path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        (source, Some(reader))
     };
-    if u64::try_from(size) != Ok(length) {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
-    let mut reader = BufReader::new(file);
-    let prefix = reader
-        .fill_buf()
-        .await
-        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-    let source = image_format(&path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let variant = variants::Variant::new(&tag, source, query);
     let etag = variant
         .as_ref()
@@ -257,16 +251,42 @@ async fn image(
             .body(Body::empty())
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
     }
+    let stored = async {
+        sqlx::query_scalar::<_, Vec<u8>>(
+            "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?",
+        )
+        .bind(&owner)
+        .bind(kind)
+        .bind(&tag)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))
+    };
     let (format, length, body) = if let Some(variant) = variant {
         let format = variant.format;
-        let bytes = cache.render(variant, source, reader, length).await?;
+        let input = async {
+            if let Some(mut reader) = local {
+                let mut bytes = vec![0; length as usize];
+                reader
+                    .read_exact(&mut bytes)
+                    .await
+                    .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+                Ok(bytes)
+            } else {
+                stored.await
+            }
+        };
+        let bytes = cache.render(variant, source, input, length).await?;
         (format, bytes.len() as u64, Body::from(bytes))
     } else {
-        (
-            source,
-            length,
-            Body::from_stream(ReaderStream::new(reader.take(length))),
-        )
+        let body = if method == Method::HEAD {
+            Body::empty()
+        } else if let Some(reader) = local {
+            Body::from_stream(ReaderStream::new(reader.take(length)))
+        } else {
+            Body::from(stored.await?)
+        };
+        (source, length, body)
     };
     let body = if method == Method::HEAD {
         Body::empty()

@@ -202,6 +202,8 @@ async fn update(
 struct Refresh {
     #[serde(alias = "ReplaceAllMetadata")]
     replace_all_metadata: bool,
+    #[serde(alias = "ReplaceAllImages")]
+    replace_all_images: bool,
     #[serde(alias = "RegenerateTrickplay")]
     regenerate_trickplay: bool,
 }
@@ -215,8 +217,12 @@ async fn refresh(
         return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
     }
     let item = Record::load(&mut *app.db.acquire().await?, &id).await?;
-    scan::scan_with_reset(&app, query.replace_all_metadata.then_some(&item.id))
-        .await
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    scan::scan_with_reset(
+        &app,
+        query.replace_all_metadata.then_some(&item.id),
+        query.replace_all_images.then_some(&item.id),
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
     Ok(StatusCode::NO_CONTENT)
 }
