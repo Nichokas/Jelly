@@ -225,7 +225,18 @@ async fn containing(
     .bind(&id)
     .fetch_optional(&mut *tx)
     .await?;
-    let total = total.ok_or(NOT_FOUND)?;
+    let Some(total) = total else {
+        // Collections hold library entries only, so a valid virtual folder is never a member.
+        let virtual_item = exists(&mut tx, &id).await?
+            || super::playlists::detail(&app, &user, &id).await?.is_some();
+        return if virtual_item {
+            Ok(Json(
+                json!({"Items":[],"TotalRecordCount":0,"StartIndex":params.start}),
+            ))
+        } else {
+            Err(NOT_FOUND)
+        };
+    };
     let rows: Vec<Summary> = sqlx::query_as(&format!(
         "{SUMMARY} WHERE c.id IN (SELECT collection_id FROM collection_items WHERE entry_id=?)
         ORDER BY c.name,c.id LIMIT ? OFFSET ?"
@@ -249,6 +260,41 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
         .fetch_optional(&app.db)
         .await?;
     Ok(row.map(|row| Json(row.dto(app, user))))
+}
+
+/// Other collections ranked by how many entries they share with `id`, or `None` when `id` is not
+/// a collection.
+pub(super) async fn similar(
+    app: &App,
+    user: &User,
+    id: &str,
+    query: &Browse,
+) -> ApiResult<Option<Json<Value>>> {
+    let Ok(id) = uuid(id) else { return Ok(None) };
+    let mut tx = app.db.begin().await?;
+    if !exists(&mut tx, &id).await? {
+        return Ok(None);
+    }
+    let rows: Vec<Summary> = sqlx::query_as(&format!(
+        "WITH shared AS (SELECT other.collection_id id,count(*) score
+            FROM collection_items mine JOIN collection_items other
+            ON other.entry_id=mine.entry_id AND other.collection_id<>mine.collection_id
+            WHERE mine.collection_id=?1 GROUP BY other.collection_id)
+        {SUMMARY} JOIN shared ON shared.id=c.id ORDER BY shared.score DESC,c.name,c.id"
+    ))
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let items: Vec<_> = rows
+        .iter()
+        .skip(query.start_index as usize)
+        .take(query.limit.unwrap_or(100).min(500) as usize)
+        .map(|row| row.dto(app, user))
+        .collect();
+    Ok(Some(Json(
+        json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
+    )))
 }
 
 pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Json<Value>> {

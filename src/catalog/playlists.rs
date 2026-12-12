@@ -746,6 +746,50 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
     Ok(row.map(|row| Json(row.dto(app, user))))
 }
 
+/// Other playlists the caller can see, ranked by how many media items they share with `id`, or
+/// `None` when `id` is not a playlist the caller can see.
+pub(super) async fn similar(
+    app: &App,
+    user: &User,
+    id: &str,
+    query: &Browse,
+) -> ApiResult<Option<Json<Value>>> {
+    let Ok(id) = uuid(id) else { return Ok(None) };
+    let mut tx = app.db.begin().await?;
+    let visible: bool = sqlx::query_scalar(&format!("SELECT EXISTS({VISIBLE} AND p.id=?2)"))
+        .bind(&user.id)
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !visible {
+        return Ok(None);
+    }
+    let sql = format!(
+        "WITH shared AS (SELECT other.playlist_id id,count(DISTINCT other.item_id) score
+            FROM playlist_entries mine JOIN playlist_entries other
+            ON other.item_id=mine.item_id AND other.playlist_id<>mine.playlist_id
+            WHERE mine.playlist_id=?2 GROUP BY other.playlist_id),
+        visible AS ({VISIBLE} AND p.id IN (SELECT id FROM shared))
+        {SUMMARY} ORDER BY (SELECT score FROM shared WHERE shared.id=visible.id) DESC,
+            visible.name,visible.id"
+    );
+    let rows = sqlx::query_as::<_, Summary>(&sql)
+        .bind(&user.id)
+        .bind(&id)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let items: Vec<_> = rows
+        .iter()
+        .skip(query.start_index as usize)
+        .take(query.limit.unwrap_or(100).min(500) as usize)
+        .map(|row| row.dto(app, user))
+        .collect();
+    Ok(Some(Json(
+        json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
+    )))
+}
+
 pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Json<Value>> {
     let sort = if contains(&query.sort_by, "DateCreated") {
         "created"

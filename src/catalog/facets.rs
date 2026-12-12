@@ -235,6 +235,12 @@ async fn similar(
     let item = match find(&app, &user, &id).await {
         Ok(item) if item.kind != "Audio" => item,
         Ok(_) | Err(ApiError(StatusCode::NOT_FOUND)) => {
+            if let Some(found) = super::playlists::similar(&app, &user, &id, &query).await? {
+                return Ok(found);
+            }
+            if let Some(found) = super::collections::similar(&app, &user, &id, &query).await? {
+                return Ok(found);
+            }
             return super::music::related(&app, &user, &id, "", query).await;
         }
         Err(e) => return Err(e),

@@ -79,6 +79,11 @@ def run(check, directory):
         assert holding['Items'][0] == header
         request(address, f'/Items/{missing}/Collections', viewer, status=404)
         request(address, f'/Items/{film}/Collections?userId={missing}', viewer, status=403)
+        # A BoxSet is never a member of a collection, and unrelated BoxSets are not similar.
+        for virtual in [box, empty]:
+            assert ids(f'/Items/{virtual}/Collections', viewer) == []
+            assert ids(f'/Items/{virtual}/Similar', viewer) == []
+        request(address, f'/Items/{missing}/Similar', viewer, status=404)
 
         # Ordinary users browse but never curate.
         request(address, members + '?ids=' + film, viewer, method='POST', status=403)
@@ -109,6 +114,10 @@ def run(check, directory):
             list(pool.map(add, [film, track, film, track]))
         assert ids(f'/Items?parentId={empty}') == sorted([film, track])
         assert ids(f'/Items/{film}/Collections', viewer) == sorted([box, empty])
+        # BoxSets that share members are similar to each other.
+        assert ids(f'/Items/{box}/Similar', viewer) == [empty]
+        assert ids(f'/Items/{empty}/Similar?limit=12', viewer) == [box]
+        assert request(address, f'/Items/{empty}/Similar?limit=0', viewer)['TotalRecordCount'] == 1
 
     with check.server(directory, password, 'editor', settings=settings) as (address, _):
         assert browse() == [film]
@@ -119,6 +128,9 @@ def run(check, directory):
         # Deleting a collection removes only the collection, never its media.
         request(address, '/Items/' + empty, editor, method='DELETE', status=204)
         request(address, '/Items/' + empty, editor, status=404)
+        request(address, f'/Items/{empty}/Collections', viewer, status=404)
+        request(address, f'/Items/{empty}/Similar', viewer, status=404)
+        assert ids(f'/Items/{box}/Similar', viewer) == []
         request(address, '/Items/' + empty, editor, method='DELETE', status=404)
         request(address, empty_members + '?ids=' + film, editor, method='POST', status=404)
         assert ids(catalog, viewer) == [box]

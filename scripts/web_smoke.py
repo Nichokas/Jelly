@@ -34,7 +34,34 @@ def play(page, controls, title):
     return path
 
 
-def smoke(page, origin, password):
+def open_virtual(page, title, item_id, suffixes):
+    """Open a playlist or BoxSet and require Jellyfin Web's related-item requests to succeed."""
+    wanted = {f'/Items/{item_id}/{suffix}' for suffix in suffixes}
+    seen = {}
+
+    def record(response):
+        path = urlsplit(response.url).path
+        if path in wanted:
+            seen[path] = response
+
+    page.on('response', record)
+    page.get_by_text(title, exact=True).filter(visible=True).first.click()
+    page.get_by_text('El jardín', exact=True).filter(visible=True).first.wait_for()
+    deadline = 50
+    while set(seen) != wanted and deadline:
+        page.wait_for_timeout(100)
+        deadline -= 1
+    page.remove_listener('response', record)
+    for path in sorted(wanted):
+        response = seen.get(path)
+        if response is None or response.status != 200:
+            status = response.status if response else 'no request'
+            raise SystemExit(f'{title}: expected 200 GET {path}, got {status}')
+        body = response.json()
+        assert isinstance(body['Items'], list) and body['TotalRecordCount'] == len(body['Items']), path
+
+
+def smoke(page, origin, password, playlist, collection):
     reported = set()
 
     def local_only(route):
@@ -122,13 +149,11 @@ def smoke(page, origin, password):
     print('PASS: Jellyfin Web loaded artwork, NFO title, plot and actor, searched and played El jardín and Pilot')
     page.goto(origin + '/web/', wait_until='domcontentloaded')
     page.get_by_text('Playlists', exact=True).filter(visible=True).first.click()
-    page.get_by_text('Weekend', exact=True).filter(visible=True).first.click()
-    page.get_by_text('El jardín', exact=True).filter(visible=True).first.wait_for()
+    open_virtual(page, 'Weekend', playlist, ['Collections', 'Similar'])
     print('PASS: Jellyfin Web opened a private playlist and displayed its movie')
     page.goto(origin + '/web/', wait_until='domcontentloaded')
     page.get_by_text('Collections', exact=True).filter(visible=True).first.click()
-    page.get_by_text('Garden series', exact=True).filter(visible=True).first.click()
-    page.get_by_text('El jardín', exact=True).filter(visible=True).first.wait_for()
+    open_virtual(page, 'Garden series', collection, ['Collections'])
     print('PASS: Jellyfin Web opened a collection and displayed its movie')
     for suffix in ['/ThemeMedia', '/Intros']:
         assert any(status == 200 and path.endswith(suffix) for status, _, path in reported), suffix
@@ -158,18 +183,19 @@ def main():
         with check.server(directory, password, 'curator', settings={'JFRS_ADMIN': '1'}) as (address, _):
             curator = check.login(address, password, 'curator')
             film, = check.request(address, '/Items?includeItemTypes=Movie', curator)['Items']
-            check.request(address, '/Collections?name=Garden%20series&ids=' + film['Id'], curator, method='POST')
+            collection = check.request(address, '/Collections?name=Garden%20series&ids=' + film['Id'],
+                                       curator, method='POST')['Id']
         with check.server(directory, password, web=WEB) as (address, _):
             token = check.login(address, password)
-            check.request(address, '/Playlists', token, data={
-                'Name': 'Weekend', 'Ids': [film['Id']], 'IsPublic': False})
+            playlist = check.request(address, '/Playlists', token, data={
+                'Name': 'Weekend', 'Ids': [film['Id']], 'IsPublic': False})['Id']
             origin = f'http://{address}'
             browser = playwright.chromium.launch(
                 executable_path=os.getenv('CHROMIUM'), headless=True,
                 args=['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--no-proxy-server'])
             page = browser.new_page(locale='en-US', service_workers='block')
             try:
-                smoke(page, origin, password)
+                smoke(page, origin, password, playlist, collection)
             except Error as error:
                 print('Page:', redact(page.url), page.locator('body').inner_text()[:500])
                 raise SystemExit(redact(str(error))) from error

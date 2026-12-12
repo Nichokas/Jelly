@@ -42,6 +42,9 @@ def run(check, directory):
                    if view['CollectionType'] == 'playlists']
         assert request(address, detail + '/Ancestors', owner) == [folder]
         assert request(address, '/Items?parentId=' + folder['Id'], owner)['Items'] == [header]
+        assert request(address, detail + '/Collections', owner)['TotalRecordCount'] == 0
+        assert request(address, detail + '/Similar', owner)['Items'] == []
+        request(address, f'/Items/{missing}/Collections', owner, status=404)
 
         def entries(token=owner):
             rows = request(address, items, token)['Items']
@@ -81,7 +84,8 @@ def run(check, directory):
         assert entries() == [middle, last, first]
         assert request(address, catalog, guest)['TotalRecordCount'] == 0
         assert folder not in request(address, '/UserViews', guest)['Items']
-        for route in [path, items, users, member, detail, path + '/InstantMix']:
+        for route in [path, items, users, member, detail, path + '/InstantMix',
+                      detail + '/Collections', detail + '/Similar']:
             request(address, route, guest, status=404)
         request(address, '/Playlists', guest, data={'Name': 'Spoof', 'UserId': owner_id}, status=403)
         request(address, items + '?userId=' + owner_id, guest, status=403)
@@ -127,6 +131,15 @@ def run(check, directory):
                         owner, method='POST')['Id']
         other_path = '/Playlists/' + other
         assert request(address, other_path, guest)['ItemIds'] == [track, film]
+        # Playlists sharing media are similar, but only playlists the caller can see are listed.
+        similar = request(address, detail + '/Similar?limit=12', owner)
+        assert [row['Id'] for row in similar['Items']] == [other] and similar['TotalRecordCount'] == 1
+        assert [row['Id'] for row in request(address, f'/Items/{other}/Similar', owner)['Items']] == [playlist_id]
+        assert request(address, f'/Items/{other}/Similar', guest) == {
+            'Items': [], 'TotalRecordCount': 0, 'StartIndex': 0}
+        assert request(address, f'/Items/{other}/Collections', guest)['TotalRecordCount'] == 0
+        request(address, detail + '/Similar', guest, status=404)
+        request(address, detail + '/Collections', guest, status=404)
         assert request(address, catalog + '&limit=1&startIndex=1', owner)['Items'][0]['Id'] == other
         request(address, other_path + '/Items?entryIds=' + first[1], owner, method='DELETE', status=404)
         assert entries() == saved
