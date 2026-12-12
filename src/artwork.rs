@@ -1,0 +1,223 @@
+use crate::{ApiError, ApiResult, App, library, stream::open_media};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::Response,
+    routing::get,
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use sqlx::QueryBuilder;
+use std::collections::{HashMap, HashSet};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    task,
+};
+use tokio_util::io::ReaderStream;
+use uuid::Uuid;
+
+const IMAGE_TYPES: [&str; 5] = ["Primary", "Backdrop", "Banner", "Logo", "Thumb"];
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/Items/{id}/Images", get(infos))
+        .route("/Items/{id}/Images/{imageType}", get(image))
+        .route("/Items/{id}/Images/{imageType}/{imageIndex}", get(image))
+}
+
+#[derive(Default)]
+struct Tags {
+    images: Map<String, Value>,
+    backdrop: Option<String>,
+}
+
+pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
+    let owners: HashSet<_> = items
+        .iter()
+        .flat_map(|item| ["Id", "SeriesId", "SeasonId"].map(|key| item[key].as_str()))
+        .flatten()
+        .collect();
+    if owners.is_empty() {
+        return Ok(());
+    }
+
+    let rows = {
+        let mut query =
+            QueryBuilder::new("SELECT owner, image_type, tag FROM artwork WHERE owner IN (");
+        let mut params = query.separated(",");
+        for owner in owners {
+            params.push_bind(owner);
+        }
+        query
+            .push(")")
+            .build_query_as::<(String, String, String)>()
+            .fetch_all(&app.db)
+            .await?
+    };
+    let mut by_owner = HashMap::<String, Tags>::new();
+    for (owner, kind, tag) in rows {
+        let tags = by_owner.entry(owner).or_default();
+        if kind == "Backdrop" {
+            tags.backdrop = Some(tag);
+        } else {
+            tags.images.insert(kind, Value::String(tag));
+        }
+    }
+
+    let empty = Tags::default();
+    let lookup = |id: &Value| {
+        id.as_str()
+            .and_then(|id| by_owner.get(id))
+            .unwrap_or(&empty)
+    };
+    for item in items {
+        let tags = lookup(&item["Id"]);
+        item["ImageTags"] = Value::Object(tags.images.clone());
+        item["BackdropImageTags"] = json!(tags.backdrop.as_slice());
+        if let Some(primary) = lookup(&item["SeriesId"]).images.get("Primary") {
+            item["SeriesPrimaryImageTag"] = primary.clone();
+        }
+        if tags.backdrop.is_none() {
+            for key in ["SeasonId", "SeriesId"] {
+                if let Some(backdrop) = &lookup(&item[key]).backdrop {
+                    item["ParentBackdropItemId"] = item[key].clone();
+                    item["ParentBackdropImageTags"] = json!([backdrop]);
+                    break;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn owner_id(id: String) -> String {
+    Uuid::try_parse(&id)
+        .map(|uuid| uuid.simple().to_string())
+        .unwrap_or(id)
+}
+
+async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
+    let owner = owner_id(id);
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT image_type, tag, size FROM artwork WHERE owner = ? ORDER BY image_type",
+    )
+    .bind(&owner)
+    .fetch_all(&app.db)
+    .await?;
+    if rows.is_empty()
+        && !matches!(
+            owner.as_str(),
+            library::MOVIES | library::MUSIC | library::TV
+        )
+        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?)")
+            .bind(owner)
+            .fetch_one(&app.db)
+            .await?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    let images = rows
+        .into_iter()
+        .map(|(kind, tag, size)| {
+            json!({"ImageType": kind, "ImageIndex": 0, "ImageTag": tag, "Size": size})
+        })
+        .collect();
+    Ok(Json(images))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImagePath {
+    id: String,
+    image_type: String,
+    image_index: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct ImageQuery {
+    #[serde(rename = "imageIndex", alias = "ImageIndex")]
+    image_index: Option<i32>,
+}
+
+fn image_mime(path: &str, bytes: &[u8]) -> Option<&'static str> {
+    let extension = std::path::Path::new(path).extension()?.to_str()?;
+    match extension.to_ascii_lowercase().as_str() {
+        "jpeg" | "jpg" if bytes.starts_with(b"\xff\xd8\xff") => Some("image/jpeg"),
+        "png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Some("image/png"),
+        "webp" if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => {
+            Some("image/webp")
+        }
+        _ => None,
+    }
+}
+
+fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+}
+
+async fn image(
+    State(app): State<App>,
+    Path(request): Path<ImagePath>,
+    Query(query): Query<ImageQuery>,
+    method: Method,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    if request.image_index.unwrap_or(0) != 0 || query.image_index.unwrap_or(0) != 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    let kind = IMAGE_TYPES
+        .into_iter()
+        .find(|kind| kind.eq_ignore_ascii_case(&request.image_type))
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let (path, tag, size): (String, String, i64) =
+        sqlx::query_as("SELECT path, tag, size FROM artwork WHERE owner = ? AND image_type = ?")
+            .bind(owner_id(request.id))
+            .bind(kind)
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+
+    let (file, length, path) = task::spawn_blocking(move || {
+        open_media(&app.media_dir, &path).map(|(file, length)| (file, length, path))
+    })
+    .await
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    if u64::try_from(size) != Ok(length) {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    let mut reader = BufReader::new(file);
+    let prefix = reader
+        .fill_buf()
+        .await
+        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+    let mime = image_mime(&path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let etag = format!("\"{tag}\"");
+    let response = Response::builder()
+        .header(header::ETAG, &etag)
+        .header(header::CACHE_CONTROL, "private, no-cache")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if not_modified(&headers, &etag) {
+        return response
+            .status(StatusCode::NOT_MODIFIED)
+            .body(Body::empty())
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+    }
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from_stream(ReaderStream::new(reader.take(length)))
+    };
+    response
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, length)
+        .body(body)
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+}

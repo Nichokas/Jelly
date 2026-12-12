@@ -43,7 +43,7 @@ fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {
     Ok(())
 }
 
-fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
+pub(crate) fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
     let missing = |_| ApiError(StatusCode::NOT_FOUND);
     let mut parts = std::path::Path::new(path).components();
     let Some(Component::Normal(filename)) = parts.next_back() else {

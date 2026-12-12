@@ -3,3 +3,6 @@ ts	phase	decision	why	evidence	result
 2026-12-12T08:56:00Z	verification	Test the binary over HTTP with temporary fixtures	Check real playback and persistent state independently of Rust internals	scripts/check.py	initial empty binary failed
 2026-12-12T09:01:00Z	scan	Stage probe results in SQLite	Avoid retaining every stream description in memory	src/scan.rs	initial scan and restart passed
 2026-12-12T09:04:00Z	playback	Keep software conversion optional	Preserve direct play on small instances and allow separate conversion tests	src/transcode.rs	resized H.264 output verified
+2026-12-12T09:41:00Z	catalog	Separate physical media from series and seasons	Preserve playable IDs across a TV rescan	scripts/check.py	watch progress survived reclassification from the first release
+2026-12-12T09:46:00Z	search	Index normalized titles with SQLite trigrams	Match upstream prefix ranking without adopting its small-page count cap	scripts/search_parity.py	26 ordered comparisons matched, one small-page count differed
+2026-12-12T09:49:00Z	web	Issue a session-bound cookie for images only	Web requests posters without an API token	scripts/web_smoke.py and scripts/check.py	poster loaded and logout revoked image access

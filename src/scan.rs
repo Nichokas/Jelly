@@ -35,6 +35,7 @@ struct MediaFile {
 
 #[derive(Default)]
 struct Snapshot {
+    pictures: crate::library::Pictures,
     missing: HashMap<String, (i64, i64)>,
     changed: Vec<MediaFile>,
     stats: Stats,
@@ -76,6 +77,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             | "m2ts" | "ogv" | "flv" | "3gp" => "Movie",
             "mp3" | "m4a" | "m4b" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "wma"
             | "alac" | "mka" | "aif" | "aiff" | "ape" | "ac3" | "dts" | "wv" => "Audio",
+            "jpg" | "jpeg" | "png" | "webp" => "Image",
             _ => continue,
         };
         let metadata = entry.metadata()?;
@@ -84,6 +86,10 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             Ok(age) => i64::try_from(age.as_nanos())?,
             Err(before) => -i64::try_from(before.duration().as_nanos())?,
         };
+        if kind == "Image" {
+            snapshot.pictures.add(path, size, mtime_ns);
+            continue;
+        }
         match snapshot.missing.remove(path) {
             Some(old) if old == (size, mtime_ns) => {
                 snapshot.stats.unchanged += 1;
@@ -219,11 +225,18 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
     drop(rows);
     let scanner = app.clone();
     let Snapshot {
+        pictures,
         changed,
         missing,
         mut stats,
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
-    if changed.is_empty() && missing.is_empty() {
+    let fingerprint = pictures.fingerprint();
+    let previous: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
+            .fetch_optional(&app.db)
+            .await?;
+    let new_artwork = (previous.as_ref() != Some(&fingerprint)).then_some(fingerprint);
+    if changed.is_empty() && missing.is_empty() && new_artwork.is_none() {
         return Ok(stats);
     }
     let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(2));
@@ -264,9 +277,6 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
         SELECT * FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
         size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams")
         .execute(&mut *tx).await?;
-    sqlx::query("DROP TABLE temp.scanned")
-        .execute(&mut *tx)
-        .await?;
     for batch in missing.chunks(900) {
         let mut query = QueryBuilder::new("DELETE FROM items WHERE path IN (");
         let mut paths = query.separated(",");
@@ -275,6 +285,12 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
         }
         query.push(")").build().execute(&mut *tx).await?;
     }
+    if new_artwork.is_some() || stats.added > 0 || stats.removed > 0 {
+        crate::library::sync(&mut tx, &pictures, new_artwork, stats.removed > 0).await?;
+    }
+    sqlx::query("DROP TABLE temp.scanned")
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(stats)
 }

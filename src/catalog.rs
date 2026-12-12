@@ -1,7 +1,11 @@
-use crate::{ApiError, ApiResult, App, auth::User};
+use crate::{
+    ApiError, ApiResult, App, artwork,
+    auth::User,
+    library::{MOVIES, MUSIC, TV, search_key, season_name},
+};
 use axum::{
     Extension, Json, Router,
-    extract::{Path, Query, State},
+    extract::{FromRequestParts, Path, Query, State},
     http::StatusCode,
     routing::get,
 };
@@ -9,42 +13,59 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, QueryBuilder, Sqlite};
 
-const MOVIES: &str = "7a0c5a42c34541b1b27f3dc265cad5f5";
-const MUSIC: &str = "e4154292798a47a1ac722fa43491b0c9";
-
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/UserViews", get(views))
         .route("/Library/MediaFolders", get(views))
         .route("/Items", get(list))
+        .route("/Shows/{id}/Seasons", get(seasons))
+        .route("/Shows/{id}/Episodes", get(episodes))
+        .route("/Shows/NextUp", get(next_up))
+        .route("/Search/Hints", get(hints))
         .route("/Items/Latest", get(latest))
         .route("/Items/Counts", get(counts))
         .route("/UserItems/Resume", get(resume))
         .route("/Items/{id}", get(detail))
+        .route("/Users/{userId}/Items/{itemId}", get(legacy_detail))
+        .route("/Items/{id}/Ancestors", get(ancestors))
         .route("/UserItems/{id}/UserData", get(user_data))
 }
 
-fn folders(app: &App) -> [Value; 2] {
-    [(MOVIES, "Movies", "movies"), (MUSIC, "Music", "music")].map(|(id, name, collection)| {
-        json!({
-            "Name":name, "Id":id, "ServerId":app.server_id, "Type":"CollectionFolder",
-            "CollectionType":collection, "IsFolder":true, "MediaType":"Unknown",
-            "DisplayPreferencesId":id, "ImageTags":{}, "BackdropImageTags":[]
+async fn folders(app: &App) -> ApiResult<Vec<Value>> {
+    let mut views = vec![(MOVIES, "Movies", "movies"), (MUSIC, "Music", "music")];
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE parent_id=?)")
+        .bind(TV)
+        .fetch_one(&app.db)
+        .await?
+    {
+        views.push((TV, "TV Shows", "tvshows"));
+    }
+    Ok(views
+        .into_iter()
+        .map(|(id, name, collection)| {
+            json!({
+                "Name":name, "Id":id, "ServerId":app.server_id, "Type":"CollectionFolder",
+                "CollectionType":collection, "IsFolder":true, "MediaType":"Unknown",
+                "DisplayPreferencesId":id, "ImageTags":{}, "BackdropImageTags":[]
+            })
         })
-    })
+        .collect())
 }
 
-async fn views(State(app): State<App>) -> Json<Value> {
-    Json(json!({"Items":folders(&app), "TotalRecordCount":2, "StartIndex":0}))
+async fn views(State(app): State<App>) -> ApiResult<Json<Value>> {
+    let views = folders(&app).await?;
+    Ok(Json(
+        json!({"Items":views, "TotalRecordCount":views.len(), "StartIndex":0}),
+    ))
 }
 
 async fn counts(State(app): State<App>) -> ApiResult<Json<Value>> {
-    let (total, movies): (i64, i64) =
-        sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE kind='Movie') FROM items")
+    let (total, movies, songs, series, episodes): (i64, i64,i64,i64,i64) =
+        sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries")
             .fetch_one(&app.db)
             .await?;
     Ok(Json(
-        json!({"ItemCount":total,"MovieCount":movies,"SongCount":total-movies}),
+        json!({"ItemCount":total,"MovieCount":movies,"SongCount":songs,"SeriesCount":series,"EpisodeCount":episodes}),
     ))
 }
 
@@ -53,6 +74,12 @@ pub struct Item {
     pub id: String,
     name: String,
     kind: String,
+    parent_id: String,
+    series_id: Option<String>,
+    series_name: Option<String>,
+    season_number: Option<i64>,
+    episode_number: Option<i64>,
+    child_count: Option<i64>,
     pub container: String,
     pub size: i64,
     pub duration_ticks: Option<i64>,
@@ -66,10 +93,10 @@ pub struct Item {
 
 impl Item {
     pub fn media_type(&self) -> &'static str {
-        if self.kind == "Movie" {
-            "Video"
-        } else {
-            "Audio"
+        match self.kind.as_str() {
+            "Audio" => "Audio",
+            "Movie" | "Episode" => "Video",
+            _ => "Unknown",
         }
     }
 
@@ -90,6 +117,9 @@ impl Item {
     }
 
     pub fn source(&self) -> ApiResult<Value> {
+        if self.child_count.is_some() {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        }
         let streams: Vec<Value> = serde_json::from_str(&self.streams)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         let audio = streams
@@ -101,7 +131,7 @@ impl Item {
             "IsRemote":false,"SupportsDirectPlay":true,"SupportsDirectStream":false,
             "SupportsTranscoding":false,"DefaultAudioStreamIndex":audio,"MediaStreams":streams,
             "MediaAttachments":[],"RequiredHttpHeaders":{},"Formats":[]});
-        if self.kind == "Movie" {
+        if self.media_type() == "Video" {
             source["VideoType"] = json!("VideoFile");
         }
         Ok(source)
@@ -109,11 +139,28 @@ impl Item {
 
     fn dto(&self, app: &App, fields: &str) -> ApiResult<Value> {
         let mut dto = json!({"Id":self.id,"Name":self.name,"ServerId":app.server_id,"Type":self.kind,
-            "IsFolder":false, "MediaType":self.media_type(), "LocationType":"FileSystem",
-            "ParentId":if self.kind == "Movie" {MOVIES} else {MUSIC}, "Container":self.container,
+            "IsFolder":self.child_count.is_some(), "MediaType":self.media_type(), "LocationType":"FileSystem",
+            "ParentId":self.parent_id,
             "RunTimeTicks":self.duration_ticks,"UserData":self.user_data(),"ImageTags":{},
-            "BackdropImageTags":[],"PlayAccess":"Full","MediaSourceCount":1});
-        if self.kind == "Movie" {
+            "BackdropImageTags":[],"PlayAccess":"Full"});
+        if let Some(season) = self.season_number {
+            dto["SeriesId"] = json!(self.series_id);
+            dto["SeriesName"] = json!(self.series_name);
+            dto["IndexNumber"] = json!(self.episode_number.unwrap_or(season));
+            if self.episode_number.is_some() {
+                dto["SeasonId"] = json!(self.parent_id);
+                dto["SeasonName"] = json!(season_name(season));
+                dto["ParentIndexNumber"] = json!(season);
+            }
+        }
+        if let Some(count) = self.child_count {
+            dto["ChildCount"] = json!(count);
+            dto["DisplayPreferencesId"] = json!(self.id);
+            return Ok(dto);
+        }
+        dto["Container"] = json!(self.container);
+        dto["MediaSourceCount"] = json!(1);
+        if self.media_type() == "Video" {
             dto["VideoType"] = json!("VideoFile");
         }
         if contains(fields, "MediaStreams") || contains(fields, "MediaSources") {
@@ -148,6 +195,18 @@ struct Browse {
     parent_id: String,
     #[serde(alias = "IncludeItemTypes")]
     include_item_types: String,
+    #[serde(alias = "ExcludeItemTypes")]
+    exclude_item_types: String,
+    #[serde(alias = "Recursive")]
+    recursive: bool,
+    #[serde(alias = "SeriesId")]
+    series_id: String,
+    #[serde(alias = "SeasonId")]
+    season_id: String,
+    #[serde(alias = "Season")]
+    season: Option<u32>,
+    #[serde(alias = "IsSpecialSeason")]
+    is_special_season: Option<bool>,
     #[serde(alias = "MediaTypes")]
     media_types: String,
     #[serde(alias = "Fields")]
@@ -166,13 +225,62 @@ struct Browse {
     ids: String,
 }
 
+impl FromRequestParts<App> for Browse {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &App,
+    ) -> ApiResult<Self> {
+        if let Ok(Query(query)) = Query::try_from_uri(&parts.uri) {
+            return Ok(query);
+        }
+        let bad_query = |_| ApiError(StatusCode::BAD_REQUEST);
+        let Query(pairs) =
+            Query::<Vec<(String, String)>>::try_from_uri(&parts.uri).map_err(bad_query)?;
+        let mut merged = std::collections::BTreeMap::<String, String>::new();
+        for (key, value) in pairs {
+            if let Some(existing) = merged.get_mut(&key) {
+                if !matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "fields"
+                        | "includeitemtypes"
+                        | "excludeitemtypes"
+                        | "mediatypes"
+                        | "filters"
+                        | "sortby"
+                        | "sortorder"
+                        | "ids"
+                        | "enableimagetypes"
+                ) {
+                    return Err(ApiError(StatusCode::BAD_REQUEST));
+                }
+                existing.push(',');
+                existing.push_str(&value);
+            } else {
+                merged.insert(key, value);
+            }
+        }
+        let encoded =
+            serde_urlencoded::to_string(merged).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+        serde_urlencoded::from_str(&encoded).map_err(|_| ApiError(StatusCode::BAD_REQUEST))
+    }
+}
+
 enum Page {
     Library,
+    Seasons,
+    Episodes,
+    NextUp,
+    Hints,
     Latest,
     Resume,
 }
 
-const COLUMNS: &str = "SELECT id,name,kind,container,size,duration_ticks,
+const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
+    (SELECT name FROM entries WHERE id=entry.series_id) series_name,
+    CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id) END child_count,
+    coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played, coalesce(favorite,0) favorite,
     coalesce(play_count,0) play_count,last_played,";
 
@@ -200,9 +308,12 @@ fn filtered(
         .is_played
         .or(contains(&query.filters, "IsPlayed").then_some(true))
         .or(contains(&query.filters, "IsUnplayed").then_some(false));
-    sql.push(" FROM items");
+    sql.push(" FROM entries entry");
+    if !count {
+        sql.push(" LEFT JOIN items ON items.id=entry.id");
+    }
     if !count || resume || favorite.is_some() || played.is_some() {
-        sql.push(" LEFT JOIN progress ON item_id=id AND user_id=")
+        sql.push(" LEFT JOIN progress ON item_id=entry.id AND user_id=")
             .push_bind(user.id.clone());
     }
     sql.push(" WHERE 1");
@@ -215,21 +326,93 @@ fn filtered(
     if let Some(value) = played {
         sql.push(" AND coalesce(played,0)=").push_bind(value);
     }
-    for (kind, media, parent) in [("Movie", "Video", MOVIES), ("Audio", "Audio", MUSIC)] {
-        if (!query.parent_id.is_empty() && query.parent_id != parent)
-            || (!query.media_types.is_empty() && !contains(&query.media_types, media))
+    let parent = query.parent_id.replace('-', "");
+    let recursive = query.recursive
+        || matches!(
+            page,
+            Page::Latest | Page::Resume | Page::Hints | Page::NextUp
+        );
+    match parent.as_str() {
+        "" => (),
+        TV if recursive => {
+            sql.push(" AND entry.kind IN ('Series','Season','Episode')");
+        }
+        _ if recursive => {
+            sql.push(" AND (entry.parent_id=")
+                .push_bind(parent.clone())
+                .push(" OR entry.series_id=")
+                .push_bind(parent)
+                .push(")");
+        }
+        _ => {
+            sql.push(" AND entry.parent_id=").push_bind(parent);
+        }
+    }
+    if !query.series_id.is_empty() {
+        sql.push(" AND entry.series_id=")
+            .push_bind(query.series_id.replace('-', ""));
+    }
+    if !query.season_id.is_empty() {
+        sql.push(" AND entry.parent_id=")
+            .push_bind(query.season_id.replace('-', ""));
+    }
+    if let Some(season) = query.season {
+        sql.push(" AND entry.season_number=").push_bind(season);
+    }
+    if let Some(specials) = query.is_special_season {
+        sql.push(" AND (entry.season_number=0)=")
+            .push_bind(specials);
+    }
+    match page {
+        Page::Seasons => {
+            sql.push(" AND entry.kind='Season'");
+        }
+        Page::Episodes => {
+            sql.push(" AND entry.kind='Episode'");
+        }
+        Page::Latest => {
+            sql.push(" AND entry.kind NOT IN ('Series','Season')");
+        }
+        Page::NextUp => {
+            sql.push(" AND entry.id IN (SELECT id FROM (
+                SELECT episode.id, row_number() OVER (PARTITION BY episode.series_id ORDER BY episode.season_number,episode.episode_number,episode.id) AS next
+                FROM entries episode LEFT JOIN progress history ON history.item_id=episode.id AND history.user_id=")
+                .push_bind(user.id.clone()).push(" WHERE episode.kind='Episode' AND episode.season_number>0 AND coalesce(history.played,0)=0
+                AND episode.series_id IN (SELECT seen.series_id FROM progress JOIN entries seen ON seen.id=progress.item_id WHERE progress.user_id=")
+                .push_bind(user.id.clone()).push(" AND (played OR position>0))) WHERE next=1)");
+        }
+        _ => (),
+    }
+    for (kind, media) in [
+        ("Movie", "Video"),
+        ("Audio", "Audio"),
+        ("Series", "Unknown"),
+        ("Season", "Unknown"),
+        ("Episode", "Video"),
+    ] {
+        if (!query.media_types.is_empty() && !contains(&query.media_types, media))
+            || contains(&query.exclude_item_types, kind)
             || (!query.include_item_types.is_empty() && !contains(&query.include_item_types, kind))
         {
-            sql.push(" AND kind!=").push_bind(kind);
+            sql.push(" AND entry.kind!=").push_bind(kind);
         }
     }
     if !query.search_term.is_empty() {
-        sql.push(" AND instr(lower(name),lower(")
-            .push_bind(query.search_term.clone())
-            .push("))>0");
+        if query.search_term.chars().nth(2).is_some() {
+            let phrase = format!("\"{}\"", query.search_term.replace('"', "\"\""));
+            sql.push(" AND entry.rowid IN (SELECT rowid FROM titles WHERE titles MATCH ")
+                .push_bind(phrase)
+                .push(")");
+        } else {
+            sql.push(" AND (instr(entry.search_name,")
+                .push_bind(query.search_term.clone())
+                .push(")>0 OR instr(entry.joined_name,")
+                .push_bind(query.search_term.clone())
+                .push(")>0)");
+        }
     }
     if !query.ids.is_empty() {
-        sql.push(" AND id IN (");
+        sql.push(" AND entry.id IN (");
         let mut ids = sql.separated(",");
         for id in query.ids.split(',') {
             ids.push_bind(id.trim().replace('-', ""));
@@ -239,31 +422,47 @@ fn filtered(
     sql
 }
 
-async fn browse(app: &App, user: &User, query: Browse, page: Page) -> ApiResult<Json<Value>> {
+async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiResult<Json<Value>> {
+    let term = search_key(&query.search_term);
+    let original_term = std::mem::replace(&mut query.search_term, term);
     let mut sql = filtered(&query, &page, user, false);
     let sort = match page {
         Page::Latest => "added DESC",
         Page::Resume => "last_played DESC",
+        Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
+        Page::NextUp | Page::Hints => "entry.sort_name",
         Page::Library => match query.sort_by.to_ascii_lowercase().split(',').next() {
             Some("datecreated") => "added",
             Some("dateplayed") => "last_played",
             Some("runtime") => "duration_ticks",
-            _ => "name",
+            Some("indexnumber" | "parentindexnumber") => "entry.season_number,entry.episode_number",
+            _ => "entry.sort_name",
         },
     };
-    sql.push(" ORDER BY ").push(sort);
+    sql.push(" ORDER BY ");
+    if matches!(page, Page::Library | Page::Hints) && !query.search_term.is_empty() {
+        sql.push("CASE WHEN instr(entry.search_name,")
+            .push_bind(query.search_term.clone())
+            .push(")=1 OR instr(entry.joined_name,")
+            .push_bind(query.search_term.clone())
+            .push(")=1 THEN 0 ELSE 1 END, ");
+    }
+    sql.push(sort);
     if matches!(page, Page::Library) && contains(&query.sort_order, "Descending") {
         sql.push(" DESC");
     }
+    if sort == "entry.sort_name" {
+        sql.push(", entry.name");
+    }
     let limit = query
         .limit
-        .unwrap_or(if matches!(page, Page::Library) {
-            100
-        } else {
-            20
+        .unwrap_or(match page {
+            Page::Seasons | Page::Episodes => 500,
+            Page::Library => 100,
+            _ => 20,
         })
         .min(500);
-    sql.push(", id LIMIT ")
+    sql.push(", entry.id LIMIT ")
         .push_bind(limit)
         .push(" OFFSET ")
         .push_bind(query.start_index);
@@ -280,10 +479,19 @@ async fn browse(app: &App, user: &User, query: Browse, page: Page) -> ApiResult<
             .await?
     };
     tx.commit().await?;
-    let items: Vec<Value> = rows
+    let mut items: Vec<Value> = rows
         .iter()
         .map(|item| item.dto(app, &query.fields))
         .collect::<ApiResult<_>>()?;
+    artwork::attach(app, &mut items).await?;
+    if matches!(page, Page::Hints) {
+        for item in &mut items {
+            *item = json!({"ItemId":item["Id"],"Id":item["Id"],"Name":item["Name"],"MatchedTerm":original_term,
+                "Type":item["Type"],"MediaType":item["MediaType"],"IsFolder":item["IsFolder"],"Series":item["SeriesName"],
+                "IndexNumber":item["IndexNumber"],"ParentIndexNumber":item["ParentIndexNumber"],"PrimaryImageTag":item["ImageTags"]["Primary"]});
+        }
+        return Ok(Json(json!({"SearchHints":items,"TotalRecordCount":total})));
+    }
     if matches!(page, Page::Latest) {
         return Ok(Json(Value::Array(items)));
     }
@@ -295,15 +503,51 @@ async fn browse(app: &App, user: &User, query: Browse, page: Page) -> ApiResult<
 async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    Query(query): Query<Browse>,
+    query: Browse,
 ) -> ApiResult<Json<Value>> {
     browse(&app, &user, query, Page::Library).await
+}
+
+async fn seasons(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    mut query: Browse,
+) -> ApiResult<Json<Value>> {
+    query.series_id = id;
+    browse(&app, &user, query, Page::Seasons).await
+}
+
+async fn episodes(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    mut query: Browse,
+) -> ApiResult<Json<Value>> {
+    query.series_id = id;
+    browse(&app, &user, query, Page::Episodes).await
+}
+
+async fn next_up(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    query: Browse,
+) -> ApiResult<Json<Value>> {
+    browse(&app, &user, query, Page::NextUp).await
+}
+
+async fn hints(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    query: Browse,
+) -> ApiResult<Json<Value>> {
+    browse(&app, &user, query, Page::Hints).await
 }
 
 async fn latest(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    Query(query): Query<Browse>,
+    query: Browse,
 ) -> ApiResult<Json<Value>> {
     browse(&app, &user, query, Page::Latest).await
 }
@@ -311,16 +555,16 @@ async fn latest(
 async fn resume(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    Query(query): Query<Browse>,
+    query: Browse,
 ) -> ApiResult<Json<Value>> {
     browse(&app, &user, query, Page::Resume).await
 }
 
 pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     let mut sql = QueryBuilder::new(COLUMNS);
-    sql.push("streams FROM items LEFT JOIN progress ON item_id=id AND user_id=")
+    sql.push("streams FROM entries entry LEFT JOIN items ON items.id=entry.id LEFT JOIN progress ON item_id=entry.id AND user_id=")
         .push_bind(&user.id)
-        .push(" WHERE id=")
+        .push(" WHERE entry.id=")
         .push_bind(id.replace('-', ""));
     sql.build_query_as()
         .fetch_optional(&app.db)
@@ -328,19 +572,57 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         .ok_or(ApiError(StatusCode::NOT_FOUND))
 }
 
+async fn legacy_detail(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path((user_id, id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    if !uuid::Uuid::parse_str(&user_id).is_ok_and(|uuid| uuid.simple().to_string() == user.id) {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    detail(State(app), Extension(user), Path(id)).await
+}
+
+async fn ancestors(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<Value>>> {
+    let mut ancestors = Vec::new();
+    let mut parent = find(&app, &user, &id).await?.parent_id;
+    while !matches!(parent.as_str(), MOVIES | MUSIC | TV) {
+        let folder = find(&app, &user, &parent).await?;
+        ancestors.push(folder.dto(&app, "")?);
+        parent = folder.parent_id;
+    }
+    artwork::attach(&app, &mut ancestors).await?;
+    ancestors.extend(
+        folders(&app)
+            .await?
+            .into_iter()
+            .filter(|view| view["Id"] == parent),
+    );
+    Ok(Json(ancestors))
+}
+
 async fn detail(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    if let Some(folder) = folders(&app).into_iter().find(|folder| folder["Id"] == id) {
+    if matches!(id.as_str(), MOVIES | MUSIC | TV)
+        && let Some(folder) = folders(&app)
+            .await?
+            .into_iter()
+            .find(|folder| folder["Id"] == id)
+    {
         return Ok(Json(folder));
     }
-    Ok(Json(
-        find(&app, &user, &id)
-            .await?
-            .dto(&app, "MediaStreams,MediaSources")?,
-    ))
+    let mut item = find(&app, &user, &id)
+        .await?
+        .dto(&app, "MediaStreams,MediaSources")?;
+    artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
 }
 
 pub async fn user_data(

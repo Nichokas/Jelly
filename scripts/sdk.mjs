@@ -5,6 +5,8 @@ import { getSystemApi } from '@jellyfin/sdk/lib/utils/api/system-api.js';
 import { getLibraryApi } from '@jellyfin/sdk/lib/utils/api/library-api.js';
 import { getMediaInfoApi } from '@jellyfin/sdk/lib/utils/api/media-info-api.js';
 import { getSessionApi } from '@jellyfin/sdk/lib/utils/api/session-api.js';
+import { getShowApi } from '@jellyfin/sdk/lib/utils/api/show-api.js';
+import { getSearchApi } from '@jellyfin/sdk/lib/utils/api/search-api.js';
 
 const address = process.argv[2];
 assert.match(address, /^127\.0\.0\.1:\d+$/);
@@ -21,11 +23,25 @@ assert.equal(auth.data.ServerId, info.data.Id);
 assert.ok(api.accessToken);
 const library = getLibraryApi(api);
 const folders = await library.getMediaFolders();
-assert.equal(folders.data.TotalRecordCount, 2);
-const movies = await library.getItems({ includeItemTypes: ['Movie'], recursive: true });
-assert.equal(movies.data.TotalRecordCount, 1);
-const itemId = movies.data.Items[0].Id;
+let itemId;
+if (process.argv[3] === 'tv') {
+    const parentId = folders.data.Items.find(view => view.CollectionType === 'tvshows').Id;
+    const results = await getSearchApi(api).getSearchHints({ parentId, searchTerm: 'pilots', includeItemTypes: ['Series'] });
+    const seriesId = results.data.SearchHints[0].ItemId;
+    const shows = getShowApi(api);
+    const seasons = await shows.getSeasons({ seriesId, isSpecialSeason: false });
+    const seasonId = seasons.data.Items[0].Id;
+    const episodes = await shows.getEpisodes({ seriesId, seasonId, fields: ['MediaSources', 'MediaStreams'] });
+    assert.deepEqual(episodes.data.Items.map(item => item.IndexNumber), [1, 2, 10]);
+    itemId = episodes.data.Items[0].Id;
+    assert.equal(episodes.data.Items[0].MediaSources[0].Id, itemId);
+} else {
+    assert.equal(folders.data.TotalRecordCount, 2);
+    const movies = await library.getItems({ includeItemTypes: ['Movie'], recursive: true });
+    assert.equal(movies.data.TotalRecordCount, 1);
+    itemId = movies.data.Items[0].Id;
+}
 const playback = await getMediaInfoApi(api).getPlaybackInfo({ itemId });
 assert.equal(playback.data.MediaSources[0].Id, itemId);
 await getSessionApi(api).reportSessionEnded();
-console.log('PASS: Jellyfin SDK discovery info, authentication, folders, movies, playback info, logout');
+console.log('PASS: Jellyfin SDK authentication, folders, playback info and logout for', process.argv[3] || 'movies');

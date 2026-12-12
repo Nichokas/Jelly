@@ -1,5 +1,7 @@
+mod artwork;
 mod auth;
 mod catalog;
+mod library;
 mod playback;
 mod scan;
 mod stream;
@@ -69,9 +71,11 @@ fn router(app: App, address: SocketAddr) -> Router {
         "StartupWizardCompleted":true, "LocalAddress":format!("http://{address}")
     });
     let protected = auth::routes()
+        .merge(artwork::routes())
         .merge(catalog::routes())
         .merge(playback::routes())
         .merge(stream::routes())
+        .route("/System/Info", get(Json(info.clone())))
         .route("/Library/Refresh", post(refresh))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
     Router::new()

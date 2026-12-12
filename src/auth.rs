@@ -6,9 +6,9 @@ use argon2::{
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, Query, Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use rand::{Rng, distributions::Alphanumeric, rngs::OsRng};
@@ -68,6 +68,19 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
         );
         CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id);
         CREATE INDEX IF NOT EXISTS sessions_by_expiry ON sessions(expires_at);
+        CREATE TABLE IF NOT EXISTS preferences (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            client TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
+            PRIMARY KEY(user_id,client,id)
+        );
+        CREATE TABLE IF NOT EXISTS capabilities (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            data TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS image_access (
+            key_hash BLOB PRIMARY KEY,
+            session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE
+        );
         DELETE FROM sessions WHERE expires_at <= unixepoch();",
     )
     .execute(&mut *transaction)
@@ -107,12 +120,19 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
 }
 
 pub fn public_routes() -> Router<App> {
+    let authenticate = post(login).layer(DefaultBodyLimit::max(16 * 1024));
     Router::new()
-        .route(
-            "/Users/AuthenticateByName",
-            post(login).layer(DefaultBodyLimit::max(16 * 1024)),
-        )
+        .route("/Users/AuthenticateByName", authenticate.clone())
+        .route("/Users/authenticatebyname", authenticate)
+        .route("/users/public", get(|| async { Json(json!([])) }))
         .route("/Users/Public", get(|| async { Json(json!([])) }))
+        .route("/QuickConnect/Enabled", get(|| async { Json(false) }))
+        .route(
+            "/Branding/Configuration",
+            get(|| async {
+                Json(json!({"CustomCss":"","LoginDisclaimer":"","SplashscreenEnabled":false}))
+            }),
+        )
 }
 
 pub fn routes() -> Router<App> {
@@ -120,6 +140,73 @@ pub fn routes() -> Router<App> {
         .route("/Users/Me", get(me))
         .route("/Users/{userId}", get(by_id))
         .route("/Sessions/Logout", post(logout))
+        .route("/Sessions/Capabilities/Full", post(capabilities))
+        .route(
+            "/DisplayPreferences/{id}",
+            get(preferences).post(save_preferences),
+        )
+}
+
+async fn capabilities(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Json(data): Json<Value>,
+) -> ApiResult<StatusCode> {
+    sqlx::query("INSERT OR REPLACE INTO capabilities VALUES (?,?)")
+        .bind(user.session_id)
+        .bind(data.to_string())
+        .execute(&app.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Client {
+    #[serde(alias = "Client")]
+    client: String,
+}
+
+async fn preferences(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Query(client): Query<Client>,
+) -> ApiResult<Json<Value>> {
+    let data: Option<String> =
+        sqlx::query_scalar("SELECT data FROM preferences WHERE user_id=? AND client=? AND id=?")
+            .bind(user.id)
+            .bind(&client.client)
+            .bind(&id)
+            .fetch_optional(&app.db)
+            .await?;
+    Ok(Json(match data {
+        Some(data) => {
+            serde_json::from_str(&data).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+        }
+        None => {
+            json!({"Id":id,"Client":client.client,"CustomPrefs":{},"SortBy":"SortName","SortOrder":"Ascending"})
+        }
+    }))
+}
+
+async fn save_preferences(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Query(client): Query<Client>,
+    Json(data): Json<Value>,
+) -> ApiResult<StatusCode> {
+    if !data.is_object() {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    sqlx::query("INSERT OR REPLACE INTO preferences VALUES (?,?,?,?)")
+        .bind(user.id)
+        .bind(client.client)
+        .bind(id)
+        .bind(data.to_string())
+        .execute(&app.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Option<&'header str> {
@@ -150,7 +237,7 @@ async fn login(
     State(app): State<App>,
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let permit = app
         .login_slots
         .clone()
@@ -183,6 +270,7 @@ async fn login(
         .take(48)
         .map(char::from)
         .collect();
+    let mut tx = app.db.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO sessions(id, token_hash, user_id, expires_at)
          SELECT ?, ?, id, unixepoch('now', '+30 days') FROM users WHERE id = ? AND password_hash = ?",
@@ -191,12 +279,21 @@ async fn login(
     .bind(Sha256::digest(token.as_bytes()).to_vec())
     .bind(&user.id)
     .bind(hash)
-    .execute(&app.db)
+    .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 0 {
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     }
-    Ok(Json(json!({
+    let image_key = Uuid::new_v4().simple().to_string();
+    sqlx::query("INSERT INTO image_access VALUES (?,?)")
+        .bind(Sha256::digest(&image_key).to_vec())
+        .bind(&user.session_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let cookie =
+        format!("jfrs_art={image_key}; Path=/Items/; HttpOnly; SameSite=Strict; Max-Age=2592000");
+    let payload = Json(json!({
         "User": user.dto(&app),
         "AccessToken": token,
         "ServerId": app.server_id,
@@ -210,12 +307,19 @@ async fn login(
             "LastActivityDate": chrono::Utc::now().to_rfc3339(),
             "PlayableMediaTypes": ["Audio", "Video"], "SupportedCommands": [], "AdditionalUsers": []
         }
-    })))
+    }));
+    Ok(([(header::SET_COOKIE, cookie)], payload).into_response())
 }
 
-fn stream_key(request: &Request) -> Option<String> {
+enum Credential {
+    Token(String),
+    Image(String),
+}
+
+fn stream_key(request: &Request) -> Option<Credential> {
     #[derive(Deserialize)]
     struct StreamQuery {
+        #[serde(alias = "ApiKey", alias = "apiKey")]
         api_key: String,
     }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -225,19 +329,27 @@ fn stream_key(request: &Request) -> Option<String> {
     let kind = segments.next()?;
     let item = segments.next()?;
     let resource = segments.next()?;
-    if !matches!(kind, "Videos" | "Audio")
-        || item.is_empty()
-        || segments.next().is_some()
-        || !(resource == "stream" || resource.starts_with("stream."))
-    {
+    let allowed = match (kind, resource) {
+        ("Items", "Images") => matches!(segments.count(), 1 | 2),
+        ("Videos" | "Audio", resource) => {
+            segments.next().is_none() && (resource == "stream" || resource.starts_with("stream."))
+        }
+        _ => false,
+    };
+    if item.is_empty() || !allowed {
         return None;
     }
-    Some(
-        Query::<StreamQuery>::try_from_uri(request.uri())
-            .ok()?
-            .0
-            .api_key,
-    )
+    if let Ok(Query(query)) = Query::<StreamQuery>::try_from_uri(request.uri()) {
+        return Some(Credential::Token(query.api_key));
+    }
+    if kind != "Items" {
+        return None;
+    }
+    let cookies = request.headers().get(header::COOKIE)?.to_str().ok()?;
+    cookies
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("jfrs_art="))
+        .map(|key| Credential::Image(key.to_owned()))
 }
 
 pub async fn require(
@@ -246,7 +358,7 @@ pub async fn require(
     next: Next,
 ) -> ApiResult<Response> {
     let headers = request.headers();
-    let token_hash = parameter(headers, "Token")
+    let credential = parameter(headers, "Token")
         .or_else(|| {
             ["x-emby-token", "x-mediabrowser-token"]
                 .into_iter()
@@ -258,18 +370,22 @@ pub async fn require(
                         .filter(|value| !value.is_empty())
                 })
         })
-        .map(Sha256::digest)
-        .or_else(|| stream_key(&request).map(Sha256::digest))
+        .map(|key| Credential::Token(key.to_owned()))
+        .or_else(|| stream_key(&request))
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-    let user = sqlx::query_as::<_, User>(
-        "SELECT users.id, users.name, sessions.id AS session_id
-         FROM sessions JOIN users ON users.id = sessions.user_id
-         WHERE token_hash = ? AND expires_at > unixepoch()",
-    )
-    .bind(token_hash.to_vec())
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    let (query, key) = match credential {
+        Credential::Token(key) => ("SELECT users.id, users.name, sessions.id AS session_id
+            FROM sessions JOIN users ON users.id = sessions.user_id
+            WHERE token_hash = ? AND expires_at > unixepoch()", key),
+        Credential::Image(key) => ("SELECT users.id, users.name, sessions.id AS session_id
+            FROM image_access JOIN sessions ON sessions.id = image_access.session_id
+            JOIN users ON users.id = sessions.user_id WHERE key_hash = ? AND expires_at > unixepoch()",key),
+    };
+    let user = sqlx::query_as::<_, User>(query)
+        .bind(Sha256::digest(key).to_vec())
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     request.extensions_mut().insert(user);
     Ok(next.run(request).await)
 }
