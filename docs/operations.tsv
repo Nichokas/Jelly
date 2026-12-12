@@ -6,8 +6,8 @@ DELETE	/Collections/{collectionId}/Items	RemoveFromCollection	yes
 DELETE	/Devices	DeleteDevice	yes
 DELETE	/Items	DeleteItems	no
 DELETE	/Items/{itemId}	DeleteItem	yes
-DELETE	/Items/{itemId}/Images/{imageType}	DeleteItemImage	no
-DELETE	/Items/{itemId}/Images/{imageType}/{imageIndex}	DeleteItemImageByIndex	no
+DELETE	/Items/{itemId}/Images/{imageType}	DeleteItemImage	yes
+DELETE	/Items/{itemId}/Images/{imageType}/{imageIndex}	DeleteItemImageByIndex	yes
 DELETE	/Library/VirtualFolders	RemoveVirtualFolder	no
 DELETE	/Library/VirtualFolders/Paths	RemoveMediaPath	no
 DELETE	/LiveTv/ListingProviders	DeleteListingProvider	no
@@ -23,7 +23,7 @@ DELETE	/Plugins/{pluginId}/{version}	UninstallPluginByVersion	no
 DELETE	/ScheduledTasks/Running/{taskId}	StopTask	no
 DELETE	/Sessions/{sessionId}/User/{userId}	RemoveUserFromSession	no
 DELETE	/UserFavoriteItems/{itemId}	UnmarkFavoriteItem	yes
-DELETE	/UserImage	DeleteUserImage	no
+DELETE	/UserImage	DeleteUserImage	yes
 DELETE	/UserItems/{itemId}/Rating	DeleteUserItemRating	yes
 DELETE	/UserPlayedItems/{itemId}	MarkUnplayedItem	yes
 DELETE	/Users/{userId}	DeleteUser	no
@@ -193,7 +193,7 @@ GET	/System/Logs/Log	GetLogFile	yes
 GET	/System/Ping	GetPingSystem	yes
 GET	/Trailers	GetTrailers	yes
 GET	/Trailers/{itemId}/Similar	GetSimilarTrailers	no
-GET	/UserImage	GetUserImage	no
+GET	/UserImage	GetUserImage	yes
 GET	/UserItems/Resume	GetResumeItems	yes
 GET	/UserItems/{itemId}/UserData	GetItemUserData	yes
 GET	/UserViews	GetUserViews	yes
@@ -230,7 +230,7 @@ HEAD	/Persons/{name}/Images/{imageType}	HeadPersonImage	yes
 HEAD	/Persons/{name}/Images/{imageType}/{imageIndex}	HeadPersonImageByIndex	yes
 HEAD	/Studios/{name}/Images/{imageType}	HeadStudioImage	yes
 HEAD	/Studios/{name}/Images/{imageType}/{imageIndex}	HeadStudioImageByIndex	yes
-HEAD	/UserImage	HeadUserImage	no
+HEAD	/UserImage	HeadUserImage	yes
 HEAD	/Videos/{itemId}/stream	HeadVideoStream	yes
 HEAD	/Videos/{itemId}/stream.{container}	HeadVideoStreamByContainer	yes
 POST	/Audio/{itemId}/Lyrics	UploadLyrics	no
@@ -257,9 +257,9 @@ POST	/Items/RemoteSearch/Series	GetSeriesRemoteSearchResults	yes
 POST	/Items/RemoteSearch/Trailer	GetTrailerRemoteSearchResults	no
 POST	/Items/{itemId}	UpdateItem	yes
 POST	/Items/{itemId}/ContentType	UpdateItemContentType	no
-POST	/Items/{itemId}/Images/{imageType}	SetItemImage	no
-POST	/Items/{itemId}/Images/{imageType}/{imageIndex}	SetItemImageByIndex	no
-POST	/Items/{itemId}/Images/{imageType}/{imageIndex}/Index	UpdateItemImageIndex	no
+POST	/Items/{itemId}/Images/{imageType}	SetItemImage	yes
+POST	/Items/{itemId}/Images/{imageType}/{imageIndex}	SetItemImageByIndex	yes
+POST	/Items/{itemId}/Images/{imageType}/{imageIndex}/Index	UpdateItemImageIndex	yes
 POST	/Items/{itemId}/PlaybackInfo	GetPostedPlaybackInfo	yes
 POST	/Items/{itemId}/Refresh	RefreshItem	yes
 POST	/Items/{itemId}/RemoteImages/Download	DownloadRemoteImage	yes
@@ -348,7 +348,7 @@ POST	/System/Ping	PostPingSystem	yes
 POST	/System/Restart	RestartApplication	no
 POST	/System/Shutdown	ShutdownApplication	no
 POST	/UserFavoriteItems/{itemId}	MarkFavoriteItem	yes
-POST	/UserImage	PostUserImage	no
+POST	/UserImage	PostUserImage	yes
 POST	/UserItems/{itemId}/Rating	UpdateUserItemRating	yes
 POST	/UserItems/{itemId}/UserData	UpdateItemUserData	yes
 POST	/UserPlayedItems/{itemId}	MarkPlayedItem	yes

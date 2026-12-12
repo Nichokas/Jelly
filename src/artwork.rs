@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
 use image::ImageFormat;
 use serde::Deserialize;
@@ -19,16 +19,47 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
+mod edits;
 mod entities;
+mod users;
 mod variants;
 
-const IMAGE_TYPES: [&str; 5] = ["Primary", "Backdrop", "Banner", "Logo", "Thumb"];
+pub use edits::{migrate, reset};
+
+/// Image types items and entities can hold. Chapter and Profile images are not item artwork.
+const IMAGE_TYPES: [&str; 11] = [
+    "Primary",
+    "Art",
+    "Backdrop",
+    "Banner",
+    "Logo",
+    "Thumb",
+    "Disc",
+    "Box",
+    "Screenshot",
+    "Menu",
+    "BoxRear",
+];
 
 pub fn routes() -> Router<App> {
     entities::routes()
         .route("/Items/{id}/Images", get(infos))
-        .route("/Items/{id}/Images/{imageType}", get(image))
-        .route("/Items/{id}/Images/{imageType}/{imageIndex}", get(image))
+        .route(
+            "/Items/{id}/Images/{imageType}",
+            get(image).post(edits::set).delete(edits::delete),
+        )
+        .route(
+            "/Items/{id}/Images/{imageType}/{imageIndex}",
+            get(image).post(edits::set).delete(edits::delete),
+        )
+        .route(
+            "/Items/{id}/Images/{imageType}/{imageIndex}/Index",
+            post(edits::reorder),
+        )
+        .route(
+            "/UserImage",
+            get(users::image).post(users::upload).delete(users::remove),
+        )
         .route(
             "/Items/{id}/Images/{imageType}/{imageIndex}/{tag}/{format}/{maxWidth}/{maxHeight}/{percentPlayed}/{unplayedCount}",
             get(image),
@@ -39,7 +70,7 @@ pub fn routes() -> Router<App> {
 #[derive(Default)]
 struct Tags {
     images: Map<String, Value>,
-    backdrop: Option<String>,
+    backdrops: Vec<String>,
 }
 
 pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
@@ -54,13 +85,13 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
 
     let rows = {
         let mut query =
-            QueryBuilder::new("SELECT owner, image_type, tag FROM catalog_images WHERE owner IN (");
+            QueryBuilder::new("SELECT owner, image_type, tag FROM item_images WHERE owner IN (");
         let mut params = query.separated(",");
         for owner in owners {
             params.push_bind(owner);
         }
         query
-            .push(")")
+            .push(") ORDER BY owner, image_type, image_index")
             .build_query_as::<(String, String, String)>()
             .fetch_all(&app.db)
             .await?
@@ -69,9 +100,9 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     for (owner, kind, tag) in rows {
         let tags = by_owner.entry(owner).or_default();
         if kind == "Backdrop" {
-            tags.backdrop = Some(tag);
+            tags.backdrops.push(tag);
         } else {
-            tags.images.insert(kind, Value::String(tag));
+            tags.images.entry(kind).or_insert(Value::String(tag));
         }
     }
 
@@ -84,15 +115,16 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     for item in items.iter_mut() {
         let tags = lookup(&item["Id"]);
         item["ImageTags"] = Value::Object(tags.images.clone());
-        item["BackdropImageTags"] = json!(tags.backdrop.as_slice());
+        item["BackdropImageTags"] = json!(tags.backdrops);
         if let Some(primary) = lookup(&item["SeriesId"]).images.get("Primary") {
             item["SeriesPrimaryImageTag"] = primary.clone();
         }
-        if tags.backdrop.is_none() {
+        if tags.backdrops.is_empty() {
             for key in ["SeasonId", "SeriesId"] {
-                if let Some(backdrop) = &lookup(&item[key]).backdrop {
+                let backdrops = &lookup(&item[key]).backdrops;
+                if !backdrops.is_empty() {
                     item["ParentBackdropItemId"] = item[key].clone();
-                    item["ParentBackdropImageTags"] = json!([backdrop]);
+                    item["ParentBackdropImageTags"] = json!(backdrops);
                     break;
                 }
             }
@@ -109,8 +141,9 @@ fn owner_id(id: String) -> String {
 
 async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
     let owner = owner_id(id);
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT image_type, tag, size FROM catalog_images WHERE owner = ? ORDER BY image_type",
+    let rows: Vec<(String, i64, String, i64)> = sqlx::query_as(
+        "SELECT image_type, image_index, tag, size FROM item_images WHERE owner = ?
+         ORDER BY image_type, image_index",
     )
     .bind(&owner)
     .fetch_all(&app.db)
@@ -129,8 +162,8 @@ async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json
     }
     let images = rows
         .into_iter()
-        .map(|(kind, tag, size)| {
-            json!({"ImageType": kind, "ImageIndex": 0, "ImageTag": tag, "Size": size})
+        .map(|(kind, index, tag, size)| {
+            json!({"ImageType": kind, "ImageIndex": index, "ImageTag": tag, "Size": size})
         })
         .collect();
     Ok(Json(images))
@@ -193,9 +226,7 @@ async fn image(
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    if request.image_index.unwrap_or(0) != 0 || query.image_index.unwrap_or(0) != 0 {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
+    let index = request.image_index.or(query.image_index).unwrap_or(0);
     let kind = image_type(&request.image_type)?;
     let query = ImageQuery {
         max_width: request.max_width.or(query.max_width),
@@ -204,19 +235,21 @@ async fn image(
         ..query
     };
     let owner = owner_id(request.id);
-    let (path, tag, size, downloaded): (String, String, i64, bool) = sqlx::query_as(
-        "SELECT path, tag, size, downloaded FROM catalog_images WHERE owner = ? AND image_type = ?",
+    let (path, tag, size, origin): (String, String, i64, i64) = sqlx::query_as(
+        "SELECT path, tag, size, origin FROM item_images
+         WHERE owner = ? AND image_type = ? AND image_index = ?",
     )
     .bind(&owner)
     .bind(kind)
+    .bind(index)
     .fetch_optional(&app.db)
     .await?
     .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let size = u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-    let origin = if downloaded {
-        Origin::Stored { owner, kind, path }
-    } else {
-        Origin::Local(path)
+    let origin = match origin {
+        0 => Origin::Local(path),
+        1 => Origin::Downloaded { owner, kind, path },
+        _ => Origin::Uploaded(path),
     };
     let picture = Picture { origin, tag, size };
     serve(&app, cache, picture, query, &method, &headers).await
@@ -234,11 +267,13 @@ enum Origin {
     /// A file under the media root, opened without following symlinks.
     Local(String),
     /// A downloaded image stored in SQLite. `path` only names its format.
-    Stored {
+    Downloaded {
         owner: String,
         kind: &'static str,
         path: String,
     },
+    /// An uploaded image in `image_blobs`, keyed by the picture tag. The path names its format.
+    Uploaded(String),
 }
 
 struct Picture {
@@ -261,7 +296,7 @@ async fn serve(
         size: length,
     } = picture;
     let (source, local) = match &origin {
-        Origin::Stored { path, .. } => (
+        Origin::Downloaded { path, .. } | Origin::Uploaded(path) => (
             ImageFormat::from_path(path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
             None,
         ),
@@ -297,18 +332,22 @@ async fn serve(
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
     }
     let stored = async {
-        let Origin::Stored { owner, kind, .. } = &origin else {
-            return Err(ApiError(StatusCode::NOT_FOUND));
+        let query = match &origin {
+            Origin::Local(_) => return Err(ApiError(StatusCode::NOT_FOUND)),
+            Origin::Downloaded { owner, kind, .. } => sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?",
+            )
+            .bind(owner)
+            .bind(*kind),
+            Origin::Uploaded(_) => {
+                sqlx::query_scalar::<_, Vec<u8>>("SELECT data FROM image_blobs WHERE tag=?")
+            }
         };
-        sqlx::query_scalar::<_, Vec<u8>>(
-            "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?",
-        )
-        .bind(owner)
-        .bind(*kind)
-        .bind(&tag)
-        .fetch_optional(&app.db)
-        .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND))
+        query
+            .bind(&tag)
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))
     };
     let (format, length, body) = if let Some(variant) = variant {
         let format = variant.format;

@@ -65,6 +65,12 @@ The TV Shows view appears when the scanner finds an episode. File IDs depend on 
 
 For movies, use `Movie Name-poster.jpg` next to `Movie Name.mp4`. A folder can supply `poster`, `backdrop`, `banner`, `logo`, and `thumb` images. Refresh the library after replacing images. Same-origin Jellyfin Web uses session cookies for images and subtitles only. They do not authorize video streams or API calls. Logout revokes them. Other clients can use the token header or a stream URL key.
 
+### Edit artwork and avatars
+
+Administrators can upload, reorder, or hide images for movies, episodes, series, and seasons. Jelly stores edits in SQLite and leaves the original files untouched. A regular library refresh keeps your edits. To discard edits and downloaded images for one item, send `POST /Items/{id}/Refresh?replaceAllImages=true`. Jelly then shows the local artwork again.
+
+Users can manage their own profile picture through `/UserImage`. Administrators can also manage another user's picture. Each uploaded image must be at most 10 MiB and 12 megapixels, with neither side longer than 8192 pixels.
+
 ## Organize music
 
 Jelly reads audio tags with `ffprobe`. It uses the title, artist, album, album artist, genre, date, disc, and track tags. Albums group by album name and album artist. Without an album artist tag, Jelly uses the artist. A track with a guest artist still belongs to the album artist's album. Theme songs and soundtracks linked to a movie stay out of music listings.
@@ -144,7 +150,7 @@ The administrator from `JFRS_ADMIN=1` can manage the following settings.
 
 Remote lookup is off by default. To enable it, set `JFRS_TMDB_TOKEN` to a [TMDb API read access token](https://developer.themoviedb.org/docs/authentication-application) in the server environment. Keep credentials out of shell history, URLs and logs. The default language is `en-US`. Set `JFRS_TMDB_LANGUAGE=es-ES` for Spanish.
 
-With lookup enabled, signed-in users can send movie, series and collection queries to TMDb. An administrator can also search for people and apply a movie or series result. Applying a result replaces the catalog metadata. Jelly downloads the available poster and backdrop and stores them in SQLite. Pass `replaceAllImages=false` to keep existing pictures. Use `POST /Items/{id}/Refresh?replaceAllImages=true` to discard downloaded images for one item and return to local artwork.
+With lookup enabled, signed-in users can send movie, series and collection queries to TMDb. An administrator can also search for people and apply a movie or series result. Applying a result replaces the catalog metadata. Jelly downloads the available poster and backdrop and stores them in SQLite. Pass `replaceAllImages=false` to keep existing pictures. Use `POST /Items/{id}/Refresh?replaceAllImages=true` to discard edits and downloaded images for one item and return to local artwork.
 
 For automatic matching, also set `JFRS_TMDB_AUTO=1`. After startup and library refresh, a background worker sends eligible titles and years to TMDb. Use names such as `Movie Title (2024).mp4` or `Show Title (2024)/Season 01/`. The worker skips entries with metadata and requires a single matching normalized title and year in the returned results. Review ambiguous matches manually. A provider failure can pause matching until the next refresh. Playback and local browsing remain available.
 

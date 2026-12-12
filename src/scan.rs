@@ -435,6 +435,7 @@ pub async fn scan_with_reset(
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
     if let Some(owner) = reset_images {
+        crate::artwork::reset(&mut tx, owner).await?;
         sqlx::query("DELETE FROM downloaded_images WHERE owner=?")
             .bind(owner)
             .execute(&mut *tx)

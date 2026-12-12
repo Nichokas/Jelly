@@ -4,7 +4,7 @@ The goal is compatibility with Jellyfin clients and the [official stable OpenAPI
 
 ## API coverage
 
-The HTTP suite exercised **169 of 364** operations in Jellyfin 12.4.0. The other 195 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
+The HTTP suite exercised **178 of 364** operations in Jellyfin 12.4.0. The other 186 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
 
 [Operation inventory](docs/operations.tsv) lists each method, path, operation ID, and whether a test received an expected success. [Regenerate it](CONTRIBUTING.md#check-the-contract) when changing the API. JSON responses are checked against the official schema. Binary streams, ranges, persistence, and access control have separate assertions. The [drift monitor](spec/README.md) compares versions, not the number of missing features.
 
@@ -32,7 +32,7 @@ The HTTP suite exercised **169 of 364** operations in Jellyfin 12.4.0. The other
 | Browse by metadata | List genres, studios, people, and production years. Filter titles by name or ID, year, tag, or parental rating. Similar titles of the same type rank by shared genres, tags, studios, and people. Ranking can differ from Jellyfin. |
 | Metadata editor | An [opt-in administrator](docs/guide.md#edit-a-catalog-entry) can edit catalog fields and restore local metadata and artwork. |
 | TMDb | [Optional lookup](docs/guide.md#identify-movies-and-series-with-tmdb) for movies, series, people, and collections. Apply results to movies and series. HTTP tests use a simulated provider. Live provider behavior remains unverified. |
-| Artwork | Local and downloaded images, JPEG, PNG and WebP conversion, sizing, bounded cache, `HEAD`, ETags, and conditional requests. [Local images](docs/guide.md#add-artwork-for-people-genres-studios-and-artists) for people, genres, music genres, studios, and artists. |
+| Artwork | [Editable artwork and profile pictures](docs/guide.md#edit-artwork-and-avatars). Local and downloaded images, JPEG, PNG and WebP conversion, sizing, bounded cache, `HEAD`, ETags, and conditional requests. [Local images](docs/guide.md#add-artwork-for-people-genres-studios-and-artists) for people, genres, music genres, studios, and artists. |
 | Playlists | Ordered video and audio entries, duplicate tracks, reordering, owner permissions, sharing, and a basic audio mix. |
 | Collections | Administrators create and manage shared BoxSets. Users browse collections from the home screen or a member's detail page. Deleting a group leaves media untouched. |
 | Play | Playback info, source codecs and duration, original video and audio, `HEAD`, single byte ranges and seeking. Direct play uses a 64 KiB reader per stream and no encoder. |
