@@ -35,6 +35,26 @@ fn year_id(year: i32) -> String {
     .to_string()
 }
 
+/// Albums and artists span the years of their tracks, so a music scope lists track years.
+/// An excluded album or artist type stays as is and matches nothing.
+fn music_scope(query: &mut Browse) {
+    let mut kinds: Vec<&str> = Vec::new();
+    for kind in query.include_item_types.split(',').map(str::trim) {
+        let group = ["MusicAlbum", "MusicArtist"]
+            .iter()
+            .any(|group| group.eq_ignore_ascii_case(kind));
+        let kind = if group && !contains(&query.exclude_item_types, kind) {
+            "Audio"
+        } else {
+            kind
+        };
+        if !kinds.iter().any(|seen| seen.eq_ignore_ascii_case(kind)) {
+            kinds.push(kind);
+        }
+    }
+    query.include_item_types = kinds.join(",");
+}
+
 fn dto(app: &App, year: i32, images: bool, user_data: bool) -> Value {
     let id = year_id(year);
     let mut item = json!({"Id":id,"Name":year.to_string(),"ProductionYear":year,
@@ -60,6 +80,7 @@ async fn list(
         check_legacy_user(&user, id)?;
     }
     query.recursive = options.recursive.unwrap_or(true);
+    music_scope(&mut query);
     let mut sql = filtered(&query, &Page::Library, &user, Projection::FilterOptions);
     sql.push(" AND facet.kind='Year' ORDER BY ");
     if query.sort_by.eq_ignore_ascii_case("Random") {
