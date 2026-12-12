@@ -73,11 +73,15 @@ def make_poster(path):
 
 
 @contextmanager
-def server(directory, password, user='viewer', transcode=False, web=None):
+def server(directory, password, user='viewer', transcode=False, web=None, settings=None):
     env = dict(os.environ, JFRS_MEDIA=str(directory / 'media'),
                JFRS_DB=str(directory / 'test.db'), JFRS_BIND='127.0.0.1:0',
                JFRS_USER=user, JFRS_PASSWORD=password, JFRS_TRANSCODE=str(int(transcode)))
     env.pop('JFRS_WEB', None)
+    for key in list(env):
+        if key.startswith('JFRS_TMDB') or key == 'JFRS_ADMIN':
+            del env[key]
+    env.update(settings or {})
     if web:
         env['JFRS_WEB'] = str(web)
     executable = Path(os.environ.get('CARGO_TARGET_DIR', 'target')) / 'release/jelly'
@@ -625,6 +629,10 @@ def check(directory):
 
 
 if __name__ == '__main__':
+    import sys
+    import check_editor
+    with tempfile.TemporaryDirectory() as folder:
+        check_editor.run(sys.modules[__name__], Path(folder))
     with tempfile.TemporaryDirectory() as folder:
         web_assets(Path(folder))
     with tempfile.TemporaryDirectory() as folder:

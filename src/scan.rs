@@ -223,6 +223,10 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
 }
 
 pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
+    scan_with_reset(app, None).await
+}
+
+pub async fn scan_with_reset(app: &crate::App, reset: Option<&str>) -> anyhow::Result<Stats> {
     let _guard = app
         .scan_lock
         .try_lock()
@@ -253,7 +257,8 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
     let previous: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key='nfo'")
         .fetch_optional(&app.db)
         .await?;
-    let mut sources = (previous.as_ref().is_some_and(|old| old != &nfo_key)
+    let mut sources = (reset.is_some()
+        || previous.as_ref().is_some_and(|old| old != &nfo_key)
         || (!nfos.is_empty() && (previous.is_none() || stats.added > 0 || stats.removed > 0)))
         .then(|| crate::metadata::Sources::new(nfos));
     let subtitle_key = crate::subtitles::fingerprint(&subtitles);
@@ -322,7 +327,7 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
         .await?;
     }
     if let Some(sources) = sources {
-        sources.apply(&mut tx, &app.media_dir).await?;
+        sources.apply(&mut tx, &app.media_dir, reset).await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
             .bind(nfo_key)
             .execute(&mut *tx)

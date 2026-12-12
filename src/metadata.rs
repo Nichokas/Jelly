@@ -74,7 +74,12 @@ impl Sources {
         }
     }
 
-    pub async fn apply(mut self, db: &mut SqliteConnection, root: &Arc<Dir>) -> anyhow::Result<()> {
+    pub async fn apply(
+        mut self,
+        db: &mut SqliteConnection,
+        root: &Arc<Dir>,
+        reset: Option<&str>,
+    ) -> anyhow::Result<()> {
         self.matched
             .extend(self.folder_defaults.into_values().flatten());
         let previous: Vec<(String, String, String)> =
@@ -82,7 +87,10 @@ impl Sources {
                 .fetch_all(&mut *db)
                 .await?;
         for (owner, tag, fallback) in previous {
-            if self.matched.get(&owner).is_some_and(|file| file.tag == tag) {
+            if reset != Some(owner.as_str())
+                && (matches!(tag.as_str(), "manual" | "tmdb")
+                    || self.matched.get(&owner).is_some_and(|file| file.tag == tag))
+            {
                 self.matched.remove(&owner);
                 continue;
             }
@@ -93,44 +101,54 @@ impl Sources {
             rename(db, &owner, &fallback).await?;
         }
         for (owner, source) in self.matched {
-            let Some(mut details) = read(root.clone(), source.path, source.kind).await? else {
+            let Some(details) = read(root.clone(), source.path, source.kind).await? else {
                 eprintln!("Ignoring invalid or unreadable NFO for {owner}");
                 continue;
             };
-            if let Some(title) = details["Name"].as_str() {
-                rename(db, &owner, title).await?;
-            }
-            let facets = enrich(&mut details);
-            let mut summary = json!({});
-            for key in [
-                "ProductionYear",
-                "PremiereDate",
-                "OfficialRating",
-                "CommunityRating",
-            ] {
-                if let Some(value) = details.get(key) {
-                    summary[key] = value.clone();
-                }
-            }
-            sqlx::query("INSERT INTO metadata(owner,fingerprint,fallback,summary,details) VALUES (?,?,?,?,?)")
-                .bind(&owner).bind(source.tag).bind(source.fallback)
-                .bind(summary.to_string()).bind(details.to_string()).execute(&mut *db).await?;
-            for chunk in facets.chunks(256) {
-                let mut insert = QueryBuilder::new(
-                    "INSERT OR IGNORE INTO facets(owner,kind,name,entity_id,person_type) ",
-                );
-                insert.push_values(chunk, |mut row, facet| {
-                    row.push_bind(&owner)
-                        .push_bind(facet.kind)
-                        .push_bind(&facet.name)
-                        .push_bind(&facet.id)
-                        .push_bind(&facet.person_type);
-                });
-                insert.build().execute(&mut *db).await?;
-            }
+            store(db, &owner, &source.tag, &source.fallback, details).await?;
         }
         Ok(())
     }
+}
+
+pub async fn store(
+    db: &mut SqliteConnection,
+    owner: &str,
+    fingerprint: &str,
+    fallback: &str,
+    mut details: Value,
+) -> sqlx::Result<()> {
+    rename(db, owner, details["Name"].as_str().unwrap_or(fallback)).await?;
+    details.as_object_mut().unwrap().remove("GenreItems");
+    let facets = enrich(&mut details);
+    let mut summary = json!({});
+    for key in [
+        "ProductionYear",
+        "PremiereDate",
+        "OfficialRating",
+        "CommunityRating",
+    ] {
+        if let Some(value) = details.get(key) {
+            summary[key] = value.clone();
+        }
+    }
+    sqlx::query("INSERT OR REPLACE INTO metadata(owner,fingerprint,fallback,summary,details) VALUES (?,?,?,?,?)")
+                .bind(owner).bind(fingerprint).bind(fallback)
+                .bind(summary.to_string()).bind(details.to_string()).execute(&mut *db).await?;
+    for chunk in facets.chunks(256) {
+        let mut insert = QueryBuilder::new(
+            "INSERT OR IGNORE INTO facets(owner,kind,name,entity_id,person_type) ",
+        );
+        insert.push_values(chunk, |mut row, facet| {
+            row.push_bind(owner)
+                .push_bind(facet.kind)
+                .push_bind(&facet.name)
+                .push_bind(&facet.id)
+                .push_bind(&facet.person_type);
+        });
+        insert.build().execute(&mut *db).await?;
+    }
+    Ok(())
 }
 
 async fn read(root: Arc<Dir>, path: String, kind: &'static str) -> anyhow::Result<Option<Value>> {

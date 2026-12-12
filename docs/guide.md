@@ -81,6 +81,10 @@ Refresh the library after an edit. A new title changes search results while reta
 
 Use `/Genres`, `/Studios`, and `/Persons` to discover names and IDs. Try `/Items?genres=Drama&years=2024` or `/Items?personIds=<id>`. Request `fields=Overview&fields=People` to include plots and cast in lists.
 
+### Edit a catalog entry
+
+Set `JFRS_ADMIN=1` only for a trusted `JFRS_USER`. That account can use `POST /Items/{id}` to update titles, dates, overviews, ratings, credits, genres, tags, studios, and provider IDs. Omitted fields keep their values. Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Without `JFRS_ADMIN=1`, all accounts have read-only access to these metadata fields.
+
 ## Add subtitles
 
 Place UTF-8 SRT or WebVTT files next to a movie or episode. Use the same filename stem, optionally followed by a language code and flags. For example, `A film.spa.forced.srt` and `A film.eng.vtt` belong to `A film.mp4`. Refresh the library after adding, removing, or renaming files.

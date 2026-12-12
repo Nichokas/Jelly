@@ -342,7 +342,7 @@ fn stream_key(request: &Request) -> Option<Credential> {
     let resource = segments.next()?;
     let subtitle = kind == "Videos" && segments.clone().next() == Some("Subtitles");
     let allowed = match (kind, resource) {
-        ("Items", "Images") => matches!(segments.count(), 1 | 2),
+        ("Items", "Images") => matches!(segments.count(), 1 | 2 | 8),
         ("Videos", _) if subtitle => matches!(segments.count(), 3 | 4),
         ("Videos" | "Audio", resource) => {
             segments.next().is_none() && (resource == "stream" || resource.starts_with("stream."))
@@ -404,6 +404,12 @@ pub async fn require(
 }
 
 impl User {
+    pub fn is_admin(&self, app: &App) -> bool {
+        app.admin
+            .as_ref()
+            .is_some_and(|name| self.name.eq_ignore_ascii_case(name))
+    }
+
     fn dto(&self, app: &App) -> Value {
         json!({
             "Id": self.id, "Name": self.name, "ServerId": app.server_id,
@@ -415,7 +421,7 @@ impl User {
                 "MyMediaExcludes": [], "LatestItemsExcludes": []
             },
             "Policy": {
-                "IsAdministrator": false, "IsHidden": true, "IsDisabled": false,
+                "IsAdministrator": self.is_admin(app), "IsHidden": true, "IsDisabled": false,
                 "AuthenticationProviderId": "Local", "PasswordResetProviderId": "Disabled",
                 "EnableMediaPlayback": true, "EnableRemoteAccess": true,
                 "EnableAllDevices": true, "EnableAllFolders": true,

@@ -1,6 +1,7 @@
 mod artwork;
 mod auth;
 mod catalog;
+mod editor;
 mod library;
 mod metadata;
 mod nfo;
@@ -37,6 +38,7 @@ pub struct App {
     pub scan_lock: Arc<tokio::sync::Mutex<()>>,
     pub login_slots: Arc<tokio::sync::Semaphore>,
     pub encoder: Option<Arc<tokio::sync::Semaphore>>,
+    pub admin: Option<String>,
 }
 
 pub struct ApiError(pub StatusCode);
@@ -86,6 +88,7 @@ fn router(app: App, address: SocketAddr) -> Router {
     let protected = auth::routes()
         .merge(artwork::routes())
         .merge(catalog::routes())
+        .merge(editor::routes(&app))
         .merge(playback::routes())
         .merge(stream::routes())
         .route("/System/Info", get(Json(info.clone())))
@@ -171,6 +174,7 @@ async fn main() -> anyhow::Result<()> {
     auth::init(&db, &username, &password).await?;
     drop(password);
     let app = App {
+        admin: (env::var("JFRS_ADMIN").as_deref() == Ok("1")).then_some(username),
         db,
         server_id,
         root: Arc::new(root),

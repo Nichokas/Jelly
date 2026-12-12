@@ -4,7 +4,7 @@ The goal is compatibility with Jellyfin clients and the [official stable OpenAPI
 
 ## API coverage
 
-The HTTP suite exercised **72 of 364** operations in Jellyfin 12.4.0. The other 292 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
+The HTTP suite exercised **76 of 364** operations in Jellyfin 12.4.0. The other 288 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
 
 [Operation inventory](docs/operations.tsv) lists each method, path, operation ID, and whether a test received an expected success. [Regenerate it](CONTRIBUTING.md#check-the-contract) when changing the API. JSON responses are checked against the official schema. Binary streams, ranges, persistence, and access control have separate assertions. The [drift monitor](spec/README.md) compares versions, not the number of missing features.
 
@@ -34,7 +34,7 @@ The HTTP suite exercised **72 of 364** operations in Jellyfin 12.4.0. The other 
 
 ## Work remaining
 
-1. **Metadata and images.** Remote providers, image resizing, portraits, studio images, and editing metadata in clients.
+1. **Metadata and images.** Remote providers, image resizing, portraits, studio images, and full editor options. [Manual metadata changes](docs/guide.md#edit-a-catalog-entry) work through the API.
 2. **Playback and browsing.** More device profiles, HLS, embedded subtitles, language selection, intros, collections, albums, artists, and playlists.
 3. **Accounts and administration.** User and library permissions, admin tools, scheduled tasks, and migration. All Alpha accounts can read all indexed media.
 4. **Other Jellyfin features.** WebSockets, discovery, remote control, SyncPlay, Live TV, DVR, plugins, and hardware acceleration.

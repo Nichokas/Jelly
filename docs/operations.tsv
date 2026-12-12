@@ -82,7 +82,7 @@ GET	/Items/{itemId}	GetItem	yes
 GET	/Items/{itemId}/Ancestors	GetAncestors	yes
 GET	/Items/{itemId}/Collections	GetItemCollections	no
 GET	/Items/{itemId}/Download	GetDownload	no
-GET	/Items/{itemId}/ExternalIdInfos	GetExternalIdInfos	no
+GET	/Items/{itemId}/ExternalIdInfos	GetExternalIdInfos	yes
 GET	/Items/{itemId}/File	GetFile	no
 GET	/Items/{itemId}/Images	GetItemImageInfos	yes
 GET	/Items/{itemId}/Images/{imageType}	GetItemImage	yes
@@ -91,7 +91,7 @@ GET	/Items/{itemId}/Images/{imageType}/{imageIndex}/{tag}/{format}/{maxWidth}/{m
 GET	/Items/{itemId}/InstantMix	GetInstantMixFromItem	no
 GET	/Items/{itemId}/Intros	GetIntros	no
 GET	/Items/{itemId}/LocalTrailers	GetLocalTrailers	no
-GET	/Items/{itemId}/MetadataEditor	GetMetadataEditorInfo	no
+GET	/Items/{itemId}/MetadataEditor	GetMetadataEditorInfo	yes
 GET	/Items/{itemId}/PlaybackInfo	GetPlaybackInfo	yes
 GET	/Items/{itemId}/RemoteImages	GetRemoteImages	no
 GET	/Items/{itemId}/RemoteImages/Providers	GetRemoteImageProviders	no
@@ -255,13 +255,13 @@ POST	/Items/RemoteSearch/MusicVideo	GetMusicVideoRemoteSearchResults	no
 POST	/Items/RemoteSearch/Person	GetPersonRemoteSearchResults	no
 POST	/Items/RemoteSearch/Series	GetSeriesRemoteSearchResults	no
 POST	/Items/RemoteSearch/Trailer	GetTrailerRemoteSearchResults	no
-POST	/Items/{itemId}	UpdateItem	no
+POST	/Items/{itemId}	UpdateItem	yes
 POST	/Items/{itemId}/ContentType	UpdateItemContentType	no
 POST	/Items/{itemId}/Images/{imageType}	SetItemImage	no
 POST	/Items/{itemId}/Images/{imageType}/{imageIndex}	SetItemImageByIndex	no
 POST	/Items/{itemId}/Images/{imageType}/{imageIndex}/Index	UpdateItemImageIndex	no
 POST	/Items/{itemId}/PlaybackInfo	GetPostedPlaybackInfo	yes
-POST	/Items/{itemId}/Refresh	RefreshItem	no
+POST	/Items/{itemId}/Refresh	RefreshItem	yes
 POST	/Items/{itemId}/RemoteImages/Download	DownloadRemoteImage	no
 POST	/Items/{itemId}/RemoteSearch/Subtitles/{subtitleId}	DownloadRemoteSubtitles	no
 POST	/Library/Media/Updated	PostUpdatedMedia	no
