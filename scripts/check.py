@@ -13,26 +13,47 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 
-def contract_checker(filename):
-    from openapi_schema_validator import OAS30Validator
+class Contract:
+    def __init__(self, filename):
+        from openapi_schema_validator import OAS30Validator
 
-    contract = json.loads(Path(filename).read_text())
-    assert contract['info']['version'] == '12.4.0'
-    validator = OAS30Validator(contract)
+        document = json.loads(Path(filename).read_text())
+        assert document['openapi'].startswith('3.0.')
+        self.validator = OAS30Validator(document)
+        self.operations = {}
+        self.seen = set()
+        for route, methods in document['paths'].items():
+            pattern = ''.join('[^/]+' if part.startswith('{') else re.escape(part)
+                              for part in re.split(r'(\{[^}]+\})', route))
+            for method, operation in methods.items():
+                if 'operationId' in operation:
+                    self.operations[method.upper(), route] = (re.compile(pattern), operation)
+        self.routes = sorted(self.operations, key=lambda key: (key[1].count('{'), -len(key[1])))
 
-    def validate(method, path, payload):
-        route = re.sub(r'/[a-f0-9]{32}(?=/|$)', '/{itemId}', path.split('?')[0])
-        route = route.replace('/Shows/{itemId}/', '/Shows/{seriesId}/')
-        if route.startswith('/DisplayPreferences/'):
-            route = '/DisplayPreferences/{displayPreferencesId}'
-        formats = contract['paths'][route][method.lower()]['responses']['200']['content']
-        schema = formats['application/json']['schema']
-        validator.evolve(schema=schema).validate(payload)
+    def check(self, method, path, status, payload):
+        path = path.partition('?')[0]
+        if path.startswith('/web/') or path == '/':
+            return
+        key = next((key for key in self.routes if key[0] == method
+                    and self.operations[key][0].fullmatch(path)), None)
+        assert key, f'No official operation for {method} {path}'
+        operation = self.operations[key][1]
+        response = operation['responses'][str(status)]
+        if payload is not None:
+            schema = response['content']['application/json']['schema']
+            self.validator.evolve(schema=schema).validate(payload)
+        self.seen.add(key)
 
-    return validate
+    def report(self):
+        print(f'OpenAPI: {len(self.seen)}/{len(self.operations)} operations exercised successfully')
+        if filename := os.getenv('JFRS_COVERAGE'):
+            rows = ['method\tpath\toperation\tobserved']
+            for key, (_, operation) in sorted(self.operations.items()):
+                rows.append('\t'.join([*key, operation['operationId'], 'yes' if key in self.seen else 'no']))
+            Path(filename).write_text('\n'.join(rows) + '\n')
 
 
-validate_json = contract_checker(os.environ['JFRS_CONTRACT']) if os.getenv('JFRS_CONTRACT') else None
+contract = Contract(os.environ['JFRS_CONTRACT']) if os.getenv('JFRS_CONTRACT') else None
 
 
 def fixture(media):
@@ -52,11 +73,14 @@ def make_poster(path):
 
 
 @contextmanager
-def server(directory, password, user='viewer', transcode=False):
+def server(directory, password, user='viewer', transcode=False, web=None):
     env = dict(os.environ, JFRS_MEDIA=str(directory / 'media'),
                JFRS_DB=str(directory / 'test.db'), JFRS_BIND='127.0.0.1:0',
                JFRS_USER=user, JFRS_PASSWORD=password, JFRS_TRANSCODE=str(int(transcode)))
-    executable = Path(os.environ.get('CARGO_TARGET_DIR', 'target')) / 'release/jellyfin-rs'
+    env.pop('JFRS_WEB', None)
+    if web:
+        env['JFRS_WEB'] = str(web)
+    executable = Path(os.environ.get('CARGO_TARGET_DIR', 'target')) / 'release/jelly'
     with subprocess.Popen([executable], env=env, stdout=subprocess.PIPE, text=True) as proc:
         try:
             address = proc.stdout.readline().strip()
@@ -80,11 +104,18 @@ def request(address, path, token=None, *, method='GET', data=None, status=200, r
         if response_headers is not None:
             response_headers.update(response.getheaders())
         body = response.read()
+        if contract and status in (200, 204) and response.status in (404, 405) and not path.startswith('/web/'):
+            raise AssertionError(f'OpenAPI mismatch: {method} {path.partition("?")[0]} returned {response.status}')
         assert response.status == status, (method, path.split('?')[0], response.status, body[:200])
-        if body and response.getheader('Content-Type', '').startswith('application/json'):
-            payload = json.loads(body)
-            if status == 200 and validate_json:
-                validate_json(method, path, payload)
+        is_json = body and response.getheader('Content-Type', '').startswith('application/json')
+        payload = json.loads(body) if is_json else None
+        if contract and status in (200, 204):
+            try:
+                contract.check(method, path, status, payload)
+            except Exception as error:
+                raise AssertionError(f'OpenAPI mismatch: {method} {path.partition("?")[0]} '
+                                     f'({type(error).__name__})') from None
+        if is_json:
             return payload
         return response.headers, body
     finally:
@@ -167,6 +198,7 @@ def television(directory):
         assert get(f'/Shows/{show_id}/Episodes?season=1&limit=1&startIndex=1')['Items'] == episodes[1:2]
         pilot = episodes[0]['Id']
         detail = get(f'/Items/{pilot}')
+        assert [parent['Id'] for parent in get(f'/Items/{pilot}/Ancestors')] == [season_id, show_id, tv]
         assert detail['SeriesId'] == show_id and detail['SeasonId'] == season_id
         assert detail['Name'] == 'Pilot' and detail['MediaStreams'][0]['Codec'] == 'h264'
         assert detail['SeriesPrimaryImageTag'] == show['ImageTags']['Primary']
@@ -189,6 +221,7 @@ def television(directory):
         headers, body = request(address, url + '?api_key=' + token)
         assert body == image and headers['Content-Type'] == 'image/png'
         assert get(f'/Items/{show_id}/Images/Backdrop/0')[1] == image
+        assert request(address, f'/Items/{show_id}/Images/Backdrop/0', token, method='HEAD')[1] == b''
         assert request(address, url, token, method='HEAD')[1] == b''
         request(address, url, token, status=304, **{'If-None-Match': headers['ETag']})
         request(address, url + '/1', token, status=404)
@@ -222,6 +255,88 @@ def television(directory):
     print('PASS: TV hierarchy, episode playback, next up, artwork, preferences, normalized search and refresh')
 
 
+def web_assets(directory):
+    media = directory / 'media'
+    media.mkdir()
+    web = directory / 'web'
+    web.mkdir()
+    (web / 'index.html').write_text('<title>Jellyfin Web</title>')
+    (web / 'assets').mkdir()
+    (web / 'assets/main.css').write_text('body{}')
+    secret = directory / 'outside.txt'
+    secret.write_text('outside')
+    (web / 'leak').symlink_to(secret)
+    password = secrets.token_urlsafe()
+    with server(directory, password, web=web) as (address, _):
+        for path in ['/', '/web']:
+            assert request(address, path, status=307)[0]['Location'] == '/web/'
+        assert request(address, '/web/')[1] == (web / 'index.html').read_bytes()
+        headers, body = request(address, '/web/assets/main.css?v=1')
+        assert headers['Content-Type'].startswith('text/css') and body == b'body{}'
+        assert request(address, '/web/index.html', method='HEAD')[1] == b''
+        for path in ['leak', '%2E%2E/outside.txt', 'missing', 'assets/']:
+            request(address, '/web/' + path, status=404)
+        request(address, '/Items', status=401)
+    print('PASS: web client assets, redirects, MIME types and directory isolation')
+
+
+def subtitles(address, token, movie, item, password):
+    def get(path):
+        return request(address, path, token)
+
+    path = movie.with_suffix('.spa.forced.srt')
+    path.write_bytes(b'1\r\n00:00:01,500 --> 00:00:03,000\r\nHola\r\n\r\n2\r\n00:00:04,000 --> 00:00:05,000\r\nAdios\r\n')
+    vtt = movie.with_suffix('.eng.vtt')
+    vtt.write_text('WEBVTT\n\n00:01.000 --> 00:02.000\nHello\n')
+    request(address, '/Library/Refresh', token, method='POST', status=204)
+    playback = f'/Items/{item}/PlaybackInfo'
+    source = get(playback)['MediaSources'][0]
+    assert source['DefaultSubtitleStreamIndex'] == 2
+    assert get(playback + '?subtitleStreamIndex=1')['MediaSources'][0]['DefaultSubtitleStreamIndex'] == 1
+    disabled = request(address, playback, token, data={'SubtitleStreamIndex': -1})
+    assert disabled['MediaSources'][0].get('DefaultSubtitleStreamIndex') is None
+    selected = request(address, playback, token, data={'SubtitleStreamIndex': '1'})
+    assert selected['MediaSources'][0]['DefaultSubtitleStreamIndex'] == 1
+    tracks = source['MediaStreams']
+    assert tracks == get(f'/Items/{item}')['MediaStreams']
+    assert [track['Index'] for track in tracks] == [0, 1, 2]
+    assert tracks[2]['IsForced'] and tracks[2]['Language'] == 'spa' and 'Path' not in tracks[2]
+    assert get(tracks[1]['DeliveryUrl'])[1] == vtt.read_bytes()
+    url = tracks[2]['DeliveryUrl']
+    request(address, url, status=401)
+    login_headers = {}
+    session = request(address, '/Users/AuthenticateByName', response_headers=login_headers,
+                      data={'Username': 'viewer', 'Pw': password})
+    cookie = login_headers['set-cookie'].split(';')[0]
+    events = request(address, url.replace('.vtt', '.js'), Cookie=cookie)[1]
+    assert json.loads(events)['TrackEvents'][0] == {
+        'Id': '1', 'Text': 'Hola', 'StartPositionTicks': 15000000, 'EndPositionTicks': 30000000}
+    request(address, f'/Videos/{item}/stream', Cookie=cookie, status=401)
+    request(address, '/Sessions/Logout', session['AccessToken'], method='POST', status=204)
+    request(address, url, Cookie=cookie, status=401)
+    headers, body = request(address, url + '?ApiKey=' + token)
+    assert headers['Content-Type'].startswith('text/vtt') and body.startswith(b'WEBVTT\n')
+    assert b'00:00:01.500 --> 00:00:03.000\nHola' in body
+    assert get(url.replace('.vtt', '.srt'))[1] == path.read_bytes()
+    clipped = get(url.replace('/Stream', '/20000000/Stream') + '?endPositionTicks=35000000')[1]
+    assert b'00:00:00.000 --> 00:00:01.000\nHola' in clipped and b'Adios' not in clipped
+    request(address, url.replace(f'/{item}/Subtitles', '/wrong/Subtitles'), token, status=404)
+    assert get('/Items?hasSubtitles=true')['TotalRecordCount'] == 1
+    assert get('/Items?subtitleLanguages=fre&subtitleLanguages=SPA&limit=0')['TotalRecordCount'] == 1
+    assert get('/Items?subtitleLanguages=fra')['TotalRecordCount'] == 0
+    assert [pair['Value'] for pair in get('/Items/Filters2?includeItemTypes=Movie')['SubtitleLanguages']] == ['eng', 'spa']
+    assert get('/Items/Filters2?includeItemTypes=Audio')['SubtitleLanguages'] == []
+    path.unlink()
+    path.symlink_to(movie)
+    request(address, url, token, status=404)
+    vtt.unlink()
+    request(address, '/Library/Refresh', token, method='POST', status=204)
+    assert not get('/Items?hasSubtitles=true')['Items']
+    request(address, url, token, status=404)
+    path.unlink()
+    print('PASS: sidecar refresh, language filters, subtitle formats, timing and authorization')
+
+
 def check(directory):
     media = directory / 'media'
     movie, audio = fixture(media)
@@ -230,9 +345,31 @@ def check(directory):
     with server(directory, password) as (address, _):
         info = request(address, '/System/Info/Public')
         assert info['StartupWizardCompleted'] and info['Id']
+        assert info['ProductName'] == info['ServerName'] == 'Jelly'
+        request(address, '/web/', status=404)
+        request(address, '/System/Endpoint', status=401)
+        assert not request(address, '/Users/Public')
+        assert not request(address, '/QuickConnect/Enabled')
+        assert request(address, '/Branding/Configuration')['CustomCss'] == ''
+        for route in ['/Branding/Css', '/Branding/Css.css']:
+            request(address, route, status=204)
+        for method in ['GET', 'POST']:
+            assert request(address, '/System/Ping', method=method)[1] == b'Jellyfin Server'
         request(address, '/Items', status=401)
         request(address, '/Users/AuthenticateByName', data={'Username': 'viewer', 'Pw': 'bad'}, status=401)
         token = login(address, password)
+        assert request(address, '/System/Info', token)['Id'] == info['Id']
+        request(address, '/Playback/BitrateTest', status=401)
+        assert len(request(address, '/Playback/BitrateTest', token)[1]) == 102400
+        assert len(request(address, '/Playback/BitrateTest?Size=500000', token)[1]) == 500000
+        for size in [0, 100000001]:
+            request(address, f'/Playback/BitrateTest?size={size}', token, status=400)
+        assert request(address, '/System/Endpoint', token) == {'IsLocal': True, 'IsInNetwork': True}
+        user = request(address, '/Users/Me', token)
+        assert request(address, '/Users/' + user['Id'], token) == user
+        request(address, '/Sessions/Capabilities/Full', token, data={'PlayableMediaTypes': ['Video']}, status=204)
+        assert request(address, '/Items/Filters', token)['Years'] == []
+        assert len(request(address, '/Items/Latest', token)) == 2
         page = request(address, '/Items?limit=1', token)
         assert page['TotalRecordCount'] == 2 and len(page['Items']) == 1
         assert request(address, '/Items?limit=0', token)['TotalRecordCount'] == 2
@@ -242,12 +379,31 @@ def check(directory):
         request(address, '/Items?ApiKey=' + token, status=401)
         assert request(address, '/Items?startIndex=2', token)['Items'] == []
         views = request(address, '/UserViews', token)['Items']
+        assert request(address, '/Library/MediaFolders', token)['Items'] == views
+        assert request(address, '/UserViews/GroupingOptions', token) == [
+            {'Name': view['Name'], 'Id': view['Id']} for view in views]
         folder = next(view['Id'] for view in views if view['CollectionType'] == 'movies')
         result = request(address, f'/Items?parentId={folder}&searchTerm=FILM', token)
         assert result['TotalRecordCount'] == 1
         item = result['Items'][0]['Id']
+        subtitles(address, token, movie, item, password)
+        rating = f'/UserItems/{item}/Rating'
+        data = f'/UserItems/{item}/UserData'
+        assert request(address, rating + '?likes=true', token, method='POST')['Rating'] == 10
+        assert request(address, rating + '?likes=false', token, method='POST')['Rating'] == 1
+        assert request(address, rating, token, method='DELETE').get('Likes') is None
+        request(address, data, token, data={'Rating': 6.1, 'IsFavorite': True})
+        assert request(address, data, token)['Likes'] is False
+        updated = request(address, data, token, data={'Rating': 6.5, 'PlaybackPositionTicks': 1000})
+        assert updated['Likes'] and updated['IsFavorite'] and updated['PlaybackPositionTicks'] == 1000
+        request(address, data, token, data={'PlayCount': -1}, status=400)
+        request(address, data + '?userId=' + '0' * 32, token, data={'Played': True}, status=403)
+        assert request(address, data, token) == updated
         track = request(address, '/Items?includeItemTypes=Audio', token)['Items'][0]['Id']
         assert request(address, f'/Audio/{track}/stream', token)[1] == audio.read_bytes()
+        assert request(address, f'/Audio/{track}/stream.flac', token)[1] == audio.read_bytes()
+        for path in [f'/Audio/{track}/stream', f'/Audio/{track}/stream.flac', f'/Videos/{item}/stream']:
+            assert request(address, path, token, method='HEAD')[1] == b''
         playback = f'/Items/{item}/PlaybackInfo'
         source = request(address, playback, token, data={})['MediaSources'][0]
         assert source['SupportsDirectPlay'] and not source['SupportsTranscoding']
@@ -276,6 +432,8 @@ def check(directory):
         for suffix in ['', '/Progress', '/Stopped']:
             request(address, '/Sessions/Playing' + suffix, token, status=204,
                     data={'ItemId': item, 'PositionTicks': 20_000_000})
+        request(address, '/Sessions/Playing/Ping', token, method='POST', status=204)
+        assert not request(address, f'/UserFavoriteItems/{item}', token, method='DELETE')['IsFavorite']
         request(address, f'/UserFavoriteItems/{item}', token, method='POST')
         if os.getenv('JFRS_SDK_CHECK'):
             subprocess.run(['node', 'scripts/sdk.mjs', address], check=True,
@@ -283,6 +441,8 @@ def check(directory):
     with server(directory, password, 'other', transcode=True) as (address, _):
         assert request(address, '/System/Info/Public')['Id'] == info['Id']
         other = login(address, password, 'other')
+        assert request(address, data, other).get('Rating') is None
+        assert request(address, data, token)['Rating'] == 6.5
         fallback = request(address, playback, other, data={'EnableDirectPlay': False})['MediaSources'][0]
         assert not fallback['SupportsDirectPlay'] and fallback['SupportsTranscoding']
         converted = request(address, fallback['TranscodingUrl'] + '&maxHeight=64', other)[1]
@@ -320,6 +480,10 @@ def check(directory):
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as folder:
+        web_assets(Path(folder))
+    with tempfile.TemporaryDirectory() as folder:
         check(Path(folder))
     with tempfile.TemporaryDirectory() as folder:
         television(Path(folder))
+    if contract:
+        contract.report()

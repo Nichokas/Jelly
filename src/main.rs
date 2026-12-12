@@ -5,12 +5,14 @@ mod library;
 mod playback;
 mod scan;
 mod stream;
+mod subtitles;
 mod transcode;
+mod web;
 
 use anyhow::{Context, ensure};
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{ConnectInfo, State},
     http::StatusCode,
     middleware,
     response::{IntoResponse, Response},
@@ -64,10 +66,19 @@ async fn ping() -> &'static str {
     "Jellyfin Server"
 }
 
+async fn endpoint(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Json<Value> {
+    let ip = peer.ip().to_canonical();
+    let private = match ip {
+        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+    };
+    Json(json!({"IsLocal":ip.is_loopback(), "IsInNetwork":ip.is_loopback() || private}))
+}
+
 fn router(app: App, address: SocketAddr) -> Router {
     let info = json!({
-        "ServerName":"jellyfin-rs", "Id":app.server_id, "Version":"12.4.0",
-        "ProductName":"jellyfin-rs", "OperatingSystem":env::consts::OS,
+        "ServerName":"Jelly", "Id":app.server_id, "Version":"12.4.0",
+        "ProductName":"Jelly", "OperatingSystem":env::consts::OS,
         "StartupWizardCompleted":true, "LocalAddress":format!("http://{address}")
     });
     let protected = auth::routes()
@@ -76,6 +87,7 @@ fn router(app: App, address: SocketAddr) -> Router {
         .merge(playback::routes())
         .merge(stream::routes())
         .route("/System/Info", get(Json(info.clone())))
+        .route("/System/Endpoint", get(endpoint))
         .route("/Library/Refresh", post(refresh))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
     Router::new()
@@ -102,7 +114,17 @@ async fn main() -> anyhow::Result<()> {
     let bind = env::var("JFRS_BIND").unwrap_or_else(|_| "127.0.0.1:8096".into());
     let listener = tokio::net::TcpListener::bind(bind.parse::<SocketAddr>()?).await?;
     let address = listener.local_addr()?;
-    let file = env::var("JFRS_DB").unwrap_or_else(|_| "jellyfin-rs.db".into());
+    let web = web::routes()?;
+    let file = env::var_os("JFRS_DB")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let previous = PathBuf::from("jellyfin-rs.db");
+            if previous.exists() {
+                previous
+            } else {
+                PathBuf::from("jelly.db")
+            }
+        });
     let options = SqliteConnectOptions::new()
         .filename(file)
         .create_if_missing(true)
@@ -113,9 +135,21 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(4)
         .connect_with(options)
         .await?;
+    let mut schema = db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::raw_sql(include_str!("schema.sql"))
-        .execute(&db)
+        .execute(&mut *schema)
         .await?;
+    let has_rating: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('progress') WHERE name='rating')",
+    )
+    .fetch_one(&mut *schema)
+    .await?;
+    if !has_rating {
+        sqlx::query("ALTER TABLE progress ADD COLUMN rating REAL")
+            .execute(&mut *schema)
+            .await?;
+    }
+    schema.commit().await?;
     let path = root.to_str().context("Use a UTF-8 media root")?;
     sqlx::query("INSERT OR IGNORE INTO settings VALUES ('root', ?), ('id', ?)")
         .bind(path)
@@ -145,12 +179,15 @@ async fn main() -> anyhow::Result<()> {
             .then(|| Arc::new(tokio::sync::Semaphore::new(1))),
     };
     eprintln!("Scan: {:?}", scan::scan(&app).await?);
-    let routes = router(app, address);
+    let routes = router(app, address).merge(web);
     println!("{address}");
-    axum::serve(listener, routes)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    axum::serve(
+        listener,
+        routes.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
     Ok(())
 }

@@ -1,19 +1,14 @@
 """Smoke-test the local release with Jellyfin Web, ffmpeg and Playwright.
 
 Run `python -m playwright install chromium` or point CHROMIUM at a local executable.
-Run `CARGO_TARGET_DIR=target/tv python -B scripts/web_smoke.py` with JFRS_WEB pointing
+Run `python -B scripts/web_smoke.py` with JFRS_WEB pointing
 to the extracted Jellyfin Web directory if not using the default location.
 """
 
 import os
 import re
 import secrets
-import select
-import socket
 import tempfile
-import threading
-from contextlib import contextmanager
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -27,56 +22,6 @@ WEB = Path(os.getenv('JFRS_WEB', '/tmp/jfrs-upstream/jellyfin/jellyfin-web'))
 
 def redact(text):
     return re.sub(r'(?i)([?&][^&=]*(?:key|token|password|deviceid)=)[^&\s"]*', r'\1REDACTED', text)
-
-
-@contextmanager
-def frontend(address):
-    host, port = address.split(':')
-
-    class Handler(SimpleHTTPRequestHandler):
-        rbufsize = 0
-
-        def log_message(self, *args):
-            pass
-
-        def serve(self):
-            if self.path.startswith('/web/'):
-                self.directory = str(WEB)
-                self.path = self.path[4:]
-                return super().do_HEAD() if self.command == 'HEAD' else super().do_GET()
-            return self.proxy()
-
-        do_GET = do_HEAD = serve
-
-        def proxy(self):
-            self.close_connection = True
-            if 'Upgrade' not in self.headers:
-                del self.headers['Connection']
-                self.headers['Connection'] = 'close'
-            with socket.create_connection((host, int(port)), timeout=10) as upstream:
-                headers = ''.join(f'{name}: {value}\r\n' for name, value in self.headers.raw_items())
-                upstream.sendall(self.raw_requestline + headers.encode('latin1') + b'\r\n')
-                peers = {upstream: self.connection, self.connection: upstream}
-                try:
-                    while readable := select.select(list(peers), [], [], 15)[0]:
-                        for source in readable:
-                            block = source.recv(65536)
-                            if not block:
-                                return
-                            peers[source].sendall(block)
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-
-        do_POST = do_DELETE = do_PUT = do_PATCH = do_OPTIONS = proxy
-
-    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            yield f'http://127.0.0.1:{server.server_port}'
-        finally:
-            server.shutdown()
-            thread.join()
 
 
 def play(page, controls, title):
@@ -120,7 +65,7 @@ def smoke(page, origin, password):
     page.on('response', response_log)
     page.on('pageerror', lambda error: print('Page error:', redact(str(error))))
     page.set_default_timeout(5000)
-    page.goto(origin + '/web/', wait_until='domcontentloaded')
+    page.goto(origin, wait_until='domcontentloaded')
     manual = page.get_by_role('button', name='Manual Login')
     username = page.locator('input[autocomplete=username]:visible')
     manual.or_(username).first.wait_for()
@@ -145,7 +90,12 @@ def smoke(page, origin, password):
     page.wait_for_url('**/#/movies?*')
     page.get_by_text('A film', exact=True).filter(visible=True).first.click()
     page.wait_for_url('**/#/details?*')
+    page.get_by_label('Subtitles', exact=True).filter(visible=True).first.select_option('1')
     movie = play(page, page.locator('.mainDetailButtons'), 'A film')
+    page.wait_for_function('''() => Array.from(document.querySelectorAll('video')).some(video =>
+        Array.from(video.textTracks).some(track =>
+            Array.from(track.activeCues || []).some(cue => cue.text.includes('Hello Jelly'))))''')
+    print('PASS: Jellyfin Web activated the selected external subtitle')
 
     page.goto(origin + '/web/', wait_until='domcontentloaded')
     page.get_by_text('TV Shows', exact=True).filter(visible=True).first.click()
@@ -171,11 +121,13 @@ def main():
         directory = Path(tmp)
         media = directory / 'media'
         movie, _ = check.fixture(media)
+        movie.with_suffix('.eng.srt').write_text('1\n00:00:00,000 --> 00:00:05,900\nHello Jelly\n')
         season = media / 'Example Show' / 'Season 01'
         season.mkdir(parents=True)
         check.make_poster(season.parent / 'poster.png')
         (season / 'S01E01 - Pilot.mp4').hardlink_to(movie)
-        with check.server(directory, password) as (address, _), frontend(address) as origin:
+        with check.server(directory, password, web=WEB) as (address, _):
+            origin = f'http://{address}'
             browser = playwright.chromium.launch(
                 executable_path=os.getenv('CHROMIUM'), headless=True,
                 args=['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--no-proxy-server'])

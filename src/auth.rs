@@ -127,6 +127,11 @@ pub fn public_routes() -> Router<App> {
         .route("/users/public", get(|| async { Json(json!([])) }))
         .route("/Users/Public", get(|| async { Json(json!([])) }))
         .route("/QuickConnect/Enabled", get(|| async { Json(false) }))
+        .route("/Branding/Css", get(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/Branding/Css.css",
+            get(|| async { StatusCode::NO_CONTENT }),
+        )
         .route(
             "/Branding/Configuration",
             get(|| async {
@@ -291,8 +296,14 @@ async fn login(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let cookie =
-        format!("jfrs_art={image_key}; Path=/Items/; HttpOnly; SameSite=Strict; Max-Age=2592000");
+    let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
+        (
+            header::SET_COOKIE,
+            format!(
+                "jfrs_art={image_key}; Path=/{prefix}/; HttpOnly; SameSite=Strict; Max-Age=2592000"
+            ),
+        )
+    }));
     let payload = Json(json!({
         "User": user.dto(&app),
         "AccessToken": token,
@@ -308,12 +319,12 @@ async fn login(
             "PlayableMediaTypes": ["Audio", "Video"], "SupportedCommands": [], "AdditionalUsers": []
         }
     }));
-    Ok(([(header::SET_COOKIE, cookie)], payload).into_response())
+    Ok((cookies, payload).into_response())
 }
 
 enum Credential {
     Token(String),
-    Image(String),
+    Asset(String),
 }
 
 fn stream_key(request: &Request) -> Option<Credential> {
@@ -329,8 +340,10 @@ fn stream_key(request: &Request) -> Option<Credential> {
     let kind = segments.next()?;
     let item = segments.next()?;
     let resource = segments.next()?;
+    let subtitle = kind == "Videos" && segments.clone().next() == Some("Subtitles");
     let allowed = match (kind, resource) {
         ("Items", "Images") => matches!(segments.count(), 1 | 2),
+        ("Videos", _) if subtitle => matches!(segments.count(), 3 | 4),
         ("Videos" | "Audio", resource) => {
             segments.next().is_none() && (resource == "stream" || resource.starts_with("stream."))
         }
@@ -342,14 +355,14 @@ fn stream_key(request: &Request) -> Option<Credential> {
     if let Ok(Query(query)) = Query::<StreamQuery>::try_from_uri(request.uri()) {
         return Some(Credential::Token(query.api_key));
     }
-    if kind != "Items" {
+    if kind != "Items" && !subtitle {
         return None;
     }
     let cookies = request.headers().get(header::COOKIE)?.to_str().ok()?;
     cookies
         .split(';')
         .find_map(|part| part.trim().strip_prefix("jfrs_art="))
-        .map(|key| Credential::Image(key.to_owned()))
+        .map(|key| Credential::Asset(key.to_owned()))
 }
 
 pub async fn require(
@@ -377,7 +390,7 @@ pub async fn require(
         Credential::Token(key) => ("SELECT users.id, users.name, sessions.id AS session_id
             FROM sessions JOIN users ON users.id = sessions.user_id
             WHERE token_hash = ? AND expires_at > unixepoch()", key),
-        Credential::Image(key) => ("SELECT users.id, users.name, sessions.id AS session_id
+        Credential::Asset(key) => ("SELECT users.id, users.name, sessions.id AS session_id
             FROM image_access JOIN sessions ON sessions.id = image_access.session_id
             JOIN users ON users.id = sessions.user_id WHERE key_hash = ? AND expires_at > unixepoch()",key),
     };

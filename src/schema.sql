@@ -14,6 +14,18 @@ CREATE TABLE IF NOT EXISTS items(
 CREATE INDEX IF NOT EXISTS by_name ON items(name, id);
 CREATE INDEX IF NOT EXISTS by_kind ON items(kind, name, id);
 CREATE INDEX IF NOT EXISTS by_added ON items(added DESC, id);
+CREATE TABLE IF NOT EXISTS subtitles(
+    owner TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    stream_index INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    stream TEXT NOT NULL,
+    PRIMARY KEY(owner,stream_index)
+);
+CREATE VIEW IF NOT EXISTS track_languages AS
+    SELECT items.id AS owner, value->>'Type' AS kind, value->>'Language' AS language
+        FROM items, json_each(items.streams)
+    UNION ALL
+    SELECT owner, 'Subtitle', stream->>'Language' FROM subtitles;
 CREATE TABLE IF NOT EXISTS progress(
     user_id TEXT NOT NULL,
     item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -22,6 +34,7 @@ CREATE TABLE IF NOT EXISTS progress(
     favorite BOOLEAN NOT NULL DEFAULT 0,
     play_count INTEGER NOT NULL DEFAULT 0,
     last_played TEXT,
+    rating REAL,
     PRIMARY KEY(user_id, item_id)
 );
 CREATE INDEX IF NOT EXISTS by_resume ON progress(user_id, last_played DESC) WHERE position > 0;

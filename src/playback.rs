@@ -42,7 +42,23 @@ struct Options {
     max_streaming_bitrate: Option<u64>,
     #[serde(alias = "mediaSourceId")]
     media_source_id: Option<String>,
+    #[serde(
+        default,
+        alias = "subtitleStreamIndex",
+        deserialize_with = "subtitle_index"
+    )]
+    subtitle_stream_index: Option<i32>,
     device_profile: Option<Device>,
+}
+
+fn subtitle_index<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<i32>, D::Error> {
+    let value = Option::<Value>::deserialize(input)?;
+    value
+        .map(|value| match value {
+            Value::String(index) => index.parse().map_err(serde::de::Error::custom),
+            other => serde_json::from_value(other).map_err(serde::de::Error::custom),
+        })
+        .transpose()
 }
 
 #[derive(Deserialize)]
@@ -152,6 +168,20 @@ async fn info(
         return Ok(Json(
             json!({"MediaSources":[],"ErrorCode":"NoCompatibleStream"}),
         ));
+    }
+    let selection = query
+        .subtitle_stream_index
+        .or(options.subtitle_stream_index);
+    let subtitle = streams.iter().find(|track| {
+        track["Type"] == "Subtitle"
+            && track["IsExternal"] == true
+            && match selection {
+                Some(index) => track["Index"] == index,
+                None => track["IsForced"] == true || track["IsDefault"] == true,
+            }
+    });
+    if let Some(track) = subtitle {
+        source["DefaultSubtitleStreamIndex"] = track["Index"].clone();
     }
     source["SupportsDirectPlay"] = json!(direct);
     source["SupportsTranscoding"] = json!(convert);

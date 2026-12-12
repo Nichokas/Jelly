@@ -19,6 +19,15 @@ use tokio_util::io::ReaderStream;
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/Playback/BitrateTest", get(bitrate_test))
+        .route(
+            "/Videos/{itemId}/{source}/Subtitles/{index}/{resource}",
+            get(crate::subtitles::stream),
+        )
+        .route(
+            "/Videos/{itemId}/{source}/Subtitles/{index}/{start}/{resource}",
+            get(crate::subtitles::stream),
+        )
         .route(
             "/Videos/{itemId}/{resource}",
             get(stream).layer(Extension("Movie")),
@@ -27,6 +36,26 @@ pub fn routes() -> Router<App> {
             "/Audio/{itemId}/{resource}",
             get(stream).layer(Extension("Audio")),
         )
+}
+
+#[derive(serde::Deserialize)]
+struct BitrateTest {
+    #[serde(alias = "Size")]
+    size: Option<u64>,
+}
+
+async fn bitrate_test(Query(query): Query<BitrateTest>) -> ApiResult<Response> {
+    let size = query.size.unwrap_or(102400);
+    if !(1..=100_000_000).contains(&size) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let stream = ReaderStream::with_capacity(tokio::io::repeat(0).take(size), 64 * 1024);
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, size)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(stream))
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
 fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {

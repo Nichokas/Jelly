@@ -16,6 +16,7 @@ use sqlx::{FromRow, QueryBuilder, Sqlite};
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/UserViews", get(views))
+        .route("/UserViews/GroupingOptions", get(grouping_options))
         .route("/Library/MediaFolders", get(views))
         .route("/Items", get(list))
         .route("/Shows/{id}/Seasons", get(seasons))
@@ -24,11 +25,17 @@ pub fn routes() -> Router<App> {
         .route("/Search/Hints", get(hints))
         .route("/Items/Latest", get(latest))
         .route("/Items/Counts", get(counts))
+        .route("/Items/Filters", get(legacy_filters))
+        .route("/Items/Filters2", get(filters))
         .route("/UserItems/Resume", get(resume))
         .route("/Items/{id}", get(detail))
         .route("/Users/{userId}/Items/{itemId}", get(legacy_detail))
         .route("/Items/{id}/Ancestors", get(ancestors))
-        .route("/UserItems/{id}/UserData", get(user_data))
+        .route("/UserItems/{id}/UserData", get(user_data).post(update_data))
+        .route(
+            "/UserItems/{id}/Rating",
+            axum::routing::post(rate).delete(rate),
+        )
 }
 
 async fn folders(app: &App) -> ApiResult<Vec<Value>> {
@@ -59,6 +66,43 @@ async fn views(State(app): State<App>) -> ApiResult<Json<Value>> {
     ))
 }
 
+async fn grouping_options(State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
+    Ok(Json(
+        folders(&app)
+            .await?
+            .into_iter()
+            .map(|view| json!({"Id":view["Id"], "Name":view["Name"]}))
+            .collect(),
+    ))
+}
+
+async fn legacy_filters() -> Json<Value> {
+    Json(json!({"Genres":[], "Tags":[], "OfficialRatings":[], "Years":[]}))
+}
+
+async fn filters(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    query: Browse,
+) -> ApiResult<Json<Value>> {
+    let mut sql = filtered(&query, &Page::Library, &user, Projection::Languages);
+    sql.push(
+        " AND tracks.language IS NOT NULL AND tracks.language NOT IN ('','und')
+        AND tracks.kind IN ('Audio','Subtitle') ORDER BY tracks.language",
+    );
+    let rows: Vec<(String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
+    let languages = |kind: &str| {
+        rows.iter()
+            .filter(|(track, _)| track == kind)
+            .map(|(_, language)| json!({"Name":language,"Value":language}))
+            .collect::<Vec<_>>()
+    };
+    Ok(Json(
+        json!({"Genres":[], "Tags":[], "AudioLanguages":languages("Audio"),
+        "SubtitleLanguages":languages("Subtitle")}),
+    ))
+}
+
 async fn counts(State(app): State<App>) -> ApiResult<Json<Value>> {
     let (total, movies, songs, series, episodes): (i64, i64,i64,i64,i64) =
         sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries")
@@ -84,11 +128,13 @@ pub struct Item {
     pub size: i64,
     pub duration_ticks: Option<i64>,
     streams: String,
+    external: String,
     position: i64,
     played: bool,
     favorite: bool,
     play_count: i64,
     last_played: Option<String>,
+    rating: Option<f64>,
 }
 
 impl Item {
@@ -105,13 +151,14 @@ impl Item {
             .duration_ticks
             .filter(|duration| *duration > 0)
             .map(|duration| {
-                if self.played {
+                if self.played && self.position == 0 {
                     100.0
                 } else {
                     100.0 * self.position as f64 / duration as f64
                 }
             });
         json!({"ItemId":self.id, "Key":self.id, "PlaybackPositionTicks":self.position,
+            "Rating":self.rating,"Likes":self.rating.map(|rating| rating>=6.5),
             "Played":self.played, "IsFavorite":self.favorite, "PlayCount":self.play_count,
             "LastPlayedDate":self.last_played, "PlayedPercentage":percent})
     }
@@ -120,8 +167,14 @@ impl Item {
         if self.child_count.is_some() {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
-        let streams: Vec<Value> = serde_json::from_str(&self.streams)
+        let mut streams: Vec<Value> = serde_json::from_str(&self.streams)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        if self.external != "[]" {
+            streams.extend(
+                serde_json::from_str::<Vec<Value>>(&self.external)
+                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
+            );
+        }
         let audio = streams
             .iter()
             .find(|stream| stream["Type"] == "Audio")
@@ -209,6 +262,12 @@ struct Browse {
     is_special_season: Option<bool>,
     #[serde(alias = "MediaTypes")]
     media_types: String,
+    #[serde(alias = "HasSubtitles")]
+    has_subtitles: Option<bool>,
+    #[serde(alias = "SubtitleLanguages")]
+    subtitle_languages: String,
+    #[serde(alias = "AudioLanguages")]
+    audio_languages: String,
     #[serde(alias = "Fields")]
     fields: String,
     #[serde(alias = "IsPlayed")]
@@ -247,6 +306,8 @@ impl FromRequestParts<App> for Browse {
                         | "includeitemtypes"
                         | "excludeitemtypes"
                         | "mediatypes"
+                        | "subtitlelanguages"
+                        | "audiolanguages"
                         | "filters"
                         | "sortby"
                         | "sortorder"
@@ -282,21 +343,35 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
     CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id) END child_count,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played, coalesce(favorite,0) favorite,
-    coalesce(play_count,0) play_count,last_played,";
+    coalesce(play_count,0) play_count,last_played,rating,";
+
+const STREAMS: &str = "streams, (SELECT json_group_array(json(stream) ORDER BY stream_index)
+    FROM subtitles WHERE owner=entry.id) external";
+
+enum Projection {
+    Items,
+    Count,
+    Languages,
+}
 
 fn filtered(
     query: &Browse,
     page: &Page,
     user: &User,
-    count: bool,
+    projection: Projection,
 ) -> QueryBuilder<'static, Sqlite> {
-    let mut sql = QueryBuilder::new(if count { "SELECT count(*)" } else { COLUMNS });
-    if !count {
+    let mut sql = QueryBuilder::new(match projection {
+        Projection::Items => COLUMNS,
+        Projection::Count => "SELECT count(*)",
+        Projection::Languages => "SELECT DISTINCT tracks.kind, tracks.language",
+    });
+    let items = matches!(projection, Projection::Items);
+    if items {
         sql.push(
             if contains(&query.fields, "MediaSources") || contains(&query.fields, "MediaStreams") {
-                "streams"
+                STREAMS
             } else {
-                "'' streams"
+                "'' streams, '[]' external"
             },
         );
     }
@@ -309,14 +384,35 @@ fn filtered(
         .or(contains(&query.filters, "IsPlayed").then_some(true))
         .or(contains(&query.filters, "IsUnplayed").then_some(false));
     sql.push(" FROM entries entry");
-    if !count {
-        sql.push(" LEFT JOIN items ON items.id=entry.id");
-    }
-    if !count || resume || favorite.is_some() || played.is_some() {
+    match projection {
+        Projection::Items => sql.push(" LEFT JOIN items ON items.id=entry.id"),
+        Projection::Languages => sql.push(" JOIN track_languages tracks ON tracks.owner=entry.id"),
+        Projection::Count => &mut sql,
+    };
+    if items || resume || favorite.is_some() || played.is_some() {
         sql.push(" LEFT JOIN progress ON item_id=entry.id AND user_id=")
             .push_bind(user.id.clone());
     }
     sql.push(" WHERE 1");
+    if let Some(value) = query.has_subtitles {
+        sql.push(" AND (entry.id IN (SELECT owner FROM track_languages WHERE kind='Subtitle'))=")
+            .push_bind(value);
+    }
+    for (kind, languages) in [
+        ("Subtitle", &query.subtitle_languages),
+        ("Audio", &query.audio_languages),
+    ] {
+        if !languages.is_empty() {
+            sql.push(" AND entry.id IN (SELECT owner FROM track_languages WHERE kind=")
+                .push_bind(kind)
+                .push(" AND language COLLATE NOCASE IN (");
+            let mut params = sql.separated(",");
+            for language in languages.split(',') {
+                params.push_bind(language.trim().to_owned());
+            }
+            sql.push("))");
+        }
+    }
     if resume {
         sql.push(" AND position>0");
     }
@@ -425,7 +521,7 @@ fn filtered(
 async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiResult<Json<Value>> {
     let term = search_key(&query.search_term);
     let original_term = std::mem::replace(&mut query.search_term, term);
-    let mut sql = filtered(&query, &page, user, false);
+    let mut sql = filtered(&query, &page, user, Projection::Items);
     let sort = match page {
         Page::Latest => "added DESC",
         Page::Resume => "last_played DESC",
@@ -473,7 +569,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     {
         rows.len() as i64
     } else {
-        filtered(&query, &page, user, true)
+        filtered(&query, &page, user, Projection::Count)
             .build_query_scalar()
             .fetch_one(&mut *tx)
             .await?
@@ -562,7 +658,7 @@ async fn resume(
 
 pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     let mut sql = QueryBuilder::new(COLUMNS);
-    sql.push("streams FROM entries entry LEFT JOIN items ON items.id=entry.id LEFT JOIN progress ON item_id=entry.id AND user_id=")
+    sql.push(STREAMS).push(" FROM entries entry LEFT JOIN items ON items.id=entry.id LEFT JOIN progress ON item_id=entry.id AND user_id=")
         .push_bind(&user.id)
         .push(" WHERE entry.id=")
         .push_bind(id.replace('-', ""));
@@ -631,4 +727,106 @@ pub async fn user_data(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     Ok(Json(find(&app, &user, &id).await?.user_data()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserQuery {
+    #[serde(alias = "UserId")]
+    user_id: Option<String>,
+    #[serde(alias = "Likes")]
+    likes: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
+struct UserDataUpdate {
+    rating: Option<f64>,
+    likes: Option<bool>,
+    is_favorite: Option<bool>,
+    played: Option<bool>,
+    play_count: Option<i32>,
+    playback_position_ticks: Option<i64>,
+    last_played_date: Option<String>,
+}
+
+async fn rate(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Query(query): Query<UserQuery>,
+    method: axum::http::Method,
+) -> ApiResult<Json<Value>> {
+    let likes = query.likes.filter(|_| method == axum::http::Method::POST);
+    let update = UserDataUpdate {
+        likes,
+        ..Default::default()
+    };
+    save_data(app, user, id, query, update, true).await
+}
+
+async fn update_data(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Query(query): Query<UserQuery>,
+    Json(update): Json<UserDataUpdate>,
+) -> ApiResult<Json<Value>> {
+    save_data(app, user, id, query, update, false).await
+}
+
+async fn save_data(
+    app: App,
+    user: User,
+    id: String,
+    query: UserQuery,
+    update: UserDataUpdate,
+    replace_rating: bool,
+) -> ApiResult<Json<Value>> {
+    if query
+        .user_id
+        .is_some_and(|target| target.replace('-', "") != user.id)
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    let rating = update
+        .rating
+        .or_else(|| update.likes.map(|liked| if liked { 10.0 } else { 1.0 }));
+    if rating.is_some_and(|value| !(0.0..=10.0).contains(&value))
+        || update.play_count.is_some_and(|value| value < 0)
+        || update
+            .playback_position_ticks
+            .is_some_and(|value| value < 0)
+        || update
+            .last_played_date
+            .as_deref()
+            .is_some_and(|date| chrono::DateTime::parse_from_rfc3339(date).is_err())
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let result = sqlx::query(
+        "INSERT INTO progress(user_id,item_id,rating,favorite,played,play_count,position,last_played)
+         SELECT ?1,id,?2,coalesce(?3,0),coalesce(?4,0),coalesce(?5,0),coalesce(?6,0),?7
+         FROM items WHERE id=?8
+         ON CONFLICT(user_id,item_id) DO UPDATE SET
+            rating=CASE WHEN ?9 THEN ?2 ELSE coalesce(?2,rating) END,
+            favorite=coalesce(?3,favorite), played=coalesce(?4,played),
+            play_count=coalesce(?5,play_count), position=coalesce(?6,position),
+            last_played=coalesce(?7,last_played)"
+    )
+    .bind(&user.id)
+    .bind(rating)
+    .bind(update.is_favorite)
+    .bind(update.played)
+    .bind(update.play_count)
+    .bind(update.playback_position_ticks)
+    .bind(update.last_played_date)
+    .bind(id.replace('-', ""))
+    .bind(replace_rating)
+    .execute(&app.db)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    user_data(State(app), Extension(user), Path(id)).await
 }

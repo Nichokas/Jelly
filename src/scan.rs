@@ -4,7 +4,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use serde_json::{Value, json};
 use sqlx::QueryBuilder;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     process::Stdio,
     time::{Duration, UNIX_EPOCH},
 };
@@ -36,6 +36,7 @@ struct MediaFile {
 #[derive(Default)]
 struct Snapshot {
     pictures: crate::library::Pictures,
+    subtitles: BTreeSet<String>,
     missing: HashMap<String, (i64, i64)>,
     changed: Vec<MediaFile>,
     stats: Stats,
@@ -78,6 +79,10 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             "mp3" | "m4a" | "m4b" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "wma"
             | "alac" | "mka" | "aif" | "aiff" | "ape" | "ac3" | "dts" | "wv" => "Audio",
             "jpg" | "jpeg" | "png" | "webp" => "Image",
+            "srt" | "vtt" => {
+                snapshot.subtitles.insert(path.to_owned());
+                continue;
+            }
             _ => continue,
         };
         let metadata = entry.metadata()?;
@@ -226,6 +231,7 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
     let scanner = app.clone();
     let Snapshot {
         pictures,
+        subtitles,
         changed,
         missing,
         mut stats,
@@ -236,7 +242,13 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
             .fetch_optional(&app.db)
             .await?;
     let new_artwork = (previous.as_ref() != Some(&fingerprint)).then_some(fingerprint);
-    if changed.is_empty() && missing.is_empty() && new_artwork.is_none() {
+    let subtitle_key = crate::subtitles::fingerprint(&subtitles);
+    let previous: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key='subtitles'")
+            .fetch_optional(&app.db)
+            .await?;
+    let update_subtitles = previous.as_ref() != Some(&subtitle_key) || !changed.is_empty();
+    if !update_subtitles && missing.is_empty() && new_artwork.is_none() {
         return Ok(stats);
     }
     let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(2));
@@ -287,6 +299,13 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
     }
     if new_artwork.is_some() || stats.added > 0 || stats.removed > 0 {
         crate::library::sync(&mut tx, &pictures, new_artwork, stats.removed > 0).await?;
+    }
+    if update_subtitles {
+        crate::subtitles::sync(&mut tx, &subtitles).await?;
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('subtitles',?)")
+            .bind(subtitle_key)
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query("DROP TABLE temp.scanned")
         .execute(&mut *tx)

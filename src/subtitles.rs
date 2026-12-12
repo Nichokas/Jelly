@@ -1,0 +1,272 @@
+use crate::{ApiError, ApiResult, App, stream::open_media};
+use axum::{
+    extract::{Path, Query, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::SqliteConnection;
+use std::{collections::BTreeSet, fmt::Write};
+use tokio::{io::AsyncReadExt, task};
+
+pub fn fingerprint(paths: &BTreeSet<String>) -> String {
+    let mut hash = Sha256::new();
+    for path in paths {
+        hash.update(path);
+        hash.update([0]);
+    }
+    format!("{:x}", hash.finalize())
+}
+
+pub async fn sync(db: &mut SqliteConnection, paths: &BTreeSet<String>) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM subtitles")
+        .execute(&mut *db)
+        .await?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut after = String::new();
+    loop {
+        let movies: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT id,path,coalesce((SELECT max(value->>'Index')+1 FROM json_each(streams)),0)
+             FROM items WHERE kind='Movie' AND id>? ORDER BY id LIMIT 256",
+        )
+        .bind(&after)
+        .fetch_all(&mut *db)
+        .await?;
+        if movies.is_empty() {
+            return Ok(());
+        }
+        for (id, movie, mut index) in movies {
+            after.clone_from(&id);
+            let Some((stem, _)) = movie.rsplit_once('.') else {
+                continue;
+            };
+            let prefix = format!("{stem}.");
+            for path in paths.range(prefix.clone()..) {
+                let Some(suffix) = path.strip_prefix(&prefix) else {
+                    break;
+                };
+                let suffix = suffix.to_ascii_lowercase();
+                let mut parts = suffix.split('.');
+                let codec = parts.next_back().unwrap();
+                let mut language = None;
+                let mut forced = false;
+                let mut default = false;
+                let mut impaired = false;
+                let valid = parts.all(|tag| {
+                    match tag {
+                        "forced" | "foreign" => forced = true,
+                        "default" => default = true,
+                        "sdh" | "hi" | "cc" => impaired = true,
+                        _ if language.is_none()
+                            && (2..=3).contains(&tag.len())
+                            && tag.bytes().all(|byte| byte.is_ascii_alphabetic()) =>
+                        {
+                            language = Some(tag)
+                        }
+                        _ => return false,
+                    }
+                    true
+                });
+                if !valid || !matches!(codec, "srt" | "vtt") {
+                    continue;
+                }
+                let track = json!({
+                    "Type":"Subtitle","Index":index,"Codec":codec,"Language":language,
+                    "DisplayTitle":language.unwrap_or("External"),"IsExternal":true,
+                    "IsDefault":default,"IsForced":forced,"IsHearingImpaired":impaired,
+                    "IsTextSubtitleStream":true,"SupportsExternalStream":true,
+                    "DeliveryMethod":"External","IsExternalUrl":false,
+                    "DeliveryUrl":format!("/Videos/{id}/{id}/Subtitles/{index}/Stream.vtt")
+                });
+                sqlx::query(
+                    "INSERT INTO subtitles(owner,stream_index,path,stream) VALUES (?,?,?,?)",
+                )
+                .bind(&id)
+                .bind(index)
+                .bind(path)
+                .bind(track.to_string())
+                .execute(&mut *db)
+                .await?;
+                index += 1;
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Track {
+    #[serde(rename = "itemId")]
+    item: String,
+    source: String,
+    index: u32,
+    start: Option<u64>,
+    resource: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Timing {
+    start_position_ticks: u64,
+    end_position_ticks: Option<u64>,
+    copy_timestamps: bool,
+    add_vtt_time_map: bool,
+}
+
+fn milliseconds(value: &str) -> Option<u64> {
+    let (time, fraction) = value.split_once([',', '.'])?;
+    let mut parts = time.rsplit(':');
+    let seconds = parts.next()?.parse::<u64>().ok()?;
+    let minutes = parts.next()?.parse::<u64>().ok()?;
+    let hours = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+    if parts.next().is_some() || seconds >= 60 || minutes >= 60 || fraction.len() != 3 {
+        return None;
+    }
+    Some(((u64::from(hours) * 60 + minutes) * 60 + seconds) * 1000 + fraction.parse::<u64>().ok()?)
+}
+
+fn stamp(time: u64, separator: char) -> String {
+    format!(
+        "{:02}:{:02}:{:02}{separator}{:03}",
+        time / 3600000,
+        time / 60000 % 60,
+        time / 1000 % 60,
+        time % 1000
+    )
+}
+
+fn convert(text: &str, format: &str, timing: Timing) -> ApiResult<String> {
+    let vtt = format == "vtt";
+    let start = timing.start_position_ticks / 10000;
+    let end = timing
+        .end_position_ticks
+        .map_or(u64::MAX, |ticks| ticks / 10000);
+    if end <= start {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let offset = if timing.copy_timestamps { 0 } else { start };
+    let mut output = String::new();
+    if format == "js" {
+        output.push_str("{\"TrackEvents\":[");
+    }
+    if vtt {
+        output.push_str("WEBVTT\n");
+        if timing.add_vtt_time_map {
+            output.push_str("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n");
+        }
+        output.push('\n');
+    }
+    let separator = if vtt { '.' } else { ',' };
+    let mut count = 0;
+    for block in text
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .split("\n\n")
+    {
+        let mut lines = block.trim().lines();
+        let Some((from, to)) = lines.find_map(|line| line.split_once(" --> ")) else {
+            continue;
+        };
+        let (Some(from), Some(to)) = (
+            milliseconds(from),
+            milliseconds(to.split_whitespace().next().unwrap_or("")),
+        ) else {
+            continue;
+        };
+        if to <= start || from >= end || from >= to {
+            continue;
+        }
+        count += 1;
+        let from = from.max(start) - offset;
+        let to = to.min(end) - offset;
+        if format == "js" {
+            if count > 1 {
+                output.push(',');
+            }
+            let event = json!({
+                "Id":count.to_string(), "Text":lines.collect::<Vec<_>>().join("\n"),
+                "StartPositionTicks":from.saturating_mul(10000),
+                "EndPositionTicks":to.saturating_mul(10000)
+            });
+            write!(output, "{event}").unwrap();
+            continue;
+        }
+        if !vtt {
+            writeln!(output, "{count}").unwrap();
+        }
+        writeln!(
+            output,
+            "{} --> {}",
+            stamp(from, separator),
+            stamp(to, separator)
+        )
+        .unwrap();
+        for line in lines {
+            writeln!(output, "{line}").unwrap();
+        }
+        output.push('\n');
+    }
+    if format == "js" {
+        output.push_str("]}");
+    }
+    Ok(output)
+}
+
+pub async fn stream(
+    State(app): State<App>,
+    Path(track): Path<Track>,
+    Query(mut timing): Query<Timing>,
+) -> ApiResult<Response> {
+    let id = track.item.replace('-', "");
+    let resource = track.resource.to_ascii_lowercase();
+    if track.source.replace('-', "") != id {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    let format = resource.strip_prefix("stream.").unwrap_or("");
+    let mime = match format {
+        "vtt" => "text/vtt; charset=utf-8",
+        "srt" => "application/x-subrip; charset=utf-8",
+        "js" => "text/plain; charset=utf-8",
+        _ => return Err(ApiError(StatusCode::NOT_FOUND)),
+    };
+    let path: String =
+        sqlx::query_scalar("SELECT path FROM subtitles WHERE owner=? AND stream_index=?")
+            .bind(id)
+            .bind(track.index)
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let same_format = path
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(format));
+    let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    if length > 2 * 1024 * 1024 {
+        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+    let mut text = String::new();
+    file.take(length)
+        .read_to_string(&mut text)
+        .await
+        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
+    timing.start_position_ticks = track.start.unwrap_or(timing.start_position_ticks);
+    if !same_format
+        || timing.start_position_ticks != 0
+        || timing.end_position_ticks.is_some()
+        || timing.add_vtt_time_map
+    {
+        text = convert(&text, format, timing)?;
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        text,
+    )
+        .into_response())
+}

@@ -1,6 +1,6 @@
 [package]
-name = "jellyfin-rs"
-version = "0.1.0"
+name = "jelly"
+version = "0.1.0-alpha.1"
 edition = "2024"
 publish = false
 
