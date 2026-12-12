@@ -1,0 +1,761 @@
+use super::{Browse, COLUMNS, Item, contains, item_columns, search_key};
+use crate::{ApiError, ApiResult, App, artwork, auth::User};
+use axum::{
+    Extension, Json, Router,
+    extract::{FromRequestParts, Path, Query, State},
+    http::{StatusCode, request::Parts},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{FromRow, SqliteConnection};
+use std::collections::{HashMap, HashSet, VecDeque};
+use uuid::Uuid;
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/Playlists", post(create))
+        .route("/Playlists/{id}", get(playlist).post(update))
+        .route("/Playlists/{id}/Items", get(items).post(add).delete(remove))
+        .route(
+            "/Playlists/{id}/Items/{entry}/Move/{index}",
+            post(move_entry),
+        )
+        .route("/Playlists/{id}/InstantMix", get(instant_mix))
+        .route("/Playlists/{id}/Users", get(users))
+        .route(
+            "/Playlists/{id}/Users/{user}",
+            get(permission).post(set_user).delete(remove_user),
+        )
+}
+
+const BAD_REQUEST: ApiError = ApiError(StatusCode::BAD_REQUEST);
+const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND);
+const FORBIDDEN: ApiError = ApiError(StatusCode::FORBIDDEN);
+
+fn uuid(value: &str) -> ApiResult<String> {
+    Uuid::parse_str(value.trim())
+        .map(|id| id.simple().to_string())
+        .map_err(|_| BAD_REQUEST)
+}
+
+fn new_id() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+#[derive(FromRow)]
+struct Playlist {
+    id: String,
+    name: String,
+    media_type: String,
+    is_public: bool,
+    owner_id: String,
+    can_edit: bool,
+}
+
+enum Access {
+    Read,
+    Edit,
+    Owner,
+}
+
+const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit FROM playlists p
+    LEFT JOIN playlist_users u ON p.id=u.playlist_id AND u.user_id=?1
+    WHERE (p.owner_id=?1 OR p.is_public OR u.user_id IS NOT NULL)";
+
+pub(super) const FOLDER: &str = "bf79f3055bed4a178d65bcf7439fde81";
+
+pub(super) async fn has_visible(app: &App, user: &User) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(&format!("SELECT EXISTS({VISIBLE})"))
+        .bind(&user.id)
+        .fetch_one(&app.db)
+        .await?)
+}
+
+impl Playlist {
+    async fn load(
+        db: &mut SqliteConnection,
+        user: &User,
+        id: &str,
+        access: Access,
+    ) -> ApiResult<Self> {
+        let playlist: Self = sqlx::query_as(&format!("{VISIBLE} AND p.id=?2"))
+            .bind(&user.id)
+            .bind(uuid(id)?)
+            .fetch_optional(db)
+            .await?
+            .ok_or(NOT_FOUND)?;
+        if playlist.owner_id == user.id
+            || matches!(access, Access::Read)
+            || (matches!(access, Access::Edit) && playlist.can_edit)
+        {
+            Ok(playlist)
+        } else {
+            Err(FORBIDDEN)
+        }
+    }
+
+    async fn shares(&self, db: &mut SqliteConnection) -> ApiResult<Vec<Share>> {
+        Ok(sqlx::query_as(
+            "SELECT user_id,can_edit FROM playlist_users WHERE playlist_id=? ORDER BY user_id",
+        )
+        .bind(&self.id)
+        .fetch_all(db)
+        .await?)
+    }
+
+    async fn share(&self, db: &mut SqliteConnection, share: Share) -> ApiResult<()> {
+        let id = uuid(&share.user_id)?;
+        if self.owner_id == id {
+            return Err(BAD_REQUEST);
+        }
+        let result = sqlx::query(
+            "INSERT INTO playlist_users(playlist_id,user_id,can_edit)
+            SELECT ?,id,? FROM users WHERE id=?
+            ON CONFLICT(playlist_id,user_id) DO UPDATE SET can_edit=excluded.can_edit",
+        )
+        .bind(&self.id)
+        .bind(share.can_edit)
+        .bind(id)
+        .execute(db)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(NOT_FOUND);
+        }
+        Ok(())
+    }
+
+    async fn entries(&self, db: &mut SqliteConnection) -> ApiResult<Vec<Entry>> {
+        Ok(sqlx::query_as(
+            "SELECT entry_id,item_id FROM playlist_entries WHERE playlist_id=? ORDER BY ordinal",
+        )
+        .bind(&self.id)
+        .fetch_all(db)
+        .await?)
+    }
+
+    async fn save_entries(&self, db: &mut SqliteConnection, entries: &[Entry]) -> ApiResult<()> {
+        sqlx::query("DELETE FROM playlist_entries WHERE playlist_id=?")
+            .bind(&self.id)
+            .execute(&mut *db)
+            .await?;
+        let result = sqlx::query(
+            "INSERT INTO playlist_entries(playlist_id,ordinal,entry_id,item_id)
+            SELECT ?,e.key,e.value->>'entry_id',i.id FROM json_each(?) e
+            JOIN items i ON i.id=e.value->>'item_id'",
+        )
+        .bind(&self.id)
+        .bind(
+            serde_json::to_string(entries)
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
+        )
+        .execute(db)
+        .await?;
+        if result.rows_affected() != entries.len() as u64 {
+            return Err(NOT_FOUND);
+        }
+        Ok(())
+    }
+}
+
+#[derive(FromRow, Serialize)]
+struct Entry {
+    entry_id: String,
+    item_id: String,
+}
+
+fn replace(previous: Vec<Entry>, ids: Vec<String>) -> ApiResult<Vec<Entry>> {
+    let mut existing = HashMap::<String, VecDeque<String>>::new();
+    for entry in previous {
+        existing
+            .entry(entry.item_id)
+            .or_default()
+            .push_back(entry.entry_id);
+    }
+    ids.into_iter()
+        .map(|id| {
+            let item_id = uuid(&id)?;
+            let entry_id = existing
+                .get_mut(&item_id)
+                .and_then(VecDeque::pop_front)
+                .unwrap_or_else(new_id);
+            Ok(Entry { entry_id, item_id })
+        })
+        .collect()
+}
+
+#[derive(FromRow, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Share {
+    #[serde(alias = "userId")]
+    user_id: String,
+    #[serde(default, alias = "canEdit")]
+    can_edit: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Changes {
+    #[serde(alias = "name")]
+    name: Option<String>,
+    #[serde(alias = "ids")]
+    ids: Option<Vec<String>>,
+    #[serde(alias = "userId")]
+    user_id: Option<String>,
+    #[serde(alias = "mediaType")]
+    media_type: Option<String>,
+    #[serde(alias = "users")]
+    users: Option<Vec<Share>>,
+    #[serde(alias = "isPublic")]
+    is_public: Option<bool>,
+}
+
+#[derive(Default)]
+struct Options {
+    ids: Vec<String>,
+    entry_ids: Vec<String>,
+    name: Option<String>,
+    media_type: Option<String>,
+    position: Option<usize>,
+    start: u32,
+    limit: Option<u32>,
+    fields: String,
+    enable_images: Option<bool>,
+    enable_user_data: Option<bool>,
+    image_type_limit: Option<u32>,
+    image_types: Vec<String>,
+}
+
+fn check_user(user: &User, requested: Option<&str>) -> ApiResult<()> {
+    if let Some(id) = requested
+        && uuid(id)? != user.id
+    {
+        return Err(FORBIDDEN);
+    }
+    Ok(())
+}
+
+impl FromRequestParts<App> for Options {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &App) -> ApiResult<Self> {
+        let user = parts
+            .extensions
+            .get::<User>()
+            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+        let Query(pairs) =
+            Query::<Vec<(String, String)>>::try_from_uri(&parts.uri).map_err(|_| BAD_REQUEST)?;
+        let mut options = Self::default();
+        for (key, value) in pairs {
+            let values = || value.split(',').map(|s| s.trim().to_owned());
+            match key.to_ascii_lowercase().as_str() {
+                "userid" => check_user(user, Some(&value))?,
+                "name" => options.name = Some(value),
+                "mediatype" => options.media_type = Some(value),
+                "ids" => options.ids.extend(values()),
+                "entryids" => options.entry_ids.extend(values()),
+                "fields" => {
+                    options.fields.push(',');
+                    options.fields.push_str(&value);
+                }
+                "position" => options.position = Some(value.parse().map_err(|_| BAD_REQUEST)?),
+                "startindex" => options.start = value.parse().map_err(|_| BAD_REQUEST)?,
+                "limit" => options.limit = Some(value.parse().map_err(|_| BAD_REQUEST)?),
+                "enableimages" => {
+                    options.enable_images = Some(value.parse().map_err(|_| BAD_REQUEST)?)
+                }
+                "enableuserdata" => {
+                    options.enable_user_data = Some(value.parse().map_err(|_| BAD_REQUEST)?)
+                }
+                "imagetypelimit" => {
+                    options.image_type_limit = Some(value.parse().map_err(|_| BAD_REQUEST)?)
+                }
+                "enableimagetypes" => options.image_types.extend(values()),
+                _ => {}
+            }
+        }
+        Ok(options)
+    }
+}
+
+fn name(value: &str) -> ApiResult<&str> {
+    let value = value.trim();
+    if value.is_empty() {
+        Err(BAD_REQUEST)
+    } else {
+        Ok(value)
+    }
+}
+
+async fn create(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    query: Options,
+    body: Option<Json<Changes>>,
+) -> ApiResult<Json<Value>> {
+    let changes = body.map(|Json(dto)| dto).unwrap_or_default();
+    check_user(&user, changes.user_id.as_deref())?;
+    let entries = replace(vec![], changes.ids.unwrap_or(query.ids))?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let media_type = match changes.media_type.or(query.media_type) {
+        Some(value) => ["Unknown", "Video", "Audio", "Photo", "Book"]
+            .into_iter()
+            .find(|kind| kind.eq_ignore_ascii_case(&value))
+            .ok_or(BAD_REQUEST)?,
+        None => {
+            let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM items WHERE id=?")
+                .bind(entries.first().map(|entry| &entry.item_id))
+                .fetch_optional(&mut *tx)
+                .await?;
+            if kind.as_deref() == Some("Movie") {
+                "Video"
+            } else {
+                "Audio"
+            }
+        }
+    };
+    let id = new_id();
+    sqlx::query("INSERT INTO playlists(id,owner_id,name,media_type,is_public) VALUES (?,?,?,?,?)")
+        .bind(&id)
+        .bind(&user.id)
+        .bind(name(&changes.name.or(query.name).ok_or(BAD_REQUEST)?)?)
+        .bind(media_type)
+        .bind(changes.is_public.unwrap_or(true))
+        .execute(&mut *tx)
+        .await?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+    playlist.save_entries(&mut tx, &entries).await?;
+    for share in changes.users.unwrap_or_default() {
+        playlist.share(&mut tx, share).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"Id":id})))
+}
+
+async fn playlist(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let mut tx = app.db.begin().await?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Read).await?;
+    let shares = playlist.shares(&mut tx).await?;
+    let ids: Vec<_> = playlist
+        .entries(&mut tx)
+        .await?
+        .into_iter()
+        .map(|entry| entry.item_id)
+        .collect();
+    tx.commit().await?;
+    Ok(Json(
+        json!({"OpenAccess":playlist.is_public,"Shares":shares,"ItemIds":ids}),
+    ))
+}
+
+async fn update(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Json(changes): Json<Changes>,
+) -> ApiResult<StatusCode> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let access = if changes.users.is_some() || changes.is_public.is_some() {
+        Access::Owner
+    } else {
+        Access::Edit
+    };
+    let playlist = Playlist::load(&mut tx, &user, &id, access).await?;
+    sqlx::query(
+        "UPDATE playlists SET name=coalesce(?,name),is_public=coalesce(?,is_public) WHERE id=?",
+    )
+    .bind(changes.name.as_deref().map(name).transpose()?)
+    .bind(changes.is_public)
+    .bind(&playlist.id)
+    .execute(&mut *tx)
+    .await?;
+    if let Some(ids) = changes.ids {
+        let entries = replace(playlist.entries(&mut tx).await?, ids)?;
+        playlist.save_entries(&mut tx, &entries).await?;
+    }
+    if let Some(shares) = changes.users {
+        sqlx::query("DELETE FROM playlist_users WHERE playlist_id=?")
+            .bind(&playlist.id)
+            .execute(&mut *tx)
+            .await?;
+        for share in shares {
+            playlist.share(&mut tx, share).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn delete(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+    sqlx::query("DELETE FROM playlists WHERE id=?")
+        .bind(playlist.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+enum Edit {
+    Add(Vec<Entry>, Option<usize>),
+    Move(String, usize),
+    Remove(HashSet<String>),
+}
+
+impl Edit {
+    async fn apply(self, app: &App, user: &User, id: &str) -> ApiResult<StatusCode> {
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        let playlist = Playlist::load(&mut tx, user, id, Access::Edit).await?;
+        let mut entries = playlist.entries(&mut tx).await?;
+        match self {
+            Edit::Add(new, position) => {
+                let index = position.unwrap_or(entries.len());
+                if new.is_empty() || index > entries.len() {
+                    return Err(BAD_REQUEST);
+                }
+                entries.splice(index..index, new);
+            }
+            Edit::Move(entry_id, index) => {
+                let current = entries
+                    .iter()
+                    .position(|entry| entry.entry_id == entry_id)
+                    .ok_or(NOT_FOUND)?;
+                if index >= entries.len() {
+                    return Err(BAD_REQUEST);
+                }
+                let entry = entries.remove(current);
+                entries.insert(index, entry);
+            }
+            Edit::Remove(mut ids) => {
+                if ids.is_empty() {
+                    return Err(BAD_REQUEST);
+                }
+                entries.retain(|entry| !ids.remove(&entry.entry_id));
+                if !ids.is_empty() {
+                    return Err(NOT_FOUND);
+                }
+            }
+        }
+        playlist.save_entries(&mut tx, &entries).await?;
+        tx.commit().await?;
+        Ok(StatusCode::NO_CONTENT)
+    }
+}
+
+async fn add(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    query: Options,
+) -> ApiResult<StatusCode> {
+    Edit::Add(replace(vec![], query.ids)?, query.position)
+        .apply(&app, &user, &id)
+        .await
+}
+
+async fn move_entry(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path((id, entry, index)): Path<(String, String, usize)>,
+) -> ApiResult<StatusCode> {
+    Edit::Move(uuid(&entry)?, index)
+        .apply(&app, &user, &id)
+        .await
+}
+
+async fn remove(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    query: Options,
+) -> ApiResult<StatusCode> {
+    let ids = query
+        .entry_ids
+        .iter()
+        .map(|id| uuid(id))
+        .collect::<ApiResult<_>>()?;
+    Edit::Remove(ids).apply(&app, &user, &id).await
+}
+
+async fn users(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<Share>>> {
+    let mut tx = app.db.begin().await?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+    let shares = playlist.shares(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(shares))
+}
+
+async fn permission(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path((id, target)): Path<(String, String)>,
+) -> ApiResult<Json<Share>> {
+    let user_id = uuid(&target)?;
+    let access = if user_id == user.id {
+        Access::Read
+    } else {
+        Access::Owner
+    };
+    let mut tx = app.db.begin().await?;
+    let playlist = Playlist::load(&mut tx, &user, &id, access).await?;
+    let can_edit = if user_id == playlist.owner_id {
+        true
+    } else {
+        sqlx::query_scalar("SELECT can_edit FROM playlist_users WHERE playlist_id=? AND user_id=?")
+            .bind(playlist.id)
+            .bind(&user_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(NOT_FOUND)?
+    };
+    tx.commit().await?;
+    Ok(Json(Share { user_id, can_edit }))
+}
+
+#[derive(Deserialize)]
+struct UpdateUser {
+    #[serde(rename = "CanEdit", alias = "canEdit")]
+    can_edit: Option<bool>,
+}
+
+async fn set_user(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path((id, user_id)): Path<(String, String)>,
+    Json(update): Json<UpdateUser>,
+) -> ApiResult<StatusCode> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+    if let Some(can_edit) = update.can_edit {
+        playlist.share(&mut tx, Share { user_id, can_edit }).await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_user(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path((id, target)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+    let result = sqlx::query("DELETE FROM playlist_users WHERE playlist_id=? AND user_id=?")
+        .bind(playlist.id)
+        .bind(uuid(&target)?)
+        .execute(&mut *tx)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(NOT_FOUND);
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(FromRow)]
+struct Track {
+    #[sqlx(flatten)]
+    item: Item,
+    entry_id: Option<String>,
+}
+
+async fn items(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    query: Options,
+) -> ApiResult<Json<Value>> {
+    tracks(&app, &user, &id, query, false).await
+}
+
+async fn instant_mix(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    query: Options,
+) -> ApiResult<Json<Value>> {
+    tracks(&app, &user, &id, query, true).await
+}
+
+async fn tracks(
+    app: &App,
+    user: &User,
+    id: &str,
+    query: Options,
+    mix: bool,
+) -> ApiResult<Json<Value>> {
+    let mut tx = app.db.begin().await?;
+    let playlist = Playlist::load(&mut tx, user, id, Access::Read).await?;
+    let (entry_id, order) = if mix {
+        (
+            "NULL",
+            "WHERE entry.kind='Audio' AND entry.id IN (
+            SELECT item_id FROM playlist_entries WHERE playlist_id=?2
+            UNION SELECT related.owner FROM playlist_entries seed
+            JOIN entries audio ON audio.id=seed.item_id AND audio.kind='Audio'
+            JOIN facets f ON f.owner=audio.id AND f.kind IN ('Genre','Tag')
+            JOIN facets related ON related.entity_id=f.entity_id AND related.kind=f.kind
+            WHERE seed.playlist_id=?2) ORDER BY random()",
+        )
+    } else {
+        (
+            "pe.entry_id",
+            "JOIN playlist_entries pe ON pe.item_id=entry.id WHERE pe.playlist_id=?2 ORDER BY pe.ordinal",
+        )
+    };
+    let (metadata, streams) = item_columns(&query.fields);
+    let sql = format!(
+        "{COLUMNS}{metadata}{streams},{entry_id} AS entry_id
+        FROM entries entry JOIN items ON items.id=entry.id
+        LEFT JOIN metadata ON metadata.owner=entry.id
+        LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?1
+        {order} LIMIT ?3 OFFSET ?4"
+    );
+    let limit = query
+        .limit
+        .map(i64::from)
+        .unwrap_or(if mix { 100 } else { -1 });
+    let rows = sqlx::query_as::<_, Track>(&sql)
+        .bind(&user.id)
+        .bind(&playlist.id)
+        .bind(limit)
+        .bind(query.start)
+        .fetch_all(&mut *tx)
+        .await?;
+    let total = if mix {
+        rows.len() as i64
+    } else {
+        sqlx::query_scalar("SELECT count(*) FROM playlist_entries WHERE playlist_id=?")
+            .bind(&playlist.id)
+            .fetch_one(&mut *tx)
+            .await?
+    };
+    tx.commit().await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut dto = row.item.dto(app, &query.fields)?;
+        if let Some(id) = row.entry_id {
+            dto["PlaylistItemId"] = json!(id);
+        }
+        if query.enable_user_data == Some(false) {
+            dto.as_object_mut().unwrap().remove("UserData");
+        }
+        items.push(dto);
+    }
+    if query.enable_images != Some(false) && query.image_type_limit != Some(0) {
+        for chunk in items.chunks_mut(500) {
+            artwork::attach(app, chunk).await?;
+        }
+        if !query.image_types.is_empty() {
+            let enabled = |kind: &str| {
+                query
+                    .image_types
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(kind))
+            };
+            for dto in &mut items {
+                dto["ImageTags"]
+                    .as_object_mut()
+                    .unwrap()
+                    .retain(|kind, _| enabled(kind));
+                if !enabled("Backdrop") {
+                    dto["BackdropImageTags"] = json!([]);
+                    dto.as_object_mut()
+                        .unwrap()
+                        .remove("ParentBackdropImageTags");
+                    dto.as_object_mut().unwrap().remove("ParentBackdropItemId");
+                }
+                if !enabled("Primary") {
+                    dto.as_object_mut().unwrap().remove("SeriesPrimaryImageTag");
+                }
+            }
+        }
+    }
+    Ok(Json(
+        json!({"Items":items,"StartIndex":query.start,"TotalRecordCount":total}),
+    ))
+}
+
+#[derive(FromRow)]
+struct Summary {
+    #[sqlx(flatten)]
+    playlist: Playlist,
+    child_count: i64,
+    ticks: i64,
+}
+
+impl Summary {
+    fn dto(&self, app: &App, user: &User) -> Value {
+        let p = &self.playlist;
+        json!({"Id":p.id,"Name":p.name,"Type":"Playlist","IsFolder":true,"MediaType":p.media_type,
+            "ServerId":app.server_id,"ParentId":FOLDER,"ChildCount":self.child_count,"RunTimeTicks":self.ticks,
+            "DisplayPreferencesId":p.id,"ImageTags":{},"BackdropImageTags":[],
+            "CanDelete":user.id==p.owner_id,"CanDownload":false,"PlayAccess":"Full"})
+    }
+}
+
+const SUMMARY: &str =
+    "SELECT visible.*,count(pe.entry_id) child_count,coalesce(sum(i.duration_ticks),0) ticks
+    FROM visible LEFT JOIN playlist_entries pe ON pe.playlist_id=visible.id
+    LEFT JOIN items i ON i.id=pe.item_id GROUP BY visible.id";
+
+pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Json<Value>>> {
+    let sql = format!("WITH visible AS ({VISIBLE} AND p.id=?2) {SUMMARY}");
+    let row = sqlx::query_as::<_, Summary>(&sql)
+        .bind(&user.id)
+        .bind(id.replace('-', "").to_ascii_lowercase())
+        .fetch_optional(&app.db)
+        .await?;
+    Ok(row.map(|row| Json(row.dto(app, user))))
+}
+
+pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Json<Value>> {
+    let sort = if contains(&query.sort_by, "DateCreated") {
+        "created"
+    } else {
+        "name"
+    };
+    let direction = if contains(&query.sort_order, "Descending") {
+        "DESC"
+    } else {
+        "ASC"
+    };
+    let sql = format!(
+        "WITH visible AS ({VISIBLE}) {SUMMARY} ORDER BY visible.{sort} {direction}, visible.id"
+    );
+    let mut rows = sqlx::query_as::<_, Summary>(&sql)
+        .bind(&user.id)
+        .fetch_all(&app.db)
+        .await?;
+    let term = search_key(&query.search_term);
+    let ids = query.ids.replace('-', "");
+    rows.retain(|row| {
+        let p = &row.playlist;
+        (term.is_empty() || search_key(&p.name).contains(&term))
+            && (ids.is_empty() || contains(&ids, &p.id))
+            && (query.media_types.is_empty() || contains(&query.media_types, &p.media_type))
+            && !contains(&query.exclude_item_types, "Playlist")
+    });
+    let items: Vec<_> = rows
+        .iter()
+        .skip(query.start_index as usize)
+        .take(query.limit.unwrap_or(100).min(500) as usize)
+        .map(|row| row.dto(app, user))
+        .collect();
+    Ok(Json(
+        json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
+    ))
+}

@@ -12,7 +12,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/spec_drift*.py'
-      - 'scripts/check.py'
+      - 'scripts/check*.py'
       - '.github/workflows/spec-drift.yml'
 
 permissions: {}

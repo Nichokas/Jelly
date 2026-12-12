@@ -9,6 +9,7 @@ mod playback;
 mod scan;
 mod stream;
 mod subtitles;
+mod tmdb;
 mod transcode;
 mod web;
 
@@ -39,6 +40,7 @@ pub struct App {
     pub login_slots: Arc<tokio::sync::Semaphore>,
     pub encoder: Option<Arc<tokio::sync::Semaphore>>,
     pub admin: Option<String>,
+    pub tmdb: Option<Arc<tmdb::Provider>>,
 }
 
 pub struct ApiError(pub StatusCode);
@@ -63,6 +65,7 @@ async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
         ApiError(StatusCode::SERVICE_UNAVAILABLE)
     })?;
     eprintln!("Scan: {stats:?}");
+    tmdb::notify(&app);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -89,6 +92,7 @@ fn router(app: App, address: SocketAddr) -> Router {
         .merge(artwork::routes())
         .merge(catalog::routes())
         .merge(editor::routes(&app))
+        .merge(tmdb::routes(&app))
         .merge(playback::routes())
         .merge(stream::routes())
         .route("/System/Info", get(Json(info.clone())))
@@ -144,6 +148,9 @@ async fn main() -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *schema)
         .await?;
+    sqlx::raw_sql(include_str!("playlists.sql"))
+        .execute(&mut *schema)
+        .await?;
     let has_rating: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('progress') WHERE name='rating')",
     )
@@ -174,6 +181,7 @@ async fn main() -> anyhow::Result<()> {
     auth::init(&db, &username, &password).await?;
     drop(password);
     let app = App {
+        tmdb: tmdb::Provider::configured()?,
         admin: (env::var("JFRS_ADMIN").as_deref() == Ok("1")).then_some(username),
         db,
         server_id,
@@ -185,6 +193,7 @@ async fn main() -> anyhow::Result<()> {
             .then(|| Arc::new(tokio::sync::Semaphore::new(1))),
     };
     eprintln!("Scan: {:?}", scan::scan(&app).await?);
+    tmdb::start(&app);
     let routes = router(app, address).merge(web);
     println!("{address}");
     axum::serve(

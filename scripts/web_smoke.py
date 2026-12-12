@@ -113,6 +113,11 @@ def smoke(page, origin, password):
     if not any(status == 200 and '/Images/Primary' in path for status, _, path in reported):
         raise SystemExit('Jellyfin Web did not load the show poster')
     print('PASS: Jellyfin Web loaded artwork, NFO title, plot and actor, searched and played El jardín and Pilot')
+    page.goto(origin + '/web/', wait_until='domcontentloaded')
+    page.get_by_text('Playlists', exact=True).filter(visible=True).first.click()
+    page.get_by_text('Weekend', exact=True).filter(visible=True).first.click()
+    page.get_by_text('El jardín', exact=True).filter(visible=True).first.wait_for()
+    print('PASS: Jellyfin Web opened a private playlist and displayed its movie')
 
 
 def main():
@@ -131,6 +136,10 @@ def main():
         (season.parent / 'tvshow.nfo').write_text('<tvshow><title>Local series</title></tvshow>')
         (season / 'S01E01 - Pilot.mp4').hardlink_to(movie)
         with check.server(directory, password, web=WEB) as (address, _):
+            token = check.login(address, password)
+            film, = check.request(address, '/Items?includeItemTypes=Movie', token)['Items']
+            check.request(address, '/Playlists', token, data={
+                'Name': 'Weekend', 'Ids': [film['Id']], 'IsPublic': False})
             origin = f'http://{address}'
             browser = playwright.chromium.launch(
                 executable_path=os.getenv('CHROMIUM'), headless=True,

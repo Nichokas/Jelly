@@ -1,12 +1,13 @@
 use crate::{ApiError, ApiResult, App, library, stream::open_media};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::Response,
     routing::get,
 };
+use image::ImageFormat;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::QueryBuilder;
@@ -18,6 +19,8 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
+mod variants;
+
 const IMAGE_TYPES: [&str; 5] = ["Primary", "Backdrop", "Banner", "Logo", "Thumb"];
 
 pub fn routes() -> Router<App> {
@@ -25,6 +28,11 @@ pub fn routes() -> Router<App> {
         .route("/Items/{id}/Images", get(infos))
         .route("/Items/{id}/Images/{imageType}", get(image))
         .route("/Items/{id}/Images/{imageType}/{imageIndex}", get(image))
+        .route(
+            "/Items/{id}/Images/{imageType}/{imageIndex}/{tag}/{format}/{maxWidth}/{maxHeight}/{percentPlayed}/{unplayedCount}",
+            get(image),
+        )
+        .layer(Extension(variants::Cache::default()))
 }
 
 #[derive(Default)]
@@ -45,7 +53,7 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
 
     let rows = {
         let mut query =
-            QueryBuilder::new("SELECT owner, image_type, tag FROM artwork WHERE owner IN (");
+            QueryBuilder::new("SELECT owner, image_type, tag FROM catalog_images WHERE owner IN (");
         let mut params = query.separated(",");
         for owner in owners {
             params.push_bind(owner);
@@ -101,7 +109,7 @@ fn owner_id(id: String) -> String {
 async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
     let owner = owner_id(id);
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT image_type, tag, size FROM artwork WHERE owner = ? ORDER BY image_type",
+        "SELECT image_type, tag, size FROM catalog_images WHERE owner = ? ORDER BY image_type",
     )
     .bind(&owner)
     .fetch_all(&app.db)
@@ -133,21 +141,34 @@ struct ImagePath {
     id: String,
     image_type: String,
     image_index: Option<i32>,
+    format: Option<String>,
+    max_width: Option<i32>,
+    max_height: Option<i32>,
 }
 
 #[derive(Deserialize)]
 struct ImageQuery {
     #[serde(rename = "imageIndex", alias = "ImageIndex")]
     image_index: Option<i32>,
+    #[serde(rename = "maxWidth", alias = "MaxWidth")]
+    max_width: Option<i32>,
+    #[serde(rename = "maxHeight", alias = "MaxHeight")]
+    max_height: Option<i32>,
+    #[serde(alias = "Width")]
+    width: Option<i32>,
+    #[serde(alias = "Height")]
+    height: Option<i32>,
+    #[serde(alias = "Format")]
+    format: Option<String>,
 }
 
-fn image_mime(path: &str, bytes: &[u8]) -> Option<&'static str> {
+fn image_format(path: &str, bytes: &[u8]) -> Option<ImageFormat> {
     let extension = std::path::Path::new(path).extension()?.to_str()?;
     match extension.to_ascii_lowercase().as_str() {
-        "jpeg" | "jpg" if bytes.starts_with(b"\xff\xd8\xff") => Some("image/jpeg"),
-        "png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Some("image/png"),
+        "jpeg" | "jpg" if bytes.starts_with(b"\xff\xd8\xff") => Some(ImageFormat::Jpeg),
+        "png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Some(ImageFormat::Png),
         "webp" if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => {
-            Some("image/webp")
+            Some(ImageFormat::WebP)
         }
         _ => None,
     }
@@ -165,6 +186,7 @@ fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
 
 async fn image(
     State(app): State<App>,
+    Extension(cache): Extension<variants::Cache>,
     Path(request): Path<ImagePath>,
     Query(query): Query<ImageQuery>,
     method: Method,
@@ -177,19 +199,41 @@ async fn image(
         .into_iter()
         .find(|kind| kind.eq_ignore_ascii_case(&request.image_type))
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let (path, tag, size): (String, String, i64) =
-        sqlx::query_as("SELECT path, tag, size FROM artwork WHERE owner = ? AND image_type = ?")
-            .bind(owner_id(request.id))
-            .bind(kind)
-            .fetch_optional(&app.db)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let query = ImageQuery {
+        max_width: request.max_width.or(query.max_width),
+        max_height: request.max_height.or(query.max_height),
+        format: request.format.or(query.format),
+        ..query
+    };
+    let owner = owner_id(request.id);
+    let (path, tag, size, downloaded): (String, String, i64, bool) = sqlx::query_as(
+        "SELECT path, tag, size, downloaded FROM catalog_images WHERE owner = ? AND image_type = ?",
+    )
+    .bind(&owner)
+    .bind(kind)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
 
-    let (file, length, path) = task::spawn_blocking(move || {
-        open_media(&app.media_dir, &path).map(|(file, length)| (file, length, path))
-    })
-    .await
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    let (file, length): (Box<dyn tokio::io::AsyncRead + Send + Unpin>, u64) = if downloaded {
+        let bytes: Vec<u8> = sqlx::query_scalar(
+            "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?",
+        )
+        .bind(&owner)
+        .bind(kind)
+        .bind(&tag)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        let length = bytes.len() as u64;
+        (Box::new(std::io::Cursor::new(bytes)), length)
+    } else {
+        let local = path.clone();
+        let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &local))
+            .await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+        (Box::new(file), length)
+    };
     if u64::try_from(size) != Ok(length) {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
@@ -198,8 +242,11 @@ async fn image(
         .fill_buf()
         .await
         .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-    let mime = image_mime(&path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let etag = format!("\"{tag}\"");
+    let source = image_format(&path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let variant = variants::Variant::new(&tag, source, query);
+    let etag = variant
+        .as_ref()
+        .map_or_else(|| format!("\"{tag}\""), variants::Variant::etag);
     let response = Response::builder()
         .header(header::ETAG, &etag)
         .header(header::CACHE_CONTROL, "private, no-cache")
@@ -210,13 +257,24 @@ async fn image(
             .body(Body::empty())
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
     }
+    let (format, length, body) = if let Some(variant) = variant {
+        let format = variant.format;
+        let bytes = cache.render(variant, source, reader, length).await?;
+        (format, bytes.len() as u64, Body::from(bytes))
+    } else {
+        (
+            source,
+            length,
+            Body::from_stream(ReaderStream::new(reader.take(length))),
+        )
+    };
     let body = if method == Method::HEAD {
         Body::empty()
     } else {
-        Body::from_stream(ReaderStream::new(reader.take(length)))
+        body
     };
     response
-        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_TYPE, format.to_mime_type())
         .header(header::CONTENT_LENGTH, length)
         .body(body)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))

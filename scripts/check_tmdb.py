@@ -1,0 +1,132 @@
+"""Exercise provider requests, automatic matching and cached images without a TMDb account."""
+import json
+import secrets
+import struct
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+
+def run(check, directory):
+    media = directory / 'media'
+    movie, _ = check.fixture(media)
+    password = secrets.token_urlsafe()
+    poster = directory / 'art.png'
+    check.make_poster(poster)
+    png = poster.read_bytes()
+    show = media / 'Television'
+    show.mkdir()
+    (show / 'S01E01 - First.mp4').hardlink_to(movie)
+    log = []
+    title = {'id': 123, 'title': 'El jardín', 'release_date': '2024-04-13', 'overview': 'Plot',
+             'poster_path': '/film.png', 'original_title': 'Garden', 'vote_average': 7.1,
+             'genres': [{'name': 'Mystery'}], 'production_companies': [{'name': 'Example'}],
+             'external_ids': {'imdb_id': 'tt12345'}, 'credits': {'cast': [{'name': 'Alex', 'character': 'Sam'}]}}
+    series = {'id': 21, 'name': 'The Show', 'first_air_date': '1999-01-01'}
+    images = [{'file_path': '/art.png', 'width': 64, 'height': 96, 'iso_639_1': 'es'},
+              {'file_path': '/other.png', 'iso_639_1': 'de'}, {'file_path': '/../invalid.png'}]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            query = parse_qs(url.query)
+            log.append((url.path, query, self.headers.get('Authorization')))
+            answer = {
+                '/3/search/movie': {'results': [title]},
+                '/3/search/tv': {'results': [series]},
+                '/3/search/person': {'results': [{'id': 44, 'name': 'Alex'}]},
+                '/3/search/collection': {'results': [{'id': 5, 'name': 'Box'}]},
+                '/3/movie/123': title, '/3/tv/21': series,
+                '/3/movie/123/images': {'posters': images},
+                '/3/movie/124': dict(title, id=124, title='Bad', poster_path='/broken.png'),
+                '/t/p/original/film.png': png, '/t/p/original/art.png': png,
+                '/t/p/original/broken.png': b'invalid',
+            }.get(url.path)
+            if query.get('query') == ['Twin']:
+                pair = dict(title, title='Twin')
+                answer = {'results': [pair, dict(pair, id=454)]}
+            if answer is None:
+                self.send_error(404)
+                return
+            body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as gateway:
+        worker = threading.Thread(target=gateway.serve_forever, daemon=True)
+        worker.start()
+        settings = {'JFRS_ADMIN': '1', 'JFRS_TMDB_GATEWAY': f'127.0.0.1:{gateway.server_port}',
+                    'JFRS_TMDB_LANGUAGE': 'es-ES'}
+        remote = '/Items/RemoteSearch/'
+        with check.server(directory, password) as (address, _):
+            reader = check.login(address, password)
+            assert not check.request(address, remote + 'Movie', reader, data={'SearchInfo': {'Name': 'Movie'}})
+        with check.server(directory, password, 'editor', settings=settings) as (address, _):
+            token = check.login(address, password, 'editor')
+
+            def get(path, **kwargs):
+                return check.request(address, path, token, **kwargs)
+
+            item, = get('/Items?includeItemTypes=Movie')['Items']
+            route = '/Items/' + item['Id']
+            apply = remote + 'Apply/' + item['Id']
+            assert not log
+            check.request(address, apply, reader, data={}, status=403)
+            check.request(address, remote + 'Person', reader, data={}, status=403)
+            hit, = get(remote + 'Movie', data={'SearchInfo': {'Name': 'A & B', 'Year': 2024}})
+            assert hit['Name'] == 'El jardín' and hit['ProductionYear'] == 2024
+            assert log[-1][1] == {'query': ['A & B'], 'language': ['es-ES'],
+                                 'include_adult': ['false'], 'primary_release_year': ['2024']}
+            for kind, name in [('Series', 'The Show'), ('Person', 'Alex'), ('BoxSet', 'Box')]:
+                match, = get(remote + kind, data={'SearchInfo': {'Name': name}})
+                assert match['Name'] == name
+            assert get(remote + 'Movie', data={'SearchInfo': {'ProviderIds': hit['ProviderIds']}}) == [hit]
+            get(apply, data=dict(hit, Name='Ignored', ImageUrl='http://example.invalid'), status=204)
+            info = get(route)
+            assert info['Name'] == 'El jardín' and info['ProviderIds'] == {'Tmdb': '123', 'Imdb': 'tt12345'}
+            assert info['People'][0]['Role'] == 'Sam' and info['ImageTags']['Primary']
+            assert get('/Items?genres=Mystery&searchTerm=jardin')['Items'][0]['Id'] == item['Id']
+            assert get(route + '/Images/Primary')[1] == png
+            assert struct.unpack_from('>II', get(route + '/Images/Primary?width=32')[1], 16) == (32, 48)
+            assert get(route + '/RemoteImages/Providers')[0]['Name'] == 'TheMovieDb'
+            result = get(route + '/RemoteImages?type=Primary')
+            assert result['TotalRecordCount'] == 1
+            assert get(route + '/RemoteImages?includeAllLanguages=true&limit=1&startIndex=1')['Images'][0]['Language'] == 'de'
+            download = route + '/RemoteImages/Download?type=Primary&'
+            count = len(log)
+            for url in ['http://127.0.0.1/', 'https://image.tmdb.org/t/p/original/../private.png']:
+                get(download + urlencode({'imageUrl': url}), method='POST', status=400)
+            assert len(log) == count
+            get(download + urlencode({'imageUrl': result['Images'][0]['Url']}), method='POST', status=204)
+            assert log[-1][0] == '/t/p/original/art.png'
+            get(apply, data={'ProviderIds': {'Tmdb': '124'}}, status=502)
+            assert get(route) == info
+            tv, = get('/Items?includeItemTypes=Series')['Items']
+            get(remote + 'Apply/' + tv['Id'], data={'ProviderIds': {'Tmdb': '21'}}, status=204)
+            assert get('/Items/' + tv['Id'])['Name'] == 'The Show'
+        for stem in ['El jardín (2024)', 'Twin (2024)', 'Local (2024)']:
+            (media / (stem + '.mp4')).hardlink_to(movie)
+        (media / 'Local (2024).nfo').write_text('<movie><title>Private</title></movie>')
+        log.clear()
+        with check.server(directory, password, 'editor', settings=dict(settings, JFRS_TMDB_AUTO='1')) as (address, _):
+            deadline = time.monotonic() + 10
+            while True:
+                results = get('/Items?searchTerm=jardin&genres=Mystery')
+                if len(results['Items']) == 2 and any(q.get('query') == ['Twin'] for _, q, _ in log):
+                    break
+                if time.monotonic() > deadline:
+                    raise AssertionError(log)
+                time.sleep(0.05)
+            assert get('/Items?searchTerm=twin')['Items'][0]['Name'] == 'Twin (2024)'
+            assert all('Local' not in str(params) and auth is None for _, params, auth in log)
+        gateway.shutdown()
+        worker.join()
+    with check.server(directory, password) as (address, _):
+        assert get(route) == info and get(route + '/Images/Primary')[1] == png
+    print('PASS: simulated TMDb search, identify, images, automatic matches, rollback and offline restart')

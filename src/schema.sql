@@ -95,3 +95,17 @@ CREATE TABLE IF NOT EXISTS artwork(
     size INTEGER NOT NULL,
     PRIMARY KEY(owner,image_type)
 );
+CREATE TABLE IF NOT EXISTS downloaded_images(
+    owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    image_type TEXT NOT NULL,
+    path TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY(owner,image_type)
+);
+CREATE VIEW IF NOT EXISTS catalog_images AS
+    SELECT owner,image_type,path,tag,size,1 AS downloaded FROM downloaded_images
+    UNION ALL
+    SELECT owner,image_type,path,tag,size,0 FROM artwork a
+    WHERE NOT EXISTS (SELECT 1 FROM downloaded_images d WHERE d.owner=a.owner AND d.image_type=a.image_type);

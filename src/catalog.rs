@@ -1,4 +1,5 @@
 mod facets;
+mod playlists;
 
 use crate::{
     ApiError, ApiResult, App, artwork,
@@ -18,6 +19,7 @@ use sqlx::{FromRow, QueryBuilder, Sqlite};
 pub fn routes() -> Router<App> {
     Router::new()
         .merge(facets::routes())
+        .merge(playlists::routes())
         .route("/UserViews", get(views))
         .route("/UserViews/GroupingOptions", get(grouping_options))
         .route("/Library/MediaFolders", get(views))
@@ -31,7 +33,7 @@ pub fn routes() -> Router<App> {
         .route("/Items/Filters", get(legacy_filters))
         .route("/Items/Filters2", get(filters))
         .route("/UserItems/Resume", get(resume))
-        .route("/Items/{id}", get(detail))
+        .route("/Items/{id}", get(detail).delete(playlists::delete))
         .route("/Users/{userId}/Items/{itemId}", get(legacy_detail))
         .route("/Items/{id}/Ancestors", get(ancestors))
         .route("/UserItems/{id}/UserData", get(user_data).post(update_data))
@@ -41,7 +43,7 @@ pub fn routes() -> Router<App> {
         )
 }
 
-async fn folders(app: &App) -> ApiResult<Vec<Value>> {
+async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     let mut views = vec![(MOVIES, "Movies", "movies"), (MUSIC, "Music", "music")];
     if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE parent_id=?)")
         .bind(TV)
@@ -49,6 +51,9 @@ async fn folders(app: &App) -> ApiResult<Vec<Value>> {
         .await?
     {
         views.push((TV, "TV Shows", "tvshows"));
+    }
+    if playlists::has_visible(app, user).await? {
+        views.push((playlists::FOLDER, "Playlists", "playlists"));
     }
     Ok(views
         .into_iter()
@@ -62,16 +67,19 @@ async fn folders(app: &App) -> ApiResult<Vec<Value>> {
         .collect())
 }
 
-async fn views(State(app): State<App>) -> ApiResult<Json<Value>> {
-    let views = folders(&app).await?;
+async fn views(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<Json<Value>> {
+    let views = folders(&app, &user).await?;
     Ok(Json(
         json!({"Items":views, "TotalRecordCount":views.len(), "StartIndex":0}),
     ))
 }
 
-async fn grouping_options(State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
+async fn grouping_options(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+) -> ApiResult<Json<Vec<Value>>> {
     Ok(Json(
-        folders(&app)
+        folders(&app, &user)
             .await?
             .into_iter()
             .map(|view| json!({"Id":view["Id"], "Name":view["Name"]}))
@@ -432,6 +440,33 @@ enum Projection {
     FacetCount,
 }
 
+fn item_columns(fields: &str) -> (&'static str, &'static str) {
+    let details = [
+        "OriginalTitle",
+        "Overview",
+        "Taglines",
+        "Genres",
+        "GenreItems",
+        "Tags",
+        "Studios",
+        "People",
+        "ProviderIds",
+    ]
+    .iter()
+    .any(|key| contains(fields, key));
+    let metadata = if details {
+        "metadata.details metadata,"
+    } else {
+        "metadata.summary metadata,"
+    };
+    let streams = if contains(fields, "MediaSources") || contains(fields, "MediaStreams") {
+        STREAMS
+    } else {
+        "'' streams, '[]' external"
+    };
+    (metadata, streams)
+}
+
 fn filtered(
     query: &Browse,
     page: &Page,
@@ -447,31 +482,8 @@ fn filtered(
     });
     let items = matches!(projection, Projection::Items);
     if items {
-        let details = [
-            "OriginalTitle",
-            "Overview",
-            "Taglines",
-            "Genres",
-            "GenreItems",
-            "Tags",
-            "Studios",
-            "People",
-            "ProviderIds",
-        ]
-        .iter()
-        .any(|key| contains(&query.fields, key));
-        sql.push(if details {
-            "metadata.details metadata,"
-        } else {
-            "metadata.summary metadata,"
-        });
-        sql.push(
-            if contains(&query.fields, "MediaSources") || contains(&query.fields, "MediaStreams") {
-                STREAMS
-            } else {
-                "'' streams, '[]' external"
-            },
-        );
+        let (metadata, streams) = item_columns(&query.fields);
+        sql.push(metadata).push(streams);
     }
     let resume = matches!(page, Page::Resume) || contains(&query.filters, "IsResumable");
     let favorite = query
@@ -727,6 +739,11 @@ async fn list(
     Extension(user): Extension<User>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
+    if query.include_item_types.eq_ignore_ascii_case("Playlist")
+        || query.parent_id.replace('-', "") == playlists::FOLDER
+    {
+        return playlists::list(&app, &user, &query).await;
+    }
     browse(&app, &user, query, Page::Library).await
 }
 
@@ -811,15 +828,23 @@ async fn ancestors(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Value>>> {
     let mut ancestors = Vec::new();
-    let mut parent = find(&app, &user, &id).await?.parent_id;
-    while !matches!(parent.as_str(), MOVIES | MUSIC | TV) {
+    let mut parent = match find(&app, &user, &id).await {
+        Ok(item) => item.parent_id,
+        Err(ApiError(StatusCode::NOT_FOUND))
+            if playlists::detail(&app, &user, &id).await?.is_some() =>
+        {
+            playlists::FOLDER.into()
+        }
+        Err(error) => return Err(error),
+    };
+    while !matches!(parent.as_str(), MOVIES | MUSIC | TV | playlists::FOLDER) {
         let folder = find(&app, &user, &parent).await?;
         ancestors.push(folder.dto(&app, "")?);
         parent = folder.parent_id;
     }
     artwork::attach(&app, &mut ancestors).await?;
     ancestors.extend(
-        folders(&app)
+        folders(&app, &user)
             .await?
             .into_iter()
             .filter(|view| view["Id"] == parent),
@@ -832,8 +857,8 @@ async fn detail(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    if matches!(id.as_str(), MOVIES | MUSIC | TV)
-        && let Some(folder) = folders(&app)
+    if matches!(id.as_str(), MOVIES | MUSIC | TV | playlists::FOLDER)
+        && let Some(folder) = folders(&app, &user)
             .await?
             .into_iter()
             .find(|folder| folder["Id"] == id)
@@ -842,7 +867,12 @@ async fn detail(
     }
     let mut item = match find(&app, &user, &id).await {
         Ok(item) => item.dto(&app, "*")?,
-        Err(ApiError(StatusCode::NOT_FOUND)) => return facets::by_id(&app, &id).await,
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            if let Some(playlist) = playlists::detail(&app, &user, &id).await? {
+                return Ok(playlist);
+            }
+            return facets::by_id(&app, &id).await;
+        }
         Err(error) => return Err(error),
     };
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
