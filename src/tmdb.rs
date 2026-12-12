@@ -243,6 +243,7 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
     loop {
         let batch: Vec<(i64, String, String, String)> = sqlx::query_as(
             "SELECT rowid,id,kind,name FROM entries WHERE rowid>? AND kind IN ('Movie','Series')
+            AND id NOT IN (SELECT child FROM extras)
             AND NOT EXISTS(SELECT 1 FROM metadata WHERE owner=entries.id) ORDER BY rowid LIMIT 100",
         )
         .bind(cursor)

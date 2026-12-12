@@ -88,10 +88,17 @@ def smoke(page, origin, password):
     page.goto(origin + '/web/', wait_until='domcontentloaded')
     page.get_by_text('Movies', exact=True).filter(visible=True).first.click()
     page.wait_for_url('**/#/movies?*')
-    page.get_by_text('El jardín', exact=True).filter(visible=True).first.click()
+    with page.expect_response(lambda response: urlsplit(response.url).path.endswith('/SpecialFeatures')) as features:
+        page.get_by_text('El jardín', exact=True).filter(visible=True).first.click()
+    if features.value.status != 200:
+        raise SystemExit(f'Special features failed: {features.value.status} GET {redact(features.value.url)}')
     page.wait_for_url('**/#/details?*')
     page.get_by_text('A & B', exact=True).filter(visible=True).first.wait_for()
     page.get_by_text('Alex Doe', exact=True).filter(visible=True).first.wait_for()
+    page.get_by_text('Making of', exact=True).filter(visible=True).first.wait_for()
+    page.get_by_text('Featurette', exact=True).filter(visible=True).first.wait_for()
+    page.get_by_role('button', name=re.compile('trailer', re.I)).first.wait_for()
+    print('PASS: movie details showed a local featurette and a trailer button')
     page.get_by_label('Subtitles', exact=True).filter(visible=True).first.select_option('1')
     movie = play(page, page.locator('.mainDetailButtons'), 'El jardín')
     page.wait_for_function('''() => Array.from(document.querySelectorAll('video')).some(video =>
@@ -123,6 +130,8 @@ def smoke(page, origin, password):
     page.get_by_text('Garden series', exact=True).filter(visible=True).first.click()
     page.get_by_text('El jardín', exact=True).filter(visible=True).first.wait_for()
     print('PASS: Jellyfin Web opened a collection and displayed its movie')
+    for suffix in ['/ThemeMedia', '/Intros']:
+        assert any(status == 200 and path.endswith(suffix) for status, _, path in reported), suffix
 
 
 def main():
@@ -132,7 +141,13 @@ def main():
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
         directory = Path(tmp)
         media = directory / 'media'
-        movie, _ = check.fixture(media)
+        movie, audio = check.fixture(media)
+        folder = media / 'Film'
+        (folder / 'featurettes').mkdir(parents=True)
+        movie = movie.rename(folder / movie.name)
+        (folder / 'featurettes/Making of.mp4').hardlink_to(movie)
+        (folder / 'A film-trailer.mp4').hardlink_to(movie)
+        (folder / 'theme.flac').hardlink_to(audio)
         movie.with_suffix('.nfo').write_text(check.MOVIE_NFO)
         movie.with_suffix('.eng.srt').write_text('1\n00:00:00,000 --> 00:00:05,900\nHello Jelly\n')
         season = media / 'Example Show' / 'Season 01'

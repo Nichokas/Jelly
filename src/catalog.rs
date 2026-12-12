@@ -1,4 +1,5 @@
 mod collections;
+mod extras;
 mod facets;
 mod playlists;
 
@@ -21,6 +22,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .merge(facets::routes())
         .merge(collections::routes())
+        .merge(extras::routes())
         .merge(playlists::routes())
         .route("/UserViews", get(views))
         .route("/UserViews/GroupingOptions", get(grouping_options))
@@ -140,7 +142,7 @@ async fn filters(
 
 async fn counts(State(app): State<App>) -> ApiResult<Json<Value>> {
     let (total, movies, songs, series, episodes): (i64, i64,i64,i64,i64) =
-        sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries")
+        sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries WHERE id NOT IN (SELECT child FROM extras)")
             .fetch_one(&app.db)
             .await?;
     Ok(Json(
@@ -158,6 +160,8 @@ pub struct Item {
     series_name: Option<String>,
     season_name: Option<String>,
     metadata: Option<String>,
+    extra_kind: Option<String>,
+    extra_owner: Option<String>,
     season_number: Option<i64>,
     episode_number: Option<i64>,
     child_count: Option<i64>,
@@ -263,6 +267,9 @@ impl Item {
                 dto["ParentIndexNumber"] = json!(season);
             }
         }
+        if let Some(kind) = &self.extra_kind {
+            extras::describe(&mut dto, kind);
+        }
         if let Some(count) = self.child_count {
             dto["ChildCount"] = json!(count);
             dto["DisplayPreferencesId"] = json!(self.id);
@@ -295,6 +302,24 @@ fn contains(values: &str, value: &str) -> bool {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Browse {
+    #[serde(alias = "ExcludeItemIds")]
+    exclude_item_ids: String,
+    #[serde(alias = "EnableUserData")]
+    enable_user_data: Option<bool>,
+    #[serde(alias = "EnableTotalRecordCount")]
+    enable_total_record_count: Option<bool>,
+    #[serde(alias = "UserId")]
+    user_id: Option<String>,
+    #[serde(alias = "InheritFromParent")]
+    inherit_from_parent: bool,
+    #[serde(alias = "HasTrailer")]
+    has_trailer: Option<bool>,
+    #[serde(alias = "HasThemeSong")]
+    has_theme_song: Option<bool>,
+    #[serde(alias = "HasThemeVideo")]
+    has_theme_video: Option<bool>,
+    #[serde(alias = "HasSpecialFeature")]
+    has_special_feature: Option<bool>,
     #[serde(alias = "StartIndex")]
     start_index: u32,
     #[serde(alias = "Limit")]
@@ -367,6 +392,31 @@ struct Browse {
     name_starts_with: String,
 }
 
+impl Browse {
+    fn sort_column(&self) -> &'static str {
+        match self.sort_by.to_ascii_lowercase().split(',').next() {
+            Some("datecreated") => "added",
+            Some("dateplayed") => "last_played",
+            Some("random") => "random()",
+            Some("runtime") => "duration_ticks",
+            Some("productionyear") => "metadata.summary->>'ProductionYear'",
+            Some("communityrating") => "metadata.summary->>'CommunityRating'",
+            Some("premieredate") => "metadata.summary->>'PremiereDate'",
+            Some("indexnumber" | "parentindexnumber") => "entry.season_number,entry.episode_number",
+            _ => "entry.sort_name",
+        }
+    }
+
+    fn allows_type(&self, kind: &str) -> bool {
+        !contains(&self.exclude_item_types, kind)
+            && (self.include_item_types.is_empty() || contains(&self.include_item_types, kind))
+    }
+
+    fn requests_trailers(&self) -> bool {
+        !self.include_item_types.is_empty() && self.allows_type("Trailer")
+    }
+}
+
 impl FromRequestParts<App> for Browse {
     type Rejection = ApiError;
 
@@ -395,6 +445,7 @@ impl FromRequestParts<App> for Browse {
                         | "sortby"
                         | "sortorder"
                         | "ids"
+                        | "excludeitemids"
                         | "genres"
                         | "genreids"
                         | "studios"
@@ -452,6 +503,9 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
 const STREAMS: &str = "streams, (SELECT json_group_array(json(stream) ORDER BY stream_index)
     FROM subtitles WHERE owner=entry.id) external";
 
+const EXTRA_COLUMNS: &str = "(SELECT kind FROM extras WHERE child=entry.id) extra_kind,
+    (SELECT owner FROM extras WHERE child=entry.id) extra_owner,";
+
 enum Projection {
     Items,
     Count,
@@ -503,6 +557,11 @@ fn filtered(
     let items = matches!(projection, Projection::Items);
     if items {
         let (metadata, streams) = item_columns(&query.fields);
+        sql.push(if !query.ids.is_empty() || query.requests_trailers() {
+            EXTRA_COLUMNS
+        } else {
+            "NULL extra_kind,NULL extra_owner,"
+        });
         sql.push(metadata).push(streams);
     }
     let resume = matches!(page, Page::Resume) || contains(&query.filters, "IsResumable");
@@ -541,6 +600,7 @@ fn filtered(
         );
     }
     sql.push(" WHERE 1");
+    extras::restrict(&mut sql, query);
     facets::restrict(&mut sql, query);
     if let Some(value) = query.has_subtitles {
         sql.push(" AND (entry.id IN (SELECT owner FROM track_languages WHERE kind='Subtitle'))=")
@@ -642,9 +702,9 @@ fn filtered(
         ("Season", "Unknown"),
         ("Episode", "Video"),
     ] {
+        let with_trailers = kind == "Movie" && query.requests_trailers();
         if (!query.media_types.is_empty() && !contains(&query.media_types, media))
-            || contains(&query.exclude_item_types, kind)
-            || (!query.include_item_types.is_empty() && !contains(&query.include_item_types, kind))
+            || (!query.allows_type(kind) && !with_trailers)
         {
             sql.push(" AND entry.kind!=").push_bind(kind);
         }
@@ -663,11 +723,17 @@ fn filtered(
                 .push(")>0)");
         }
     }
-    if !query.ids.is_empty() {
-        sql.push(" AND entry.id IN (");
+    for (values, predicate) in [
+        (&query.ids, " AND entry.id IN ("),
+        (&query.exclude_item_ids, " AND entry.id NOT IN ("),
+    ] {
+        if values.is_empty() {
+            continue;
+        }
+        sql.push(predicate);
         let mut ids = sql.separated(",");
-        for id in query.ids.split(',') {
-            ids.push_bind(id.trim().replace('-', ""));
+        for id in values.split(',') {
+            ids.push_bind(id.trim().replace('-', "").to_ascii_lowercase());
         }
         sql.push(")");
     }
@@ -684,16 +750,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         Page::Resume => "last_played DESC",
         Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
         Page::NextUp | Page::Hints => "entry.sort_name",
-        Page::Library => match query.sort_by.to_ascii_lowercase().split(',').next() {
-            Some("datecreated") => "added",
-            Some("dateplayed") => "last_played",
-            Some("runtime") => "duration_ticks",
-            Some("productionyear") => "metadata.summary->>'ProductionYear'",
-            Some("communityrating") => "metadata.summary->>'CommunityRating'",
-            Some("premieredate") => "metadata.summary->>'PremiereDate'",
-            Some("indexnumber" | "parentindexnumber") => "entry.season_number,entry.episode_number",
-            _ => "entry.sort_name",
-        },
+        Page::Library => query.sort_column(),
     };
     sql.push(" ORDER BY ");
     if matches!(page, Page::Library | Page::Hints) && !query.search_term.is_empty() {
@@ -724,7 +781,9 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .push_bind(query.start_index);
     let mut tx = app.db.begin().await?;
     let rows = sql.build_query_as::<Item>().fetch_all(&mut *tx).await?;
-    let total: i64 = if matches!(page, Page::Latest)
+    let total: i64 = if query.enable_total_record_count == Some(false) {
+        0
+    } else if matches!(page, Page::Latest)
         || (query.start_index == 0 && rows.len() < limit as usize)
     {
         rows.len() as i64
@@ -740,6 +799,13 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .map(|item| item.dto(app, &query.fields))
         .collect::<ApiResult<_>>()?;
     artwork::attach(app, &mut items).await?;
+    if query.enable_user_data == Some(false) {
+        for item in &mut items {
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("UserData");
+            }
+        }
+    }
     if matches!(page, Page::Hints) {
         for item in &mut items {
             *item = json!({"ItemId":item["Id"],"Id":item["Id"],"Name":item["Name"],"MatchedTerm":original_term,
@@ -828,6 +894,7 @@ async fn resume(
 
 pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     let mut sql = QueryBuilder::new(COLUMNS);
+    sql.push(EXTRA_COLUMNS);
     sql.push("metadata.details metadata,").push(STREAMS).push(" FROM entries entry LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id LEFT JOIN progress ON item_id=entry.id AND user_id=")
         .push_bind(&user.id)
         .push(" WHERE entry.id=")
@@ -930,6 +997,7 @@ async fn detail(
         }
         Err(error) => return Err(error),
     };
+    extras::counts(&app, &mut item).await?;
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }

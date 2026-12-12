@@ -61,6 +61,27 @@ The TV Shows view appears when the scanner finds an episode. File IDs depend on 
 
 For movies, use `Movie Name-poster.jpg` next to `Movie Name.mp4`. A folder can supply `poster`, `backdrop`, `banner`, `logo`, and `thumb` images. Refresh the library after replacing images. Same-origin Jellyfin Web uses session cookies for images and subtitles only. They do not authorize video streams or API calls. Logout revokes them. Other clients can use the token header or a stream URL key.
 
+## Add local extras
+
+Keep one movie per folder so Jelly can associate extras with it. For example, use this layout under the media root.
+
+```text
+Garden/
+  Garden.mp4
+  Garden-trailer.mp4
+  featurettes/Making of.mp4
+  intros/Opening.mp4
+  theme.flac
+  backdrops/Loop.mp4
+  soundtrack/Finale.flac
+```
+
+Refresh the library. Linked extras stay out of ordinary movie and music listings. If several movies share a folder, match the trailer filename to the movie, as in `Garden-trailer.mp4`. Jelly skips ambiguous folder associations.
+
+For a series, put `theme.flac` or `backdrops/` in the series or season folder. Clients can request inherited themes. Jelly looks for songs and videos separately, starting with the closest folder.
+
+For a split movie, use `Garden - cd1.mp4`, `Garden - cd2.mp4`, and so on. Clients can request the additional parts in numeric order. Automatic playback of the next part depends on the client.
+
 ## Add local metadata
 
 Use a UTF-8 XML file of up to 1 MiB. Place `Film.nfo` beside `Film.mp4` or use `movie.nfo` in a subdirectory containing a single movie. A file named after the video takes priority. For example, save this as `Film.nfo`.

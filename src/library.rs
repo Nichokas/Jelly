@@ -43,6 +43,22 @@ pub fn title_keys(name: &str) -> (String, Option<String>) {
     (key, joined)
 }
 
+pub fn show_directory(dir: &Path) -> (&Path, bool) {
+    static SEASON: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(?:season[ ._-]*[0-9]+|specials)$").unwrap());
+    let nested = dir
+        .file_name()
+        .is_some_and(|part| SEASON.is_match(&part.to_string_lossy()));
+    (
+        if nested {
+            dir.parent().unwrap_or(dir)
+        } else {
+            dir
+        },
+        nested,
+    )
+}
+
 struct Entry {
     id: String,
     name: String,
@@ -168,18 +184,10 @@ impl<'a> Batch<'a> {
         static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)(?:^|[ ._-])s([0-9]{1,3})e([0-9]{1,4})(?:[ ._-]|$)").unwrap()
         });
-        static SEASON: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?i)^(?:season[ ._-]*[0-9]+|specials)$").unwrap());
         let dir = path.parent().unwrap_or(Path::new(""));
-        let nested = dir
-            .file_name()
-            .is_some_and(|part| SEASON.is_match(&part.to_string_lossy()));
-        let show = if nested {
-            dir.parent().unwrap_or(dir)
-        } else {
-            dir
-        };
-        let Some((captures, title)) = (!audio)
+        let (show, nested) = show_directory(dir);
+        let extra = crate::extras::is_candidate(path, audio);
+        let Some((captures, title)) = (!audio && !extra)
             .then(|| NUMBER.captures(&name))
             .flatten()
             .zip(show.file_name())
@@ -198,7 +206,13 @@ impl<'a> Batch<'a> {
                 season: None,
                 episode: None,
             };
-            self.index(file, dir, &name, dir.file_name().is_some(), pictures);
+            self.index(
+                file,
+                dir,
+                &name,
+                !extra && dir.file_name().is_some(),
+                pictures,
+            );
             return;
         };
         let season: i64 = captures[1].parse().unwrap();

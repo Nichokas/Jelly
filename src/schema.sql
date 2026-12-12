@@ -59,6 +59,13 @@ CREATE TABLE IF NOT EXISTS entries(
 CREATE INDEX IF NOT EXISTS entry_name ON entries(sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_parent ON entries(parent_id,sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_series ON entries(series_id,kind,season_number,episode_number);
+CREATE TABLE IF NOT EXISTS extras(
+    child TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    position INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS extras_by_owner ON extras(owner,kind,position);
 CREATE VIRTUAL TABLE IF NOT EXISTS titles USING fts5(search_name,joined_name,content='entries',content_rowid='rowid',tokenize='trigram case_sensitive 1');
 CREATE TRIGGER IF NOT EXISTS title_insert AFTER INSERT ON entries BEGIN
     INSERT INTO titles(rowid,search_name,joined_name) VALUES(new.rowid,new.search_name,new.joined_name);

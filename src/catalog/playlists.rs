@@ -618,11 +618,12 @@ async fn tracks(
     };
     let (metadata, streams) = item_columns(&query.fields);
     let sql = format!(
-        "{COLUMNS}{metadata}{streams},{entry_id} AS entry_id
+        "{COLUMNS}{extra_columns}{metadata}{streams},{entry_id} AS entry_id
         FROM entries entry JOIN items ON items.id=entry.id
         LEFT JOIN metadata ON metadata.owner=entry.id
         LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?1
-        {order} LIMIT ?3 OFFSET ?4"
+        {order} LIMIT ?3 OFFSET ?4",
+        extra_columns = super::EXTRA_COLUMNS
     );
     let limit = query
         .limit

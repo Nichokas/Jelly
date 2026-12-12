@@ -35,6 +35,7 @@ struct MediaFile {
 
 #[derive(Default)]
 struct Snapshot {
+    extras: crate::extras::Index,
     pictures: crate::library::Sidecars,
     nfos: crate::library::Sidecars,
     subtitles: BTreeSet<String>,
@@ -101,6 +102,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             snapshot.nfos.add(path, size, mtime_ns);
             continue;
         }
+        snapshot.extras.add(relative, kind == "Audio");
         match snapshot.missing.remove(path) {
             Some(old) if old == (size, mtime_ns) => {
                 snapshot.stats.unchanged += 1;
@@ -244,6 +246,7 @@ pub async fn scan_with_reset(
     drop(rows);
     let scanner = app.clone();
     let Snapshot {
+        extras,
         pictures,
         nfos,
         subtitles,
@@ -261,9 +264,14 @@ pub async fn scan_with_reset(
     let previous: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key='nfo'")
         .fetch_optional(&app.db)
         .await?;
+    let upgrade =
+        !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM settings WHERE key='extras')")
+            .fetch_one(&app.db)
+            .await?;
+    let membership_changed = upgrade || stats.added > 0 || stats.removed > 0;
     let mut sources = (reset.is_some()
         || previous.as_ref().is_some_and(|old| old != &nfo_key)
-        || (!nfos.is_empty() && (previous.is_none() || stats.added > 0 || stats.removed > 0)))
+        || (!nfos.is_empty() && (previous.is_none() || membership_changed)))
         .then(|| crate::metadata::Sources::new(nfos));
     let subtitle_key = crate::subtitles::fingerprint(&subtitles);
     let previous: Option<String> =
@@ -272,6 +280,7 @@ pub async fn scan_with_reset(
             .await?;
     let update_subtitles = previous.as_ref() != Some(&subtitle_key) || !changed.is_empty();
     if !update_subtitles
+        && !upgrade
         && missing.is_empty()
         && new_artwork.is_none()
         && sources.is_none()
@@ -340,6 +349,14 @@ pub async fn scan_with_reset(
             sources.as_mut(),
         )
         .await?;
+    }
+    if membership_changed {
+        extras.sync(&mut tx).await?;
+        if upgrade {
+            sqlx::query("INSERT INTO settings VALUES ('extras','1')")
+                .execute(&mut *tx)
+                .await?;
+        }
     }
     if let Some(sources) = sources {
         sources.apply(&mut tx, &app.media_dir, reset).await?;

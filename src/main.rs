@@ -2,6 +2,7 @@ mod artwork;
 mod auth;
 mod catalog;
 mod editor;
+mod extras;
 mod library;
 mod metadata;
 mod nfo;

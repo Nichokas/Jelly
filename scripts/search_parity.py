@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import check
+import check_extras
 import upstream
 
 
@@ -33,10 +34,26 @@ def metadata(get):
     return result
 
 
+def extras(get):
+    movie, = get('/Items?recursive=true&includeItemTypes=Movie&genres=Drama')['Items']
+    route = '/Items/' + movie['Id']
+    detail = get(route)
+    result = {key: detail[key] for key in ['LocalTrailerCount', 'SpecialFeatureCount']}
+    themes = get(route + '/ThemeMedia')
+    for name in ['ThemeSongs', 'ThemeVideos', 'LocalTrailers', 'SpecialFeatures']:
+        rows = get(route + '/' + name)
+        if name.startswith('Theme'):
+            assert rows['OwnerId'] == movie['Id']
+            assert rows['Items'] == themes[name + 'Result']['Items']
+            rows = rows['Items']
+        result[name] = sorted((row['Name'], row['Type'], row['ExtraType']) for row in rows)
+    return result
+
+
 def compare(root, binary):
     media = root / 'media'
-    movie, audio = check.fixture(media)
-    audio.unlink()
+    folder = check_extras.fixture(check, root)
+    movie = folder / 'A film.mp4'
     movie.with_suffix('.nfo').write_text(check.MOVIE_NFO.replace('El jardín', TITLES[0]))
     for title in TITLES[1:]:
         (media / (title + '.mp4')).hardlink_to(movie)
@@ -66,13 +83,19 @@ def compare(root, binary):
                         for response in (original(route), jelly(route))]
 
             deadline = time.monotonic() + 45
-            while results('')[0][0] != len(TITLES) or original('/Persons')['TotalRecordCount'] != 2:
+            while (results('')[0][0] != len(TITLES)
+                   or original('/Persons')['TotalRecordCount'] != 2
+                   or any(task.get('Key') == 'RefreshLibrary' and task['State'] != 'Idle'
+                          for task in original('/ScheduledTasks'))):
                 if time.monotonic() > deadline:
                     raise TimeoutError('Jellyfin did not index the expected movies and people')
                 time.sleep(0.25)
             official, rust = metadata(original), metadata(jelly)
             assert official == rust, (official, rust)
             print('PASS: NFO details, genre filter, people, genres and studios matched upstream')
+            official, rust = extras(original), extras(jelly)
+            assert official == rust, (official, rust)
+            print('PASS: theme media, local trailers and special features matched upstream')
             cases = [(term,) for term in ['', 'river', 'iVe', 'iv', 'i', 'cross', 'shore', '100%',
                       'cafe', 'café', 'River Cross', 'river  ', 'north sh', 'not found',
                       'moon light', 'moon-light', 'moonlight', 'newyork', 'the', 'night',
