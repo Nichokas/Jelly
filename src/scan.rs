@@ -1,0 +1,280 @@
+use crate::App;
+use anyhow::{Context, Result, ensure};
+use futures_util::{StreamExt, TryStreamExt, stream};
+use serde_json::{Value, json};
+use sqlx::QueryBuilder;
+use std::{
+    collections::HashMap,
+    process::Stdio,
+    time::{Duration, UNIX_EPOCH},
+};
+use tokio::{process::Command, task::spawn_blocking, time::timeout};
+use uuid::Uuid;
+use walkdir::WalkDir;
+
+pub const DEMUXERS: &str =
+    "mov,matroska,avi,asf,mpeg,mpegts,ogg,flv,mp3,flac,wav,aac,aiff,ape,ac3,dts,wv";
+
+#[derive(Debug, Default)]
+pub struct Stats {
+    pub added: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub removed: usize,
+    pub probe_failures: usize,
+}
+
+struct MediaFile {
+    path: String,
+    name: String,
+    kind: &'static str,
+    container: String,
+    size: i64,
+    mtime_ns: i64,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    missing: HashMap<String, (i64, i64)>,
+    changed: Vec<MediaFile>,
+    stats: Stats,
+}
+
+fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
+    let root = app.root.as_path();
+    let metadata = root.symlink_metadata()?;
+    ensure!(metadata.is_dir(), "media root is not a directory");
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let opened = app.media_dir.dir_metadata()?;
+        ensure!(
+            (metadata.dev(), metadata.ino()) == (opened.dev(), opened.ino()),
+            "media root changed"
+        );
+    }
+
+    for entry in WalkDir::new(root)
+        .follow_root_links(false)
+        .follow_links(false)
+    {
+        let entry = entry?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let relative = entry.path().strip_prefix(root)?;
+        let Some(path) = relative.to_str() else {
+            continue;
+        };
+        let Some(extension) = relative.extension().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let container = extension.to_ascii_lowercase();
+        let kind = match container.as_str() {
+            "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "mpg" | "mpeg" | "ts"
+            | "m2ts" | "ogv" | "flv" | "3gp" => "Movie",
+            "mp3" | "m4a" | "m4b" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "wma"
+            | "alac" | "mka" | "aif" | "aiff" | "ape" | "ac3" | "dts" | "wv" => "Audio",
+            _ => continue,
+        };
+        let metadata = entry.metadata()?;
+        let size = i64::try_from(metadata.len())?;
+        let mtime_ns = match metadata.modified()?.duration_since(UNIX_EPOCH) {
+            Ok(age) => i64::try_from(age.as_nanos())?,
+            Err(before) => -i64::try_from(before.duration().as_nanos())?,
+        };
+        match snapshot.missing.remove(path) {
+            Some(old) if old == (size, mtime_ns) => {
+                snapshot.stats.unchanged += 1;
+                continue;
+            }
+            Some(_) => snapshot.stats.updated += 1,
+            None => snapshot.stats.added += 1,
+        }
+        snapshot.changed.push(MediaFile {
+            path: path.to_owned(),
+            name: relative
+                .file_stem()
+                .context("missing file stem")?
+                .to_string_lossy()
+                .into_owned(),
+            kind,
+            container,
+            size,
+            mtime_ns,
+        });
+    }
+    snapshot.stats.removed = snapshot.missing.len();
+    Ok(snapshot)
+}
+
+fn media_stream(track: &Value) -> Option<Value> {
+    let disposition = &track["disposition"];
+    let kind = match track["codec_type"].as_str()? {
+        "video" if disposition["attached_pic"] == 1 => "EmbeddedImage",
+        "video" => "Video",
+        "audio" => "Audio",
+        "subtitle" => "Subtitle",
+        "data" => "Data",
+        _ => return None,
+    };
+    let number = |key: &str| track[key].as_str()?.parse::<i32>().ok();
+    let rate = |key: &str| {
+        let (frames, seconds) = track[key].as_str()?.split_once('/')?;
+        let rate = frames.parse::<f64>().ok()? / seconds.parse::<f64>().ok()?;
+        (rate.is_finite() && rate > 0.0).then_some(rate)
+    };
+    Some(json!({
+        "Type": kind, "Index": track["index"].as_i64()?, "Codec": track["codec_name"],
+        "Title": track["tags"]["title"], "Language": track["tags"]["language"],
+        "IsDefault": disposition["default"] == 1, "IsForced": disposition["forced"] == 1,
+        "IsHearingImpaired": disposition["hearing_impaired"] == 1, "IsExternal": false,
+        "IsInterlaced": matches!(track["field_order"].as_str(), Some("tt" | "bb" | "tb" | "bt")),
+        "Width": track["width"], "Height": track["height"], "PixelFormat": track["pix_fmt"],
+        "Profile": track["profile"], "BitRate": number("bit_rate"), "BitDepth": number("bits_per_raw_sample"),
+        "AverageFrameRate": rate("avg_frame_rate"), "RealFrameRate": rate("r_frame_rate"),
+        "Channels": track["channels"], "ChannelLayout": track["channel_layout"], "SampleRate": number("sample_rate"),
+    }))
+}
+
+struct Probe {
+    duration_ticks: Option<i64>,
+    streams: String,
+}
+
+fn parse_probe(output: &[u8]) -> Option<Probe> {
+    let data: Value = serde_json::from_slice(output).ok()?;
+    let streams: Vec<_> = data["streams"]
+        .as_array()?
+        .iter()
+        .filter_map(media_stream)
+        .collect();
+    if streams.is_empty() {
+        return None;
+    }
+    let duration_ticks = data["format"]["duration"]
+        .as_str()
+        .and_then(|value| value.parse::<f64>().ok())
+        .map(|seconds| (seconds * 10_000_000.0).round())
+        .filter(|ticks| (0.0..i64::MAX as f64).contains(ticks))
+        .map(|ticks| ticks as i64);
+    Some(Probe {
+        duration_ticks,
+        streams: serde_json::to_string(&streams).ok()?,
+    })
+}
+
+async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)> {
+    #[cfg(target_os = "linux")]
+    let (file, input) = {
+        let dir = app.media_dir.clone();
+        spawn_blocking(move || dir.open(&file.path).map(|input| (file, input))).await??
+    };
+    #[cfg(target_os = "linux")]
+    let path = {
+        use std::os::fd::AsRawFd;
+        format!("/proc/{}/fd/{}", std::process::id(), input.as_raw_fd())
+    };
+    #[cfg(not(target_os = "linux"))]
+    let path = app.root.join(&file.path);
+
+    let mut command = Command::new("ffprobe");
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true)
+        .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
+            DEMUXERS,
+            "-threads", "1", "-max_streams", "128", "-show_entries",
+            "format=duration:stream=index,codec_type,codec_name,width,height,pix_fmt,field_order,profile,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,attached_pic",
+            "-of", "json", "-i"])
+        .arg(path);
+    let result = match timeout(Duration::from_secs(15), command.output()).await {
+        Ok(output) => {
+            let output = output.context("running ffprobe")?;
+            if output.status.success() {
+                parse_probe(&output.stdout)
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+    Ok((file, result))
+}
+
+pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
+    let _guard = app
+        .scan_lock
+        .try_lock()
+        .context("scan already in progress")?;
+    let mut snapshot = Snapshot::default();
+    let mut rows = sqlx::query_as::<_, (String, i64, i64)>("SELECT path,size,mtime_ns FROM items")
+        .fetch(&app.db);
+    while let Some((path, size, mtime)) = rows.try_next().await? {
+        snapshot.missing.insert(path, (size, mtime));
+    }
+    drop(rows);
+    let scanner = app.clone();
+    let Snapshot {
+        changed,
+        missing,
+        mut stats,
+    } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
+    if changed.is_empty() && missing.is_empty() {
+        return Ok(stats);
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(2));
+    let mut files = stream::iter(changed)
+        .map(|file| probe(app, file))
+        .buffer_unordered(workers)
+        .try_chunks(100);
+    let mut connection = app.db.acquire().await?;
+    sqlx::query("DROP TABLE IF EXISTS temp.scanned")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams FROM items LIMIT 0")
+        .execute(&mut *connection).await?;
+    while let Some(batch) = files.try_next().await.map_err(|err| err.1)? {
+        stats.probe_failures += batch.iter().filter(|(_, result)| result.is_none()).count();
+        let mut query = QueryBuilder::new("INSERT INTO scanned ");
+        query.push_values(&batch, |mut row, (file, result)| {
+            row.push_bind(
+                Uuid::new_v5(&Uuid::NAMESPACE_URL, file.path.as_bytes())
+                    .simple()
+                    .to_string(),
+            )
+            .push_bind(&file.path)
+            .push_bind(&file.name)
+            .push_bind(file.kind)
+            .push_bind(&file.container)
+            .push_bind(file.size)
+            .push_bind(file.mtime_ns)
+            .push_bind(result.as_ref().and_then(|probe| probe.duration_ticks))
+            .push_bind(result.as_ref().map_or("[]", |probe| probe.streams.as_str()));
+        });
+        query.build().execute(&mut *connection).await?;
+    }
+    use sqlx::Acquire;
+    let missing: Vec<_> = missing.into_keys().collect();
+    let mut tx = connection.begin().await?;
+    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams)
+        SELECT * FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
+        size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams")
+        .execute(&mut *tx).await?;
+    sqlx::query("DROP TABLE temp.scanned")
+        .execute(&mut *tx)
+        .await?;
+    for batch in missing.chunks(900) {
+        let mut query = QueryBuilder::new("DELETE FROM items WHERE path IN (");
+        let mut paths = query.separated(",");
+        for path in batch {
+            paths.push_bind(path);
+        }
+        query.push(")").build().execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(stats)
+}

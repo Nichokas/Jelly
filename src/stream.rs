@@ -1,0 +1,163 @@
+use crate::{ApiError, ApiResult, App};
+use axum::{
+    Extension, Router,
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::Response,
+    routing::get,
+};
+use cap_std::fs::{Dir, Metadata};
+use http_range_header::{RangeUnsatisfiableError, parse_range_header};
+use std::{io::SeekFrom, ops::RangeInclusive, path::Component};
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncSeekExt},
+    task,
+};
+use tokio_util::io::ReaderStream;
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route(
+            "/Videos/{itemId}/{resource}",
+            get(stream).layer(Extension("Movie")),
+        )
+        .route(
+            "/Audio/{itemId}/{resource}",
+            get(stream).layer(Extension("Audio")),
+        )
+}
+
+fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {
+    if expected.file_type() != actual.file_type() {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt;
+        if expected.dev() != actual.dev() || expected.ino() != actual.ino() {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        }
+    }
+    Ok(())
+}
+
+fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
+    let missing = |_| ApiError(StatusCode::NOT_FOUND);
+    let mut parts = std::path::Path::new(path).components();
+    let Some(Component::Normal(filename)) = parts.next_back() else {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    };
+    let mut parent = root;
+    let mut child;
+    for part in parts {
+        let Component::Normal(name) = part else {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        };
+        let expected = parent.symlink_metadata(name).map_err(missing)?;
+        if !expected.is_dir() {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        }
+        child = parent.open_dir(name).map_err(missing)?;
+        check_file(&expected, &child.dir_metadata().map_err(missing)?)?;
+        parent = &child;
+    }
+    let expected = parent.symlink_metadata(filename).map_err(missing)?;
+    if !expected.is_file() {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    let file = parent.open(filename).map_err(missing)?;
+    let actual = file.metadata().map_err(missing)?;
+    check_file(&expected, &actual)?;
+    Ok((File::from_std(file.into_std()), actual.len()))
+}
+
+fn single_range(headers: &HeaderMap, size: u64) -> Option<RangeInclusive<u64>> {
+    let mut values = headers.get_all(header::RANGE).iter();
+    let value = values.next()?.to_str().ok()?;
+    if size == 0 || values.next().is_some() || value.contains(',') {
+        return None;
+    }
+    match parse_range_header(value).ok()?.validate(size) {
+        Ok(mut ranges) => ranges.pop(),
+        Err(RangeUnsatisfiableError::FileSuffixOutOfBounds) => Some(0..=size - 1),
+        Err(_) => None,
+    }
+}
+
+async fn stream(
+    State(app): State<App>,
+    Extension(kind): Extension<&'static str>,
+    Path((id, resource)): Path<(String, String)>,
+    Query(options): Query<crate::transcode::StreamOptions>,
+    method: Method,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let (path, container): (String, String) =
+        sqlx::query_as("SELECT path, container FROM items WHERE id = ? AND kind = ?")
+            .bind(id.replace('-', ""))
+            .bind(kind)
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let convert = resource == "stream.ts" && kind == "Movie" && options.convert();
+    if !convert
+        && resource != "stream"
+        && !resource
+            .strip_prefix("stream.")
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(&container))
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+
+    let (mut file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    if convert {
+        return crate::transcode::encode(app.encoder, file, options, method).await;
+    }
+    let mut response = Response::builder().header(header::ACCEPT_RANGES, "bytes");
+    let (start, length) = if headers.contains_key(header::RANGE) {
+        let Some(range) = single_range(&headers, size) else {
+            return response
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{size}"))
+                .header(header::CONTENT_LENGTH, 0)
+                .body(Body::empty())
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+        };
+        let (start, end) = range.into_inner();
+        response = response
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+        (start, end - start + 1)
+    } else {
+        (0, size)
+    };
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        if start != 0 {
+            file.seek(SeekFrom::Start(start))
+                .await
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        }
+        Body::from_stream(ReaderStream::with_capacity(file.take(length), 64 * 1024))
+    };
+    let mime = match container.as_str() {
+        "m4a" | "m4b" => "audio/mp4",
+        "ts" | "m2ts" => "video/mp2t",
+        "alac" => "audio/alac",
+        "ape" => "audio/x-ape",
+        "wv" => "audio/x-wavpack",
+        _ => mime_guess::from_ext(&container)
+            .first_raw()
+            .unwrap_or("application/octet-stream"),
+    };
+    response
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, length)
+        .body(body)
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+}

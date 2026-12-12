@@ -1,0 +1,5 @@
+ts	phase	decision	why	evidence	result
+2026-12-12T08:52:00Z	contract	Target selected Jellyfin 12.4 operations	Match the public server version without using private data	https://api.jellyfin.org/openapi/stable/jellyfin-openapi-12.4.json	contract identified
+2026-12-12T08:56:00Z	verification	Test the binary over HTTP with temporary fixtures	Check real playback and persistent state independently of Rust internals	scripts/check.py	initial empty binary failed
+2026-12-12T09:01:00Z	scan	Stage probe results in SQLite	Avoid retaining every stream description in memory	src/scan.rs	initial scan and restart passed
+2026-12-12T09:04:00Z	playback	Keep software conversion optional	Preserve direct play on small instances and allow separate conversion tests	src/transcode.rs	resized H.264 output verified
