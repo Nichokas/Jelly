@@ -636,6 +636,8 @@ if __name__ == '__main__':
     import check_branding
     import check_collections
     import check_devices
+    import check_download
+    import check_users
     import check_discovery
     import check_diagnostics
     import check_editor
@@ -652,7 +654,7 @@ if __name__ == '__main__':
     import check_years
     for suite in [check_editor, check_images, check_image_edits, check_tmdb, check_playlists, check_collections, check_extras,
                   check_localization, check_branding, check_years, check_music, check_diagnostics,
-                  check_entity_images, check_quickconnect, check_devices, check_discovery, check_fonts]:
+                  check_entity_images, check_quickconnect, check_devices, check_users, check_download, check_discovery, check_fonts]:
         with tempfile.TemporaryDirectory() as folder:
             suite.run(sys.modules[__name__], Path(folder))
     with tempfile.TemporaryDirectory() as folder:

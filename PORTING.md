@@ -4,7 +4,7 @@ The goal is compatibility with Jellyfin clients and the [official stable OpenAPI
 
 ## API coverage
 
-The HTTP suite exercised **178 of 364** operations in Jellyfin 12.4.0. The other 186 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
+The HTTP suite exercised **189 of 364** operations in Jellyfin 12.4.0. The other 175 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
 
 [Operation inventory](docs/operations.tsv) lists each method, path, operation ID, and whether a test received an expected success. [Regenerate it](CONTRIBUTING.md#check-the-contract) when changing the API. JSON responses are checked against the official schema. Binary streams, ranges, persistence, and access control have separate assertions. The [drift monitor](spec/README.md) compares versions, not the number of missing features.
 

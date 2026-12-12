@@ -1,0 +1,108 @@
+//! `GET /Items/{itemId}/Download` and `GET /Items/{itemId}/File`.
+//!
+//! Both serve the original media file of a library item, looked up by id only.
+//! The path comes from the database and opens through `open_media`, so a
+//! request can never name a file. `Download` adds an attachment disposition
+//! with the file's own name, as Jellyfin does. Both need the account's
+//! `EnableContentDownloading` policy and answer 403 without it, before any
+//! lookup, so a denied account learns nothing about which ids exist.
+
+use super::{mime, open_media, send_file};
+use crate::{ApiError, ApiResult, App, auth::User};
+use axum::{
+    Extension, Router,
+    extract::{Path, State},
+    http::{HeaderMap, Method, StatusCode, header},
+    response::Response,
+    routing::get,
+};
+use tokio::task;
+use uuid::Uuid;
+
+#[derive(Clone, Copy)]
+enum Disposition {
+    Attachment,
+    Inline,
+}
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route(
+            "/Items/{itemId}/Download",
+            get(serve).layer(Extension(Disposition::Attachment)),
+        )
+        .route(
+            "/Items/{itemId}/File",
+            get(serve).layer(Extension(Disposition::Inline)),
+        )
+}
+
+async fn serve(
+    State(app): State<App>,
+    Extension(disposition): Extension<Disposition>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    if !user.can_download(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+    let (path, container): (String, String) =
+        sqlx::query_as("SELECT path, container FROM items WHERE id = ?")
+            .bind(id.simple().to_string())
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("download")
+        .to_owned();
+    let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    let mut response = Response::builder();
+    if let Disposition::Attachment = disposition {
+        response = response.header(header::CONTENT_DISPOSITION, attachment(&name));
+    }
+    send_file(file, size, mime(&container), &method, &headers, response).await
+}
+
+/// RFC 6266 value with an ASCII fallback and an RFC 8187 UTF-8 name.
+fn attachment(name: &str) -> String {
+    let fallback: String = name
+        .chars()
+        .map(|c| match c {
+            ' '..='~' if c != '"' && c != '\\' => c,
+            _ => '_',
+        })
+        .collect();
+    let mut encoded = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attachment;
+
+    #[test]
+    fn attachment_names_are_header_safe() {
+        assert_eq!(
+            attachment("A film.mp4"),
+            "attachment; filename=\"A film.mp4\"; filename*=UTF-8''A%20film.mp4"
+        );
+        assert_eq!(
+            attachment("Ça \"va\"\\.flac"),
+            "attachment; filename=\"_a _va__.flac\"; filename*=UTF-8''%C3%87a%20%22va%22%5C.flac"
+        );
+    }
+}

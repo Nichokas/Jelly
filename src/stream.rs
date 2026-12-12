@@ -17,8 +17,10 @@ use tokio::{
 };
 use tokio_util::io::ReaderStream;
 
+mod download;
+
 pub fn routes() -> Router<App> {
-    Router::new()
+    download::routes()
         .route("/Playback/BitrateTest", get(bitrate_test))
         .route(
             "/Videos/{itemId}/{source}/Subtitles/{index}/{resource}",
@@ -140,15 +142,49 @@ async fn stream(
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
 
-    let (mut file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+    let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
     if convert {
         return crate::transcode::encode(app.encoder, file, options, method).await;
     }
-    let mut response = Response::builder().header(header::ACCEPT_RANGES, "bytes");
+    send_file(
+        file,
+        size,
+        mime(&container),
+        &method,
+        &headers,
+        Response::builder(),
+    )
+    .await
+}
+
+fn mime(container: &str) -> &'static str {
+    match container {
+        "m4a" | "m4b" => "audio/mp4",
+        "ts" | "m2ts" => "video/mp2t",
+        "alac" => "audio/alac",
+        "ape" => "audio/x-ape",
+        "wv" => "audio/x-wavpack",
+        _ => mime_guess::from_ext(container)
+            .first_raw()
+            .unwrap_or("application/octet-stream"),
+    }
+}
+
+/// Answers GET or HEAD for an opened media file, honoring one byte range.
+/// The body streams in 64 KiB chunks, so memory stays bounded for any size.
+async fn send_file(
+    mut file: File,
+    size: u64,
+    mime: &str,
+    method: &Method,
+    headers: &HeaderMap,
+    response: axum::http::response::Builder,
+) -> ApiResult<Response> {
+    let mut response = response.header(header::ACCEPT_RANGES, "bytes");
     let (start, length) = if headers.contains_key(header::RANGE) {
-        let Some(range) = single_range(&headers, size) else {
+        let Some(range) = single_range(headers, size) else {
             return response
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header(header::CONTENT_RANGE, format!("bytes */{size}"))
@@ -173,16 +209,6 @@ async fn stream(
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         }
         Body::from_stream(ReaderStream::with_capacity(file.take(length), 64 * 1024))
-    };
-    let mime = match container.as_str() {
-        "m4a" | "m4b" => "audio/mp4",
-        "ts" | "m2ts" => "video/mp2t",
-        "alac" => "audio/alac",
-        "ape" => "audio/x-ape",
-        "wv" => "audio/x-wavpack",
-        _ => mime_guess::from_ext(&container)
-            .first_raw()
-            .unwrap_or("application/octet-stream"),
     };
     response
         .header(header::CONTENT_TYPE, mime)

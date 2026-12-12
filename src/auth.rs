@@ -1,5 +1,6 @@
 mod devices;
 mod quick_connect;
+mod users;
 
 use crate::{ApiError, ApiResult, App};
 use argon2::{
@@ -28,6 +29,8 @@ pub struct User {
     pub name: String,
     session_id: String,
     stale: bool,
+    admin: bool,
+    downloads: bool,
 }
 
 /// Client identity from the `MediaBrowser` authorization header, capped for storage.
@@ -52,7 +55,8 @@ impl ClientInfo {
 
 /// A freshly opened session and the only copies of its secrets.
 struct Grant {
-    user: User,
+    account: users::Account,
+    session_id: String,
     token: String,
     image_key: String,
     device_id: String,
@@ -60,6 +64,7 @@ struct Grant {
 
 /// Opens a session for `user_id`, replacing that account's earlier session on the same device.
 /// With `password_hash`, the account must still have that hash, so a concurrent password change wins.
+/// Disabled accounts get no session.
 async fn grant(
     tx: &mut SqliteConnection,
     user_id: &str,
@@ -81,12 +86,12 @@ async fn grant(
         .take(48)
         .map(char::from)
         .collect();
-    let name: Option<String> = sqlx::query_scalar(
+    let opened: Option<String> = sqlx::query_scalar(
         "INSERT INTO sessions(id, token_hash, user_id, expires_at,
              device_id, device_name, client, version, last_activity)
          SELECT ?1, ?2, id, unixepoch('now', '+30 days'), ?3, ?4, ?5, ?6, unixepoch()
-         FROM users WHERE id = ?7 AND (?8 IS NULL OR password_hash = ?8)
-         RETURNING (SELECT name FROM users WHERE id = ?7)",
+         FROM users WHERE id = ?7 AND NOT is_disabled AND (?8 IS NULL OR password_hash = ?8)
+         RETURNING user_id",
     )
     .bind(&session_id)
     .bind(Sha256::digest(token.as_bytes()).to_vec())
@@ -98,7 +103,10 @@ async fn grant(
     .bind(password_hash)
     .fetch_optional(&mut *tx)
     .await?;
-    let name = name.ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    opened.ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    let account = users::load(&mut *tx, user_id)
+        .await?
+        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let image_key = Uuid::new_v4().simple().to_string();
     sqlx::query("INSERT INTO image_access VALUES (?,?)")
         .bind(Sha256::digest(&image_key).to_vec())
@@ -106,12 +114,8 @@ async fn grant(
         .execute(&mut *tx)
         .await?;
     Ok(Grant {
-        user: User {
-            id: user_id.to_owned(),
-            name,
-            session_id,
-            stale: false,
-        },
+        account,
+        session_id,
         token,
         image_key,
         device_id,
@@ -120,7 +124,8 @@ async fn grant(
 
 fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
     let Grant {
-        user,
+        account,
+        session_id,
         token,
         image_key,
         device_id,
@@ -134,11 +139,11 @@ fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
         )
     }));
     let payload = Json(json!({
-        "User": user.dto(app),
+        "User": account.dto(app),
         "AccessToken": token,
         "ServerId": app.server_id,
         "SessionInfo": {
-            "Id": user.session_id, "UserId": user.id, "UserName": user.name,
+            "Id": session_id, "UserId": account.id, "UserName": account.name,
             "ServerId": app.server_id, "IsActive": true,
             "Client": client.client, "DeviceName": client.device, "DeviceId": device_id,
             "ApplicationVersion": client.version,
@@ -210,6 +215,7 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
     .await?;
     devices::migrate(&mut transaction).await?;
     quick_connect::migrate(&mut transaction).await?;
+    users::migrate(&mut transaction).await?;
     let existing: Option<String> =
         sqlx::query_scalar("SELECT password_hash FROM users WHERE name = ?")
             .bind(username)
@@ -241,6 +247,7 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
             .await?;
         quick_connect::revoke(&mut transaction, &id).await?;
     }
+    users::claim_environment(&mut transaction, username).await?;
     transaction.commit().await?;
     Ok(())
 }
@@ -250,15 +257,12 @@ pub fn public_routes() -> Router<App> {
     Router::new()
         .route("/Users/AuthenticateByName", authenticate.clone())
         .route("/Users/authenticatebyname", authenticate)
-        .route("/users/public", get(|| async { Json(json!([])) }))
-        .route("/Users/Public", get(|| async { Json(json!([])) }))
+        .merge(users::public_routes())
         .merge(quick_connect::public_routes())
 }
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/Users/Me", get(me))
-        .route("/Users/{userId}", get(by_id))
         .route("/Sessions/Logout", post(logout))
         .route("/Auth/Providers", get(providers))
         .route(
@@ -272,10 +276,8 @@ pub fn routes() -> Router<App> {
         )
         .merge(devices::routes())
         .merge(quick_connect::routes())
+        .merge(users::routes())
 }
-
-/// The only sign-in method is a local password, matching `Policy.AuthenticationProviderId`.
-const AUTHENTICATION_PROVIDER: &str = "Local";
 
 async fn providers(
     State(app): State<App>,
@@ -283,7 +285,7 @@ async fn providers(
 ) -> ApiResult<Json<Value>> {
     devices::require_admin(&app, &user)?;
     Ok(Json(
-        json!([{"Name": "Local password", "Id": AUTHENTICATION_PROVIDER}]),
+        json!([{"Name": "Local password", "Id": users::AUTHENTICATION_PROVIDER}]),
     ))
 }
 
@@ -481,20 +483,27 @@ pub async fn require(
         .or_else(|| stream_key(&request))
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let (query, key) = match credential {
-        Credential::Token(key) => ("SELECT users.id, users.name, sessions.id AS session_id,
-            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale
-            FROM sessions JOIN users ON users.id = sessions.user_id
-            WHERE token_hash = ? AND expires_at > unixepoch()", key),
-        Credential::Asset(key) => ("SELECT users.id, users.name, sessions.id AS session_id,
-            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale
-            FROM image_access JOIN sessions ON sessions.id = image_access.session_id
-            JOIN users ON users.id = sessions.user_id WHERE key_hash = ? AND expires_at > unixepoch()",key),
+        Credential::Token(key) => (
+            "FROM sessions JOIN users ON users.id = sessions.user_id
+            WHERE token_hash = ?",
+            key,
+        ),
+        Credential::Asset(key) => (
+            "FROM image_access JOIN sessions ON sessions.id = image_access.session_id
+            JOIN users ON users.id = sessions.user_id WHERE key_hash = ?",
+            key,
+        ),
     };
-    let user = sqlx::query_as::<_, User>(query)
-        .bind(Sha256::digest(key).to_vec())
-        .fetch_optional(&app.db)
-        .await?
-        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    let user = sqlx::query_as::<_, User>(&format!(
+        "SELECT users.id, users.name, sessions.id AS session_id,
+            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
+            users.is_admin AS admin, users.allow_downloads AS downloads
+         {query} AND expires_at > unixepoch() AND NOT users.is_disabled"
+    ))
+    .bind(Sha256::digest(key).to_vec())
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     if user.stale {
         sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
             .bind(&user.session_id)
@@ -507,48 +516,13 @@ pub async fn require(
 
 impl User {
     pub fn is_admin(&self, app: &App) -> bool {
-        app.admin
-            .as_ref()
-            .is_some_and(|name| self.name.eq_ignore_ascii_case(name))
+        self.admin || users::bootstrap(app, &self.name)
     }
 
-    fn dto(&self, app: &App) -> Value {
-        json!({
-            "Id": self.id, "Name": self.name, "ServerId": app.server_id,
-            "HasPassword": true, "HasConfiguredPassword": true,
-            "HasConfiguredEasyPassword": false, "EnableAutoLogin": false,
-            "Configuration": {
-                "PlayDefaultAudioTrack": true, "SubtitleMode": "Default",
-                "EnableNextEpisodeAutoPlay": true, "OrderedViews": [], "GroupedFolders": [],
-                "MyMediaExcludes": [], "LatestItemsExcludes": []
-            },
-            "Policy": {
-                "IsAdministrator": self.is_admin(app), "IsHidden": true, "IsDisabled": false,
-                "EnableCollectionManagement": self.is_admin(app),
-                "AuthenticationProviderId": AUTHENTICATION_PROVIDER, "PasswordResetProviderId": "Disabled",
-                "EnableMediaPlayback": true, "EnableRemoteAccess": true,
-                "EnableAllDevices": true, "EnableAllFolders": true,
-                "EnableAudioPlaybackTranscoding": false, "EnableVideoPlaybackTranscoding": app.encoder.is_some(),
-                "EnablePlaybackRemuxing": false, "EnableContentDownloading": false,
-                "EnableContentDeletion": false, "SyncPlayAccess": "None"
-            }
-        })
+    /// The effective `EnableContentDownloading` policy: administrators, or accounts opted in.
+    pub fn can_download(&self, app: &App) -> bool {
+        self.downloads || self.is_admin(app)
     }
-}
-
-async fn me(State(app): State<App>, Extension(user): Extension<User>) -> Json<Value> {
-    Json(user.dto(&app))
-}
-
-async fn by_id(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    if !Uuid::parse_str(&id).is_ok_and(|uuid| uuid.simple().to_string() == user.id) {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
-    Ok(Json(user.dto(&app)))
 }
 
 async fn logout(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<StatusCode> {
