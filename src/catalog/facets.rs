@@ -1,0 +1,228 @@
+use super::{Browse, Page, Projection, browse, contains, filtered, find};
+use crate::{ApiError, ApiResult, App, auth::User};
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::get,
+};
+use serde_json::{Value, json};
+use sqlx::{QueryBuilder, Sqlite};
+
+type Sql = QueryBuilder<'static, Sqlite>;
+
+pub(super) fn routes() -> Router<App> {
+    let mut router = Router::new();
+    for (prefix, kind) in [
+        ("Genres", "Genre"),
+        ("Studios", "Studio"),
+        ("Persons", "Person"),
+    ] {
+        router = router
+            .route(&format!("/{prefix}"), get(list).layer(Extension(kind)))
+            .route(
+                &format!("/{prefix}/{{name}}"),
+                get(named).layer(Extension(kind)),
+            );
+    }
+    router
+        .route("/Items/{id}/Similar", get(similar))
+        .route("/Movies/{id}/Similar", get(similar))
+        .route("/Shows/{id}/Similar", get(similar))
+}
+
+fn in_list(sql: &mut Sql, values: &str, delimiter: char, ids: bool) {
+    let mut params = sql.separated(",");
+    for value in values.split(delimiter) {
+        let value = value.trim();
+        if ids {
+            params.push_bind(value.replace('-', "").to_ascii_lowercase());
+        } else {
+            params.push_bind(value.to_owned());
+        }
+    }
+    sql.push(")");
+}
+
+fn person_types(sql: &mut Sql, query: &Browse) {
+    for (condition, values) in [
+        (" AND person_type COLLATE NOCASE IN (", &query.person_types),
+        (
+            " AND person_type COLLATE NOCASE NOT IN (",
+            &query.exclude_person_types,
+        ),
+    ] {
+        if !values.is_empty() {
+            sql.push(condition);
+            in_list(sql, values, ',', false);
+        }
+    }
+}
+
+pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
+    for (kind, names, ids) in [
+        ("Genre", query.genres.as_str(), query.genre_ids.as_str()),
+        ("Studio", &query.studios, &query.studio_ids),
+        ("Person", &query.person, &query.person_ids),
+        ("Tag", &query.tags, ""),
+        ("OfficialRating", &query.official_ratings, ""),
+        ("Year", &query.years, ""),
+    ] {
+        if names.is_empty() && ids.is_empty() {
+            continue;
+        }
+        sql.push(" AND entry.id IN (SELECT owner FROM facets WHERE kind=")
+            .push_bind(kind);
+        if !names.is_empty() {
+            sql.push(" AND name IN (");
+            in_list(sql, names, if kind == "Year" { ',' } else { '|' }, false);
+        }
+        if !ids.is_empty() {
+            sql.push(" AND entity_id IN (");
+            in_list(sql, &ids.replace('|', ","), ',', true);
+        }
+        if kind == "Person" {
+            person_types(sql, query);
+        }
+        sql.push(")");
+    }
+}
+
+pub(super) async fn options(
+    app: &App,
+    user: &User,
+    query: &Browse,
+    legacy: bool,
+) -> ApiResult<Value> {
+    let mut sql = filtered(query, &Page::Library, user, Projection::Facets);
+    sql.push(if legacy {
+        " AND facet.kind IN ('Genre','Tag','Year','OfficialRating')"
+    } else {
+        " AND facet.kind IN ('Genre','Tag')"
+    })
+    .push(" ORDER BY facet.name");
+    let rows: Vec<(String, String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
+    let mut genres = Vec::new();
+    let mut tags = Vec::new();
+    let mut ratings = Vec::new();
+    let mut years = Vec::new();
+    for (kind, id, name) in rows {
+        match kind.as_str() {
+            "Genre" if legacy => genres.push(json!(name)),
+            "Genre" => genres.push(json!({"Id":id, "Name":name})),
+            "Tag" => tags.push(name),
+            "OfficialRating" => ratings.push(name),
+            "Year" => years.extend(name.parse::<i32>()),
+            _ => (),
+        }
+    }
+    let mut result = json!({"Genres": genres, "Tags": tags});
+    if legacy {
+        years.reverse();
+        result["Years"] = json!(years);
+        result["OfficialRatings"] = json!(ratings);
+    }
+    Ok(result)
+}
+
+fn dto(app: &App, (kind, id, name): (String, String, String)) -> Value {
+    json!({"Type":kind, "Id":id, "Name":name, "ServerId":app.server_id,
+        "MediaType":"Unknown","ImageTags":{},"BackdropImageTags":[]})
+}
+
+async fn list(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Extension(kind): Extension<&'static str>,
+    mut query: Browse,
+) -> ApiResult<Json<Value>> {
+    let search = std::mem::take(&mut query.search_term);
+    query.recursive = true;
+    if !query.appears_in_item_id.is_empty() {
+        query.ids = std::mem::take(&mut query.appears_in_item_id);
+    }
+    let selection = |projection| {
+        let mut sql = filtered(&query, &Page::Library, &user, projection);
+        sql.push(" AND facet.kind=").push_bind(kind);
+        if kind == "Person" {
+            person_types(&mut sql, &query);
+        }
+        if !search.is_empty() {
+            sql.push(" AND instr(lower(facet.name),lower(")
+                .push_bind(search.clone())
+                .push("))>0");
+        }
+        if !query.name_starts_with.is_empty() {
+            sql.push(" AND instr(lower(facet.name),lower(")
+                .push_bind(query.name_starts_with.clone())
+                .push("))=1");
+        }
+        sql
+    };
+    let limit = query.limit.unwrap_or(100).min(500);
+    let mut sql = selection(Projection::Facets);
+    sql.push(" ORDER BY facet.name");
+    if contains(&query.sort_order, "Descending") {
+        sql.push(" DESC");
+    }
+    sql.push(",facet.entity_id LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(query.start_index);
+    let mut transaction = app.db.begin().await?;
+    let rows = sql.build_query_as().fetch_all(&mut *transaction).await?;
+    let total: i64 = if query.start_index == 0 && rows.len() < limit as usize {
+        rows.len() as i64
+    } else {
+        selection(Projection::FacetCount)
+            .build_query_scalar()
+            .fetch_one(&mut *transaction)
+            .await?
+    };
+    transaction.commit().await?;
+    let items: Vec<_> = rows.into_iter().map(|row| dto(&app, row)).collect();
+    Ok(Json(
+        json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
+    ))
+}
+
+async fn named(
+    State(app): State<App>,
+    Extension(kind): Extension<&'static str>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let row =
+        sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE kind=? AND name=? LIMIT 1")
+            .bind(kind)
+            .bind(name)
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    Ok(Json(dto(&app, row)))
+}
+
+pub(super) async fn by_id(app: &App, id: &str) -> ApiResult<Json<Value>> {
+    let row = sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE entity_id=? AND kind IN ('Genre','Studio','Person') LIMIT 1")
+        .bind(id.replace('-', "")).fetch_optional(&app.db).await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    Ok(Json(dto(app, row)))
+}
+
+async fn similar(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    query: Browse,
+) -> ApiResult<Json<Value>> {
+    let item = find(&app, &user, &id).await?;
+    browse(
+        &app,
+        &user,
+        query,
+        Page::Similar {
+            id: item.id,
+            kind: item.kind,
+        },
+    )
+    .await
+}

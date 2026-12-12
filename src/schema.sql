@@ -66,6 +66,27 @@ END;
 CREATE TRIGGER IF NOT EXISTS title_delete AFTER DELETE ON entries BEGIN
     INSERT INTO titles(titles,rowid,search_name,joined_name) VALUES('delete',old.rowid,old.search_name,old.joined_name);
 END;
+CREATE TRIGGER IF NOT EXISTS title_update AFTER UPDATE OF search_name,joined_name ON entries BEGIN
+    INSERT INTO titles(titles,rowid,search_name,joined_name) VALUES('delete',old.rowid,old.search_name,old.joined_name);
+    INSERT INTO titles(rowid,search_name,joined_name) VALUES(new.rowid,new.search_name,new.joined_name);
+END;
+CREATE TABLE IF NOT EXISTS metadata(
+    owner TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    fingerprint TEXT NOT NULL,
+    fallback TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    details TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS facets(
+    owner TEXT NOT NULL REFERENCES metadata(owner) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    entity_id TEXT NOT NULL,
+    person_type TEXT NOT NULL,
+    PRIMARY KEY(owner,kind,entity_id,person_type)
+);
+CREATE INDEX IF NOT EXISTS facet_name ON facets(kind,name,owner);
+CREATE INDEX IF NOT EXISTS facet_id ON facets(entity_id,owner);
 CREATE TABLE IF NOT EXISTS artwork(
     owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
     image_type TEXT NOT NULL,

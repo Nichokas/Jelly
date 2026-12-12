@@ -34,6 +34,15 @@ pub fn season_name(number: i64) -> String {
     }
 }
 
+pub fn title_keys(name: &str) -> (String, Option<String>) {
+    let key = search_key(name);
+    let joined = name
+        .contains(['-', '\'', '’'])
+        .then(|| search_key(&name.replace(['-', '\'', '’'], "")))
+        .filter(|joined| *joined != key);
+    (key, joined)
+}
+
 struct Entry {
     id: String,
     name: String,
@@ -44,16 +53,20 @@ struct Entry {
     episode: Option<i64>,
 }
 
-struct Picture {
-    path: String,
-    tag: String,
+pub struct Sidecar {
+    pub path: String,
+    pub tag: String,
     size: i64,
 }
 
 #[derive(Default)]
-pub struct Pictures(BTreeMap<String, Picture>);
+pub struct Sidecars(BTreeMap<String, Sidecar>);
 
-impl Pictures {
+impl Sidecars {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn add(&mut self, path: &str, size: i64, mtime: i64) {
         let tag = Uuid::new_v5(
             &Uuid::NAMESPACE_URL,
@@ -69,7 +82,7 @@ impl Pictures {
         if self.0.get(&key).is_none_or(|old| path < old.path.as_str()) {
             self.0.insert(
                 key,
-                Picture {
+                Sidecar {
                     path: path.to_owned(),
                     tag: tag.simple().to_string(),
                     size,
@@ -86,18 +99,23 @@ impl Pictures {
         format!("{:x}", hash.finalize())
     }
 
-    fn find(&self, dir: &Path, stem: &str) -> Option<&Picture> {
-        ["jpg", "jpeg", "png", "webp"].iter().find_map(|ext| {
-            let path = dir.join(format!("{}.{ext}", stem.to_ascii_lowercase()));
-            self.0.get(path.to_str()?)
-        })
+    pub fn get(&self, dir: &Path, stem: &str, ext: &str) -> Option<&Sidecar> {
+        let path = dir.join(format!("{}.{ext}", stem.to_ascii_lowercase()));
+        self.0.get(path.to_str()?)
+    }
+
+    fn find(&self, dir: &Path, stem: &str) -> Option<&Sidecar> {
+        ["jpg", "jpeg", "png", "webp"]
+            .iter()
+            .find_map(|ext| self.get(dir, stem, ext))
     }
 }
 
 #[derive(Default)]
 struct Batch<'a> {
     entries: Vec<Entry>,
-    images: Vec<(String, &'static str, &'a Picture)>,
+    images: Vec<(String, &'static str, &'a Sidecar)>,
+    sources: Option<&'a mut crate::metadata::Sources>,
 }
 
 impl<'a> Batch<'a> {
@@ -107,8 +125,11 @@ impl<'a> Batch<'a> {
         dir: &Path,
         prefix: &str,
         folder_art: bool,
-        pictures: &'a Pictures,
+        pictures: &'a Sidecars,
     ) {
+        if let Some(sources) = &mut self.sources {
+            sources.index(&file.id, file.kind, &file.name, dir, prefix, folder_art);
+        }
         if !pictures.0.is_empty() {
             let primary = if file.kind == "Episode" {
                 "thumb"
@@ -143,7 +164,7 @@ impl<'a> Batch<'a> {
         self.entries.push(file);
     }
 
-    fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &'a Pictures) {
+    fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &'a Sidecars) {
         static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)(?:^|[ ._-])s([0-9]{1,3})e([0-9]{1,4})(?:[ ._-]|$)").unwrap()
         });
@@ -234,12 +255,7 @@ impl<'a> Batch<'a> {
             "INSERT INTO entries(id,name,search_name,joined_name,kind,parent_id,series_id,season_number,episode_number) ",
         );
         entries.push_values(&self.entries, |mut row, entry| {
-            let key = search_key(&entry.name);
-            let joined = entry
-                .name
-                .contains(['-', '\'', '’'])
-                .then(|| search_key(&entry.name.replace(['-', '\'', '’'], "")))
-                .filter(|joined| *joined != key);
+            let (key, joined) = title_keys(&entry.name);
             row.push_bind(&entry.id)
                 .push_bind(&entry.name)
                 .push_bind(key)
@@ -272,9 +288,10 @@ impl<'a> Batch<'a> {
 
 pub async fn sync(
     db: &mut SqliteConnection,
-    pictures: &Pictures,
+    pictures: &Sidecars,
     new_artwork: Option<String>,
     removed: bool,
+    mut sources: Option<&mut crate::metadata::Sources>,
 ) -> sqlx::Result<()> {
     let source = if let Some(fingerprint) = new_artwork {
         sqlx::query("DELETE FROM artwork").execute(&mut *db).await?;
@@ -282,6 +299,8 @@ pub async fn sync(
             .bind(fingerprint)
             .execute(&mut *db)
             .await?;
+        "items"
+    } else if sources.is_some() {
         "items"
     } else {
         "temp.scanned"
@@ -298,7 +317,10 @@ pub async fn sync(
         if files.is_empty() {
             break;
         }
-        let mut batch = Batch::default();
+        let mut batch = Batch {
+            sources: sources.as_deref_mut(),
+            ..Default::default()
+        };
         for (rowid, id, path, name, audio) in files {
             cursor = rowid;
             batch.add(id, Path::new(&path), name, audio, pictures);

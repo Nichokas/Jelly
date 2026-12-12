@@ -2,6 +2,8 @@ mod artwork;
 mod auth;
 mod catalog;
 mod library;
+mod metadata;
+mod nfo;
 mod playback;
 mod scan;
 mod stream;

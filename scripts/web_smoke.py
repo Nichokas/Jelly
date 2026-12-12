@@ -88,10 +88,12 @@ def smoke(page, origin, password):
     page.goto(origin + '/web/', wait_until='domcontentloaded')
     page.get_by_text('Movies', exact=True).filter(visible=True).first.click()
     page.wait_for_url('**/#/movies?*')
-    page.get_by_text('A film', exact=True).filter(visible=True).first.click()
+    page.get_by_text('El jardín', exact=True).filter(visible=True).first.click()
     page.wait_for_url('**/#/details?*')
+    page.get_by_text('A & B', exact=True).filter(visible=True).first.wait_for()
+    page.get_by_text('Alex Doe', exact=True).filter(visible=True).first.wait_for()
     page.get_by_label('Subtitles', exact=True).filter(visible=True).first.select_option('1')
-    movie = play(page, page.locator('.mainDetailButtons'), 'A film')
+    movie = play(page, page.locator('.mainDetailButtons'), 'El jardín')
     page.wait_for_function('''() => Array.from(document.querySelectorAll('video')).some(video =>
         Array.from(video.textTracks).some(track =>
             Array.from(track.activeCues || []).some(cue => cue.text.includes('Hello Jelly'))))''')
@@ -100,7 +102,7 @@ def smoke(page, origin, password):
     page.goto(origin + '/web/', wait_until='domcontentloaded')
     page.get_by_text('TV Shows', exact=True).filter(visible=True).first.click()
     page.wait_for_url('**/#/tv?*')
-    page.get_by_text('Example Show', exact=True).filter(visible=True).first.click()
+    page.get_by_text('Local series', exact=True).filter(visible=True).first.click()
     page.get_by_text('Season 1', exact=True).filter(visible=True).last.click()
     episode = page.locator('.listItem[data-type=Episode]:visible').filter(has_text='Pilot')
     episode.hover()
@@ -110,7 +112,7 @@ def smoke(page, origin, password):
         raise SystemExit(f'Expected the selected episode {item_id}, got {pilot}')
     if not any(status == 200 and '/Images/Primary' in path for status, _, path in reported):
         raise SystemExit('Jellyfin Web did not load the show poster')
-    print('PASS: Jellyfin Web signed in, searched, loaded artwork, browsed both libraries and played A film and Pilot')
+    print('PASS: Jellyfin Web loaded artwork, NFO title, plot and actor, searched and played El jardín and Pilot')
 
 
 def main():
@@ -121,10 +123,12 @@ def main():
         directory = Path(tmp)
         media = directory / 'media'
         movie, _ = check.fixture(media)
+        movie.with_suffix('.nfo').write_text(check.MOVIE_NFO)
         movie.with_suffix('.eng.srt').write_text('1\n00:00:00,000 --> 00:00:05,900\nHello Jelly\n')
         season = media / 'Example Show' / 'Season 01'
         season.mkdir(parents=True)
         check.make_poster(season.parent / 'poster.png')
+        (season.parent / 'tvshow.nfo').write_text('<tvshow><title>Local series</title></tvshow>')
         (season / 'S01E01 - Pilot.mp4').hardlink_to(movie)
         with check.server(directory, password, web=WEB) as (address, _):
             origin = f'http://{address}'

@@ -152,6 +152,152 @@ def search_check(address, token, tv):
                 assert [item['Id'] for item in page['Items']] == matching[offset:offset+2]
 
 
+MOVIE_NFO = """<movie>
+    <title>El jardín</title><originaltitle>Garden</originaltitle>
+    <year>2024</year><premiered>2024-02-02</premiered><plot>A &amp; B</plot>
+    <rating>7.2</rating><mpaa>PG</mpaa><genre>Mystery</genre><genre>Drama</genre>
+    <studio>Example Studios</studio><tag>Rain</tag>
+    <actor><name>Alex Doe</name><role>Sam</role></actor><director>Jo Doe</director>
+    <uniqueid type="imdb">tt1234567</uniqueid>
+</movie>"""
+
+
+def browse_metadata(address, token, movie, info, show):
+    def get(path):
+        return request(address, path, token)
+
+    item = info['Id']
+    request(address, '/Genres', status=401)
+    request(address, '/Persons/Missing', token, status=404)
+    genre, = get('/Genres?searchTerm=dram')['Items']
+    studio, = get('/Studios?searchTerm=stud')['Items']
+    actor, = get('/Persons?appearsInItemId=' + item + '&personTypes=Actor')['Items']
+    assert genre['Id'] == info['GenreItems'][1]['Id'] and genre['Type'] == 'Genre'
+    assert studio['Id'] == info['Studios'][0]['Id'] and studio['Type'] == 'Studio'
+    assert actor['Id'] == info['People'][0]['Id'] and actor['Type'] == 'Person'
+    assert get('/Genres/Drama') == genre and get('/Items/' + genre['Id']) == genre
+    assert get('/Studios/Example%20Studios') == studio and get('/Persons/Alex%20Doe') == actor
+    assert get('/Persons?excludePersonTypes=Artist&excludePersonTypes=Actor')['Items'][0]['Name'] == 'Jo Doe'
+    page = get('/Genres?limit=1&startIndex=1')
+    assert page['TotalRecordCount'] == 2 and page['Items'][0]['Name'] == 'Mystery'
+    assert get('/Genres?limit=0')['TotalRecordCount'] == 2
+    assert get('/Studios?parentId=' + show['ParentId'])['Items'] == []
+    assert get('/Items/Filters?includeItemTypes=Movie') == {
+        'Genres': ['Drama', 'Mystery'], 'Years': [2024], 'Tags': ['Rain'], 'OfficialRatings': ['PG']}
+    assert get('/Items/Filters2?includeItemTypes=Series')['Genres'] == [{'Id': genre['Id'], 'Name': 'Drama'}]
+    for query in ['genreIds=' + genre['Id'], 'studioIds=' + studio['Id'], 'personIds=' + actor['Id'],
+                  'genres=Comedy%7CMystery', 'genres=Comedy&genres=Drama', 'person=Alex%20Doe&personTypes=Actor',
+                  'years=2020,2024&tags=Rain', 'officialRatings=PG&studios=Example%20Studios']:
+        matches = get('/Items?includeItemTypes=Movie&' + query)
+        assert [entry['Id'] for entry in matches['Items']] == [item], (query, matches)
+    assert not get('/Items?person=Alex%20Doe&personTypes=Director')['Items']
+    assert not get('/Items?years=2021')['Items']
+    folder = movie.parent / 'Related'
+    folder.mkdir()
+    (folder / 'Another.mp4').hardlink_to(movie)
+    (folder / 'movie.nfo').write_text('<movie><title>Face/Off</title><genre>Drama</genre><year>2015</year></movie>')
+    other = movie.parent / 'Other'
+    other.mkdir()
+    (other / 'S01E01 - Pilot.mp4').hardlink_to(movie)
+    (other / 'tvshow.nfo').write_text('<tvshow><title>Another series</title><genre>Drama</genre></tvshow>')
+    request(address, '/Library/Refresh', token, method='POST', status=204)
+    for prefix in ['Movies', 'Items']:
+        response = get(f'/{prefix}/{item}/Similar?limit=1')
+        assert response['TotalRecordCount'] == 1 and response['Items'][0]['Name'] == 'Face/Off'
+    assert get('/Shows/' + show['Id'] + '/Similar')['Items'][0]['Name'] == 'Another series'
+    assert get('/Items?genreIds=' + genre['Id'] + '&limit=0')['TotalRecordCount'] == 4
+    assert get('/Items?includeItemTypes=Movie&sortBy=ProductionYear')['Items'][0]['Name'] == 'Face/Off'
+    companion = folder / 'Second movie.mp4'
+    companion.hardlink_to(movie)
+    request(address, '/Library/Refresh', token, method='POST', status=204)
+    assert not get('/Movies/' + item + '/Similar')['Items']
+    assert {entry['Name'] for entry in get('/Items?includeItemTypes=Movie')['Items']} == {
+        'Another', 'El jardín', 'Second movie'}
+    companion.unlink()
+    request(address, '/Library/Refresh', token, method='POST', status=204)
+    assert get('/Movies/' + item + '/Similar')['Items'][0]['Name'] == 'Face/Off'
+
+
+def metadata(directory):
+    media = directory / 'media'
+    movie, _ = fixture(media)
+    sidecar = movie.with_suffix('.nfo')
+    series = media / 'Show'
+    season = series / 'Season 01'
+    season.mkdir(parents=True)
+    episode = season / 'S01E01 - First.mp4'
+    episode.hardlink_to(movie)
+    (series / 'tvshow.nfo').write_text('<tvshow><title>Las flores</title><genre>Drama</genre></tvshow>')
+    (season / 'season.nfo').write_text('<season><title>Primavera</title></season>')
+    episode.with_suffix('.NFO').write_text(
+        '<episodedetails><title>El sol</title><aired>2025-04-09</aired>'
+        '<plot><![CDATA[Una luz & un viaje.]]></plot></episodedetails>')
+    password = secrets.token_urlsafe()
+    with server(directory, password) as (address, _):
+        token = login(address, password)
+
+        def get(path):
+            return request(address, path, token)
+
+        def refresh():
+            request(address, '/Library/Refresh', token, method='POST', status=204)
+
+        show, = get('/Items?searchTerm=flores')['Items']
+        first, = get('/Shows/' + show['Id'] + '/Episodes?fields=Overview')['Items']
+        assert first['Name'] == 'El sol' and first['SeriesName'] == 'Las flores'
+        assert first['SeasonName'] == 'Primavera' and first['IndexNumber'] == 1
+        assert first['PremiereDate'].startswith('2025-04-09T') and first['Overview'] == 'Una luz & un viaje.'
+        item = get('/Items?includeItemTypes=Movie')['Items'][0]['Id']
+        detail = '/Items/' + item
+        request(address, '/UserFavoriteItems/' + item, token, method='POST')
+        request(address, '/Sessions/Playing/Progress', token, status=204,
+                data={'ItemId': item, 'PositionTicks': 15_000_000})
+        sidecar.write_text(MOVIE_NFO)
+        refresh()
+        row, = get('/Items?searchTerm=jardin')['Items']
+        assert row['Id'] == item and row['Name'] == 'El jardín' and row['ProductionYear'] == 2024
+        assert 'Overview' not in row and 'People' not in row and 'Genres' not in row
+        assert get('/Items?searchTerm=film')['TotalRecordCount'] == 0
+        assert get('/Search/Hints?searchTerm=jard')['SearchHints'][0]['ItemId'] == item
+        info = get(detail)
+        assert info['Overview'] == 'A & B' and info['Genres'] == ['Mystery', 'Drama']
+        assert info['OriginalTitle'] == 'Garden' and info['ProviderIds'] == {'Imdb': 'tt1234567'}
+        assert info['People'][0]['Role'] == 'Sam' and info['Studios'][0]['Name'] == 'Example Studios'
+        assert info['CommunityRating'] == 7.2 and info['OfficialRating'] == 'PG'
+        limited, = get('/Items?includeItemTypes=Movie&fields=Overview&fields=Genres')['Items']
+        assert limited['GenreItems'] == info['GenreItems'] and limited['Overview'] == 'A & B'
+        assert 'People' not in limited
+        browse_metadata(address, token, movie, info, show)
+    with server(directory, password) as (address, _):
+        assert get(detail) == info
+        sidecar.write_text('<movie><title>Second title</title></movie>')
+        refresh()
+        assert get('/Items?searchTerm=second')['Items'][0]['Id'] == item
+        assert not get('/Items?searchTerm=jardin')['Items'] and 'Genres' not in get(detail)
+        assert not get('/Studios')['Items'] and not get('/Persons')['Items']
+        assert get('/Genres')['TotalRecordCount'] == 1
+        request(address, '/Items/' + info['People'][0]['Id'], token, status=404)
+        sidecar.unlink()
+        refresh()
+        restored = get(detail)
+        assert restored['Name'] == movie.stem and restored['UserData']['IsFavorite']
+        assert restored['UserData']['PlaybackPositionTicks'] == 15_000_000
+        assert get('/Items?searchTerm=film')['Items'][0]['Id'] == item
+        for invalid in ['<movie><title>Bad</title>', '<tvshow><title>Wrong</title></tvshow>',
+                        '<!DOCTYPE movie [<!ENTITY title "blocked">]><movie><title>&title;</title></movie>',
+                        '<movie><title>Oversized</title>' + ' ' * 1048576 + '</movie>']:
+            sidecar.write_text(invalid)
+            refresh()
+            assert get(detail)['Name'] == movie.stem
+        sidecar.unlink()
+        outside = directory / 'outside.nfo'
+        outside.write_text(MOVIE_NFO)
+        sidecar.symlink_to(outside)
+        refresh()
+        assert get(detail)['Name'] == movie.stem
+    print('PASS: movie and TV metadata, title index refresh, watch history and invalid sidecars')
+
+
 def television(directory):
     media = directory / 'media'
     movie, _ = fixture(media)
@@ -485,5 +631,7 @@ if __name__ == '__main__':
         check(Path(folder))
     with tempfile.TemporaryDirectory() as folder:
         television(Path(folder))
+    with tempfile.TemporaryDirectory() as folder:
+        metadata(Path(folder))
     if contract:
         contract.report()

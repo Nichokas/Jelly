@@ -1,0 +1,215 @@
+use crate::{
+    library::{Sidecar, Sidecars, title_keys},
+    nfo,
+    stream::open_media,
+};
+use cap_std::fs::Dir;
+use serde_json::{Value, json};
+use sqlx::{QueryBuilder, SqliteConnection};
+use std::{collections::HashMap, path::Path, sync::Arc};
+use tokio::{io::AsyncReadExt, task};
+use uuid::Uuid;
+
+struct Source {
+    kind: &'static str,
+    fallback: String,
+    path: String,
+    tag: String,
+}
+
+pub struct Sources {
+    files: Sidecars,
+    matched: HashMap<String, Source>,
+    folder_defaults: HashMap<String, Option<(String, Source)>>,
+}
+
+impl Sources {
+    pub fn new(files: Sidecars) -> Self {
+        Self {
+            files,
+            matched: HashMap::new(),
+            folder_defaults: HashMap::new(),
+        }
+    }
+
+    pub fn index(
+        &mut self,
+        id: &str,
+        kind: &'static str,
+        name: &str,
+        dir: &Path,
+        prefix: &str,
+        folder: bool,
+    ) {
+        if self.files.is_empty() || self.matched.contains_key(id) {
+            return;
+        }
+        let lookup = |stem: &str| self.files.get(dir, stem, "nfo");
+        let source = |file: &Sidecar| Source {
+            kind,
+            fallback: name.to_owned(),
+            path: file.path.clone(),
+            tag: file.tag.clone(),
+        };
+        let file = match kind {
+            "Series" => lookup("tvshow"),
+            "Season" if folder => lookup("season"),
+            "Movie" if folder => {
+                let exact = lookup(prefix);
+                if let Some(default) = lookup("movie") {
+                    self.folder_defaults
+                        .entry(default.tag.clone())
+                        .and_modify(|candidate| *candidate = None)
+                        .or_insert_with(|| {
+                            exact.is_none().then(|| (id.to_owned(), source(default)))
+                        });
+                }
+                exact
+            }
+            "Movie" | "Season" | "Episode" => lookup(prefix),
+            _ => None,
+        };
+        if let Some(file) = file {
+            self.matched.insert(id.to_owned(), source(file));
+        }
+    }
+
+    pub async fn apply(mut self, db: &mut SqliteConnection, root: &Arc<Dir>) -> anyhow::Result<()> {
+        self.matched
+            .extend(self.folder_defaults.into_values().flatten());
+        let previous: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT owner,fingerprint,fallback FROM metadata")
+                .fetch_all(&mut *db)
+                .await?;
+        for (owner, tag, fallback) in previous {
+            if self.matched.get(&owner).is_some_and(|file| file.tag == tag) {
+                self.matched.remove(&owner);
+                continue;
+            }
+            sqlx::query("DELETE FROM metadata WHERE owner=?")
+                .bind(&owner)
+                .execute(&mut *db)
+                .await?;
+            rename(db, &owner, &fallback).await?;
+        }
+        for (owner, source) in self.matched {
+            let Some(mut details) = read(root.clone(), source.path, source.kind).await? else {
+                eprintln!("Ignoring invalid or unreadable NFO for {owner}");
+                continue;
+            };
+            if let Some(title) = details["Name"].as_str() {
+                rename(db, &owner, title).await?;
+            }
+            let facets = enrich(&mut details);
+            let mut summary = json!({});
+            for key in [
+                "ProductionYear",
+                "PremiereDate",
+                "OfficialRating",
+                "CommunityRating",
+            ] {
+                if let Some(value) = details.get(key) {
+                    summary[key] = value.clone();
+                }
+            }
+            sqlx::query("INSERT INTO metadata(owner,fingerprint,fallback,summary,details) VALUES (?,?,?,?,?)")
+                .bind(&owner).bind(source.tag).bind(source.fallback)
+                .bind(summary.to_string()).bind(details.to_string()).execute(&mut *db).await?;
+            for chunk in facets.chunks(256) {
+                let mut insert = QueryBuilder::new(
+                    "INSERT OR IGNORE INTO facets(owner,kind,name,entity_id,person_type) ",
+                );
+                insert.push_values(chunk, |mut row, facet| {
+                    row.push_bind(&owner)
+                        .push_bind(facet.kind)
+                        .push_bind(&facet.name)
+                        .push_bind(&facet.id)
+                        .push_bind(&facet.person_type);
+                });
+                insert.build().execute(&mut *db).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn read(root: Arc<Dir>, path: String, kind: &'static str) -> anyhow::Result<Option<Value>> {
+    let Ok((file, size)) = task::spawn_blocking(move || open_media(&root, &path)).await? else {
+        return Ok(None);
+    };
+    if size > 1024 * 1024 {
+        return Ok(None);
+    }
+    let mut xml = String::new();
+    if file.take(size).read_to_string(&mut xml).await.is_err() {
+        return Ok(None);
+    }
+    Ok(task::spawn_blocking(move || nfo::parse(&xml, kind)).await?)
+}
+
+async fn rename(db: &mut SqliteConnection, id: &str, name: &str) -> sqlx::Result<()> {
+    let (key, joined) = title_keys(name);
+    sqlx::query("UPDATE entries SET name=?,search_name=?,joined_name=? WHERE id=? AND name<>? COLLATE BINARY")
+        .bind(name).bind(key).bind(joined).bind(id).bind(name).execute(db).await?;
+    Ok(())
+}
+
+struct Facet {
+    kind: &'static str,
+    name: String,
+    id: String,
+    person_type: String,
+}
+
+impl Facet {
+    fn new(kind: &'static str, name: &str) -> Self {
+        let key = format!("jelly:{kind}:{}", name.to_lowercase());
+        let id = Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
+            .simple()
+            .to_string();
+        Self {
+            kind,
+            name: name.to_owned(),
+            id,
+            person_type: String::new(),
+        }
+    }
+}
+
+fn enrich(details: &mut Value) -> Vec<Facet> {
+    let mut facets = Vec::new();
+    let mut genres = Vec::new();
+    for (key, kind) in [("Genres", "Genre"), ("Tags", "Tag")] {
+        if let Some(values) = details[key].as_array() {
+            for name in values.iter().filter_map(Value::as_str) {
+                let facet = Facet::new(kind, name);
+                if kind == "Genre" {
+                    genres.push(json!({"Id":facet.id, "Name":name}));
+                }
+                facets.push(facet);
+            }
+        }
+    }
+    if !genres.is_empty() {
+        details["GenreItems"] = json!(genres);
+    }
+    for (key, kind) in [("Studios", "Studio"), ("People", "Person")] {
+        if let Some(values) = details.get_mut(key).and_then(Value::as_array_mut) {
+            for value in values {
+                if let Some(name) = value["Name"].as_str() {
+                    let mut facet = Facet::new(kind, name);
+                    facet.person_type = value["Type"].as_str().unwrap_or_default().to_owned();
+                    value["Id"] = json!(facet.id);
+                    facets.push(facet);
+                }
+            }
+        }
+    }
+    if let Some(year) = details["ProductionYear"].as_i64() {
+        facets.push(Facet::new("Year", &year.to_string()));
+    }
+    if let Some(rating) = details["OfficialRating"].as_str() {
+        facets.push(Facet::new("OfficialRating", rating));
+    }
+    facets
+}

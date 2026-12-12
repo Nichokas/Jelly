@@ -1,3 +1,5 @@
+mod facets;
+
 use crate::{
     ApiError, ApiResult, App, artwork,
     auth::User,
@@ -15,6 +17,7 @@ use sqlx::{FromRow, QueryBuilder, Sqlite};
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .merge(facets::routes())
         .route("/UserViews", get(views))
         .route("/UserViews/GroupingOptions", get(grouping_options))
         .route("/Library/MediaFolders", get(views))
@@ -76,8 +79,12 @@ async fn grouping_options(State(app): State<App>) -> ApiResult<Json<Vec<Value>>>
     ))
 }
 
-async fn legacy_filters() -> Json<Value> {
-    Json(json!({"Genres":[], "Tags":[], "OfficialRatings":[], "Years":[]}))
+async fn legacy_filters(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    query: Browse,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(facets::options(&app, &user, &query, true).await?))
 }
 
 async fn filters(
@@ -97,10 +104,10 @@ async fn filters(
             .map(|(_, language)| json!({"Name":language,"Value":language}))
             .collect::<Vec<_>>()
     };
-    Ok(Json(
-        json!({"Genres":[], "Tags":[], "AudioLanguages":languages("Audio"),
-        "SubtitleLanguages":languages("Subtitle")}),
-    ))
+    let mut options = facets::options(&app, &user, &query, false).await?;
+    options["AudioLanguages"] = json!(languages("Audio"));
+    options["SubtitleLanguages"] = json!(languages("Subtitle"));
+    Ok(Json(options))
 }
 
 async fn counts(State(app): State<App>) -> ApiResult<Json<Value>> {
@@ -121,6 +128,8 @@ pub struct Item {
     parent_id: String,
     series_id: Option<String>,
     series_name: Option<String>,
+    season_name: Option<String>,
+    metadata: Option<String>,
     season_number: Option<i64>,
     episode_number: Option<i64>,
     child_count: Option<i64>,
@@ -196,13 +205,33 @@ impl Item {
             "ParentId":self.parent_id,
             "RunTimeTicks":self.duration_ticks,"UserData":self.user_data(),"ImageTags":{},
             "BackdropImageTags":[],"PlayAccess":"Full"});
+        if let Some(metadata) = &self.metadata {
+            let values: serde_json::Map<String, Value> = serde_json::from_str(metadata)
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+            for (key, value) in values {
+                if fields == "*"
+                    || matches!(
+                        key.as_str(),
+                        "ProductionYear" | "PremiereDate" | "OfficialRating" | "CommunityRating"
+                    )
+                    || contains(fields, &key)
+                    || (key == "GenreItems" && contains(fields, "Genres"))
+                {
+                    dto[key] = value;
+                }
+            }
+        }
         if let Some(season) = self.season_number {
             dto["SeriesId"] = json!(self.series_id);
             dto["SeriesName"] = json!(self.series_name);
             dto["IndexNumber"] = json!(self.episode_number.unwrap_or(season));
             if self.episode_number.is_some() {
                 dto["SeasonId"] = json!(self.parent_id);
-                dto["SeasonName"] = json!(season_name(season));
+                dto["SeasonName"] = json!(
+                    self.season_name
+                        .clone()
+                        .unwrap_or_else(|| season_name(season))
+                );
                 dto["ParentIndexNumber"] = json!(season);
             }
         }
@@ -216,12 +245,12 @@ impl Item {
         if self.media_type() == "Video" {
             dto["VideoType"] = json!("VideoFile");
         }
-        if contains(fields, "MediaStreams") || contains(fields, "MediaSources") {
+        if fields == "*" || contains(fields, "MediaStreams") || contains(fields, "MediaSources") {
             let source = self.source()?;
-            if contains(fields, "MediaStreams") {
+            if fields == "*" || contains(fields, "MediaStreams") {
                 dto["MediaStreams"] = source["MediaStreams"].clone();
             }
-            if contains(fields, "MediaSources") {
+            if fields == "*" || contains(fields, "MediaSources") {
                 dto["MediaSources"] = Value::Array(vec![source]);
             }
         }
@@ -282,6 +311,32 @@ struct Browse {
     sort_order: String,
     #[serde(alias = "Ids")]
     ids: String,
+    #[serde(alias = "Genres")]
+    genres: String,
+    #[serde(alias = "GenreIds")]
+    genre_ids: String,
+    #[serde(alias = "Studios")]
+    studios: String,
+    #[serde(alias = "StudioIds")]
+    studio_ids: String,
+    #[serde(alias = "Tags")]
+    tags: String,
+    #[serde(alias = "Years")]
+    years: String,
+    #[serde(alias = "OfficialRatings")]
+    official_ratings: String,
+    #[serde(alias = "PersonIds")]
+    person_ids: String,
+    #[serde(alias = "PersonTypes")]
+    person_types: String,
+    #[serde(alias = "ExcludePersonTypes")]
+    exclude_person_types: String,
+    #[serde(alias = "Person")]
+    person: String,
+    #[serde(alias = "AppearsInItemId")]
+    appears_in_item_id: String,
+    #[serde(alias = "NameStartsWith")]
+    name_starts_with: String,
 }
 
 impl FromRequestParts<App> for Browse {
@@ -312,11 +367,30 @@ impl FromRequestParts<App> for Browse {
                         | "sortby"
                         | "sortorder"
                         | "ids"
+                        | "genres"
+                        | "genreids"
+                        | "studios"
+                        | "studioids"
+                        | "tags"
+                        | "years"
+                        | "officialratings"
+                        | "personids"
+                        | "persontypes"
+                        | "excludepersontypes"
                         | "enableimagetypes"
                 ) {
                     return Err(ApiError(StatusCode::BAD_REQUEST));
                 }
-                existing.push(',');
+                existing.push(
+                    if matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "genres" | "studios" | "tags" | "officialratings"
+                    ) {
+                        '|'
+                    } else {
+                        ','
+                    },
+                );
                 existing.push_str(&value);
             } else {
                 merged.insert(key, value);
@@ -336,10 +410,12 @@ enum Page {
     Hints,
     Latest,
     Resume,
+    Similar { id: String, kind: String },
 }
 
 const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
+    CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
     CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id) END child_count,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played, coalesce(favorite,0) favorite,
@@ -352,6 +428,8 @@ enum Projection {
     Items,
     Count,
     Languages,
+    Facets,
+    FacetCount,
 }
 
 fn filtered(
@@ -364,9 +442,29 @@ fn filtered(
         Projection::Items => COLUMNS,
         Projection::Count => "SELECT count(*)",
         Projection::Languages => "SELECT DISTINCT tracks.kind, tracks.language",
+        Projection::Facets => "SELECT DISTINCT facet.kind,facet.entity_id,facet.name",
+        Projection::FacetCount => "SELECT count(DISTINCT facet.entity_id)",
     });
     let items = matches!(projection, Projection::Items);
     if items {
+        let details = [
+            "OriginalTitle",
+            "Overview",
+            "Taglines",
+            "Genres",
+            "GenreItems",
+            "Tags",
+            "Studios",
+            "People",
+            "ProviderIds",
+        ]
+        .iter()
+        .any(|key| contains(&query.fields, key));
+        sql.push(if details {
+            "metadata.details metadata,"
+        } else {
+            "metadata.summary metadata,"
+        });
         sql.push(
             if contains(&query.fields, "MediaSources") || contains(&query.fields, "MediaStreams") {
                 STREAMS
@@ -385,15 +483,33 @@ fn filtered(
         .or(contains(&query.filters, "IsUnplayed").then_some(false));
     sql.push(" FROM entries entry");
     match projection {
-        Projection::Items => sql.push(" LEFT JOIN items ON items.id=entry.id"),
+        Projection::Items => sql.push(
+            " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id",
+        ),
         Projection::Languages => sql.push(" JOIN track_languages tracks ON tracks.owner=entry.id"),
+        Projection::Facets | Projection::FacetCount => {
+            sql.push(" JOIN facets facet ON facet.owner=entry.id")
+        }
         Projection::Count => &mut sql,
     };
     if items || resume || favorite.is_some() || played.is_some() {
         sql.push(" LEFT JOIN progress ON item_id=entry.id AND user_id=")
             .push_bind(user.id.clone());
     }
+    if let Page::Similar { id, .. } = page {
+        sql.push(
+            " JOIN (SELECT candidate.owner, count(DISTINCT candidate.entity_id) score
+            FROM facets seed JOIN facets candidate ON seed.entity_id=candidate.entity_id
+            WHERE seed.owner=",
+        )
+        .push_bind(id.clone())
+        .push(
+            " AND seed.kind IN ('Genre','Tag','Studio','Person') GROUP BY candidate.owner)
+            related ON related.owner=entry.id",
+        );
+    }
     sql.push(" WHERE 1");
+    facets::restrict(&mut sql, query);
     if let Some(value) = query.has_subtitles {
         sql.push(" AND (entry.id IN (SELECT owner FROM track_languages WHERE kind='Subtitle'))=")
             .push_bind(value);
@@ -460,6 +576,12 @@ fn filtered(
             .push_bind(specials);
     }
     match page {
+        Page::Similar { id, kind } => {
+            sql.push(" AND entry.kind=")
+                .push_bind(kind.clone())
+                .push(" AND entry.id<>")
+                .push_bind(id.clone());
+        }
         Page::Seasons => {
             sql.push(" AND entry.kind='Season'");
         }
@@ -523,6 +645,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     let original_term = std::mem::replace(&mut query.search_term, term);
     let mut sql = filtered(&query, &page, user, Projection::Items);
     let sort = match page {
+        Page::Similar { .. } => "related.score DESC,entry.sort_name",
         Page::Latest => "added DESC",
         Page::Resume => "last_played DESC",
         Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
@@ -531,6 +654,9 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             Some("datecreated") => "added",
             Some("dateplayed") => "last_played",
             Some("runtime") => "duration_ticks",
+            Some("productionyear") => "metadata.summary->>'ProductionYear'",
+            Some("communityrating") => "metadata.summary->>'CommunityRating'",
+            Some("premieredate") => "metadata.summary->>'PremiereDate'",
             Some("indexnumber" | "parentindexnumber") => "entry.season_number,entry.episode_number",
             _ => "entry.sort_name",
         },
@@ -658,7 +784,7 @@ async fn resume(
 
 pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     let mut sql = QueryBuilder::new(COLUMNS);
-    sql.push(STREAMS).push(" FROM entries entry LEFT JOIN items ON items.id=entry.id LEFT JOIN progress ON item_id=entry.id AND user_id=")
+    sql.push("metadata.details metadata,").push(STREAMS).push(" FROM entries entry LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id LEFT JOIN progress ON item_id=entry.id AND user_id=")
         .push_bind(&user.id)
         .push(" WHERE entry.id=")
         .push_bind(id.replace('-', ""));
@@ -714,9 +840,11 @@ async fn detail(
     {
         return Ok(Json(folder));
     }
-    let mut item = find(&app, &user, &id)
-        .await?
-        .dto(&app, "MediaStreams,MediaSources")?;
+    let mut item = match find(&app, &user, &id).await {
+        Ok(item) => item.dto(&app, "*")?,
+        Err(ApiError(StatusCode::NOT_FOUND)) => return facets::by_id(&app, &id).await,
+        Err(error) => return Err(error),
+    };
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }

@@ -44,11 +44,14 @@ Give each show its own directory. Include a season and episode number in each vi
 
 ```text
 Example Show/
+    tvshow.nfo
     poster.jpg
     backdrop.jpg
     Season 01/
+        season.nfo
         poster.png
         S01E01 - Pilot.mp4
+        S01E01 - Pilot.nfo
         S01E01 - Pilot-thumb.jpg
     Specials/
         S00E01 - Behind the scenes.mkv
@@ -57,6 +60,26 @@ Example Show/
 The TV Shows view appears when the scanner finds an episode. File IDs depend on the relative path. On upgrade, a file previously listed as a movie keeps its ID and watch history when reclassified as an episode.
 
 For movies, use `Movie Name-poster.jpg` next to `Movie Name.mp4`. A folder can supply `poster`, `backdrop`, `banner`, `logo`, and `thumb` images. Refresh the library after replacing images. Same-origin Jellyfin Web uses session cookies for images and subtitles only. They do not authorize video streams or API calls. Logout revokes them. Other clients can use the token header or a stream URL key.
+
+## Add local metadata
+
+Use a UTF-8 XML file of up to 1 MiB. Place `Film.nfo` beside `Film.mp4` or use `movie.nfo` in a subdirectory containing a single movie. A file named after the video takes priority. For example, save this as `Film.nfo`.
+
+```xml
+<movie>
+  <title>El jardín</title>
+  <year>2024</year>
+  <plot>A &amp; B</plot>
+  <genre>Drama</genre>
+  <actor><name>Alex Doe</name><role>Sam</role></actor>
+</movie>
+```
+
+For TV, use `<tvshow>` in `tvshow.nfo`, `<season>` in `season.nfo`, and `<episodedetails>` in an NFO named after each episode. With episodes directly in the show directory, use `season01.nfo` for season 1. Episode numbers still come from video filenames.
+
+Refresh the library after an edit. A new title changes search results while retaining the item ID, favorites, and playback position. Removing the NFO restores the filename or folder title. Jelly ignores malformed XML, DTDs, oversized files, and symlinks. IMDb, TMDb, and TVDB IDs are local data. Jelly does not download metadata or images.
+
+Use `/Genres`, `/Studios`, and `/Persons` to discover names and IDs. Try `/Items?genres=Drama&years=2024` or `/Items?personIds=<id>`. Request `fields=Overview&fields=People` to include plots and cast in lists.
 
 ## Add subtitles
 

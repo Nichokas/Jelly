@@ -35,7 +35,8 @@ struct MediaFile {
 
 #[derive(Default)]
 struct Snapshot {
-    pictures: crate::library::Pictures,
+    pictures: crate::library::Sidecars,
+    nfos: crate::library::Sidecars,
     subtitles: BTreeSet<String>,
     missing: HashMap<String, (i64, i64)>,
     changed: Vec<MediaFile>,
@@ -79,6 +80,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             "mp3" | "m4a" | "m4b" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "wma"
             | "alac" | "mka" | "aif" | "aiff" | "ape" | "ac3" | "dts" | "wv" => "Audio",
             "jpg" | "jpeg" | "png" | "webp" => "Image",
+            "nfo" => "Nfo",
             "srt" | "vtt" => {
                 snapshot.subtitles.insert(path.to_owned());
                 continue;
@@ -93,6 +95,10 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         };
         if kind == "Image" {
             snapshot.pictures.add(path, size, mtime_ns);
+            continue;
+        }
+        if kind == "Nfo" {
+            snapshot.nfos.add(path, size, mtime_ns);
             continue;
         }
         match snapshot.missing.remove(path) {
@@ -231,6 +237,7 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
     let scanner = app.clone();
     let Snapshot {
         pictures,
+        nfos,
         subtitles,
         changed,
         missing,
@@ -242,13 +249,20 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
             .fetch_optional(&app.db)
             .await?;
     let new_artwork = (previous.as_ref() != Some(&fingerprint)).then_some(fingerprint);
+    let nfo_key = nfos.fingerprint();
+    let previous: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key='nfo'")
+        .fetch_optional(&app.db)
+        .await?;
+    let mut sources = (previous.as_ref().is_some_and(|old| old != &nfo_key)
+        || (!nfos.is_empty() && (previous.is_none() || stats.added > 0 || stats.removed > 0)))
+        .then(|| crate::metadata::Sources::new(nfos));
     let subtitle_key = crate::subtitles::fingerprint(&subtitles);
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='subtitles'")
             .fetch_optional(&app.db)
             .await?;
     let update_subtitles = previous.as_ref() != Some(&subtitle_key) || !changed.is_empty();
-    if !update_subtitles && missing.is_empty() && new_artwork.is_none() {
+    if !update_subtitles && missing.is_empty() && new_artwork.is_none() && sources.is_none() {
         return Ok(stats);
     }
     let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(2));
@@ -297,8 +311,22 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
         }
         query.push(")").build().execute(&mut *tx).await?;
     }
-    if new_artwork.is_some() || stats.added > 0 || stats.removed > 0 {
-        crate::library::sync(&mut tx, &pictures, new_artwork, stats.removed > 0).await?;
+    if new_artwork.is_some() || stats.added > 0 || stats.removed > 0 || sources.is_some() {
+        crate::library::sync(
+            &mut tx,
+            &pictures,
+            new_artwork,
+            stats.removed > 0,
+            sources.as_mut(),
+        )
+        .await?;
+    }
+    if let Some(sources) = sources {
+        sources.apply(&mut tx, &app.media_dir).await?;
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
+            .bind(nfo_key)
+            .execute(&mut *tx)
+            .await?;
     }
     if update_subtitles {
         crate::subtitles::sync(&mut tx, &subtitles).await?;

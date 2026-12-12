@@ -20,7 +20,7 @@ npm install --no-save --no-package-lock --ignore-scripts @jellyfin/sdk@1.0.2
 JFRS_SDK_CHECK=1 python3 scripts/check.py
 ```
 
-The Python check starts temporary loopback servers and generates MP4, FLAC, and PNG files. It checks playback, conversion, state after restarts, TV navigation, and image access. It compares paginated search results to a scan of the fixture titles. These tests are original, not copies of Jellyfin's tests.
+The Python check starts temporary loopback servers and generates MP4, FLAC, PNG, and NFO files. It checks playback, conversion, state after restarts, TV navigation, image access, metadata edits, filters, and similar titles. It compares paginated search results to a scan of the fixture titles. We wrote these tests for Jelly.
 
 ## Check the contract
 
@@ -37,7 +37,7 @@ Review changes and include the updated inventory with your patch. Follow the [sp
 
 ## Compare clients and servers
 
-To compare ordered search results with a local Jellyfin 12.4 executable, run the following command. The script creates a temporary upstream configuration and media directory on a separate loopback port.
+To compare ordered search results, movie metadata, and genre, studio, and people lists with Jellyfin 12.4, run the following command. The script creates a temporary upstream configuration and media directory on a separate loopback port.
 
 ```bash
 JFRS_UPSTREAM=/path/to/jellyfin python3 scripts/search_parity.py
@@ -50,6 +50,6 @@ python -m playwright install chromium
 JFRS_WEB=/path/to/jellyfin-web python scripts/web_smoke.py
 ```
 
-The browser test signs in, searches for an episode by substring, loads a poster, and plays a movie and a selected episode. It checks that the video has dimensions and the playback clock advances. Optional requests can still return 404. The test does not establish compatibility with other devices or codecs.
+The browser test signs in, searches for an episode by substring, loads a poster, checks the NFO title, plot and actor, and plays a movie and a selected episode. It checks that the video has dimensions, the playback clock advances, and a subtitle cue appears. Optional requests can still return 404. The test does not establish compatibility with other devices or codecs.
 
 For performance changes, include the hardware limits, library size, sample count, and spread. See the [benchmark procedure](benchmarks/README.md#reproduce).

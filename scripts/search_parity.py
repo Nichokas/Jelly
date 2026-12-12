@@ -1,4 +1,4 @@
-"""Compare public search results on two disposable loopback libraries."""
+"""Compare title search and NFO data on two disposable loopback libraries."""
 
 import os
 import secrets
@@ -18,13 +18,28 @@ TITLES = ['Alpha River', 'River Crossing', 'Silver River', 'Crossroads', 'Rivers
           'The River', 'Moon-Light', 'New York', 'Theater Night']
 
 
+def metadata(get):
+    movie, = get('/Items?recursive=true&includeItemTypes=Movie&genres=Drama')['Items']
+    assert movie['Name'] == TITLES[0] and 'Overview' not in movie and 'People' not in movie
+    detail = get('/Items/' + movie['Id'])
+    keys = ['Name', 'OriginalTitle', 'Overview', 'ProductionYear', 'CommunityRating',
+            'OfficialRating', 'Genres', 'Tags', 'ProviderIds']
+    result = {key: detail[key] for key in keys}
+    result['PremiereDate'] = detail['PremiereDate'].split('T')[0]
+    result['Cast'] = sorted((person['Name'], person['Type'], person.get('Role', ''))
+                            for person in detail['People'])
+    for path in ['/Genres', '/Studios', '/Persons']:
+        result[path] = sorted(item['Name'] for item in get(path)['Items'])
+    return result
+
+
 def compare(root, binary):
     media = root / 'media'
     movie, audio = check.fixture(media)
     audio.unlink()
-    for title in TITLES:
+    movie.with_suffix('.nfo').write_text(check.MOVIE_NFO.replace('El jardín', TITLES[0]))
+    for title in TITLES[1:]:
         (media / (title + '.mp4')).hardlink_to(movie)
-    movie.unlink()
     password = secrets.token_urlsafe()
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -37,20 +52,27 @@ def compare(root, binary):
             token = upstream.setup(address, media, password)
             rust_token = check.login(local, password)
 
+            def original(path):
+                return upstream._request(address, path, token=token, method='GET')
+
+            def jelly(path):
+                return check.request(local, path, rust_token)
+
             def results(term, offset=0, limit=30):
                 route = '/Items?' + urlencode(dict(recursive='true', sortBy='SortName',
                     sortOrder='Ascending', includeItemTypes='Movie', searchTerm=term,
                     startIndex=offset, limit=limit))
-                official = upstream._request(address, route, token=token, method='GET')
-                rust = check.request(local, route, rust_token)
                 return [(response['TotalRecordCount'], [item['Name'] for item in response['Items']])
-                        for response in (official, rust)]
+                        for response in (original(route), jelly(route))]
 
             deadline = time.monotonic() + 45
-            while results('')[0][0] != len(TITLES):
+            while results('')[0][0] != len(TITLES) or original('/Persons')['TotalRecordCount'] != 2:
                 if time.monotonic() > deadline:
-                    raise TimeoutError('Jellyfin did not index the expected movies')
+                    raise TimeoutError('Jellyfin did not index the expected movies and people')
                 time.sleep(0.25)
+            official, rust = metadata(original), metadata(jelly)
+            assert official == rust, (official, rust)
+            print('PASS: NFO details, genre filter, people, genres and studios matched upstream')
             cases = [(term,) for term in ['', 'river', 'iVe', 'iv', 'i', 'cross', 'shore', '100%',
                       'cafe', 'café', 'River Cross', 'river  ', 'north sh', 'not found',
                       'moon light', 'moon-light', 'moonlight', 'newyork', 'the', 'night',
