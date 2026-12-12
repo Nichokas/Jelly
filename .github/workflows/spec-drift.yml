@@ -38,10 +38,18 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends ffmpeg
+          sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
           rustup toolchain install stable --profile minimal
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q openapi-schema-validator==0.9.0
+      - name: Test coverage accounting against the pinned specification
+        env:
+          JFRS_CONTRACT: target/coverage-spec.json
+        run: |
+          mkdir -p target
+          curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o "$JFRS_CONTRACT"
+          echo "$(jq -r .sha256 spec/lock.json)  $JFRS_CONTRACT" | sha256sum -c -
+          "$RUNNER_TEMP/venv/bin/python" scripts/check_coverage_test.py
       - name: Build
         run: cargo build --release --locked
       - name: Compare specs and run contract check

@@ -5,6 +5,7 @@ mod catalog;
 mod diagnostics;
 mod editor;
 mod extras;
+mod fonts;
 mod library;
 mod localization;
 mod metadata;
@@ -73,8 +74,8 @@ async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn ping() -> &'static str {
-    "Jellyfin Server"
+async fn ping() -> Json<&'static str> {
+    Json("Jellyfin Server")
 }
 
 async fn endpoint(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Json<Value> {
@@ -98,6 +99,7 @@ fn router(app: App, address: SocketAddr) -> Router {
         .merge(catalog::routes())
         .merge(diagnostics::routes())
         .merge(editor::routes(&app))
+        .merge(fonts::routes())
         .merge(localization::routes())
         .merge(tmdb::routes(&app))
         .merge(playback::routes())

@@ -4,7 +4,7 @@ The goal is compatibility with Jellyfin clients and the [official stable OpenAPI
 
 ## API coverage
 
-The HTTP suite exercised **165 of 364** operations in Jellyfin 12.4.0. The other 199 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
+The HTTP suite exercised **169 of 364** operations in Jellyfin 12.4.0. The other 195 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
 
 [Operation inventory](docs/operations.tsv) lists each method, path, operation ID, and whether a test received an expected success. [Regenerate it](CONTRIBUTING.md#check-the-contract) when changing the API. JSON responses are checked against the official schema. Binary streams, ranges, persistence, and access control have separate assertions. The [drift monitor](spec/README.md) compares versions, not the number of missing features.
 
@@ -24,6 +24,7 @@ The HTTP suite exercised **165 of 364** operations in Jellyfin 12.4.0. The other
 | [Quick Connect](docs/guide.md#sign-in-with-quick-connect) | Opt-in code approval from a signed-in account. Codes expire after 10 minutes and work once. |
 | Scan | Startup and synchronous `POST /Library/Refresh`. Local files only. Size and modification time determine whether to run `ffprobe` again. A rename creates a new item. Removing an item removes its history. |
 | Browse | Movies, Music, and TV Shows, item details, ancestors, latest, counts, title search, hints, played and favorite filters, sorting, and pagination. `/Items` defaults to 100 results and caps pages at 500. Unsupported query options can be ignored. |
+| Discovery | Movie recommendations use personal playback history, favorites, ratings and shared cast or directors. Upcoming episodes include dated regular episodes starting yesterday in UTC. |
 | TV | Series, seasons, specials, and episodes. Basic Next Up returns the first unplayed regular episode of each started series. |
 | [Local extras](docs/guide.md#add-local-extras) | Trailers, special features, intros, theme songs, theme videos, soundtracks, and additional video parts. Episodes can inherit themes from the season or series. |
 | Metadata | [Local NFO files](docs/guide.md#add-local-metadata) for movies, series, seasons, and episodes. Editing or removing an NFO updates title search and preserves watch history. |
@@ -36,7 +37,7 @@ The HTTP suite exercised **165 of 364** operations in Jellyfin 12.4.0. The other
 | Collections | Administrators create and manage shared BoxSets. Users browse collections from the home screen or a member's detail page. Deleting a group leaves media untouched. |
 | Play | Playback info, source codecs and duration, original video and audio, `HEAD`, single byte ranges and seeking. Direct play uses a 64 KiB reader per stream and no encoder. |
 | Resume | Report start, progress and stop. The server marks an item played at 95% of its known duration. Progress, favorites and personal ratings survive restarts. |
-| Subtitles | Local SRT and WebVTT, language filters, basic timed conversion and seeking. |
+| Subtitles | Authenticated [fallback fonts](docs/guide.md#add-fallback-fonts), local SRT and WebVTT, language filters, basic timed conversion and seeking. |
 | Web | Optional same-origin static hosting, display preferences, session capabilities, and selected legacy routes. Jellyfin 12.4 country, culture, language, and parental rating lists. |
 | [Administration](docs/guide.md#administer-the-server) | With `JFRS_ADMIN=1`, list, rename, and revoke devices. Set the login disclaimer, custom CSS, and splash screen. Read storage usage and the latest startup log. |
 

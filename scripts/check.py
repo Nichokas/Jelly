@@ -30,7 +30,7 @@ class Contract:
                     self.operations[method.upper(), route] = (re.compile(pattern), operation)
         self.routes = sorted(self.operations, key=lambda key: (key[1].count('{'), -len(key[1])))
 
-    def check(self, method, path, status, payload):
+    def check(self, method, path, status, payload, *, is_json=False):
         path = path.partition('?')[0]
         if path.startswith('/web/') or path == '/':
             return
@@ -39,9 +39,12 @@ class Contract:
         assert key, f'No official operation for {method} {path}'
         operation = self.operations[key][1]
         response = operation['responses'][str(status)]
-        if payload is not None:
-            schema = response['content']['application/json']['schema']
+        content = response.get('content', {})
+        if is_json or payload is not None:
+            schema = content['application/json']['schema']
             self.validator.evolve(schema=schema).validate(payload)
+        elif method != 'HEAD' and content and all(t.partition(';')[0] == 'application/json' for t in content):
+            raise AssertionError(f'{method} {path} must return JSON')
         self.seen.add(key)
 
     def report(self):
@@ -111,11 +114,11 @@ def request(address, path, token=None, *, method='GET', data=None, status=200, r
         if contract and status in (200, 204) and response.status in (404, 405) and not path.startswith('/web/'):
             raise AssertionError(f'OpenAPI mismatch: {method} {path.partition("?")[0]} returned {response.status}')
         assert response.status == status, (method, path.split('?')[0], response.status, body[:200])
-        is_json = body and response.getheader('Content-Type', '').startswith('application/json')
+        is_json = bool(body) and response.getheader('Content-Type', '').partition(';')[0].strip().lower() == 'application/json'
         payload = json.loads(body) if is_json else None
         if contract and status in (200, 204):
             try:
-                contract.check(method, path, status, payload)
+                contract.check(method, path, status, payload, is_json=is_json)
             except Exception as error:
                 raise AssertionError(f'OpenAPI mismatch: {method} {path.partition("?")[0]} '
                                      f'({type(error).__name__})') from None
@@ -504,7 +507,7 @@ def check(directory):
         for route in ['/Branding/Css', '/Branding/Css.css']:
             request(address, route, status=204)
         for method in ['GET', 'POST']:
-            assert request(address, '/System/Ping', method=method)[1] == b'Jellyfin Server'
+            assert request(address, '/System/Ping', method=method) == 'Jellyfin Server'
         request(address, '/Items', status=401)
         request(address, '/Users/AuthenticateByName', data={'Username': 'viewer', 'Pw': 'bad'}, status=401)
         token = login(address, password)
@@ -633,10 +636,12 @@ if __name__ == '__main__':
     import check_branding
     import check_collections
     import check_devices
+    import check_discovery
     import check_diagnostics
     import check_editor
     import check_entity_images
     import check_extras
+    import check_fonts
     import check_images
     import check_localization
     import check_music
@@ -646,7 +651,7 @@ if __name__ == '__main__':
     import check_years
     for suite in [check_editor, check_images, check_tmdb, check_playlists, check_collections, check_extras,
                   check_localization, check_branding, check_years, check_music, check_diagnostics,
-                  check_entity_images, check_quickconnect, check_devices]:
+                  check_entity_images, check_quickconnect, check_devices, check_discovery, check_fonts]:
         with tempfile.TemporaryDirectory() as folder:
             suite.run(sys.modules[__name__], Path(folder))
     with tempfile.TemporaryDirectory() as folder:

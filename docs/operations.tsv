@@ -64,8 +64,8 @@ GET	/Environment/DefaultDirectoryBrowser	GetDefaultDirectoryBrowser	no
 GET	/Environment/DirectoryContents	GetDirectoryContents	no
 GET	/Environment/Drives	GetDrives	no
 GET	/Environment/ParentPath	GetParentPath	no
-GET	/FallbackFont/Fonts	GetFallbackFontList	no
-GET	/FallbackFont/Fonts/{name}	GetFallbackFont	no
+GET	/FallbackFont/Fonts	GetFallbackFontList	yes
+GET	/FallbackFont/Fonts/{name}	GetFallbackFont	yes
 GET	/Genres	GetGenres	yes
 GET	/Genres/{genreName}	GetGenre	yes
 GET	/Genres/{name}/Images/{imageType}	GetGenreImage	yes
@@ -134,7 +134,7 @@ GET	/Localization/Cultures	GetCultures	yes
 GET	/Localization/Options	GetLocalizationOptions	yes
 GET	/Localization/ParentalRatings	GetParentalRatings	yes
 GET	/MediaSegments/{itemId}	GetItemSegments	no
-GET	/Movies/Recommendations	GetMovieRecommendations	no
+GET	/Movies/Recommendations	GetMovieRecommendations	yes
 GET	/Movies/{itemId}/Similar	GetSimilarMovies	yes
 GET	/MusicGenres/InstantMix	GetInstantMixFromMusicGenreById	yes
 GET	/MusicGenres/{genreName}	GetMusicGenre	yes
@@ -166,7 +166,7 @@ GET	/ScheduledTasks/{taskId}	GetTask	no
 GET	/Search/Hints	GetSearchHints	yes
 GET	/Sessions	GetSessions	no
 GET	/Shows/NextUp	GetNextUp	yes
-GET	/Shows/Upcoming	GetUpcomingEpisodes	no
+GET	/Shows/Upcoming	GetUpcomingEpisodes	yes
 GET	/Shows/{itemId}/Similar	GetSimilarShows	yes
 GET	/Shows/{seriesId}/Episodes	GetEpisodes	yes
 GET	/Shows/{seriesId}/Seasons	GetSeasons	yes

@@ -1,4 +1,5 @@
 mod collections;
+mod discovery;
 mod extras;
 mod facets;
 mod music;
@@ -24,6 +25,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .merge(facets::routes())
         .merge(collections::routes())
+        .merge(discovery::routes())
         .merge(extras::routes())
         .merge(playlists::routes())
         .merge(music::routes())

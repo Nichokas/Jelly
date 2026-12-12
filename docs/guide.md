@@ -164,6 +164,18 @@ Place UTF-8 SRT or WebVTT files next to a movie or episode. Use the same filenam
 
 Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Embedded subtitle extraction, subtitle uploads, and provider downloads are not implemented.
 
+### Add fallback fonts
+
+Clients can download fallback fonts to render styled subtitles. In Jellyfin Web, turn on fallback fonts in the subtitle settings. Put font files in `.jelly/Fonts` in the media root.
+
+```text
+.jelly/
+    Fonts/NotoSansCJK-Regular.otf
+    Fonts/DejaVuSans.ttf
+```
+
+Jelly accepts TTF, OTF, WOFF, and WOFF2 files, matched by extension in any case. It lists at most 1024 fonts and serves files up to 64 MiB each. Jelly ignores subfolders, symlinked files, and a symlinked `.jelly` or `Fonts` folder. Changes take effect without a library refresh. Signed-in clients list fonts with `/FallbackFont/Fonts` and download one with `/FallbackFont/Fonts/{name}`.
+
 ## Search behavior
 
 `/Items` and `/Search/Hints` share the same title index. The scanner normalizes case, accents, and separators. SQLite FTS5 indexes overlapping three-character sequences. Shorter queries check normalized strings directly. Punctuation alone produces an empty search, not a wildcard expression. Prefix matches rank first. Default sorting ignores the leading English articles `a`, `an`, and `the`.
