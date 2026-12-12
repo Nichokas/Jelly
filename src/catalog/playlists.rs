@@ -581,6 +581,23 @@ async fn items(
     tracks(&app, &user, &id, query, false).await
 }
 
+pub(super) async fn mix_from_item(
+    app: &App,
+    user: &User,
+    id: &str,
+    query: Browse,
+) -> ApiResult<Json<Value>> {
+    check_user(user, query.user_id.as_deref())?;
+    let options = Options {
+        fields: query.fields,
+        limit: query.limit,
+        enable_user_data: query.enable_user_data,
+        enable_images: query.enable_images,
+        ..Default::default()
+    };
+    tracks(app, user, id, options, true).await
+}
+
 async fn instant_mix(
     State(app): State<App>,
     Extension(user): Extension<User>,
@@ -602,8 +619,13 @@ async fn tracks(
     let (entry_id, order) = if mix {
         (
             "NULL",
-            "WHERE entry.kind='Audio' AND entry.id IN (
+            "WHERE entry.kind='Audio' AND entry.id NOT IN (SELECT child FROM extras) AND entry.id IN (
             SELECT item_id FROM playlist_entries WHERE playlist_id=?2
+            UNION SELECT candidate.item_id FROM playlist_entries p
+            JOIN music_tracks seed ON seed.item_id=p.item_id
+            JOIN music_tracks candidate ON candidate.genre_id=seed.genre_id OR candidate.album_id=seed.album_id
+                OR candidate.artist_id=seed.artist_id OR candidate.album_artist_id=seed.album_artist_id
+            WHERE p.playlist_id=?2 AND seed.item_id NOT IN (SELECT child FROM extras)
             UNION SELECT related.owner FROM playlist_entries seed
             JOIN entries audio ON audio.id=seed.item_id AND audio.kind='Audio'
             JOIN facets f ON f.owner=audio.id AND f.kind IN ('Genre','Tag')
@@ -629,13 +651,14 @@ async fn tracks(
         .limit
         .map(i64::from)
         .unwrap_or(if mix { 100 } else { -1 });
-    let rows = sqlx::query_as::<_, Track>(&sql)
+    let mut rows = sqlx::query_as::<_, Track>(&sql)
         .bind(&user.id)
         .bind(&playlist.id)
         .bind(limit)
         .bind(query.start)
         .fetch_all(&mut *tx)
         .await?;
+    super::music::attach(&mut tx, rows.iter_mut().map(|row| &mut row.item)).await?;
     let total = if mix {
         rows.len() as i64
     } else {

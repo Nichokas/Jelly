@@ -31,9 +31,9 @@ pub(super) fn routes() -> Router<App> {
         .route("/Shows/{id}/Similar", get(similar))
 }
 
-fn in_list(sql: &mut Sql, values: &str, delimiter: char, ids: bool) {
+pub(super) fn in_list(sql: &mut Sql, values: &str, delimiter: char, ids: bool) {
     let mut params = sql.separated(",");
-    for value in values.split(delimiter) {
+    for value in values.split(|c| c == delimiter || (ids && c == '|')) {
         let value = value.trim();
         if ids {
             params.push_bind(value.replace('-', "").to_ascii_lowercase());
@@ -71,7 +71,13 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         if names.is_empty() && ids.is_empty() {
             continue;
         }
-        sql.push(" AND entry.id IN (SELECT owner FROM facets WHERE kind=")
+        let tagged = matches!(kind, "Genre" | "Year");
+        if tagged {
+            sql.push(" AND (entry.kind IN ('Audio','MusicArtist','MusicAlbum','MusicGenre') OR ");
+        } else {
+            sql.push(" AND ");
+        }
+        sql.push("entry.id IN (SELECT owner FROM facets WHERE kind=")
             .push_bind(kind);
         if !names.is_empty() {
             sql.push(" AND name IN (");
@@ -79,10 +85,13 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         }
         if !ids.is_empty() {
             sql.push(" AND entity_id IN (");
-            in_list(sql, &ids.replace('|', ","), ',', true);
+            in_list(sql, ids, ',', true);
         }
         if kind == "Person" {
             person_types(sql, query);
+        }
+        if tagged {
+            sql.push(")");
         }
         sql.push(")");
     }
@@ -94,7 +103,7 @@ pub(super) async fn options(
     query: &Browse,
     legacy: bool,
 ) -> ApiResult<Value> {
-    let mut sql = filtered(query, &Page::Library, user, Projection::Facets);
+    let mut sql = filtered(query, &Page::Library, user, Projection::FilterOptions);
     sql.push(if legacy {
         " AND facet.kind IN ('Genre','Tag','Year','OfficialRating')"
     } else {
@@ -116,6 +125,8 @@ pub(super) async fn options(
             _ => (),
         }
     }
+    years.sort_unstable();
+    years.dedup();
     let mut result = json!({"Genres": genres, "Tags": tags});
     if legacy {
         years.reverse();
@@ -198,14 +209,21 @@ async fn named(
             .fetch_optional(&app.db)
             .await?
             .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    Ok(Json(dto(&app, row)))
+    with_images(&app, row).await
 }
 
 pub(super) async fn by_id(app: &App, id: &str) -> ApiResult<Json<Value>> {
     let row = sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE entity_id=? AND kind IN ('Genre','Studio','Person') LIMIT 1")
         .bind(id.replace('-', "")).fetch_optional(&app.db).await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    Ok(Json(dto(app, row)))
+    with_images(app, row).await
+}
+
+async fn with_images(app: &App, row: (String, String, String)) -> ApiResult<Json<Value>> {
+    let mut item = [dto(app, row)];
+    crate::artwork::attach(app, &mut item).await?;
+    let [item] = item;
+    Ok(Json(item))
 }
 
 async fn similar(
@@ -214,7 +232,13 @@ async fn similar(
     Path(id): Path<String>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    let item = find(&app, &user, &id).await?;
+    let item = match find(&app, &user, &id).await {
+        Ok(item) if item.kind != "Audio" => item,
+        Ok(_) | Err(ApiError(StatusCode::NOT_FOUND)) => {
+            return super::music::related(&app, &user, &id, "", query).await;
+        }
+        Err(e) => return Err(e),
+    };
     browse(
         &app,
         &user,

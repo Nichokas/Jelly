@@ -25,6 +25,7 @@ pub struct Stats {
 }
 
 struct MediaFile {
+    id: String,
     path: String,
     name: String,
     kind: &'static str,
@@ -39,7 +40,7 @@ struct Snapshot {
     pictures: crate::library::Sidecars,
     nfos: crate::library::Sidecars,
     subtitles: BTreeSet<String>,
-    missing: HashMap<String, (i64, i64)>,
+    missing: HashMap<String, (i64, i64, bool)>,
     changed: Vec<MediaFile>,
     stats: Stats,
 }
@@ -104,7 +105,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         }
         snapshot.extras.add(relative, kind == "Audio");
         match snapshot.missing.remove(path) {
-            Some(old) if old == (size, mtime_ns) => {
+            Some(old) if old == (size, mtime_ns, true) => {
                 snapshot.stats.unchanged += 1;
                 continue;
             }
@@ -112,6 +113,9 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             None => snapshot.stats.added += 1,
         }
         snapshot.changed.push(MediaFile {
+            id: Uuid::new_v5(&Uuid::NAMESPACE_URL, path.as_bytes())
+                .simple()
+                .to_string(),
             path: path.to_owned(),
             name: relative
                 .file_stem()
@@ -157,7 +161,61 @@ fn media_stream(track: &Value) -> Option<Value> {
     }))
 }
 
+#[derive(Default)]
+struct MusicTags {
+    title: Option<String>,
+    artist: Option<String>,
+    album_artist: Option<String>,
+    album: Option<String>,
+    genre: Option<String>,
+    track: Option<i32>,
+    disc: Option<i32>,
+    year: Option<i32>,
+}
+
+impl MusicTags {
+    fn parse(tags: &Value) -> Self {
+        let mut music = Self::default();
+        let number = |value: &str| value.split('/').next()?.trim().parse::<i32>().ok();
+        for (key, value) in tags.as_object().into_iter().flatten() {
+            let Some(value) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            match key.to_ascii_lowercase().as_str() {
+                "title" => music.title = Some(value.into()),
+                "artist" => music.artist = Some(value.into()),
+                "album_artist" | "albumartist" | "album artist" => {
+                    music.album_artist = Some(value.into())
+                }
+                "album" => music.album = Some(value.into()),
+                "genre" => music.genre = Some(value.into()),
+                "track" | "tracknumber" => music.track = number(value),
+                "disc" | "discnumber" => music.disc = number(value),
+                "date" | "year" => {
+                    music.year = value
+                        .get(..4)
+                        .and_then(|year| year.parse().ok())
+                        .or(music.year)
+                }
+                _ => {}
+            }
+        }
+        if music.album_artist.is_none() {
+            music.album_artist.clone_from(&music.artist);
+        }
+        music
+    }
+}
+
+fn music_id(kind: &str, name: &str) -> String {
+    let key = format!("jelly:{kind}:{}", name.to_lowercase());
+    Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
+        .simple()
+        .to_string()
+}
+
 struct Probe {
+    music: MusicTags,
     duration_ticks: Option<i64>,
     streams: String,
 }
@@ -179,6 +237,7 @@ fn parse_probe(output: &[u8]) -> Option<Probe> {
         .filter(|ticks| (0.0..i64::MAX as f64).contains(ticks))
         .map(|ticks| ticks as i64);
     Some(Probe {
+        music: MusicTags::parse(&data["format"]["tags"]),
         duration_ticks,
         streams: serde_json::to_string(&streams).ok()?,
     })
@@ -202,6 +261,9 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
+    }
+    if file.kind == "Audio" {
+        command.args(["-show_entries", "format_tags"]);
     }
     command.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true)
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
@@ -238,10 +300,13 @@ pub async fn scan_with_reset(
         .try_lock()
         .context("scan already in progress")?;
     let mut snapshot = Snapshot::default();
-    let mut rows = sqlx::query_as::<_, (String, i64, i64)>("SELECT path,size,mtime_ns FROM items")
-        .fetch(&app.db);
-    while let Some((path, size, mtime)) = rows.try_next().await? {
-        snapshot.missing.insert(path, (size, mtime));
+    let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
+        "SELECT path,size,mtime_ns,kind<>'Audio' OR EXISTS(
+            SELECT 1 FROM music_tracks WHERE item_id=items.id) FROM items",
+    )
+    .fetch(&app.db);
+    while let Some((path, size, mtime, complete)) = rows.try_next().await? {
+        snapshot.missing.insert(path, (size, mtime, complete));
     }
     drop(rows);
     let scanner = app.clone();
@@ -299,25 +364,72 @@ pub async fn scan_with_reset(
         .await?;
     sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams FROM items LIMIT 0")
         .execute(&mut *connection).await?;
+    sqlx::query("DROP TABLE IF EXISTS temp.scanned_music")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("CREATE TEMP TABLE scanned_music AS SELECT music_tracks.*, entries.name, search_name, joined_name
+        FROM music_tracks, entries LIMIT 0")
+        .execute(&mut *connection).await?;
     while let Some(batch) = files.try_next().await.map_err(|err| err.1)? {
         stats.probe_failures += batch.iter().filter(|(_, result)| result.is_none()).count();
         let mut query = QueryBuilder::new("INSERT INTO scanned ");
         query.push_values(&batch, |mut row, (file, result)| {
-            row.push_bind(
-                Uuid::new_v5(&Uuid::NAMESPACE_URL, file.path.as_bytes())
-                    .simple()
-                    .to_string(),
-            )
-            .push_bind(&file.path)
-            .push_bind(&file.name)
-            .push_bind(file.kind)
-            .push_bind(&file.container)
-            .push_bind(file.size)
-            .push_bind(file.mtime_ns)
-            .push_bind(result.as_ref().and_then(|probe| probe.duration_ticks))
-            .push_bind(result.as_ref().map_or("[]", |probe| probe.streams.as_str()));
+            row.push_bind(&file.id)
+                .push_bind(&file.path)
+                .push_bind(&file.name)
+                .push_bind(file.kind)
+                .push_bind(&file.container)
+                .push_bind(file.size)
+                .push_bind(file.mtime_ns)
+                .push_bind(result.as_ref().and_then(|probe| probe.duration_ticks))
+                .push_bind(result.as_ref().map_or("[]", |probe| probe.streams.as_str()));
         });
         query.build().execute(&mut *connection).await?;
+
+        let audio: Vec<_> = batch
+            .iter()
+            .filter(|(file, _)| file.kind == "Audio")
+            .collect();
+        if audio.is_empty() {
+            continue;
+        }
+        let empty = MusicTags::default();
+        let mut music = QueryBuilder::new(
+            "INSERT INTO scanned_music(
+            item_id,title,artist,album_artist,album,genre,track,disc,year,
+            artist_id,album_artist_id,album_id,genre_id,name,search_name,joined_name) ",
+        );
+        music.push_values(audio, |mut row, (file, result)| {
+            let tags = result.as_ref().map_or(&empty, |probe| &probe.music);
+            let name = tags.title.as_deref().unwrap_or(&file.name);
+            let (key, joined) = crate::library::title_keys(name);
+            let artist_id = |name: &str| music_id("MusicArtist", name);
+            let album_id = tags.album.as_ref().map(|album| {
+                let artist = tags.album_artist.as_deref().unwrap_or_default();
+                music_id("MusicAlbum", &format!("{artist}\0{album}"))
+            });
+            row.push_bind(&file.id)
+                .push_bind(&tags.title)
+                .push_bind(&tags.artist)
+                .push_bind(&tags.album_artist)
+                .push_bind(&tags.album)
+                .push_bind(&tags.genre)
+                .push_bind(tags.track)
+                .push_bind(tags.disc)
+                .push_bind(tags.year)
+                .push_bind(tags.artist.as_deref().map(artist_id))
+                .push_bind(tags.album_artist.as_deref().map(artist_id))
+                .push_bind(album_id)
+                .push_bind(
+                    tags.genre
+                        .as_deref()
+                        .map(|name| music_id("MusicGenre", name)),
+                )
+                .push_bind(name)
+                .push_bind(key)
+                .push_bind(joined);
+        });
+        music.build().execute(&mut *connection).await?;
     }
     use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
@@ -350,6 +462,29 @@ pub async fn scan_with_reset(
         )
         .await?;
     }
+    sqlx::query(
+        "INSERT OR REPLACE INTO music_tracks
+            SELECT item_id,title,artist,album_artist,album,genre,track,disc,year,
+                   artist_id,album_artist_id,album_id,genre_id FROM scanned_music",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE metadata SET fallback=m.name FROM scanned_music m
+         WHERE owner=m.item_id AND fingerprint='manual' AND fallback<>m.name",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE entries SET name=m.name,search_name=m.search_name,joined_name=m.joined_name
+            FROM scanned_music m WHERE entries.id=m.item_id AND entries.name<>m.name COLLATE BINARY
+            AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=m.item_id AND fingerprint='manual' AND details->>'Name' IS NOT NULL)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DROP TABLE temp.scanned_music")
+        .execute(&mut *tx)
+        .await?;
     if membership_changed {
         extras.sync(&mut tx).await?;
         if upgrade {

@@ -1,7 +1,9 @@
 mod collections;
 mod extras;
 mod facets;
+mod music;
 mod playlists;
+mod years;
 
 use crate::{
     ApiError, ApiResult, App, artwork,
@@ -24,6 +26,8 @@ pub fn routes() -> Router<App> {
         .merge(collections::routes())
         .merge(extras::routes())
         .merge(playlists::routes())
+        .merge(music::routes())
+        .merge(years::routes())
         .route("/UserViews", get(views))
         .route("/UserViews/GroupingOptions", get(grouping_options))
         .route("/Library/MediaFolders", get(views))
@@ -141,12 +145,13 @@ async fn filters(
 }
 
 async fn counts(State(app): State<App>) -> ApiResult<Json<Value>> {
+    let (artists, albums) = music::counts(&app).await?;
     let (total, movies, songs, series, episodes): (i64, i64,i64,i64,i64) =
         sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries WHERE id NOT IN (SELECT child FROM extras)")
             .fetch_one(&app.db)
             .await?;
     Ok(Json(
-        json!({"ItemCount":total,"MovieCount":movies,"SongCount":songs,"SeriesCount":series,"EpisodeCount":episodes}),
+        json!({"ItemCount":total+artists+albums,"ArtistCount":artists,"AlbumCount":albums,"MovieCount":movies,"SongCount":songs,"SeriesCount":series,"EpisodeCount":episodes}),
     ))
 }
 
@@ -159,6 +164,8 @@ pub struct Item {
     series_id: Option<String>,
     series_name: Option<String>,
     season_name: Option<String>,
+    #[sqlx(skip)]
+    music: Option<Value>,
     metadata: Option<String>,
     extra_kind: Option<String>,
     extra_owner: Option<String>,
@@ -253,6 +260,11 @@ impl Item {
                 }
             }
         }
+        if let Some(data) = &self.music {
+            for (key, value) in data.as_object().unwrap() {
+                dto[key] = value.clone();
+            }
+        }
         if let Some(season) = self.season_number {
             dto["SeriesId"] = json!(self.series_id);
             dto["SeriesName"] = json!(self.series_name);
@@ -302,6 +314,37 @@ fn contains(values: &str, value: &str) -> bool {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Browse {
+    #[serde(skip)]
+    album_artists_only: bool,
+    #[serde(skip)]
+    related: String,
+    #[serde(alias = "Id")]
+    id: String,
+    #[serde(alias = "EnableImages")]
+    enable_images: Option<bool>,
+    #[serde(alias = "IncludeArtists")]
+    include_artists: Option<bool>,
+    #[serde(alias = "IncludeGenres")]
+    include_genres: Option<bool>,
+    #[serde(alias = "NameStartsWithOrGreater")]
+    name_starts_with_or_greater: String,
+    #[serde(alias = "NameLessThan")]
+    name_less_than: String,
+    #[serde(alias = "Artists")]
+    artists: String,
+    #[serde(alias = "ArtistIds")]
+    artist_ids: String,
+    #[serde(alias = "ExcludeArtistIds")]
+    exclude_artist_ids: String,
+    #[serde(alias = "AlbumArtistIds")]
+    album_artist_ids: String,
+    #[serde(alias = "ContributingArtistIds")]
+    contributing_artist_ids: String,
+    #[serde(alias = "Albums")]
+    albums: String,
+    #[serde(alias = "AlbumIds")]
+    album_ids: String,
+
     #[serde(alias = "ExcludeItemIds")]
     exclude_item_ids: String,
     #[serde(alias = "EnableUserData")]
@@ -399,10 +442,23 @@ impl Browse {
             Some("dateplayed") => "last_played",
             Some("random") => "random()",
             Some("runtime") => "duration_ticks",
-            Some("productionyear") => "metadata.summary->>'ProductionYear'",
+            Some("productionyear") => {
+                "coalesce(metadata.summary->>'ProductionYear',(SELECT year FROM music_tracks WHERE item_id=entry.id),(SELECT min(year) FROM music_tracks WHERE album_id=entry.id))"
+            }
+            Some("artist") => {
+                "(SELECT artist FROM music_tracks WHERE item_id=entry.id) COLLATE NOCASE"
+            }
+            Some("albumartist") => {
+                "coalesce((SELECT album_artist FROM music_tracks WHERE item_id=entry.id),(SELECT album_artist FROM music_tracks WHERE album_id=entry.id LIMIT 1)) COLLATE NOCASE"
+            }
+            Some("album") => {
+                "coalesce((SELECT album FROM music_tracks WHERE item_id=entry.id),entry.name) COLLATE NOCASE"
+            }
             Some("communityrating") => "metadata.summary->>'CommunityRating'",
             Some("premieredate") => "metadata.summary->>'PremiereDate'",
-            Some("indexnumber" | "parentindexnumber") => "entry.season_number,entry.episode_number",
+            Some("indexnumber" | "parentindexnumber") => {
+                "coalesce(entry.season_number,(SELECT disc FROM music_tracks WHERE item_id=entry.id)),coalesce(entry.episode_number,(SELECT track FROM music_tracks WHERE item_id=entry.id))"
+            }
             _ => "entry.sort_name",
         }
     }
@@ -448,6 +504,13 @@ impl FromRequestParts<App> for Browse {
                         | "excludeitemids"
                         | "genres"
                         | "genreids"
+                        | "artists"
+                        | "artistids"
+                        | "excludeartistids"
+                        | "albumartistids"
+                        | "contributingartistids"
+                        | "albums"
+                        | "albumids"
                         | "studios"
                         | "studioids"
                         | "tags"
@@ -463,7 +526,7 @@ impl FromRequestParts<App> for Browse {
                 existing.push(
                     if matches!(
                         key.to_ascii_lowercase().as_str(),
-                        "genres" | "studios" | "tags" | "officialratings"
+                        "genres" | "artists" | "albums" | "studios" | "tags" | "officialratings"
                     ) {
                         '|'
                     } else {
@@ -512,6 +575,7 @@ enum Projection {
     Languages,
     Facets,
     FacetCount,
+    FilterOptions,
 }
 
 fn item_columns(fields: &str) -> (&'static str, &'static str) {
@@ -547,11 +611,18 @@ fn filtered(
     user: &User,
     projection: Projection,
 ) -> QueryBuilder<'static, Sqlite> {
-    let mut sql = QueryBuilder::new(match projection {
+    let groups = music::groups(query, page);
+    let mut sql = QueryBuilder::new("");
+    if groups {
+        music::catalog(&mut sql, query);
+    }
+    sql.push(match projection {
         Projection::Items => COLUMNS,
         Projection::Count => "SELECT count(*)",
         Projection::Languages => "SELECT DISTINCT tracks.kind, tracks.language",
-        Projection::Facets => "SELECT DISTINCT facet.kind,facet.entity_id,facet.name",
+        Projection::Facets | Projection::FilterOptions => {
+            "SELECT DISTINCT facet.kind,facet.entity_id,facet.name"
+        }
         Projection::FacetCount => "SELECT count(DISTINCT facet.entity_id)",
     });
     let items = matches!(projection, Projection::Items);
@@ -572,7 +643,11 @@ fn filtered(
         .is_played
         .or(contains(&query.filters, "IsPlayed").then_some(true))
         .or(contains(&query.filters, "IsUnplayed").then_some(false));
-    sql.push(" FROM entries entry");
+    sql.push(if groups {
+        " FROM catalog entry"
+    } else {
+        " FROM entries entry"
+    });
     match projection {
         Projection::Items => sql.push(
             " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id",
@@ -581,6 +656,11 @@ fn filtered(
         Projection::Facets | Projection::FacetCount => {
             sql.push(" JOIN facets facet ON facet.owner=entry.id")
         }
+        Projection::FilterOptions=>sql.push(" JOIN (
+            SELECT owner,kind,entity_id,name FROM facets
+            UNION ALL SELECT item_id,'Genre',genre_id,genre FROM music_tracks WHERE genre_id IS NOT NULL
+            UNION ALL SELECT item_id,'Year','',CAST(year AS TEXT) FROM music_tracks WHERE year IS NOT NULL
+        ) facet ON facet.owner=entry.id"),
         Projection::Count => &mut sql,
     };
     if items || resume || favorite.is_some() || played.is_some() {
@@ -602,6 +682,7 @@ fn filtered(
     sql.push(" WHERE 1");
     extras::restrict(&mut sql, query);
     facets::restrict(&mut sql, query);
+    music::restrict(&mut sql, query, groups);
     if let Some(value) = query.has_subtitles {
         sql.push(" AND (entry.id IN (SELECT owner FROM track_languages WHERE kind='Subtitle'))=")
             .push_bind(value);
@@ -648,6 +729,12 @@ fn filtered(
             sql.push(" AND (entry.parent_id=").push_bind(parent.clone());
             if recursive {
                 sql.push(" OR entry.series_id=").push_bind(parent.clone());
+            }
+            sql.push(" OR entry.id IN (SELECT item_id FROM music_tracks WHERE ")
+                .push_bind(parent.clone())
+                .push(" IN (album_id,artist_id,album_artist_id,genre_id))");
+            if groups {
+                sql.push(" OR entry.kind IN ('MusicArtist','MusicAlbum','MusicGenre')");
             }
             sql.push(" OR entry.id IN (SELECT entry_id FROM collection_items WHERE collection_id=")
                 .push_bind(parent)
@@ -709,12 +796,35 @@ fn filtered(
             sql.push(" AND entry.kind!=").push_bind(kind);
         }
     }
+    if matches!(projection, Projection::Items | Projection::Count) {
+        for (value, op) in [
+            (&query.name_starts_with_or_greater, ">="),
+            (&query.name_less_than, "<"),
+        ] {
+            if !value.is_empty() {
+                sql.push(" AND entry.name COLLATE NOCASE ")
+                    .push(op)
+                    .push_bind(value.clone());
+            }
+        }
+        if !query.name_starts_with.is_empty() {
+            sql.push(" AND instr(lower(entry.name),lower(")
+                .push_bind(query.name_starts_with.clone())
+                .push("))=1");
+        }
+    }
     if !query.search_term.is_empty() {
         if query.search_term.chars().nth(2).is_some() {
             let phrase = format!("\"{}\"", query.search_term.replace('"', "\"\""));
-            sql.push(" AND entry.rowid IN (SELECT rowid FROM titles WHERE titles MATCH ")
+            sql.push(" AND (entry.rowid IN (SELECT rowid FROM titles WHERE titles MATCH ")
                 .push_bind(phrase)
                 .push(")");
+            if groups {
+                sql.push(" OR (entry.rowid IS NULL AND instr(entry.search_name,")
+                    .push_bind(query.search_term.clone())
+                    .push(")>0)");
+            }
+            sql.push(")");
         } else {
             sql.push(" AND (instr(entry.search_name,")
                 .push_bind(query.search_term.clone())
@@ -741,6 +851,9 @@ fn filtered(
 }
 
 async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiResult<Json<Value>> {
+    if let Some(id) = &query.user_id {
+        check_legacy_user(user, id)?;
+    }
     let term = search_key(&query.search_term);
     let original_term = std::mem::replace(&mut query.search_term, term);
     let mut sql = filtered(&query, &page, user, Projection::Items);
@@ -750,6 +863,14 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         Page::Resume => "last_played DESC",
         Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
         Page::NextUp | Page::Hints => "entry.sort_name",
+        Page::Library
+            if query.sort_by.is_empty()
+                && !query.parent_id.is_empty()
+                && query.parent_id.replace('-', "") != MUSIC
+                && query.include_item_types.eq_ignore_ascii_case("Audio") =>
+        {
+            "(SELECT disc FROM music_tracks WHERE item_id=entry.id),(SELECT track FROM music_tracks WHERE item_id=entry.id),entry.sort_name"
+        }
         Page::Library => query.sort_column(),
     };
     sql.push(" ORDER BY ");
@@ -780,7 +901,8 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .push(" OFFSET ")
         .push_bind(query.start_index);
     let mut tx = app.db.begin().await?;
-    let rows = sql.build_query_as::<Item>().fetch_all(&mut *tx).await?;
+    let mut rows = sql.build_query_as::<Item>().fetch_all(&mut *tx).await?;
+    music::attach(&mut tx, rows.iter_mut()).await?;
     let total: i64 = if query.enable_total_record_count == Some(false) {
         0
     } else if matches!(page, Page::Latest)
@@ -798,7 +920,16 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .iter()
         .map(|item| item.dto(app, &query.fields))
         .collect::<ApiResult<_>>()?;
-    artwork::attach(app, &mut items).await?;
+    if query.enable_images != Some(false) {
+        artwork::attach(app, &mut items).await?;
+    } else {
+        for item in &mut items {
+            if let Some(map) = item.as_object_mut() {
+                map.remove("ImageTags");
+                map.remove("BackdropImageTags");
+            }
+        }
+    }
     if query.enable_user_data == Some(false) {
         for item in &mut items {
             if let Some(fields) = item.as_object_mut() {
@@ -809,6 +940,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     if matches!(page, Page::Hints) {
         for item in &mut items {
             *item = json!({"ItemId":item["Id"],"Id":item["Id"],"Name":item["Name"],"MatchedTerm":original_term,
+                "Album":item["Album"],"AlbumId":item["AlbumId"],"AlbumArtist":item["AlbumArtist"],"Artists":item.get("Artists").cloned().unwrap_or_else(||json!([])),
                 "Type":item["Type"],"MediaType":item["MediaType"],"IsFolder":item["IsFolder"],"Series":item["SeriesName"],
                 "IndexNumber":item["IndexNumber"],"ParentIndexNumber":item["ParentIndexNumber"],"PrimaryImageTag":item["ImageTags"]["Primary"]});
         }
@@ -899,10 +1031,16 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         .push_bind(&user.id)
         .push(" WHERE entry.id=")
         .push_bind(id.replace('-', ""));
-    sql.build_query_as()
-        .fetch_optional(&app.db)
+    let mut db = app.db.acquire().await?;
+    let mut item: Item = sql
+        .build_query_as()
+        .fetch_optional(&mut *db)
         .await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND))
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    if item.kind == "Audio" {
+        music::attach(&mut db, std::iter::once(&mut item)).await?;
+    }
+    Ok(item)
 }
 
 fn check_legacy_user(user: &User, user_id: &str) -> ApiResult<()> {
@@ -940,6 +1078,11 @@ async fn ancestors(
     let mut parent = match find(&app, &user, &id).await {
         Ok(item) => item.parent_id,
         Err(ApiError(StatusCode::NOT_FOUND))
+            if music::detail(&app, &user, &id).await?.is_some() =>
+        {
+            MUSIC.into()
+        }
+        Err(ApiError(StatusCode::NOT_FOUND))
             if collections::detail(&app, &user, &id).await?.is_some() =>
         {
             collections::FOLDER.into()
@@ -955,6 +1098,11 @@ async fn ancestors(
         parent.as_str(),
         MOVIES | MUSIC | TV | playlists::FOLDER | collections::FOLDER
     ) {
+        if let Some(Json(folder)) = music::detail(&app, &user, &parent).await? {
+            ancestors.push(folder);
+            parent = MUSIC.into();
+            break;
+        }
         let folder = find(&app, &user, &parent).await?;
         ancestors.push(folder.dto(&app, "")?);
         parent = folder.parent_id;
@@ -992,6 +1140,9 @@ async fn detail(
             }
             if let Some(collection) = collections::detail(&app, &user, &id).await? {
                 return Ok(collection);
+            }
+            if let Some(group) = music::detail(&app, &user, &id).await? {
+                return Ok(group);
             }
             return facets::by_id(&app, &id).await;
         }

@@ -14,6 +14,25 @@ CREATE TABLE IF NOT EXISTS items(
 CREATE INDEX IF NOT EXISTS by_name ON items(name, id);
 CREATE INDEX IF NOT EXISTS by_kind ON items(kind, name, id);
 CREATE INDEX IF NOT EXISTS by_added ON items(added DESC, id);
+CREATE TABLE IF NOT EXISTS music_tracks(
+    item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    title TEXT,
+    artist TEXT,
+    album_artist TEXT,
+    album TEXT,
+    genre TEXT,
+    track INTEGER,
+    disc INTEGER,
+    year INTEGER,
+    artist_id TEXT,
+    album_artist_id TEXT,
+    album_id TEXT,
+    genre_id TEXT
+);
+CREATE INDEX IF NOT EXISTS music_artist ON music_tracks(artist_id);
+CREATE INDEX IF NOT EXISTS music_album_artist ON music_tracks(album_artist_id);
+CREATE INDEX IF NOT EXISTS music_album ON music_tracks(album_id);
+CREATE INDEX IF NOT EXISTS music_genre ON music_tracks(genre_id);
 CREATE TABLE IF NOT EXISTS subtitles(
     owner TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
     stream_index INTEGER NOT NULL,

@@ -1,0 +1,155 @@
+"""Check tagged music browsing, filters, search, playback, years, artwork and instant mixes."""
+import secrets
+import subprocess
+from urllib.parse import quote
+
+
+def run(check, directory):
+    media = directory / 'media'
+    movie, source = check.fixture(media)
+    film = media / 'Film'
+    film.mkdir()
+    movie.rename(film / 'Film.mp4')
+    (film / 'Film.nfo').write_text('<movie><year>2004</year><genre>Drama</genre></movie>')
+
+    def track(filename, title, artist, album, album_artist, number, year=2021):
+        path = media / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(source), '-c', 'copy',
+                        '-metadata', 'title=' + title, '-metadata', 'artist=' + artist,
+                        '-metadata', 'album=' + album, '-metadata', 'album_artist=' + album_artist,
+                        '-metadata', 'genre=Dream Pop', '-metadata', f'date={year}',
+                        '-metadata', 'disc=1', '-metadata', f'track={number}', str(path)], check=True)
+        return path
+
+    track('One/a.flac', 'Dawn', 'Blue Sky', 'Light', 'Blue Sky', 1)
+    track('One/b.flac', 'Noon', 'Guest', 'Light', 'Blue Sky', 2)
+    dusk = track('Two/c.flac', 'Dusk', 'Cloud', 'Shade', 'Cloud', 1)
+    track('Film/theme.flac', 'Credits', 'Composer', 'Score', 'Composer', 1, 1999)
+    source.unlink()
+
+    def picture(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=64x96',
+                        '-frames:v', '1', '-threads', '1', '-y', str(path)], check=True)
+
+    for entity in ['Artists/Blue Sky', 'MusicGenres/Dream Pop', 'Genres/Drama']:
+        picture(media / '.jelly' / entity / 'folder.png')
+
+    password = secrets.token_urlsafe()
+    with check.server(directory, password) as (address, _):
+        token = check.login(address, password)
+
+        def get(path, **options):
+            return check.request(address, path, token, **options)
+
+        def items(path, kind):
+            page = get(path)
+            rows = page['Items']
+            assert page['StartIndex'] == 0 and page['TotalRecordCount'] == len(rows), path
+            assert all(row['Type'] == kind for row in rows), path
+            ids = {row['Name']: row['Id'] for row in rows}
+            assert len(ids) == len(set(ids.values())) == len(rows), (path, ids)
+            return ids
+
+        film_id, = items('/Items?includeItemTypes=Movie', 'Movie').values()
+        theme, = get(f'/Items/{film_id}/ThemeSongs')['Items']
+        assert theme['ExtraType'] == 'ThemeSong'
+        artists = items('/Artists', 'MusicArtist')
+        assert set(artists) == {'Blue Sky', 'Guest', 'Cloud'}, artists
+        assert items('/Artists/AlbumArtists', 'MusicArtist') == {
+            name: artists[name] for name in ['Blue Sky', 'Cloud']}
+        assert items('/Items?includeItemTypes=MusicArtist', 'MusicArtist') == artists
+        artist = get('/Artists/Blue%20Sky')
+        assert artist['Type'] == 'MusicArtist' and artist['Id'] == artists['Blue Sky']
+        albums = items('/Items?includeItemTypes=MusicAlbum', 'MusicAlbum')
+        assert set(albums) == {'Light', 'Shade'}, albums
+        album = albums['Light']
+        songs = items('/Items?includeItemTypes=Audio', 'Audio')
+        assert set(songs) == {'Dawn', 'Noon', 'Dusk'}, songs
+        children = f'/Items?parentId={album}&includeItemTypes=Audio'
+        light = {name: songs[name] for name in ['Dawn', 'Noon']}
+        assert items(children, 'Audio') == light
+        assert theme['Id'] not in songs.values()
+        song = get('/Items/' + songs['Noon'])
+        assert song['Album'] == 'Light' and song['AlbumId'] == album
+        assert song['Artists'] == ['Guest'] and song['AlbumArtist'] == 'Blue Sky'
+        assert song['ArtistItems'][0]['Id'] == artists['Guest']
+        assert song['AlbumArtists'][0]['Id'] == artists['Blue Sky']
+        assert song['IndexNumber'] == 2 and song['ParentIndexNumber'] == 1
+        assert song['ProductionYear'] == 2021 and song['Genres'] == ['Dream Pop']
+        genre = get('/MusicGenres/Dream%20Pop')
+        assert genre['Type'] == 'MusicGenre' and genre['Name'] == 'Dream Pop'
+
+        # Local entity images reach artist, music genre and genre details by name and by ID.
+        drama = get('/Genres/Drama')
+        for prefix, entity in [('Artists', artist), ('MusicGenres', genre), ('Genres', drama)]:
+            tag = entity['ImageTags']['Primary']
+            assert get('/Items/' + entity['Id'])['ImageTags']['Primary'] == tag, prefix
+            _, body = get(f'/{prefix}/{quote(entity["Name"])}/Images/Primary/0?tag={tag}')
+            assert body.startswith(b'\x89PNG'), prefix
+        assert items('/Artists?enableImages=false', 'MusicArtist') == artists
+        assert 'Primary' not in get('/Artists/Cloud')['ImageTags']
+
+        # Playback serves the tagged file unchanged.
+        info = get(f'/Items/{songs["Noon"]}/PlaybackInfo')
+        assert info['MediaSources'] and info['MediaSources'][0]['Id']
+        _, body = get(f'/Audio/{songs["Noon"]}/stream')
+        assert body == (media / 'One/b.flac').read_bytes()
+
+        # Album and artist filters, by name and by ID.
+        lead, cloud, guest = artists['Blue Sky'], artists['Cloud'], artists['Guest']
+        audio = '/Items?recursive=true&includeItemTypes=Audio&'
+        for query, expected in [
+            (f'albumIds={album}', light),
+            ('albums=Light', light),
+            (f'artistIds={guest}', {'Noon'}),
+            (f'contributingArtistIds={guest}', {'Noon'}),
+            (f'albumArtistIds={lead}', light),
+            ('artists=Cloud', {'Dusk'}),
+            (f'artistIds={lead}|{cloud}', set(songs)),
+            (f'excludeArtistIds={guest}', {'Dawn', 'Dusk'}),
+            ('years=2021', set(songs)),
+            ('years=1999', set()),
+            ('genres=Dream%20Pop', set(songs)),
+            (f'genreIds={genre["Id"]}', set(songs)),
+        ]:
+            assert set(items(audio + query, 'Audio')) == set(expected), query
+        assert items(f'/Items?includeItemTypes=MusicAlbum&artistIds={cloud}', 'MusicAlbum') == {
+            'Shade': albums['Shade']}
+        assert items(f'/Artists?parentId={album}', 'MusicArtist') == {
+            name: artists[name] for name in ['Blue Sky', 'Guest']}
+
+        # Search finds songs, albums and artists, never extras.
+        hints = get('/Search/Hints?searchTerm=blue%20sky')['SearchHints']
+        assert {(h['Type'], h['Name']) for h in hints} == {('MusicArtist', 'Blue Sky')}, hints
+        hint, = get('/Search/Hints?searchTerm=noon')['SearchHints']
+        assert hint['Album'] == 'Light' and hint['AlbumArtist'] == 'Blue Sky'
+        found = get('/Items?recursive=true&searchTerm=shade')['Items']
+        assert {(row['Type'], row['Name']) for row in found} == {('MusicAlbum', 'Shade')}, found
+        assert get('/Search/Hints?searchTerm=credits')['SearchHints'] == []
+        assert get('/Artists?searchTerm=composer')['Items'] == []
+
+        # Audio tag years join NFO years; the theme song's year stays hidden.
+        years = get('/Years')['Items']
+        assert [row['Name'] for row in years] == ['2004', '2021'], years
+        assert get('/Years/2021') == years[1]
+        assert get('/Years?includeItemTypes=Audio')['Items'] == [years[1]]
+        get('/Years/1999', status=404)
+
+        assert items(f'/Albums/{album}/Similar', 'MusicAlbum') == {'Shade': albums['Shade']}
+        similar = items(f'/Artists/{lead}/Similar', 'MusicArtist')
+        assert similar.get('Cloud') == artists['Cloud'] and lead not in similar.values(), similar
+        seed = songs['Dawn']
+        for path in [f'/Songs/{seed}/InstantMix', f'/Albums/{album}/InstantMix',
+                     f'/Artists/{lead}/InstantMix', f'/Items/{seed}/InstantMix',
+                     '/MusicGenres/Dream%20Pop/InstantMix', '/MusicGenres/InstantMix?id=' + genre['Id']]:
+            mix = items(path, 'Audio')
+            assert mix and mix.items() <= songs.items(), (path, mix)
+
+        dusk.unlink()
+        get('/Library/Refresh', method='POST', status=204)
+        assert items('/Items?includeItemTypes=MusicAlbum', 'MusicAlbum') == {'Light': album}
+        assert set(items('/Artists', 'MusicArtist')) == {'Blue Sky', 'Guest'}
+        assert items('/Items?includeItemTypes=Audio', 'Audio') == light
+    print('PASS: tagged tracks, artists, albums, genres, similarity, instant mixes and refresh')

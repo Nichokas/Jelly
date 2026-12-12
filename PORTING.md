@@ -4,7 +4,7 @@ The goal is compatibility with Jellyfin clients and the [official stable OpenAPI
 
 ## API coverage
 
-The HTTP suite exercised **111 of 364** operations in Jellyfin 12.4.0. The other 253 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
+The HTTP suite exercised **165 of 364** operations in Jellyfin 12.4.0. The other 199 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
 
 [Operation inventory](docs/operations.tsv) lists each method, path, operation ID, and whether a test received an expected success. [Regenerate it](CONTRIBUTING.md#check-the-contract) when changing the API. JSON responses are checked against the official schema. Binary streams, ranges, persistence, and access control have separate assertions. The [drift monitor](spec/README.md) compares versions, not the number of missing features.
 
@@ -21,29 +21,32 @@ The HTTP suite exercised **111 of 364** operations in Jellyfin 12.4.0. The other
 | Workflow | Implemented behavior |
 | --- | --- |
 | Connect | Public server info, ping, login by name, current user, request endpoint and logout. `Version` indicates the targeted API, not full compatibility. |
+| [Quick Connect](docs/guide.md#sign-in-with-quick-connect) | Opt-in code approval from a signed-in account. Codes expire after 10 minutes and work once. |
 | Scan | Startup and synchronous `POST /Library/Refresh`. Local files only. Size and modification time determine whether to run `ffprobe` again. A rename creates a new item. Removing an item removes its history. |
 | Browse | Movies, Music, and TV Shows, item details, ancestors, latest, counts, title search, hints, played and favorite filters, sorting, and pagination. `/Items` defaults to 100 results and caps pages at 500. Unsupported query options can be ignored. |
 | TV | Series, seasons, specials, and episodes. Basic Next Up returns the first unplayed regular episode of each started series. |
 | [Local extras](docs/guide.md#add-local-extras) | Trailers, special features, intros, theme songs, theme videos, soundtracks, and additional video parts. Episodes can inherit themes from the season or series. |
 | Metadata | [Local NFO files](docs/guide.md#add-local-metadata) for movies, series, seasons, and episodes. Editing or removing an NFO updates title search and preserves watch history. |
-| Browse by metadata | List genres, studios, and people. Filter titles by name or ID, year, tag, or parental rating. Similar titles of the same type rank by shared genres, tags, studios, and people. Ranking can differ from Jellyfin. |
+| [Music](docs/guide.md#organize-music) | Artists, album artists, albums, and music genres from audio tags. Similar albums and artists, and instant mixes from a song, album, artist, or genre. |
+| Browse by metadata | List genres, studios, people, and production years. Filter titles by name or ID, year, tag, or parental rating. Similar titles of the same type rank by shared genres, tags, studios, and people. Ranking can differ from Jellyfin. |
 | Metadata editor | An [opt-in administrator](docs/guide.md#edit-a-catalog-entry) can edit catalog fields and restore local metadata and artwork. |
 | TMDb | [Optional lookup](docs/guide.md#identify-movies-and-series-with-tmdb) for movies, series, people, and collections. Apply results to movies and series. HTTP tests use a simulated provider. Live provider behavior remains unverified. |
-| Artwork | Local and downloaded images, JPEG, PNG and WebP conversion, sizing, bounded cache, `HEAD`, ETags, and conditional requests. |
+| Artwork | Local and downloaded images, JPEG, PNG and WebP conversion, sizing, bounded cache, `HEAD`, ETags, and conditional requests. [Local images](docs/guide.md#add-artwork-for-people-genres-studios-and-artists) for people, genres, music genres, studios, and artists. |
 | Playlists | Ordered video and audio entries, duplicate tracks, reordering, owner permissions, sharing, and a basic audio mix. |
 | Collections | Administrators create and manage shared BoxSets. Users browse collections from the home screen or a member's detail page. Deleting a group leaves media untouched. |
 | Play | Playback info, source codecs and duration, original video and audio, `HEAD`, single byte ranges and seeking. Direct play uses a 64 KiB reader per stream and no encoder. |
 | Resume | Report start, progress and stop. The server marks an item played at 95% of its known duration. Progress, favorites and personal ratings survive restarts. |
 | Subtitles | Local SRT and WebVTT, language filters, basic timed conversion and seeking. |
-| Web | Optional same-origin static hosting, display preferences, session capabilities, and selected legacy routes. |
+| Web | Optional same-origin static hosting, display preferences, session capabilities, and selected legacy routes. Jellyfin 12.4 country, culture, language, and parental rating lists. |
+| [Administration](docs/guide.md#administer-the-server) | With `JFRS_ADMIN=1`, list, rename, and revoke devices. Set the login disclaimer, custom CSS, and splash screen. Read storage usage and the latest startup log. |
 
 The local comparison with Jellyfin 12.4 matched trailer and special feature counts, names, types, and theme media for the [movie fixture](scripts/search_parity.py). Adding `soundtrack/Finale.flac` to that folder made Jellyfin return empty extras lists in two runs. Jelly still returned the extras and exposed the track in `SoundtrackSongsResult`. The [HTTP tests](scripts/check_extras.py) cover that layout separately.
 
 ## Work remaining
 
 1. **Metadata and images.** Remote season and episode details, portraits, studio images, additional providers, and full editor options.
-2. **Playback and browsing.** More device profiles, HLS, embedded subtitles, language selection, albums, and artists.
-3. **Accounts and administration.** User and library permissions, admin tools, scheduled tasks, and migration. All Alpha accounts can read all indexed media.
+2. **Playback and browsing.** More device profiles, HLS, embedded subtitles, and language selection.
+3. **Accounts and administration.** User and library permissions, user management, server logs beyond startup, scheduled tasks, and migration. All Alpha accounts can read all indexed media.
 4. **Other Jellyfin features.** WebSockets, discovery, remote control, SyncPlay, Live TV, DVR, plugins, and hardware acceleration.
 
 The order reflects client needs. A missing feature stays open until a test demonstrates the expected behavior. The [guide](docs/guide.md) lists known differences in search, scanning, playback, and resume behavior.

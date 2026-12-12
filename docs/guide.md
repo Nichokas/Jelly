@@ -22,6 +22,10 @@ Existing installations can keep their `JFRS_*` settings. Without `JFRS_DB`, Jell
 
 Each start provisions the named account. Changing its password revokes its sessions. Changing the username adds another account and leaves existing accounts active. All users can read all media and trigger a refresh. Each user has separate favorites and playback history. Sessions expire after 30 days. Prefer the `Authorization` header over streaming URL tokens because proxies can log URLs.
 
+## Sign in with Quick Connect
+
+Quick Connect is off by default. Set `JFRS_QUICKCONNECT=1` to enable it. A new device shows a six-digit code. Approve the code from a signed-in account, and the device signs in as that account. Only an administrator can approve a code for another account. A code expires after 10 minutes and works once. The approved device must use the same `DeviceId` that requested the code. Changing the account password revokes approved codes that have not been used.
+
 ## Use Jellyfin Web
 
 Point `JFRS_WEB` at a trusted, extracted [Jellyfin Web 12.4](https://github.com/jellyfin/jellyfin-web/tree/v12.4) directory. It must contain `index.html` and the matching scripts, styles, fonts, and other assets. The official Linux server archive includes a `jellyfin/jellyfin-web` directory. Do not use the server directory, a media directory, or a directory with secrets. **Every regular file under the web root is public.** Jelly rejects symlinks.
@@ -60,6 +64,28 @@ Example Show/
 The TV Shows view appears when the scanner finds an episode. File IDs depend on the relative path. On upgrade, a file previously listed as a movie keeps its ID and watch history when reclassified as an episode.
 
 For movies, use `Movie Name-poster.jpg` next to `Movie Name.mp4`. A folder can supply `poster`, `backdrop`, `banner`, `logo`, and `thumb` images. Refresh the library after replacing images. Same-origin Jellyfin Web uses session cookies for images and subtitles only. They do not authorize video streams or API calls. Logout revokes them. Other clients can use the token header or a stream URL key.
+
+## Organize music
+
+Jelly reads audio tags with `ffprobe`. It uses the title, artist, album, album artist, genre, date, disc, and track tags. Albums group by album name and album artist. Without an album artist tag, Jelly uses the artist. A track with a guest artist still belongs to the album artist's album. Theme songs and soundtracks linked to a movie stay out of music listings.
+
+Browse with `/Artists`, `/Artists/AlbumArtists`, `/MusicGenres`, and `/Items?includeItemTypes=MusicAlbum`. Instant mixes start from a song, album, artist, or music genre and contain only indexed tracks. After a refresh, Jelly removes albums and artists that no longer have tracks.
+
+## Add artwork for people, genres, studios, and artists
+
+Put images under `.jelly` in the media root, in a folder for each type and name.
+
+```text
+.jelly/
+    Persons/Ada Lovelace/folder.jpg
+    Persons/Ada Lovelace/fanart.jpg
+    Genres/Drama/poster.png
+    MusicGenres/Ambient/thumb.jpg
+    Studios/Acme Films/logo.png
+    Artists/Björk/folder.png
+```
+
+Folder names match case-insensitively and across Unicode normalization forms. Jelly accepts JPEG, PNG, and WebP. `folder`, `poster`, `primary`, and `cover` are primary images. `backdrop`, `fanart`, and `background` are backdrops, and `backdrop2.jpg` is the second one. Jelly also reads `banner`, `logo`, `clearlogo`, `thumb`, and `landscape`. The name must match an entity in the catalog. Jelly ignores symlinks. Changes take effect without a library refresh. Cast lists include a `PrimaryImageTag` for people with a portrait.
 
 ## Add local extras
 
@@ -100,11 +126,19 @@ For TV, use `<tvshow>` in `tvshow.nfo`, `<season>` in `season.nfo`, and `<episod
 
 Refresh the library after an edit. A new title changes search results while retaining the item ID, favorites, and playback position. Removing the NFO restores the filename or folder title. Jelly ignores malformed XML, DTDs, oversized files, and symlinks. By default, IMDb, TMDb, and TVDB IDs stay local.
 
-Use `/Genres`, `/Studios`, and `/Persons` to discover names and IDs. Try `/Items?genres=Drama&years=2024` or `/Items?personIds=<id>`. Request `fields=Overview&fields=People` to include plots and cast in lists.
+Use `/Genres`, `/Studios`, `/Persons`, and `/Years` to discover names and IDs. Try `/Items?genres=Drama&years=2024` or `/Items?personIds=<id>`. Request `fields=Overview&fields=People` to include plots and cast in lists.
 
 ### Edit a catalog entry
 
 Set `JFRS_ADMIN=1` only for a trusted `JFRS_USER`. That account can use `POST /Items/{id}` to update titles, dates, overviews, ratings, credits, genres, tags, studios, and provider IDs. Omitted fields keep their values. Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Without `JFRS_ADMIN=1`, all accounts have read-only access to these metadata fields.
+
+## Administer the server
+
+The administrator from `JFRS_ADMIN=1` can manage the following settings.
+
+- **Devices.** `/Devices` lists signed-in devices by `DeviceId`. `POST /Devices/Options?id=<device>` sets a custom name of up to 128 characters. `DELETE /Devices?id=<device>` signs that device out.
+- **Branding.** `POST /System/Configuration/Branding` sets the login disclaimer, custom CSS, and splash screen option. `POST /Branding/Splashscreen` accepts a PNG or JPEG of up to 16 MiB. `DELETE` restores the default image. Branding is public and persists in SQLite.
+- **Diagnostics.** `/System/Info/Storage` reports space for the database, web, and media folders. `/System/Logs` offers one `startup.log` with the latest scan counts. It excludes passwords, tokens, and paths.
 
 ## Identify movies and series with TMDb
 

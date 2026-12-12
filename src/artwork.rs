@@ -19,12 +19,13 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
+mod entities;
 mod variants;
 
 const IMAGE_TYPES: [&str; 5] = ["Primary", "Backdrop", "Banner", "Logo", "Thumb"];
 
 pub fn routes() -> Router<App> {
-    Router::new()
+    entities::routes()
         .route("/Items/{id}/Images", get(infos))
         .route("/Items/{id}/Images/{imageType}", get(image))
         .route("/Items/{id}/Images/{imageType}/{imageIndex}", get(image))
@@ -80,7 +81,7 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             .and_then(|id| by_owner.get(id))
             .unwrap_or(&empty)
     };
-    for item in items {
+    for item in items.iter_mut() {
         let tags = lookup(&item["Id"]);
         item["ImageTags"] = Value::Object(tags.images.clone());
         item["BackdropImageTags"] = json!(tags.backdrop.as_slice());
@@ -97,7 +98,7 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             }
         }
     }
-    Ok(())
+    entities::attach(app, items).await
 }
 
 fn owner_id(id: String) -> String {
@@ -195,10 +196,7 @@ async fn image(
     if request.image_index.unwrap_or(0) != 0 || query.image_index.unwrap_or(0) != 0 {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    let kind = IMAGE_TYPES
-        .into_iter()
-        .find(|kind| kind.eq_ignore_ascii_case(&request.image_type))
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let kind = image_type(&request.image_type)?;
     let query = ImageQuery {
         max_width: request.max_width.or(query.max_width),
         max_height: request.max_height.or(query.max_height),
@@ -214,28 +212,75 @@ async fn image(
     .fetch_optional(&app.db)
     .await?
     .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-
-    let length = u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-    let (source, local) = if downloaded {
-        (
-            ImageFormat::from_path(&path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
-            None,
-        )
+    let size = u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+    let origin = if downloaded {
+        Origin::Stored { owner, kind, path }
     } else {
-        let local = path.clone();
-        let (file, actual) = task::spawn_blocking(move || open_media(&app.media_dir, &local))
-            .await
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-        if actual != length {
-            return Err(ApiError(StatusCode::NOT_FOUND));
+        Origin::Local(path)
+    };
+    let picture = Picture { origin, tag, size };
+    serve(&app, cache, picture, query, &method, &headers).await
+}
+
+fn image_type(name: &str) -> ApiResult<&'static str> {
+    IMAGE_TYPES
+        .into_iter()
+        .find(|kind| kind.eq_ignore_ascii_case(name))
+        .ok_or(ApiError(StatusCode::NOT_FOUND))
+}
+
+/// Where the original bytes of an image live.
+enum Origin {
+    /// A file under the media root, opened without following symlinks.
+    Local(String),
+    /// A downloaded image stored in SQLite. `path` only names its format.
+    Stored {
+        owner: String,
+        kind: &'static str,
+        path: String,
+    },
+}
+
+struct Picture {
+    origin: Origin,
+    tag: String,
+    size: u64,
+}
+
+async fn serve(
+    app: &App,
+    cache: variants::Cache,
+    picture: Picture,
+    query: ImageQuery,
+    method: &Method,
+    headers: &HeaderMap,
+) -> ApiResult<Response> {
+    let Picture {
+        origin,
+        tag,
+        size: length,
+    } = picture;
+    let (source, local) = match &origin {
+        Origin::Stored { path, .. } => (
+            ImageFormat::from_path(path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
+            None,
+        ),
+        Origin::Local(path) => {
+            let (media, local) = (app.media_dir.clone(), path.clone());
+            let (file, actual) = task::spawn_blocking(move || open_media(&media, &local))
+                .await
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+            if actual != length {
+                return Err(ApiError(StatusCode::NOT_FOUND));
+            }
+            let mut reader = BufReader::new(file);
+            let prefix = reader
+                .fill_buf()
+                .await
+                .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+            let source = image_format(path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
+            (source, Some(reader))
         }
-        let mut reader = BufReader::new(file);
-        let prefix = reader
-            .fill_buf()
-            .await
-            .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-        let source = image_format(&path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
-        (source, Some(reader))
     };
     let variant = variants::Variant::new(&tag, source, query);
     let etag = variant
@@ -245,18 +290,21 @@ async fn image(
         .header(header::ETAG, &etag)
         .header(header::CACHE_CONTROL, "private, no-cache")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-    if not_modified(&headers, &etag) {
+    if not_modified(headers, &etag) {
         return response
             .status(StatusCode::NOT_MODIFIED)
             .body(Body::empty())
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
     }
     let stored = async {
+        let Origin::Stored { owner, kind, .. } = &origin else {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        };
         sqlx::query_scalar::<_, Vec<u8>>(
             "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?",
         )
-        .bind(&owner)
-        .bind(kind)
+        .bind(owner)
+        .bind(*kind)
         .bind(&tag)
         .fetch_optional(&app.db)
         .await?

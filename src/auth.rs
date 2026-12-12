@@ -1,3 +1,6 @@
+mod devices;
+mod quick_connect;
+
 use crate::{ApiError, ApiResult, App};
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
@@ -15,7 +18,7 @@ use rand::{Rng, distributions::Alphanumeric, rngs::OsRng};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
@@ -24,6 +27,126 @@ pub struct User {
     pub id: String,
     pub name: String,
     session_id: String,
+    stale: bool,
+}
+
+/// Client identity from the `MediaBrowser` authorization header, capped for storage.
+struct ClientInfo {
+    device_id: Option<String>,
+    device: String,
+    client: String,
+    version: String,
+}
+
+impl ClientInfo {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let field = |key| parameter(headers, key).map(|value| value.chars().take(256).collect());
+        Self {
+            device_id: field("DeviceId"),
+            device: field("Device").unwrap_or_else(|| "Unknown".into()),
+            client: field("Client").unwrap_or_else(|| "Unknown".into()),
+            version: field("Version").unwrap_or_default(),
+        }
+    }
+}
+
+/// A freshly opened session and the only copies of its secrets.
+struct Grant {
+    user: User,
+    token: String,
+    image_key: String,
+    device_id: String,
+}
+
+/// Opens a session for `user_id`, replacing that account's earlier session on the same device.
+/// With `password_hash`, the account must still have that hash, so a concurrent password change wins.
+async fn grant(
+    tx: &mut SqliteConnection,
+    user_id: &str,
+    client: &ClientInfo,
+    password_hash: Option<&str>,
+) -> ApiResult<Grant> {
+    let session_id = Uuid::new_v4().simple().to_string();
+    let device_id = client
+        .device_id
+        .clone()
+        .unwrap_or_else(|| session_id.clone());
+    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND device_id = ?")
+        .bind(user_id)
+        .bind(&device_id)
+        .execute(&mut *tx)
+        .await?;
+    let token: String = rand::thread_rng()
+        .sample_iter(Alphanumeric)
+        .take(48)
+        .map(char::from)
+        .collect();
+    let name: Option<String> = sqlx::query_scalar(
+        "INSERT INTO sessions(id, token_hash, user_id, expires_at,
+             device_id, device_name, client, version, last_activity)
+         SELECT ?1, ?2, id, unixepoch('now', '+30 days'), ?3, ?4, ?5, ?6, unixepoch()
+         FROM users WHERE id = ?7 AND (?8 IS NULL OR password_hash = ?8)
+         RETURNING (SELECT name FROM users WHERE id = ?7)",
+    )
+    .bind(&session_id)
+    .bind(Sha256::digest(token.as_bytes()).to_vec())
+    .bind(&device_id)
+    .bind(&client.device)
+    .bind(&client.client)
+    .bind(&client.version)
+    .bind(user_id)
+    .bind(password_hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let name = name.ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    let image_key = Uuid::new_v4().simple().to_string();
+    sqlx::query("INSERT INTO image_access VALUES (?,?)")
+        .bind(Sha256::digest(&image_key).to_vec())
+        .bind(&session_id)
+        .execute(&mut *tx)
+        .await?;
+    Ok(Grant {
+        user: User {
+            id: user_id.to_owned(),
+            name,
+            session_id,
+            stale: false,
+        },
+        token,
+        image_key,
+        device_id,
+    })
+}
+
+fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
+    let Grant {
+        user,
+        token,
+        image_key,
+        device_id,
+    } = grant;
+    let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
+        (
+            header::SET_COOKIE,
+            format!(
+                "jfrs_art={image_key}; Path=/{prefix}/; HttpOnly; SameSite=Strict; Max-Age=2592000"
+            ),
+        )
+    }));
+    let payload = Json(json!({
+        "User": user.dto(app),
+        "AccessToken": token,
+        "ServerId": app.server_id,
+        "SessionInfo": {
+            "Id": user.session_id, "UserId": user.id, "UserName": user.name,
+            "ServerId": app.server_id, "IsActive": true,
+            "Client": client.client, "DeviceName": client.device, "DeviceId": device_id,
+            "ApplicationVersion": client.version,
+            "LastActivityDate": chrono::Utc::now().to_rfc3339(),
+            "PlayableMediaTypes": ["Audio", "Video"], "SupportedCommands": [], "AdditionalUsers": []
+        }
+    }));
+    (cookies, payload).into_response()
 }
 
 #[derive(Deserialize)]
@@ -85,6 +208,8 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
     )
     .execute(&mut *transaction)
     .await?;
+    devices::migrate(&mut transaction).await?;
+    quick_connect::migrate(&mut transaction).await?;
     let existing: Option<String> =
         sqlx::query_scalar("SELECT password_hash FROM users WHERE name = ?")
             .bind(username)
@@ -111,9 +236,10 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
         .fetch_one(&mut *transaction)
         .await?;
         sqlx::query("DELETE FROM sessions WHERE user_id = ?")
-            .bind(id)
+            .bind(&id)
             .execute(&mut *transaction)
             .await?;
+        quick_connect::revoke(&mut transaction, &id).await?;
     }
     transaction.commit().await?;
     Ok(())
@@ -126,18 +252,7 @@ pub fn public_routes() -> Router<App> {
         .route("/Users/authenticatebyname", authenticate)
         .route("/users/public", get(|| async { Json(json!([])) }))
         .route("/Users/Public", get(|| async { Json(json!([])) }))
-        .route("/QuickConnect/Enabled", get(|| async { Json(false) }))
-        .route("/Branding/Css", get(|| async { StatusCode::NO_CONTENT }))
-        .route(
-            "/Branding/Css.css",
-            get(|| async { StatusCode::NO_CONTENT }),
-        )
-        .route(
-            "/Branding/Configuration",
-            get(|| async {
-                Json(json!({"CustomCss":"","LoginDisclaimer":"","SplashscreenEnabled":false}))
-            }),
-        )
+        .merge(quick_connect::public_routes())
 }
 
 pub fn routes() -> Router<App> {
@@ -145,11 +260,40 @@ pub fn routes() -> Router<App> {
         .route("/Users/Me", get(me))
         .route("/Users/{userId}", get(by_id))
         .route("/Sessions/Logout", post(logout))
+        .route("/Auth/Providers", get(providers))
+        .route(
+            "/Auth/PasswordResetProviders",
+            get(password_reset_providers),
+        )
         .route("/Sessions/Capabilities/Full", post(capabilities))
         .route(
             "/DisplayPreferences/{id}",
             get(preferences).post(save_preferences),
         )
+        .merge(devices::routes())
+        .merge(quick_connect::routes())
+}
+
+/// The only sign-in method is a local password, matching `Policy.AuthenticationProviderId`.
+const AUTHENTICATION_PROVIDER: &str = "Local";
+
+async fn providers(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+) -> ApiResult<Json<Value>> {
+    devices::require_admin(&app, &user)?;
+    Ok(Json(
+        json!([{"Name": "Local password", "Id": AUTHENTICATION_PROVIDER}]),
+    ))
+}
+
+/// Password reset is not supported, so `Policy.PasswordResetProviderId` is "Disabled".
+async fn password_reset_providers(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+) -> ApiResult<Json<Value>> {
+    devices::require_admin(&app, &user)?;
+    Ok(Json(json!([])))
 }
 
 async fn capabilities(
@@ -248,15 +392,15 @@ async fn login(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
-    let account: Option<(String, String, String)> =
-        sqlx::query_as("SELECT id, name, password_hash FROM users WHERE name = ?")
+    let account: Option<(String, String)> =
+        sqlx::query_as("SELECT id, password_hash FROM users WHERE name = ?")
             .bind(credentials.username)
             .fetch_optional(&app.db)
             .await?;
-    let (id, name, hash) = spawn_blocking(move || {
+    let (id, hash) = spawn_blocking(move || {
         let _permit = permit;
         match &account {
-            Some((_, _, hash)) if password_matches(&credentials.pw, hash)? => Ok(account),
+            Some((_, hash)) if password_matches(&credentials.pw, hash)? => Ok(account),
             Some(_) => Ok(None),
             None => hash_password(&credentials.pw).map(|_| None),
         }
@@ -265,61 +409,11 @@ async fn login(
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
     .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-    let user = User {
-        id,
-        name,
-        session_id: Uuid::new_v4().simple().to_string(),
-    };
-    let token: String = rand::thread_rng()
-        .sample_iter(Alphanumeric)
-        .take(48)
-        .map(char::from)
-        .collect();
+    let client = ClientInfo::from_headers(&headers);
     let mut tx = app.db.begin().await?;
-    let inserted = sqlx::query(
-        "INSERT INTO sessions(id, token_hash, user_id, expires_at)
-         SELECT ?, ?, id, unixepoch('now', '+30 days') FROM users WHERE id = ? AND password_hash = ?",
-    )
-    .bind(&user.session_id)
-    .bind(Sha256::digest(token.as_bytes()).to_vec())
-    .bind(&user.id)
-    .bind(hash)
-    .execute(&mut *tx)
-    .await?;
-    if inserted.rows_affected() == 0 {
-        return Err(ApiError(StatusCode::UNAUTHORIZED));
-    }
-    let image_key = Uuid::new_v4().simple().to_string();
-    sqlx::query("INSERT INTO image_access VALUES (?,?)")
-        .bind(Sha256::digest(&image_key).to_vec())
-        .bind(&user.session_id)
-        .execute(&mut *tx)
-        .await?;
+    let grant = grant(&mut tx, &id, &client, Some(&hash)).await?;
     tx.commit().await?;
-    let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
-        (
-            header::SET_COOKIE,
-            format!(
-                "jfrs_art={image_key}; Path=/{prefix}/; HttpOnly; SameSite=Strict; Max-Age=2592000"
-            ),
-        )
-    }));
-    let payload = Json(json!({
-        "User": user.dto(&app),
-        "AccessToken": token,
-        "ServerId": app.server_id,
-        "SessionInfo": {
-            "Id": user.session_id, "UserId": user.id, "UserName": user.name,
-            "ServerId": app.server_id, "IsActive": true,
-            "Client": parameter(&headers, "Client").unwrap_or("Unknown"),
-            "DeviceName": parameter(&headers, "Device").unwrap_or("Unknown"),
-            "DeviceId": parameter(&headers, "DeviceId").unwrap_or(&user.session_id),
-            "ApplicationVersion": parameter(&headers, "Version").unwrap_or(""),
-            "LastActivityDate": chrono::Utc::now().to_rfc3339(),
-            "PlayableMediaTypes": ["Audio", "Video"], "SupportedCommands": [], "AdditionalUsers": []
-        }
-    }));
-    Ok((cookies, payload).into_response())
+    Ok(authentication(&app, grant, &client))
 }
 
 enum Credential {
@@ -387,10 +481,12 @@ pub async fn require(
         .or_else(|| stream_key(&request))
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let (query, key) = match credential {
-        Credential::Token(key) => ("SELECT users.id, users.name, sessions.id AS session_id
+        Credential::Token(key) => ("SELECT users.id, users.name, sessions.id AS session_id,
+            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale
             FROM sessions JOIN users ON users.id = sessions.user_id
             WHERE token_hash = ? AND expires_at > unixepoch()", key),
-        Credential::Asset(key) => ("SELECT users.id, users.name, sessions.id AS session_id
+        Credential::Asset(key) => ("SELECT users.id, users.name, sessions.id AS session_id,
+            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale
             FROM image_access JOIN sessions ON sessions.id = image_access.session_id
             JOIN users ON users.id = sessions.user_id WHERE key_hash = ? AND expires_at > unixepoch()",key),
     };
@@ -399,6 +495,12 @@ pub async fn require(
         .fetch_optional(&app.db)
         .await?
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    if user.stale {
+        sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
+            .bind(&user.session_id)
+            .execute(&app.db)
+            .await?;
+    }
     request.extensions_mut().insert(user);
     Ok(next.run(request).await)
 }
@@ -423,7 +525,7 @@ impl User {
             "Policy": {
                 "IsAdministrator": self.is_admin(app), "IsHidden": true, "IsDisabled": false,
                 "EnableCollectionManagement": self.is_admin(app),
-                "AuthenticationProviderId": "Local", "PasswordResetProviderId": "Disabled",
+                "AuthenticationProviderId": AUTHENTICATION_PROVIDER, "PasswordResetProviderId": "Disabled",
                 "EnableMediaPlayback": true, "EnableRemoteAccess": true,
                 "EnableAllDevices": true, "EnableAllFolders": true,
                 "EnableAudioPlaybackTranscoding": false, "EnableVideoPlaybackTranscoding": app.encoder.is_some(),

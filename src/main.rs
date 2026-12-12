@@ -1,9 +1,12 @@
 mod artwork;
 mod auth;
+mod branding;
 mod catalog;
+mod diagnostics;
 mod editor;
 mod extras;
 mod library;
+mod localization;
 mod metadata;
 mod nfo;
 mod playback;
@@ -91,8 +94,11 @@ fn router(app: App, address: SocketAddr) -> Router {
     });
     let protected = auth::routes()
         .merge(artwork::routes())
+        .merge(branding::routes())
         .merge(catalog::routes())
+        .merge(diagnostics::routes())
         .merge(editor::routes(&app))
+        .merge(localization::routes())
         .merge(tmdb::routes(&app))
         .merge(playback::routes())
         .merge(stream::routes())
@@ -102,6 +108,7 @@ fn router(app: App, address: SocketAddr) -> Router {
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
     Router::new()
         .merge(auth::public_routes())
+        .merge(branding::public_routes())
         .merge(protected)
         .route("/System/Info/Public", get(Json::<Value>(info)))
         .route("/System/Ping", get(ping).post(ping))
@@ -196,7 +203,9 @@ async fn main() -> anyhow::Result<()> {
         encoder: (cfg!(target_os = "linux") && env::var("JFRS_TRANSCODE").as_deref() == Ok("1"))
             .then(|| Arc::new(tokio::sync::Semaphore::new(1))),
     };
-    eprintln!("Scan: {:?}", scan::scan(&app).await?);
+    let stats = scan::scan(&app).await?;
+    eprintln!("Scan: {stats:?}");
+    diagnostics::startup(&app, &stats).await?;
     tmdb::start(&app);
     let routes = router(app, address).merge(web);
     println!("{address}");

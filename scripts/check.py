@@ -79,7 +79,7 @@ def server(directory, password, user='viewer', transcode=False, web=None, settin
                JFRS_USER=user, JFRS_PASSWORD=password, JFRS_TRANSCODE=str(int(transcode)))
     env.pop('JFRS_WEB', None)
     for key in list(env):
-        if key.startswith('JFRS_TMDB') or key == 'JFRS_ADMIN':
+        if key.startswith('JFRS_TMDB') or key in ('JFRS_ADMIN', 'JFRS_QUICKCONNECT'):
             del env[key]
     env.update(settings or {})
     if web:
@@ -630,13 +630,23 @@ def check(directory):
 
 if __name__ == '__main__':
     import sys
+    import check_branding
     import check_collections
+    import check_devices
+    import check_diagnostics
     import check_editor
+    import check_entity_images
     import check_extras
     import check_images
+    import check_localization
+    import check_music
     import check_playlists
+    import check_quickconnect
     import check_tmdb
-    for suite in [check_editor, check_images, check_tmdb, check_playlists, check_collections, check_extras]:
+    import check_years
+    for suite in [check_editor, check_images, check_tmdb, check_playlists, check_collections, check_extras,
+                  check_localization, check_branding, check_years, check_music, check_diagnostics,
+                  check_entity_images, check_quickconnect, check_devices]:
         with tempfile.TemporaryDirectory() as folder:
             suite.run(sys.modules[__name__], Path(folder))
     with tempfile.TemporaryDirectory() as folder:
