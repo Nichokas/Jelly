@@ -118,6 +118,11 @@ def smoke(page, origin, password):
     page.get_by_text('Weekend', exact=True).filter(visible=True).first.click()
     page.get_by_text('El jardín', exact=True).filter(visible=True).first.wait_for()
     print('PASS: Jellyfin Web opened a private playlist and displayed its movie')
+    page.goto(origin + '/web/', wait_until='domcontentloaded')
+    page.get_by_text('Collections', exact=True).filter(visible=True).first.click()
+    page.get_by_text('Garden series', exact=True).filter(visible=True).first.click()
+    page.get_by_text('El jardín', exact=True).filter(visible=True).first.wait_for()
+    print('PASS: Jellyfin Web opened a collection and displayed its movie')
 
 
 def main():
@@ -135,9 +140,12 @@ def main():
         check.make_poster(season.parent / 'poster.png')
         (season.parent / 'tvshow.nfo').write_text('<tvshow><title>Local series</title></tvshow>')
         (season / 'S01E01 - Pilot.mp4').hardlink_to(movie)
+        with check.server(directory, password, 'curator', settings={'JFRS_ADMIN': '1'}) as (address, _):
+            curator = check.login(address, password, 'curator')
+            film, = check.request(address, '/Items?includeItemTypes=Movie', curator)['Items']
+            check.request(address, '/Collections?name=Garden%20series&ids=' + film['Id'], curator, method='POST')
         with check.server(directory, password, web=WEB) as (address, _):
             token = check.login(address, password)
-            film, = check.request(address, '/Items?includeItemTypes=Movie', token)['Items']
             check.request(address, '/Playlists', token, data={
                 'Name': 'Weekend', 'Ids': [film['Id']], 'IsPublic': False})
             origin = f'http://{address}'

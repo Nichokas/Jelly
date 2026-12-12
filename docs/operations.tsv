@@ -2,7 +2,7 @@ method	path	operation	observed
 DELETE	/Audio/{itemId}/Lyrics	DeleteLyrics	no
 DELETE	/Auth/Keys/{key}	RevokeKey	no
 DELETE	/Branding/Splashscreen	DeleteCustomSplashscreen	no
-DELETE	/Collections/{collectionId}/Items	RemoveFromCollection	no
+DELETE	/Collections/{collectionId}/Items	RemoveFromCollection	yes
 DELETE	/Devices	DeleteDevice	no
 DELETE	/Items	DeleteItems	no
 DELETE	/Items/{itemId}	DeleteItem	yes
@@ -80,7 +80,7 @@ GET	/Items/Root	GetRootFolder	no
 GET	/Items/Suggestions	GetSuggestions	no
 GET	/Items/{itemId}	GetItem	yes
 GET	/Items/{itemId}/Ancestors	GetAncestors	yes
-GET	/Items/{itemId}/Collections	GetItemCollections	no
+GET	/Items/{itemId}/Collections	GetItemCollections	yes
 GET	/Items/{itemId}/Download	GetDownload	no
 GET	/Items/{itemId}/ExternalIdInfos	GetExternalIdInfos	yes
 GET	/Items/{itemId}/File	GetFile	no
@@ -240,8 +240,8 @@ POST	/Backup/Create	CreateBackup	no
 POST	/Backup/Restore	StartRestoreBackup	no
 POST	/Branding/Splashscreen	UploadCustomSplashscreen	no
 POST	/ClientLog/Document	LogFile	no
-POST	/Collections	CreateCollection	no
-POST	/Collections/{collectionId}/Items	AddToCollection	no
+POST	/Collections	CreateCollection	yes
+POST	/Collections/{collectionId}/Items	AddToCollection	yes
 POST	/Devices/Options	UpdateDeviceOptions	no
 POST	/DisplayPreferences/{displayPreferencesId}	UpdateDisplayPreferences	yes
 POST	/Environment/ValidatePath	ValidatePath	no

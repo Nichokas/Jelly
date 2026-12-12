@@ -151,6 +151,9 @@ async fn main() -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("playlists.sql"))
         .execute(&mut *schema)
         .await?;
+    sqlx::raw_sql(include_str!("collections.sql"))
+        .execute(&mut *schema)
+        .await?;
     let has_rating: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('progress') WHERE name='rating')",
     )

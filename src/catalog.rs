@@ -1,3 +1,4 @@
+mod collections;
 mod facets;
 mod playlists;
 
@@ -19,6 +20,7 @@ use sqlx::{FromRow, QueryBuilder, Sqlite};
 pub fn routes() -> Router<App> {
     Router::new()
         .merge(facets::routes())
+        .merge(collections::routes())
         .merge(playlists::routes())
         .route("/UserViews", get(views))
         .route("/UserViews/GroupingOptions", get(grouping_options))
@@ -33,7 +35,8 @@ pub fn routes() -> Router<App> {
         .route("/Items/Filters", get(legacy_filters))
         .route("/Items/Filters2", get(filters))
         .route("/UserItems/Resume", get(resume))
-        .route("/Items/{id}", get(detail).delete(playlists::delete))
+        .route("/Items/{id}", get(detail).delete(delete_group))
+        .route("/Users/{userId}/Items", get(legacy_list))
         .route("/Users/{userId}/Items/{itemId}", get(legacy_detail))
         .route("/Items/{id}/Ancestors", get(ancestors))
         .route("/UserItems/{id}/UserData", get(user_data).post(update_data))
@@ -41,6 +44,17 @@ pub fn routes() -> Router<App> {
             "/UserItems/{id}/Rating",
             axum::routing::post(rate).delete(rate),
         )
+}
+
+async fn delete_group(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    if let Some(status) = collections::delete(&app, &user, &id).await? {
+        return Ok(status);
+    }
+    playlists::delete(State(app), Extension(user), Path(id)).await
 }
 
 async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
@@ -54,6 +68,12 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     }
     if playlists::has_visible(app, user).await? {
         views.push((playlists::FOLDER, "Playlists", "playlists"));
+    }
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM collections)")
+        .fetch_one(&app.db)
+        .await?
+    {
+        views.push((collections::FOLDER, "Collections", "boxsets"));
     }
     Ok(views
         .into_iter()
@@ -550,7 +570,7 @@ fn filtered(
     if let Some(value) = played {
         sql.push(" AND coalesce(played,0)=").push_bind(value);
     }
-    let parent = query.parent_id.replace('-', "");
+    let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
     let recursive = query.recursive
         || matches!(
             page,
@@ -561,15 +581,17 @@ fn filtered(
         TV if recursive => {
             sql.push(" AND entry.kind IN ('Series','Season','Episode')");
         }
-        _ if recursive => {
-            sql.push(" AND (entry.parent_id=")
-                .push_bind(parent.clone())
-                .push(" OR entry.series_id=")
-                .push_bind(parent)
-                .push(")");
+        MOVIES | MUSIC | TV => {
+            sql.push(" AND entry.parent_id=").push_bind(parent);
         }
         _ => {
-            sql.push(" AND entry.parent_id=").push_bind(parent);
+            sql.push(" AND (entry.parent_id=").push_bind(parent.clone());
+            if recursive {
+                sql.push(" OR entry.series_id=").push_bind(parent.clone());
+            }
+            sql.push(" OR entry.id IN (SELECT entry_id FROM collection_items WHERE collection_id=")
+                .push_bind(parent)
+                .push("))");
         }
     }
     if !query.series_id.is_empty() {
@@ -744,6 +766,11 @@ async fn list(
     {
         return playlists::list(&app, &user, &query).await;
     }
+    if query.include_item_types.eq_ignore_ascii_case("BoxSet")
+        || query.parent_id.replace('-', "") == collections::FOLDER
+    {
+        return collections::list(&app, &user, &query).await;
+    }
     browse(&app, &user, query, Page::Library).await
 }
 
@@ -811,14 +838,29 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         .ok_or(ApiError(StatusCode::NOT_FOUND))
 }
 
+fn check_legacy_user(user: &User, user_id: &str) -> ApiResult<()> {
+    if !uuid::Uuid::parse_str(user_id).is_ok_and(|uuid| uuid.simple().to_string() == user.id) {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    Ok(())
+}
+
+async fn legacy_list(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(user_id): Path<String>,
+    query: Browse,
+) -> ApiResult<Json<Value>> {
+    check_legacy_user(&user, &user_id)?;
+    list(State(app), Extension(user), query).await
+}
+
 async fn legacy_detail(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path((user_id, id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
-    if !uuid::Uuid::parse_str(&user_id).is_ok_and(|uuid| uuid.simple().to_string() == user.id) {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
+    check_legacy_user(&user, &user_id)?;
     detail(State(app), Extension(user), Path(id)).await
 }
 
@@ -831,13 +873,21 @@ async fn ancestors(
     let mut parent = match find(&app, &user, &id).await {
         Ok(item) => item.parent_id,
         Err(ApiError(StatusCode::NOT_FOUND))
+            if collections::detail(&app, &user, &id).await?.is_some() =>
+        {
+            collections::FOLDER.into()
+        }
+        Err(ApiError(StatusCode::NOT_FOUND))
             if playlists::detail(&app, &user, &id).await?.is_some() =>
         {
             playlists::FOLDER.into()
         }
         Err(error) => return Err(error),
     };
-    while !matches!(parent.as_str(), MOVIES | MUSIC | TV | playlists::FOLDER) {
+    while !matches!(
+        parent.as_str(),
+        MOVIES | MUSIC | TV | playlists::FOLDER | collections::FOLDER
+    ) {
         let folder = find(&app, &user, &parent).await?;
         ancestors.push(folder.dto(&app, "")?);
         parent = folder.parent_id;
@@ -857,11 +907,13 @@ async fn detail(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    if matches!(id.as_str(), MOVIES | MUSIC | TV | playlists::FOLDER)
-        && let Some(folder) = folders(&app, &user)
-            .await?
-            .into_iter()
-            .find(|folder| folder["Id"] == id)
+    if matches!(
+        id.as_str(),
+        MOVIES | MUSIC | TV | playlists::FOLDER | collections::FOLDER
+    ) && let Some(folder) = folders(&app, &user)
+        .await?
+        .into_iter()
+        .find(|folder| folder["Id"] == id)
     {
         return Ok(Json(folder));
     }
@@ -870,6 +922,9 @@ async fn detail(
         Err(ApiError(StatusCode::NOT_FOUND)) => {
             if let Some(playlist) = playlists::detail(&app, &user, &id).await? {
                 return Ok(playlist);
+            }
+            if let Some(collection) = collections::detail(&app, &user, &id).await? {
+                return Ok(collection);
             }
             return facets::by_id(&app, &id).await;
         }

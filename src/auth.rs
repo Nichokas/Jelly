@@ -422,6 +422,7 @@ impl User {
             },
             "Policy": {
                 "IsAdministrator": self.is_admin(app), "IsHidden": true, "IsDisabled": false,
+                "EnableCollectionManagement": self.is_admin(app),
                 "AuthenticationProviderId": "Local", "PasswordResetProviderId": "Disabled",
                 "EnableMediaPlayback": true, "EnableRemoteAccess": true,
                 "EnableAllDevices": true, "EnableAllFolders": true,

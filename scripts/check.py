@@ -630,11 +630,12 @@ def check(directory):
 
 if __name__ == '__main__':
     import sys
+    import check_collections
     import check_editor
     import check_images
     import check_playlists
     import check_tmdb
-    for suite in [check_editor, check_images, check_tmdb, check_playlists]:
+    for suite in [check_editor, check_images, check_tmdb, check_playlists, check_collections]:
         with tempfile.TemporaryDirectory() as folder:
             suite.run(sys.modules[__name__], Path(folder))
     with tempfile.TemporaryDirectory() as folder:
