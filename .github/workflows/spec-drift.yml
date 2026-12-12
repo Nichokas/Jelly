@@ -1,0 +1,93 @@
+name: Jellyfin spec drift
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'spec/**'
+      - 'src/**'
+      - 'docs/operations.tsv'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/spec_drift*.py'
+      - 'scripts/check.py'
+      - '.github/workflows/spec-drift.yml'
+
+permissions: {}
+
+concurrency:
+  group: spec-drift-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      status: ${{ steps.drift.outputs.status }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: python3 scripts/spec_drift_test.py
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+          rustup toolchain install stable --profile minimal
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q openapi-schema-validator==0.9.0
+      - name: Build
+        run: cargo build --release --locked
+      - name: Compare specs and run contract check
+        id: drift
+        env:
+          JFRS_COVERAGE: target/operations.tsv
+        run: |
+          code=0
+          python3 scripts/spec_drift.py check --python "$RUNNER_TEMP/venv/bin/python" \
+            --report target/spec-drift.json || code=$?
+          echo "spec_drift.py exited $code"
+      - name: Check the operation inventory on pull requests
+        if: github.event_name == 'pull_request' && steps.drift.outputs.status != 'infra'
+        run: diff -u docs/operations.tsv target/operations.tsv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: spec-drift
+          path: target/spec-drift.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Fail on infrastructure errors or PR regressions
+        if: steps.drift.outputs.status == 'infra' || steps.drift.outputs.status == '' || (github.event_name == 'pull_request' && steps.drift.outputs.status == 'regression')
+        run: exit 2
+
+  issue:
+    needs: check
+    if: >-
+      github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      && contains(fromJSON('["current","behind","incompatible","regression"]'), needs.check.outputs.status)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/spec_drift.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: spec-drift
+          path: target
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/spec_drift.py issue --report target/spec-drift.json
