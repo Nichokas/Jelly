@@ -44,6 +44,11 @@ def run(check, directory):
         assert sources(get(play)) == [main, cut]
         assert sources(get(play, data={'MediaSourceId': cut})) == [cut]
         assert sources(get(play + '?mediaSourceId=' + main)) == [main]
+        get('/Sessions/Playing/Progress', data={'ItemId': main, 'MediaSourceId': cut,
+                                                'SubtitleStreamIndex': -1}, status=204)
+        primary, alternate_source = get(play)['MediaSources']
+        assert primary.get('DefaultSubtitleStreamIndex') != -1
+        assert alternate_source['DefaultSubtitleStreamIndex'] == -1
         assert get(stream)[1] == original.read_bytes()
         assert get(stream + '?mediaSourceId=' + cut)[1] == alternate.read_bytes()
         get(stream + '?mediaSourceId=' + uuid4().hex, status=404)
@@ -63,5 +68,6 @@ def run(check, directory):
         assert get(movies)['TotalRecordCount'] == 2
         assert get('/Items/Counts')['MovieCount'] == 2
         assert get(f'/Videos/{cut}/stream.mp4')[1] == alternate.read_bytes()
+        assert get(f'/Items/{cut}/PlaybackInfo')['MediaSources'][0]['DefaultSubtitleStreamIndex'] == -1
         get('/Videos/' + uuid4().hex + '/AlternateSources', method='DELETE', status=404)
     print('PASS: movie versions, source selection, persistence and splitting')

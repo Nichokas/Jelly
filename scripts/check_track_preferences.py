@@ -60,6 +60,55 @@ def verify(request):
         assert actual == target, (default, mode, lang, actual, target)
 
 
+def remember(request):
+    item, = request('/Items?recursive=true&includeItemTypes=Movie')['Items']
+    info = '/Items/' + item['Id'] + '/PlaybackInfo'
+
+    def configure(audio_on, subtitles_on):
+        request('/Users/Configuration', {
+            'PlayDefaultAudioTrack': True, 'SubtitleMode': 'Always', 'SubtitleLanguagePreference': 'eng',
+            'RememberAudioSelections': audio_on, 'RememberSubtitleSelections': subtitles_on,
+        })
+
+    def defaults():
+        source, = request(info, {})['MediaSources']
+        return source['DefaultAudioStreamIndex'], source.get('DefaultSubtitleStreamIndex')
+
+    def report(**indices):
+        request('/Sessions/Playing/Progress', dict(ItemId=item['Id'], MediaSourceId=item['Id'], **indices))
+
+    configure(True, True)
+    source, = request(info, {})['MediaSources']
+
+    # Jellyfin numbers sidecars before embedded tracks. Resolve indices on each server.
+    def spanish(kind):
+        return next(t['Index'] for t in source['MediaStreams'] if t['Type'] == kind
+                    and t.get('Language') == 'spa' and not t.get('IsForced'))
+
+    original = defaults()
+    audio, subtitle = spanish('Audio'), spanish('Subtitle')
+    assert audio != original[0] and subtitle != original[1]
+    report(AudioStreamIndex=audio, SubtitleStreamIndex=subtitle)
+    assert defaults() == (audio, subtitle)
+    report(AudioStreamIndex=audio)
+    assert defaults() == (audio, subtitle)
+    configure(True, False)
+    assert defaults() == (audio, original[1])
+    configure(False, True)
+    assert defaults() == (original[0], subtitle)
+    configure(False, False)
+    assert defaults() == original
+    configure(True, True)
+    assert defaults() == (audio, subtitle)
+    configure(False, False)
+    report(AudioStreamIndex=audio, SubtitleStreamIndex=subtitle, PositionTicks=10000000)
+    configure(True, True)
+    assert defaults() == original
+    report(AudioStreamIndex=audio, SubtitleStreamIndex=-1)
+    assert defaults() == (audio, -1)
+    return info, audio
+
+
 def run(check, directory):
     fixture(directory / 'media')
     password = secrets.token_urlsafe()
@@ -68,7 +117,7 @@ def run(check, directory):
 
         def request(path, data=None):
             return check.request(address, path, token, data=data,
-                                 status=204 if path == '/Users/Configuration' else 200)
+                                 status=204 if path in ('/Users/Configuration', '/Sessions/Playing/Progress') else 200)
 
         verify(request)
         item, = request('/Items?includeItemTypes=Movie')['Items']
@@ -84,7 +133,18 @@ def run(check, directory):
                                            '-ac', '1', '-ar', '8000', '-f', 'u8', 'pipe:1'], input=body)
             crossings = sum(a < 128 <= b for a, b in zip(pcm, pcm[1:]))
             assert abs(crossings * 8000 / len(pcm) - frequency) < 25
-    print('PASS: 50 Jellyfin track preference combinations and transcoded audio selection')
+        info, audio = remember(request)
+        assert request(info + '?audioStreamIndex=1', {})['MediaSources'][0]['DefaultAudioStreamIndex'] == 1
+    with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        token = check.login(address, password)
+        saved, = request(info)['MediaSources']
+        assert saved['DefaultAudioStreamIndex'] == audio and saved['DefaultSubtitleStreamIndex'] == -1
+        other = secrets.token_urlsafe()
+        request('/Users/New', {'Name': 'alice', 'Password': other})
+        token = check.login(address, other, 'alice')
+        fresh, = request(info)['MediaSources']
+        assert fresh['DefaultAudioStreamIndex'] == 1 and fresh.get('DefaultSubtitleStreamIndex') != -1
+    print('PASS: 50 track combinations, transcoded audio and per-user selections across restart')
 
 
 def verify_upstream(binary, root):
@@ -106,10 +166,11 @@ def verify_upstream(binary, root):
                 return upstream._request(address, path, data, token, method='GET' if data is None else 'POST')
 
             verify(request)
+            remember(request)
         finally:
             server.terminate()
             server.wait(timeout=15)
-    print('PASS: 50 track preference combinations matched the reference server')
+    print('PASS: 50 track combinations and selection memory matched the reference server')
 
 
 if __name__ == '__main__':

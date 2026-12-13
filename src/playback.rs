@@ -157,7 +157,7 @@ async fn info(
     let config = user.configuration(&app).await?;
     let mut sources = Vec::new();
     if selected.as_ref().is_none_or(|id| id == &item.id)
-        && let Some(source) = negotiate(&app, &item, &query, &options, &config)?
+        && let Some(source) = negotiate(&app, &user, &item, &query, &options, &config).await?
     {
         sources.push(source);
     }
@@ -167,7 +167,9 @@ async fn info(
                 continue;
             }
             let alternate = catalog::find(&app, &user, &id).await?;
-            if let Some(source) = negotiate(&app, &alternate, &query, &options, &config)? {
+            if let Some(source) =
+                negotiate(&app, &user, &alternate, &query, &options, &config).await?
+            {
                 sources.push(source);
             }
         }
@@ -182,8 +184,9 @@ fn playback_response(sources: Vec<Value>) -> Json<Value> {
     Json(json!({"MediaSources":sources,"PlaySessionId":Uuid::new_v4().simple().to_string()}))
 }
 
-fn negotiate(
+async fn negotiate(
     app: &App,
+    user: &User,
     item: &catalog::Item,
     query: &Options,
     options: &Options,
@@ -230,14 +233,38 @@ fn negotiate(
     if !valid || (!direct && !convert) {
         return Ok(None);
     }
+    let (audio, subtitle) = sqlx::query_as::<_, (Option<i32>, Option<i32>)>(
+        "SELECT audio, subtitle FROM track_selections WHERE user_id=? AND item_id=?",
+    )
+    .bind(&user.id)
+    .bind(&item.id)
+    .fetch_optional(&app.db)
+    .await?
+    .unwrap_or_default();
+    let subtitle = subtitle.filter(|&index| {
+        config["RememberSubtitleSelections"] == true
+            && (index == -1
+                || streams.iter().any(|t| {
+                    t["Type"] == "Subtitle"
+                        && t["Index"] == index
+                        && t["SupportsExternalStream"] == true
+                }))
+    });
+    let requested = query
+        .subtitle_stream_index
+        .or(options.subtitle_stream_index);
     tracks::select(
         &mut source,
         config,
-        query.audio_stream_index.or(options.audio_stream_index),
         query
-            .subtitle_stream_index
-            .or(options.subtitle_stream_index),
+            .audio_stream_index
+            .or(options.audio_stream_index)
+            .or(audio.filter(|_| config["RememberAudioSelections"] == true)),
+        requested.or(subtitle),
     );
+    if requested.is_none() && subtitle == Some(-1) {
+        source["DefaultSubtitleStreamIndex"] = json!(-1);
+    }
     source["SupportsDirectPlay"] = json!(direct);
     source["SupportsTranscoding"] = json!(convert);
     if convert && !direct {
@@ -287,10 +314,45 @@ async fn progress(
                 position=CASE WHEN ?6 AND ?2 IS NULL THEN progress.position ELSE excluded.position END,
                 played=progress.played OR excluded.played, last_played=excluded.last_played,
                 play_count=progress.play_count+(?6 OR ?1 OR (excluded.played AND progress.play_count=0))")
-            .bind(completed).bind(event.position_ticks).bind(app.min_resume_ticks).bind(id)
+            .bind(completed).bind(event.position_ticks).bind(app.min_resume_ticks).bind(&id)
             .bind(&user.id).bind(started).bind(chrono::Utc::now().to_rfc3339()).execute(&app.db).await?;
         if changed.rows_affected() == 0 {
             return Err(ApiError(StatusCode::NOT_FOUND));
+        }
+    }
+    if matches!(kind, Report::Progress)
+        && (event.audio_stream_index.is_some() || event.subtitle_stream_index.is_some())
+    {
+        let source = event
+            .media_source_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&id)
+            .replace('-', "");
+        if source == id || versions::alternates(&app, &id).await?.contains(&source) {
+            let config = user.configuration(&app).await?;
+            let audio = event
+                .audio_stream_index
+                .filter(|&i| i >= 0 && config["RememberAudioSelections"] == true);
+            let subtitle = event
+                .subtitle_stream_index
+                .filter(|&i| i >= -1 && config["RememberSubtitleSelections"] == true);
+            sqlx::query(
+                "INSERT INTO track_selections(user_id,item_id,audio,subtitle)
+                SELECT ?,id,?,? FROM items WHERE id=? AND kind='Movie'
+                ON CONFLICT(user_id,item_id) DO UPDATE SET
+                    audio=CASE WHEN ?5 THEN excluded.audio ELSE audio END,
+                    subtitle=CASE WHEN ?6 THEN excluded.subtitle ELSE subtitle END
+                WHERE (?5 AND audio IS NOT excluded.audio) OR (?6 AND subtitle IS NOT excluded.subtitle)",
+            )
+            .bind(&user.id)
+            .bind(audio)
+            .bind(subtitle)
+            .bind(source)
+            .bind(event.audio_stream_index.is_some())
+            .bind(event.subtitle_stream_index.is_some())
+            .execute(&app.db)
+            .await?;
         }
     }
     sessions::report(&app, &user, kind, event).await?;

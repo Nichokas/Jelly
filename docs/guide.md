@@ -76,6 +76,10 @@ For video, request conversion through playback info. The fallback is progressive
 
 Save `AudioLanguagePreference`, `PlayDefaultAudioTrack`, `SubtitleLanguagePreference` and `SubtitleMode` in the account configuration. Playback info uses the selected audio language when deciding whether Smart mode needs a full subtitle track or only forced captions. A request can override these choices with `audioStreamIndex` and `subtitleStreamIndex`. Use `-1` for subtitles to turn them off. Video conversion follows the selected audio stream.
 
+Jelly remembers the audio and subtitle indices sent to `POST /Sessions/Playing/Progress` for each account and indexed video source. A report can change just one track without a playback position. Playback info uses an explicit request first, then the saved selection, then language preferences. A saved subtitle index of `-1` keeps captions off after a restart.
+
+`RememberAudioSelections` and `RememberSubtitleSelections` both default to true. Turning either off ignores its saved choice. Reporting that track while the setting is off clears its saved choice. If you replace a video and reorder its tracks, a saved index may select a different language.
+
 ### Resume playback
 
 Starting playback increments the play count. For media with a known duration of at least 300 seconds, Jelly saves positions from 5% through 90%. Beyond 90% it clears the position and marks the item played. A positive position on a shorter item also marks it played. Set `JFRS_MIN_RESUME_SECONDS` to change the duration threshold. A failed stop leaves the last saved position intact. Replaying a title preserves its played flag.

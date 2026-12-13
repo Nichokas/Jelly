@@ -75,6 +75,14 @@ CREATE TABLE IF NOT EXISTS progress(
 );
 CREATE INDEX IF NOT EXISTS by_resume ON progress(user_id, last_played DESC) WHERE position > 0;
 
+CREATE TABLE IF NOT EXISTS track_selections(
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    audio INTEGER,
+    subtitle INTEGER,
+    PRIMARY KEY(user_id, item_id)
+);
+
 CREATE TABLE IF NOT EXISTS entries(
     rowid INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
