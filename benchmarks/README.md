@@ -1,6 +1,6 @@
 # Jelly Alpha and Jellyfin 12.4 on two simulated instances
 
-For recent HTTP measurements at 1, 4 and 8 concurrent clients, see the [interactive client comparison](clients.md).
+For recent HTTP measurements at 1, 4 and 8 concurrent clients, see the [latency and throughput figures](clients.md).
 
 This measures an early Jelly build, [ea115f2](https://github.com/Nichokas/Jelly/commit/ea115f28394d7d287b885ddf25408ed84cc75ac5), **not the current release**. The build predates TV, indexed search, artwork, subtitles, and web hosting. Both servers used the same media, client, and resource caps.
 
