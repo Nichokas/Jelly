@@ -1,4 +1,5 @@
 mod artwork;
+mod attachments;
 mod auth;
 mod branding;
 mod catalog;
@@ -19,6 +20,7 @@ mod subtitles;
 mod syncplay;
 mod tmdb;
 mod transcode;
+mod trickplay;
 mod web;
 
 use anyhow::{Context, ensure};
@@ -100,6 +102,8 @@ fn router(app: App, address: SocketAddr) -> Router {
     });
     let protected = auth::routes()
         .merge(artwork::routes())
+        .merge(attachments::routes())
+        .merge(trickplay::routes())
         .merge(branding::routes())
         .merge(catalog::routes())
         .merge(diagnostics::routes())

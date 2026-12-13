@@ -140,6 +140,7 @@ fn media_stream(track: &Value) -> Option<Value> {
         "audio" => "Audio",
         "subtitle" => "Subtitle",
         "data" => "Data",
+        "attachment" => return crate::attachments::metadata(track),
         _ => return None,
     };
     let number = |key: &str| track[key].as_str()?.parse::<i32>().ok();
@@ -269,7 +270,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,width,height,pix_fmt,field_order,profile,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title:stream_disposition=default,forced,hearing_impaired,attached_pic",
+            "format=duration:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,field_order,profile,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,filename,mimetype,comment:stream_disposition=default,forced,hearing_impaired,attached_pic",
             "-of", "json", "-i"])
         .arg(path);
     let result = match timeout(Duration::from_secs(15), command.output()).await {
@@ -301,8 +302,10 @@ pub async fn scan_with_reset(
         .context("scan already in progress")?;
     let mut snapshot = Snapshot::default();
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
-        "SELECT path,size,mtime_ns,kind<>'Audio' OR EXISTS(
-            SELECT 1 FROM music_tracks WHERE item_id=items.id) FROM items",
+        "SELECT path,size,mtime_ns,CASE
+            WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id)
+            WHEN container IN ('mkv','webm') THEN EXISTS(SELECT 1 FROM settings WHERE key='attachments')
+            ELSE 1 END FROM items",
     )
     .fetch(&app.db);
     while let Some((path, size, mtime, complete)) = rows.try_next().await? {
@@ -434,6 +437,9 @@ pub async fn scan_with_reset(
     use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('attachments','1')")
+        .execute(&mut *tx)
+        .await?;
     if let Some(owner) = reset_images {
         crate::artwork::reset(&mut tx, owner).await?;
         sqlx::query("DELETE FROM downloaded_images WHERE owner=?")

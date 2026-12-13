@@ -4,7 +4,7 @@ The goal is compatibility with Jellyfin clients and the [official stable OpenAPI
 
 ## API coverage
 
-The HTTP suite exercised **230 of 364** operations in Jellyfin 12.4.0. The other 134 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
+The HTTP suite exercised **233 of 364** operations in Jellyfin 12.4.0. The other 131 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
 
 [Operation inventory](docs/operations.tsv) lists each method, path, operation ID, and whether a test received an expected success. [Regenerate it](CONTRIBUTING.md#check-the-contract) when changing the API. JSON responses are checked against the official schema. Binary streams, ranges, persistence, and access control have separate assertions. The [drift monitor](spec/README.md) compares versions, not the number of missing features.
 
@@ -38,6 +38,7 @@ The HTTP suite exercised **230 of 364** operations in Jellyfin 12.4.0. The other
 | Artwork | [Editable artwork and profile pictures](docs/guide.md#edit-artwork-and-avatars). Local and downloaded images, JPEG, PNG and WebP conversion, sizing, bounded cache, `HEAD`, ETags, and conditional requests. [Local images](docs/guide.md#add-artwork-for-people-genres-studios-and-artists) for people, genres, music genres, studios, and artists. |
 | Playlists | Ordered video and audio entries, duplicate tracks, reordering, owner permissions, sharing, and a basic audio mix. |
 | Collections | Administrators create and manage shared BoxSets. Users browse collections from the home screen or a member's detail page. Deleting a group leaves media untouched. |
+| [Seek previews and attachments](docs/guide.md#seek-previews-and-attachments) | On-demand Trickplay JPEG sheets on Linux and authenticated Matroska attachment downloads. |
 | Play | Playback info, source codecs and duration, original video and audio, `HEAD`, single byte ranges and seeking. Direct play uses a 64 KiB reader per stream and no encoder. Direct play does not check the download policy. |
 | [Download](docs/guide.md#download-original-files) | `/Items/{id}/Download` and `/Items/{id}/File` serve the original file with `HEAD` and single byte ranges. Only administrators and accounts with `EnableContentDownloading` can use them. |
 | Resume | Report start, progress and stop. The server marks an item played at 95% of its known duration. Progress, favorites and personal ratings survive restarts. |

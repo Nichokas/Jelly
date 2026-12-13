@@ -219,6 +219,7 @@ impl Item {
         }
         let mut streams: Vec<Value> = serde_json::from_str(&self.streams)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        let attachments = crate::attachments::take(&self.id, &mut streams);
         if self.external != "[]" {
             streams.extend(
                 serde_json::from_str::<Vec<Value>>(&self.external)
@@ -233,7 +234,7 @@ impl Item {
             "Container":self.container, "Size":self.size, "RunTimeTicks":self.duration_ticks,
             "IsRemote":false,"SupportsDirectPlay":true,"SupportsDirectStream":false,
             "SupportsTranscoding":false,"DefaultAudioStreamIndex":audio,"MediaStreams":streams,
-            "MediaAttachments":[],"RequiredHttpHeaders":{},"Formats":[]});
+            "MediaAttachments":attachments,"RequiredHttpHeaders":{},"Formats":[]});
         if self.media_type() == "Video" {
             source["VideoType"] = json!("VideoFile");
         }
@@ -294,8 +295,20 @@ impl Item {
         if self.media_type() == "Video" {
             dto["VideoType"] = json!("VideoFile");
         }
-        if fields == "*" || contains(fields, "MediaStreams") || contains(fields, "MediaSources") {
+        let previews =
+            self.media_type() == "Video" && (fields == "*" || contains(fields, "Trickplay"));
+        if previews
+            || fields == "*"
+            || contains(fields, "MediaStreams")
+            || contains(fields, "MediaSources")
+        {
             let source = self.source()?;
+            if previews && let Some(streams) = source["MediaStreams"].as_array() {
+                let manifest = crate::trickplay::manifest(&self.id, self.duration_ticks, streams);
+                if !manifest.is_null() {
+                    dto["Trickplay"] = manifest;
+                }
+            }
             if fields == "*" || contains(fields, "MediaStreams") {
                 dto["MediaStreams"] = source["MediaStreams"].clone();
             }
@@ -599,7 +612,10 @@ fn item_columns(fields: &str) -> (&'static str, &'static str) {
     } else {
         "metadata.summary metadata,"
     };
-    let streams = if contains(fields, "MediaSources") || contains(fields, "MediaStreams") {
+    let streams = if contains(fields, "MediaSources")
+        || contains(fields, "MediaStreams")
+        || contains(fields, "Trickplay")
+    {
         STREAMS
     } else {
         "'' streams, '[]' external"

@@ -78,6 +78,12 @@ Set `JFRS_TRANSCODE=1` to allow one on-demand software video conversion. The fal
 
 SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a single catalog update. The scanner still keeps a path inventory in memory. It runs at most two probes at once. Corrupt media can appear with no streams. Fix or replace the file and refresh. Do not refresh while the library is unmounted.
 
+## Seek previews and attachments
+
+On Linux, Jelly generates seek previews when a client requests them. FFmpeg samples one frame every five seconds at 320 pixels wide. Each JPEG holds up to four previews. One render runs at a time, and the server caches up to 16 sheets in memory. Clients must authenticate each image request. The playlist contains no credentials.
+
+Jelly indexes Matroska attachments during scanning. The first scan after upgrading checks existing MKV and WebM files again. Attachments appear in `MediaSources[].MediaAttachments`. On Linux, FFmpeg extracts them on demand with a 16 MiB limit per attachment and at most two extractions at once.
+
 ## Organize TV shows and artwork
 
 Give each show its own directory. Include a season and episode number in each video filename. Season directories are optional. Use `S00` for specials. The scanner does not split multi-episode files.

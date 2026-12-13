@@ -429,6 +429,8 @@ fn stream_key(request: &Request) -> Option<Credential> {
     let subtitle = kind == "Videos" && segments.clone().next() == Some("Subtitles");
     let allowed = match (kind, resource) {
         ("Items", "Images") => matches!(segments.count(), 1 | 2 | 8),
+        ("Videos", "Trickplay") => segments.count() == 2,
+        ("Videos", _) if segments.clone().next() == Some("Attachments") => segments.count() == 2,
         ("Videos", _) if subtitle => matches!(segments.count(), 3 | 4),
         ("Videos" | "Audio", resource) => {
             segments.next().is_none() && (resource == "stream" || resource.starts_with("stream."))

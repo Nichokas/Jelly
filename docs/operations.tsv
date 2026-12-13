@@ -203,14 +203,14 @@ GET	/Users/Me	GetCurrentUser	yes
 GET	/Users/Public	GetPublicUsers	yes
 GET	/Users/{userId}	GetUserById	yes
 GET	/Videos/{itemId}/AdditionalParts	GetAdditionalPart	yes
-GET	/Videos/{itemId}/Trickplay/{width}/tiles.m3u8	GetTrickplayHlsPlaylist	no
-GET	/Videos/{itemId}/Trickplay/{width}/{index}.jpg	GetTrickplayTileImage	no
+GET	/Videos/{itemId}/Trickplay/{width}/tiles.m3u8	GetTrickplayHlsPlaylist	yes
+GET	/Videos/{itemId}/Trickplay/{width}/{index}.jpg	GetTrickplayTileImage	yes
 GET	/Videos/{itemId}/stream	GetVideoStream	yes
 GET	/Videos/{itemId}/stream.{container}	GetVideoStreamByContainer	yes
 GET	/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/subtitles.m3u8	GetSubtitlePlaylist	no
 GET	/Videos/{routeItemId}/{routeMediaSourceId}/Subtitles/{routeIndex}/Stream.{routeFormat}	GetSubtitle	yes
 GET	/Videos/{routeItemId}/{routeMediaSourceId}/Subtitles/{routeIndex}/{routeStartPositionTicks}/Stream.{routeFormat}	GetSubtitleWithTicks	yes
-GET	/Videos/{videoId}/{mediaSourceId}/Attachments/{index}	GetAttachment	no
+GET	/Videos/{videoId}/{mediaSourceId}/Attachments/{index}	GetAttachment	yes
 GET	/Years	GetYears	yes
 GET	/Years/{year}	GetYear	yes
 GET	/web/ConfigurationPage	GetDashboardConfigurationPage	no
