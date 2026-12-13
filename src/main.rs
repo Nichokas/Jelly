@@ -13,8 +13,10 @@ mod metadata;
 mod nfo;
 mod playback;
 mod scan;
+mod sessions;
 mod stream;
 mod subtitles;
+mod syncplay;
 mod tmdb;
 mod transcode;
 mod web;
@@ -47,6 +49,8 @@ pub struct App {
     pub encoder: Option<Arc<tokio::sync::Semaphore>>,
     pub admin: Option<String>,
     pub tmdb: Option<Arc<tmdb::Provider>>,
+    pub sessions: sessions::Hub,
+    pub syncplay: syncplay::Hub,
 }
 
 pub struct ApiError(pub StatusCode);
@@ -105,7 +109,9 @@ fn router(app: App, address: SocketAddr) -> Router {
         .merge(localization::routes())
         .merge(tmdb::routes(&app))
         .merge(playback::routes())
+        .merge(sessions::routes())
         .merge(stream::routes())
+        .merge(syncplay::routes())
         .route("/System/Info", get(Json(info.clone())))
         .route("/System/Endpoint", get(endpoint))
         .route("/Library/Refresh", post(refresh))
@@ -204,6 +210,8 @@ async fn main() -> anyhow::Result<()> {
         root: Arc::new(root),
         media_dir: Arc::new(media_dir),
         scan_lock: Arc::default(),
+        sessions: sessions::Hub::default(),
+        syncplay: syncplay::Hub::default(),
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         encoder: (cfg!(target_os = "linux") && env::var("JFRS_TRANSCODE").as_deref() == Ok("1"))
             .then(|| Arc::new(tokio::sync::Semaphore::new(1))),

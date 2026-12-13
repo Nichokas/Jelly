@@ -155,6 +155,8 @@ def smoke(page, origin, password, playlist, collection):
     page.get_by_text('Collections', exact=True).filter(visible=True).first.click()
     open_virtual(page, 'Garden series', collection, ['Collections'])
     print('PASS: Jellyfin Web opened a collection and displayed its movie')
+    for endpoint in ['/LiveTv/Programs', '/SyncPlay/List']:
+        assert (200, 'GET', endpoint) in reported, endpoint
     for suffix in ['/ThemeMedia', '/Intros']:
         assert any(status == 200 and path.endswith(suffix) for status, _, path in reported), suffix
 

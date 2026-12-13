@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 cap-std = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures-util = "0.3"

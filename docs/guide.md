@@ -60,6 +60,12 @@ JFRS_WEB=/path/to/jellyfin-web ./target/release/jelly
 
 Open [localhost:8096](http://127.0.0.1:8096/) and sign in. Jelly redirects to `/web/`. No proxy or separate web server is required. The original client retains its own branding. Jelly does not bundle or modify it. Jellyfin Web is [GPL-2.0-or-later](https://github.com/jellyfin/jellyfin-web/blob/v12.4/package.json). If you redistribute it, preserve the license and notices, provide the corresponding source under the applicable terms, and check third-party asset licenses.
 
+## Sessions and SyncPlay
+
+If you use a reverse proxy, forward WebSocket upgrades on `/socket`. Keep query strings out of your access logs because clients can send an access token in the URL. A user can control their own sessions and sessions they have been invited to share. Administrators can control all sessions.
+
+SyncPlay groups share a queue. Players report readiness, buffering, and latency so Jelly can schedule playback commands. Groups live in memory and disappear when the server restarts. Jelly supports up to 128 groups, 32 sessions per group, and 2,000 queue entries per group. Sessions that send no SyncPlay requests for 15 minutes can drop out.
+
 ## Playback and scanning
 
 Set `JFRS_TRANSCODE=1` to allow one on-demand software video conversion. The fallback is progressive MPEG-TS over HTTP with H.264 video and AAC audio. It requires Linux procfs and FFmpeg with `libx264`. Clients can request `POST /Items/{id}/PlaybackInfo` with `EnableDirectPlay` set to `false` and follow `TranscodingUrl` with authentication. The stream accepts `maxHeight` from 64 to 1080, `videoBitRate` from 100000 to 12000000, and `startTimeTicks`. The bitrate is an encoder target, not a strict network cap. A second conversion returns 429. No hardware acceleration, HLS, or adaptive bitrate switching.

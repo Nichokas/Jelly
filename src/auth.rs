@@ -27,7 +27,7 @@ use uuid::Uuid;
 pub struct User {
     pub id: String,
     pub name: String,
-    session_id: String,
+    pub(crate) session_id: String,
     stale: bool,
     admin: bool,
     downloads: bool,
@@ -269,7 +269,6 @@ pub fn routes() -> Router<App> {
             "/Auth/PasswordResetProviders",
             get(password_reset_providers),
         )
-        .route("/Sessions/Capabilities/Full", post(capabilities))
         .route(
             "/DisplayPreferences/{id}",
             get(preferences).post(save_preferences),
@@ -296,19 +295,6 @@ async fn password_reset_providers(
 ) -> ApiResult<Json<Value>> {
     devices::require_admin(&app, &user)?;
     Ok(Json(json!([])))
-}
-
-async fn capabilities(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Json(data): Json<Value>,
-) -> ApiResult<StatusCode> {
-    sqlx::query("INSERT OR REPLACE INTO capabilities VALUES (?,?)")
-        .bind(user.session_id)
-        .bind(data.to_string())
-        .execute(&app.db)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -432,6 +418,10 @@ fn stream_key(request: &Request) -> Option<Credential> {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return None;
     }
+    if request.uri().path() == "/socket" && request.method() == Method::GET {
+        let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
+        return Some(Credential::Token(query.api_key));
+    }
     let mut segments = request.uri().path().strip_prefix('/')?.split('/');
     let kind = segments.next()?;
     let item = segments.next()?;
@@ -523,12 +513,18 @@ impl User {
     pub fn can_download(&self, app: &App) -> bool {
         self.downloads || self.is_admin(app)
     }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
 }
 
 async fn logout(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<StatusCode> {
     sqlx::query("DELETE FROM sessions WHERE id = ?")
-        .bind(user.session_id)
+        .bind(&user.session_id)
         .execute(&app.db)
         .await?;
+    app.sessions.revoke(&user.session_id);
+    crate::syncplay::session_ended(&app, &user.session_id).await;
     Ok(StatusCode::NO_CONTENT)
 }

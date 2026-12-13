@@ -1,6 +1,12 @@
-use crate::{ApiError, ApiResult, App, auth::User, catalog};
+use crate::{
+    ApiError, ApiResult, App,
+    auth::User,
+    catalog,
+    sessions::{self, PlaybackInfo, Report},
+};
 use axum::{
     Extension, Json, Router,
+    body::Bytes,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post},
@@ -12,13 +18,19 @@ use uuid::Uuid;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/Items/{id}/PlaybackInfo", get(info).post(info))
-        .route("/Sessions/Playing", post(progress))
-        .route("/Sessions/Playing/Progress", post(progress))
-        .route("/Sessions/Playing/Stopped", post(progress))
         .route(
-            "/Sessions/Playing/Ping",
-            post(|| async { StatusCode::NO_CONTENT }),
+            "/Sessions/Playing",
+            post(progress).layer(Extension(Report::Start)),
         )
+        .route(
+            "/Sessions/Playing/Progress",
+            post(progress).layer(Extension(Report::Progress)),
+        )
+        .route(
+            "/Sessions/Playing/Stopped",
+            post(progress).layer(Extension(Report::Stop)),
+        )
+        .route("/Sessions/Playing/Ping", post(ping))
         .route(
             "/UserFavoriteItems/{id}",
             post(mark).delete(mark).layer(Extension(Flag::Favorite)),
@@ -203,40 +215,38 @@ async fn info(
     ))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct Playback {
-    #[serde(alias = "itemId")]
-    item_id: String,
-    #[serde(alias = "positionTicks")]
-    position_ticks: Option<i64>,
-}
-
 async fn progress(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    Json(event): Json<Playback>,
+    Extension(kind): Extension<Report>,
+    body: Bytes,
 ) -> ApiResult<StatusCode> {
-    let Some(position) = event.position_ticks else {
-        return Ok(StatusCode::NO_CONTENT);
-    };
-    if position < 0 {
-        return Err(ApiError(StatusCode::BAD_REQUEST));
+    let event = PlaybackInfo::parse(&body)?;
+    if let Some(position) = event.position_ticks {
+        if position < 0 {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        let changed = sqlx::query("WITH playback AS (
+                SELECT id, coalesce(duration_ticks > 0 AND ? >= duration_ticks * 0.95, 0) AS finished
+                FROM items WHERE id=?
+            ) INSERT INTO progress(user_id,item_id,position,played,play_count,last_played)
+            SELECT ?,id,CASE WHEN finished THEN 0 ELSE ? END,finished,finished,? FROM playback WHERE true
+            ON CONFLICT(user_id,item_id) DO UPDATE SET position=excluded.position,
+                played=excluded.played, last_played=excluded.last_played,
+                play_count=progress.play_count+(excluded.played AND NOT progress.played)")
+            .bind(position).bind(event.item_id.replace('-',"")).bind(&user.id).bind(position)
+            .bind(chrono::Utc::now().to_rfc3339()).execute(&app.db).await?;
+        if changed.rows_affected() == 0 {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        }
     }
-    let changed = sqlx::query("WITH playback AS (
-            SELECT id, coalesce(duration_ticks > 0 AND ? >= duration_ticks * 0.95, 0) AS finished
-            FROM items WHERE id=?
-        ) INSERT INTO progress(user_id,item_id,position,played,play_count,last_played)
-        SELECT ?,id,CASE WHEN finished THEN 0 ELSE ? END,finished,finished,? FROM playback WHERE true
-        ON CONFLICT(user_id,item_id) DO UPDATE SET position=excluded.position,
-            played=excluded.played, last_played=excluded.last_played,
-            play_count=progress.play_count+(excluded.played AND NOT progress.played)")
-        .bind(position).bind(event.item_id.replace('-',"")) .bind(&user.id).bind(position)
-        .bind(chrono::Utc::now().to_rfc3339()).execute(&app.db).await?;
-    if changed.rows_affected() == 0 {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
+    sessions::report(&app, &user, kind, event).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ping(State(app): State<App>, Extension(user): Extension<User>) -> StatusCode {
+    sessions::ping(&app, &user);
+    StatusCode::NO_CONTENT
 }
 
 #[derive(Clone, Copy)]

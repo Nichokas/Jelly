@@ -4,7 +4,7 @@ The goal is compatibility with Jellyfin clients and the [official stable OpenAPI
 
 ## API coverage
 
-The HTTP suite exercised **196 of 364** operations in Jellyfin 12.4.0. The other 168 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
+The HTTP suite exercised **230 of 364** operations in Jellyfin 12.4.0. The other 134 have no successful observation in this suite. One successful call does not cover every parameter, permission, error, or client.
 
 [Operation inventory](docs/operations.tsv) lists each method, path, operation ID, and whether a test received an expected success. [Regenerate it](CONTRIBUTING.md#check-the-contract) when changing the API. JSON responses are checked against the official schema. Binary streams, ranges, persistence, and access control have separate assertions. The [drift monitor](spec/README.md) compares versions, not the number of missing features.
 
@@ -23,6 +23,7 @@ The HTTP suite exercised **196 of 364** operations in Jellyfin 12.4.0. The other
 | Connect | Public server info, ping, login by name, current user, request endpoint and logout. `Version` indicates the targeted API, not full compatibility. |
 | [Quick Connect](docs/guide.md#sign-in-with-quick-connect) | Opt-in code approval from a signed-in account. Codes expire after 10 minutes and work once. |
 | [Accounts](docs/guide.md#manage-accounts) | Administrators create, rename, promote, hide, disable, and delete accounts and set passwords. Users read their own account, save their configuration, and change their password with the current one. Policy stores administrator, disabled, hidden, and download flags. Requests for any other restriction return 400. |
+| [Sessions and SyncPlay](docs/guide.md#sessions-and-syncplay) | Session capabilities, remote control over authenticated WebSockets, shared playback queues, readiness, and timing commands. The three-client test checks messages and group state. Playback drift between devices remains unmeasured. |
 | Scan | Startup and synchronous `POST /Library/Refresh`. Local files only. Size and modification time determine whether to run `ffprobe` again. A rename creates a new item. Removing an item removes its history. |
 | Browse | Movies, Music, and TV Shows, item details, ancestors, latest, counts, title search, hints, played and favorite filters, sorting, and pagination. `/Items` defaults to 100 results and caps pages at 500. Unsupported query options can be ignored. |
 | [TV guide](docs/guide.md#browse-a-local-tv-guide) | Local XMLTV channels, schedules, program details, date and category filters, and recommendations. |
@@ -51,6 +52,6 @@ The local comparison with Jellyfin 12.4 matched trailer and special feature coun
 1. **Metadata and images.** Remote season and episode details, portraits, studio images, additional providers, and full editor options.
 2. **Playback and browsing.** More device profiles, HLS, embedded subtitles, and language selection.
 3. **Accounts and administration.** Library access, parental controls, and the other policy restrictions Jelly rejects. Password reset, server logs beyond startup, scheduled tasks, and migration. All Alpha accounts can read and directly play all indexed media.
-4. **Other Jellyfin features.** WebSockets, discovery, remote control, SyncPlay, TV tuners, live streams, DVR, plugins, and hardware acceleration.
+4. **Other Jellyfin features.** Network discovery, TV tuners, live streams, DVR, plugins, and hardware acceleration.
 
 The order reflects client needs. A missing feature stays open until a test demonstrates the expected behavior. The [guide](docs/guide.md) lists known differences in search, scanning, playback, and resume behavior.
