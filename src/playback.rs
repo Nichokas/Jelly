@@ -1,3 +1,5 @@
+mod tracks;
+
 use crate::{
     ApiError, ApiResult, App,
     auth::User,
@@ -55,16 +57,18 @@ struct Options {
     max_streaming_bitrate: Option<u64>,
     #[serde(alias = "mediaSourceId")]
     media_source_id: Option<String>,
+    #[serde(default, alias = "audioStreamIndex", deserialize_with = "stream_index")]
+    audio_stream_index: Option<i32>,
     #[serde(
         default,
         alias = "subtitleStreamIndex",
-        deserialize_with = "subtitle_index"
+        deserialize_with = "stream_index"
     )]
     subtitle_stream_index: Option<i32>,
     device_profile: Option<Device>,
 }
 
-fn subtitle_index<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<i32>, D::Error> {
+fn stream_index<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<i32>, D::Error> {
     let value = Option::<Value>::deserialize(input)?;
     value
         .map(|value| match value {
@@ -150,9 +154,10 @@ async fn info(
         result => result?,
     };
     let selected = selected.map(|id| id.replace('-', ""));
+    let config = user.configuration(&app).await?;
     let mut sources = Vec::new();
     if selected.as_ref().is_none_or(|id| id == &item.id)
-        && let Some(source) = negotiate(&app, &item, &query, &options)?
+        && let Some(source) = negotiate(&app, &item, &query, &options, &config)?
     {
         sources.push(source);
     }
@@ -162,7 +167,7 @@ async fn info(
                 continue;
             }
             let alternate = catalog::find(&app, &user, &id).await?;
-            if let Some(source) = negotiate(&app, &alternate, &query, &options)? {
+            if let Some(source) = negotiate(&app, &alternate, &query, &options, &config)? {
                 sources.push(source);
             }
         }
@@ -182,6 +187,7 @@ fn negotiate(
     item: &catalog::Item,
     query: &Options,
     options: &Options,
+    config: &Value,
 ) -> ApiResult<Option<Value>> {
     let mut source = item.source()?;
     let streams = source["MediaStreams"]
@@ -224,20 +230,14 @@ fn negotiate(
     if !valid || (!direct && !convert) {
         return Ok(None);
     }
-    let selection = query
-        .subtitle_stream_index
-        .or(options.subtitle_stream_index);
-    let subtitle = streams.iter().find(|track| {
-        track["Type"] == "Subtitle"
-            && track["IsExternal"] == true
-            && match selection {
-                Some(index) => track["Index"] == index,
-                None => track["IsForced"] == true || track["IsDefault"] == true,
-            }
-    });
-    if let Some(track) = subtitle {
-        source["DefaultSubtitleStreamIndex"] = track["Index"].clone();
-    }
+    tracks::select(
+        &mut source,
+        config,
+        query.audio_stream_index.or(options.audio_stream_index),
+        query
+            .subtitle_stream_index
+            .or(options.subtitle_stream_index),
+    );
     source["SupportsDirectPlay"] = json!(direct);
     source["SupportsTranscoding"] = json!(convert);
     if convert && !direct {
@@ -246,8 +246,12 @@ fn negotiate(
             .start_time_ticks
             .or(options.start_time_ticks)
             .unwrap_or(0);
+        let audio = source["DefaultAudioStreamIndex"]
+            .as_u64()
+            .map(|index| format!("&audioStreamIndex={index}"))
+            .unwrap_or_default();
         source["TranscodingUrl"] = json!(format!(
-            "/Videos/{}/stream.ts?static=false&videoCodec=h264&audioCodec=aac&videoBitRate={bitrate}&startTimeTicks={ticks}",
+            "/Videos/{}/stream.ts?static=false&videoCodec=h264&audioCodec=aac&videoBitRate={bitrate}&startTimeTicks={ticks}{audio}",
             item.id
         ));
         source["TranscodingContainer"] = json!("ts");

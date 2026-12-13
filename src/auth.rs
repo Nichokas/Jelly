@@ -514,6 +514,14 @@ pub async fn require(
 }
 
 impl User {
+    pub async fn configuration(&self, app: &App) -> ApiResult<Value> {
+        let stored: String = sqlx::query_scalar("SELECT configuration FROM users WHERE id=?")
+            .bind(&self.id)
+            .fetch_one(&app.db)
+            .await?;
+        Ok(users::configuration::dto(&stored))
+    }
+
     pub fn is_admin(&self, app: &App) -> bool {
         self.admin || users::bootstrap(app, &self.name)
     }

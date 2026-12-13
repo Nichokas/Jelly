@@ -1,6 +1,7 @@
 mod images;
 mod itunes;
 mod lookup;
+mod television;
 
 use crate::{ApiError, ApiResult, App, editor, editor::Record, metadata};
 use axum::{
@@ -183,30 +184,46 @@ async fn apply(
 ) -> ApiResult<StatusCode> {
     let item = Record::load(&mut *app.db.acquire().await?, &id).await?;
     let selected_id = tmdb_id(&selection).ok_or(INVALID)?;
-    identify(&app, &item, selected_id, options.replace.unwrap_or(true)).await?;
+    identify(
+        &app,
+        &item,
+        Some(selected_id),
+        options.replace.unwrap_or(true),
+    )
+    .await?;
+    if item.kind == "Series" {
+        notify(&app);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn identify(app: &App, item: &Record, id: u64, replace: bool) -> ApiResult<()> {
+async fn identify(app: &App, item: &Record, id: Option<u64>, replace: bool) -> ApiResult<()> {
     let client = provider(app)?;
-    let path = format!("{}/{id}", resource(&item.kind)?);
+    let target = television::Target::load(&mut *app.db.acquire().await?, item, id)
+        .await?
+        .ok_or(INVALID)?;
     let data = client
         .api(
-            &path,
+            &target.path,
             &[
                 ("language", &client.language),
                 ("append_to_response", "credits,external_ids"),
             ],
         )
         .await?;
-    if data["id"].as_u64() != Some(id) {
+    if !target.matches(&data, id) {
         return Err(UPSTREAM);
     }
     let details = lookup::details(&data)?;
     let pictures = images::defaults(app, item, &data, replace).await?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let current = Record::load(&mut tx, &item.id).await?;
-    if current.details != item.details {
+    if current.details != item.details
+        || television::Target::load(&mut tx, &current, id)
+            .await?
+            .as_ref()
+            != Some(&target)
+    {
         return Err(ApiError(StatusCode::CONFLICT));
     }
     metadata::store(&mut tx, &item.id, "tmdb", &item.fallback, details).await?;
@@ -271,7 +288,7 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
         .fetch_all(&app.db)
         .await?;
         if batch.is_empty() {
-            return Ok(());
+            return television::fill_gaps(app).await;
         }
         for (row, id, kind, name) in batch {
             cursor = row;
@@ -298,7 +315,7 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
                     fallback: name,
                     details: "{}".into(),
                 };
-                if let Err(error) = identify(app, &record, provider_id, false).await
+                if let Err(error) = identify(app, &record, Some(provider_id), false).await
                     && !matches!(error.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT)
                 {
                     return Err(error);

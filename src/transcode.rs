@@ -21,6 +21,8 @@ pub struct StreamOptions {
     video_codec: Option<String>,
     #[serde(alias = "AudioCodec")]
     audio_codec: Option<String>,
+    #[serde(alias = "AudioStreamIndex")]
+    pub(crate) audio_stream_index: Option<u32>,
     #[serde(alias = "VideoBitRate")]
     video_bit_rate: Option<u32>,
     #[serde(alias = "MaxHeight")]
@@ -95,7 +97,11 @@ pub async fn encode(
             .arg("-ss")
             .arg(format!("{:.7}", ticks as f64 / 10_000_000.0));
     }
-    command.args(["-i","/proc/self/fd/0","-map","0:V:0","-map","0:a:0?","-vf"])
+    let audio = options
+        .audio_stream_index
+        .map(|index| format!("0:{index}"))
+        .unwrap_or_else(|| "0:a:0?".to_owned());
+    command.args(["-i","/proc/self/fd/0","-map","0:V:0","-map",&audio,"-vf"])
         .arg(format!("scale=w='min(iw,1920)':h='min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2"))
         .args(["-c:v","libx264","-preset","veryfast","-threads","2","-pix_fmt","yuv420p","-b:v"])
         .arg(bitrate.to_string())

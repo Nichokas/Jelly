@@ -141,6 +141,19 @@ async fn stream(
             .await?
             .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let convert = resource == "stream.ts" && kind == "Movie" && options.convert();
+    if convert && let Some(index) = options.audio_stream_index {
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM items, json_each(items.streams) AS track
+             WHERE items.id=? AND track.value->>'Type'='Audio' AND track.value->>'Index'=?)",
+        )
+        .bind(id.replace('-', ""))
+        .bind(index)
+        .fetch_one(&app.db)
+        .await?;
+        if !valid {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+    }
     if !convert
         && resource != "stream"
         && !resource

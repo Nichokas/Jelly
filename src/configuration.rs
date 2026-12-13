@@ -85,6 +85,9 @@ async fn update(
                 })
             }
             "IsStartupWizardCompleted" => value.is_boolean(),
+            "ActivityLogRetentionDays" => {
+                value.is_null() || value.as_u64().is_some_and(|days| days <= i32::MAX as u64)
+            }
             _ => false,
         };
         if !valid {
@@ -145,7 +148,8 @@ async fn library_options(
             continue;
         }
         for kind in kinds {
-            let remote = app.tmdb.is_some() && matches!(*kind, "Movie" | "Series");
+            let remote =
+                app.tmdb.is_some() && matches!(*kind, "Movie" | "Series" | "Season" | "Episode");
             let providers: Vec<_> = remote
                 .then(|| json!({"Name":"TheMovieDb","DefaultEnabled":true}))
                 .into_iter()

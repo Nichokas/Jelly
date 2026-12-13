@@ -92,6 +92,7 @@ fn result(row: &Value) -> Option<Value> {
     if let Some(date) = row["release_date"]
         .as_str()
         .or_else(|| row["first_air_date"].as_str())
+        .or_else(|| row["air_date"].as_str())
         && let Ok(date) = date.parse::<chrono::NaiveDate>()
     {
         data["ProductionYear"] = json!(chrono::Datelike::year(&date));
@@ -154,7 +155,7 @@ pub(super) fn details(row: &Value) -> ApiResult<Value> {
         }
     }
     let mut people = Vec::new();
-    for group in ["cast", "crew"] {
+    for group in ["cast", "guest_stars", "crew"] {
         for entry in row["credits"][group]
             .as_array()
             .into_iter()
@@ -165,7 +166,7 @@ pub(super) fn details(row: &Value) -> ApiResult<Value> {
                 continue;
             };
             let kind = match (group, entry["job"].as_str()) {
-                ("cast", _) => "Actor",
+                ("cast" | "guest_stars", _) => "Actor",
                 (_, Some("Director")) => "Director",
                 (_, Some("Writer" | "Screenplay")) => "Writer",
                 _ => continue,

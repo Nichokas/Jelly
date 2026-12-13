@@ -1,4 +1,5 @@
 mod edits;
+pub mod embedded;
 mod remote;
 
 pub fn routes() -> axum::Router<App> {
@@ -147,6 +148,31 @@ fn stamp(time: u64, separator: char) -> String {
     )
 }
 
+// SRT allows <font> styling, which ffmpeg emits for ASS sources; WebVTT has
+// no such tag, so drop it and keep the cue text.
+fn strip_font(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.to_ascii_lowercase().contains("font") {
+        return line.into();
+    }
+    let mut output = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find('<') {
+        output.push_str(&rest[..start]);
+        let tag = &rest[start..];
+        let Some(end) = tag.find('>') else {
+            output.push_str(tag);
+            return output.into();
+        };
+        let name = tag[1..end].trim_start_matches('/').to_ascii_lowercase();
+        if name != "font" && !name.starts_with("font ") {
+            output.push_str(&tag[..=end]);
+        }
+        rest = &tag[end + 1..];
+    }
+    output.push_str(rest);
+    output.into()
+}
+
 fn convert(text: &str, format: &str, timing: Timing) -> ApiResult<String> {
     let vtt = format == "vtt";
     let start = timing.start_position_ticks / 10000;
@@ -214,7 +240,11 @@ fn convert(text: &str, format: &str, timing: Timing) -> ApiResult<String> {
         )
         .unwrap();
         for line in lines {
-            writeln!(output, "{line}").unwrap();
+            if vtt {
+                writeln!(output, "{}", strip_font(line)).unwrap();
+            } else {
+                writeln!(output, "{line}").unwrap();
+            }
         }
         output.push('\n');
     }
@@ -228,10 +258,12 @@ async fn playlist(app: &App, id: &str, index: u32, length: Option<u32>) -> ApiRe
     let length = length
         .filter(|&n| n > 0)
         .ok_or(ApiError(StatusCode::BAD_REQUEST))?;
-    let duration: i64 = sqlx::query_scalar(
-        "SELECT duration_ticks FROM items JOIN subtitles ON owner=items.id
-         WHERE items.id=? AND stream_index=? AND duration_ticks>0",
-    )
+    let duration: i64 = sqlx::query_scalar(&format!(
+        "SELECT duration_ticks FROM items WHERE id=?1 AND duration_ticks>0 AND (
+         EXISTS(SELECT 1 FROM subtitles WHERE owner=items.id AND stream_index=?2)
+         OR {})",
+        embedded::EXISTS
+    ))
     .bind(id)
     .bind(index)
     .fetch_optional(&app.db)
@@ -274,33 +306,39 @@ pub async fn stream(
         "srt" | "js" => "text/plain; charset=utf-8",
         _ => return Err(ApiError(StatusCode::NOT_FOUND)),
     };
-    let (path, codec, content): (String, String, Option<String>) = sqlx::query_as(
+    let sidecar: Option<(String, String, Option<String>)> = sqlx::query_as(
         "SELECT s.path,s.stream->>'Codec',u.content FROM subtitles s
             LEFT JOIN subtitle_uploads u ON s.owner=u.owner AND s.path='/uploads/'||u.id
             WHERE s.owner=? AND s.stream_index=?",
     )
-    .bind(id)
+    .bind(&id)
     .bind(track.index)
     .fetch_optional(&app.db)
-    .await?
-    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let same_format = codec.eq_ignore_ascii_case(format);
-    let mut text = if let Some(content) = content {
-        content
-    } else {
-        let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
-            .await
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-        if length > 2 * 1024 * 1024 {
-            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+    .await?;
+    let (codec, mut text) = match sidecar {
+        Some((_, codec, Some(content))) => (codec, content),
+        Some((path, codec, None)) => {
+            let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+                .await
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+            if length > 2 * 1024 * 1024 {
+                return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+            }
+            let mut text = String::new();
+            file.take(length)
+                .read_to_string(&mut text)
+                .await
+                .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
+            (codec, text)
         }
-        let mut text = String::new();
-        file.take(length)
-            .read_to_string(&mut text)
-            .await
-            .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
-        text
+        None => {
+            let text = embedded::load(&app, &id, track.index)
+                .await?
+                .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+            ("srt".to_owned(), text.to_string())
+        }
     };
+    let same_format = codec.eq_ignore_ascii_case(format);
     timing.start_position_ticks = track.start.unwrap_or(timing.start_position_ticks);
     if !same_format
         || timing.start_position_ticks != 0
@@ -317,4 +355,19 @@ pub async fn stream(
         text,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_font;
+
+    #[test]
+    fn strips_only_font_tags() {
+        assert_eq!(
+            strip_font(r#"<font size="20"><i>Hola</i></FONT>"#),
+            "<i>Hola</i>"
+        );
+        assert_eq!(strip_font("<fontx>a < b"), "<fontx>a < b");
+        assert_eq!(strip_font("plain"), "plain");
+    }
 }

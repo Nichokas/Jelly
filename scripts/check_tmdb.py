@@ -24,6 +24,10 @@ def run(check, directory):
              'genres': [{'name': 'Mystery'}], 'production_companies': [{'name': 'Example'}],
              'external_ids': {'imdb_id': 'tt12345'}, 'credits': {'cast': [{'name': 'Alex', 'character': 'Sam'}]}}
     series = {'id': 21, 'name': 'The Show', 'first_air_date': '1999-01-01'}
+    season = dict(id=211, name='Primavera', season_number=1, air_date='1999-03-01', poster_path='/season.png')
+    episode = dict(id=212, name='Amanecer', season_number=1, episode_number=1, air_date='1999-03-09',
+                   still_path='/still.png', overview='The first episode', external_ids={'tvdb_id': 1234},
+                   credits={'guest_stars': [{'name': 'Mar', 'character': 'Eva'}]})
     images = [{'file_path': '/art.png', 'width': 64, 'height': 96, 'iso_639_1': 'es'},
               {'file_path': '/other.png', 'iso_639_1': 'de'}, {'file_path': '/../invalid.png'}]
 
@@ -51,6 +55,12 @@ def run(check, directory):
                 '/3/search/person': {'results': [{'id': 44, 'name': 'Alex'}]},
                 '/3/search/collection': {'results': [{'id': 5, 'name': 'Box'}]},
                 '/3/movie/123': title, '/3/tv/21': series,
+                '/3/tv/21/season/1': season,
+                '/3/tv/21/season/1/images': {'posters': images},
+                '/3/tv/21/season/1/episode/1': episode,
+                '/3/tv/21/season/1/episode/1/images': {'stills': images},
+                '/3/tv/21/season/1/episode/2': dict(episode, id=213, name='Noche', episode_number=2),
+                '/t/p/original/season.png': png, '/t/p/original/still.png': png,
                 '/3/movie/123/videos': {'results': [
                     {'type': 'Teaser', 'name': 'Preview', 'id': '11'},
                     {'type': 'Trailer', 'name': 'El jardín - Tráiler', 'id': '12'}]},
@@ -156,8 +166,39 @@ def run(check, directory):
             get(apply, data={'ProviderIds': {'Tmdb': '124'}}, status=502)
             assert get(route) == info
             tv, = get('/Items?includeItemTypes=Series')['Items']
+            first, = get('/Items?includeItemTypes=Episode')['Items']
+            episode_path = '/Items/' + first['Id']
+            episode_apply = remote + 'Apply/' + first['Id']
+            season_path = '/Items/' + first['SeasonId']
+            assert not get(episode_path + '/RemoteImages')['Images']
+            get(episode_apply, data={'ProviderIds': {'Tmdb': '212'}}, status=400)
             get(remote + 'Apply/' + tv['Id'], data={'ProviderIds': {'Tmdb': '21'}}, status=204)
             assert get('/Items/' + tv['Id'])['Name'] == 'The Show'
+            for path in [season_path, episode_path]:
+                provider, = get(path + '/RemoteImages/Providers')
+                assert provider == {'Name': 'TheMovieDb', 'SupportedImages': ['Primary']}
+                image, = get(path + '/RemoteImages?type=Primary')['Images']
+                assert image['Language'] == 'es'
+                assert not get(path + '/RemoteImages?type=Backdrop')['Images']
+            get(remote + 'Apply/' + first['SeasonId'], data={'ProviderIds': {'Tmdb': '211'}}, status=204)
+            assert get(season_path)['Name'] == 'Primavera'
+            assert get(season_path + '/Images/Primary')[1] == png
+            get(episode_apply, data={'ProviderIds': {'Tmdb': '213'}}, status=502)
+            assert get(episode_path)['Name'] == first['Name']
+            get(episode_apply, data={'ProviderIds': {'Tmdb': '212'}}, status=204)
+            assert log[-2] == ('/3/tv/21/season/1/episode/1',
+                               {'language': ['es-ES'], 'append_to_response': ['credits,external_ids']}, None)
+            assert log[-1][0] == '/t/p/original/still.png'
+            saved = get(episode_path)
+            assert saved['Name'] == 'Amanecer' and saved['SeasonName'] == 'Primavera'
+            assert saved['SeriesName'] == 'The Show' and saved['PremiereDate'].startswith('1999-03-09')
+            assert saved['ProviderIds'] == {'Tmdb': '212', 'Tvdb': '1234'}
+            assert saved['Overview'] == 'The first episode' and saved['People'][0]['Role'] == 'Eva'
+            assert get(episode_path + '/Images/Primary')[1] == png
+            assert get('/Items?searchTerm=amanecer&includeItemTypes=Episode')['Items'][0]['Id'] == first['Id']
+        (show / 'S01E02 - Second.mp4').hardlink_to(movie)
+        (show / 'S01E03 - Third.mp4').hardlink_to(movie)
+        (show / 'S01E03 - Third.nfo').write_text('<episodedetails><title>Local episode</title></episodedetails>')
         for stem in ['El jardín (2024)', 'Twin (2024)', 'Local (2024)']:
             (media / (stem + '.mp4')).hardlink_to(movie)
         (media / 'Local (2024).nfo').write_text('<movie><title>Private</title></movie>')
@@ -166,16 +207,23 @@ def run(check, directory):
             deadline = time.monotonic() + 10
             while True:
                 results = get('/Items?searchTerm=jardin&genres=Mystery')
-                if len(results['Items']) == 2 and any(q.get('query') == ['Twin'] for _, q, _ in log):
+                episodes = get('/Items?includeItemTypes=Episode')['Items']
+                if (len(results['Items']) == 2 and any(q.get('query') == ['Twin'] for _, q, _ in log)
+                        and any(item['Name'] == 'Noche' for item in episodes)):
                     break
                 if time.monotonic() > deadline:
                     raise AssertionError(log)
                 time.sleep(0.05)
+            assert {item['Name'] for item in episodes} == {'Amanecer', 'Noche', 'Local episode'}
+            assert not any(path.endswith(('/episode/1', '/episode/3', '/season/1')) for path, _, _ in log)
             assert get('/Items?searchTerm=twin')['Items'][0]['Name'] == 'Twin (2024)'
             assert all('Local' not in str(params) and auth is None for _, params, auth in log)
         gateway.shutdown()
         worker.join()
     with check.server(directory, password, 'editor', settings={'JFRS_ADMIN': '1'}) as (address, _):
+        assert get(episode_path)['ProviderIds'] == saved['ProviderIds']
+        assert get(episode_path + '/Images/Primary')[1] == png
+        assert get(season_path)['Name'] == 'Primavera'
         assert get(route) == info and get(route + '/Images/Primary')[1] == png
         original, _ = get(route + '/Images/Primary', method='HEAD')
         assert int(original['Content-Length']) == len(png)
@@ -184,4 +232,4 @@ def run(check, directory):
         assert get(route)['Name'] == info['Name'] and not get(route)['ImageTags']
         get(route + '/Images/Primary', status=404)
         assert all(get('/Items/' + row['Id'])['ImageTags'] for row in results['Items'] if row['Id'] != item['Id'])
-    print('PASS: simulated TMDb and iTunes search, identify, images, automatic matches, rollback and offline restart')
+    print('PASS: TMDb series, seasons, episodes, iTunes, images, automatic matches, rollback and offline restart')

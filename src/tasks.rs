@@ -1,4 +1,4 @@
-//! Administrator-controlled scans of the local library.
+//! Independently scheduled library and maintenance jobs.
 use crate::{ApiError, ApiResult, App, diagnostics::Admin, refresh};
 use axum::{
     Json, Router,
@@ -16,9 +16,88 @@ use tokio::{
     time::sleep,
 };
 
-const ID: &str = "e537338a8de54352a0e824cbaacb74c5";
-const NAME: &str = "Scan Media Library";
-const KEY: &str = "RefreshLibrary";
+#[derive(Clone, Copy)]
+enum Job {
+    Scan,
+    CleanActivityLog,
+}
+
+struct Definition {
+    id: &'static str,
+    key: &'static str,
+    name: &'static str,
+    description: &'static str,
+    category: &'static str,
+    result_key: &'static str,
+    triggers_key: &'static str,
+}
+
+const JOBS: [Job; 2] = [Job::Scan, Job::CleanActivityLog];
+
+impl Job {
+    fn definition(self) -> &'static Definition {
+        match self {
+            Self::Scan => &Definition {
+                id: "e537338a8de54352a0e824cbaacb74c5",
+                key: "RefreshLibrary",
+                name: "Scan Media Library",
+                description: "Scan the library for new and changed media.",
+                category: "Library",
+                result_key: "scan_result",
+                triggers_key: "scan_triggers",
+            },
+            Self::CleanActivityLog => &Definition {
+                // Jellyfin uses the Guid of the UTF-16LE type name's MD5 digest.
+                id: "b461ef918ab28520928183e794350e3c",
+                key: "CleanActivityLog",
+                name: "Clean Activity Log",
+                description: "Deletes activity log entries older than the configured age.",
+                category: "Maintenance",
+                result_key: "activity_cleanup_result",
+                triggers_key: "activity_cleanup_triggers",
+            },
+        }
+    }
+
+    fn find(id: &str) -> ApiResult<Self> {
+        JOBS.into_iter()
+            .find(|job| job.definition().id.eq_ignore_ascii_case(id))
+            .ok_or(ApiError(StatusCode::NOT_FOUND))
+    }
+
+    async fn run(self, app: &App) -> ApiResult<()> {
+        match self {
+            Self::Scan => {
+                refresh(State(app.clone())).await?;
+            }
+            Self::CleanActivityLog => {
+                // Acquire the writer before queuing a deletion. A cancellation
+                // while waiting for the lock must leave the log intact.
+                let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+                // Older databases have no retention setting. Explicit null or
+                // negative retention fails the task without removing entries.
+                let days: Option<i32> = sqlx::query_scalar(
+                    "SELECT CASE WHEN json_type(value,'$.ActivityLogRetentionDays') IS NULL THEN 30
+                     ELSE value->>'ActivityLogRetentionDays' END FROM settings WHERE key='configuration'"
+                )
+                .fetch_one(&mut *tx)
+                .await?;
+                let cutoff = days
+                    .filter(|&d| d >= 0)
+                    .and_then(|d| Utc::now().checked_sub_days(chrono::Days::new(d as u64)))
+                    .filter(|t| t.year() > 0)
+                    .ok_or(ApiError(StatusCode::BAD_REQUEST))?;
+                sqlx::query("DELETE FROM activity_log WHERE created_ms <= ?")
+                    .bind(cutoff.timestamp_millis())
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 const SECOND: i64 = 10_000_000;
 const DAY: i64 = 86400 * SECOND;
 const WEEKDAYS: [&str; 7] = [
@@ -32,7 +111,13 @@ const WEEKDAYS: [&str; 7] = [
 ];
 
 #[derive(Clone, Default)]
-pub struct Scheduler(Arc<Mutex<Task>>);
+pub struct Scheduler(Arc<[Mutex<Task>; JOBS.len()]>);
+
+impl Scheduler {
+    async fn task(&self, job: Job) -> tokio::sync::MutexGuard<'_, Task> {
+        self.0[job as usize].lock().await
+    }
+}
 
 #[derive(Default)]
 struct Task {
@@ -114,14 +199,14 @@ impl Trigger {
 }
 
 impl Task {
-    fn configure(&mut self, app: &App, triggers: Vec<Trigger>, startup: bool) {
+    fn configure(&mut self, app: &App, job: Job, triggers: Vec<Trigger>, startup: bool) {
         for timer in self.timers.drain(..) {
             timer.abort();
         }
         for trigger in triggers.iter().cloned() {
             if trigger.kind == "StartupTrigger" {
                 if startup {
-                    self.start(app, trigger.max_runtime_ticks);
+                    self.start(app, job, trigger.max_runtime_ticks);
                 }
                 continue;
             }
@@ -130,17 +215,16 @@ impl Task {
                 loop {
                     sleep(trigger.delay(Utc::now())).await;
                     app.tasks
-                        .0
-                        .lock()
+                        .task(job)
                         .await
-                        .start(&app, trigger.max_runtime_ticks);
+                        .start(&app, job, trigger.max_runtime_ticks);
                 }
             }));
         }
         self.triggers = triggers;
     }
 
-    fn start(&mut self, app: &App, limit: Option<i64>) {
+    fn start(&mut self, app: &App, job: Job, limit: Option<i64>) {
         if !matches!(self.execution, Execution::Idle) {
             return;
         }
@@ -148,40 +232,42 @@ impl Task {
         self.execution = Execution::Running(cancel);
         let app = app.clone();
         tokio::spawn(async move {
+            let def = job.definition();
             let start = Utc::now();
             let status = tokio::select! {
                 _ = stopped => "Cancelled",
                 _ = sleep(duration(limit.unwrap_or(i64::MAX))), if limit.is_some() => "Cancelled",
-                result = refresh(State(app.clone())) => if result.is_ok() { "Completed" } else { "Failed" },
+                result = job.run(&app) => if result.is_ok() { "Completed" } else { "Failed" },
             };
             let result = json!({
                 "StartTimeUtc":start.to_rfc3339(), "EndTimeUtc":Utc::now().to_rfc3339(),
-                "Status":status, "Name":NAME, "Key":KEY, "Id":ID,
+                "Status":status, "Name":def.name, "Key":def.key, "Id":def.id,
             });
-            if let Err(error) =
-                sqlx::query("INSERT OR REPLACE INTO settings VALUES ('scan_result', ?)")
-                    .bind(result.to_string())
-                    .execute(&app.db)
-                    .await
+            if let Err(error) = sqlx::query("INSERT OR REPLACE INTO settings VALUES (?, ?)")
+                .bind(def.result_key)
+                .bind(result.to_string())
+                .execute(&app.db)
+                .await
             {
-                eprintln!("Failed to save scan result: {error}");
+                eprintln!("Failed to save {} result: {error}", def.key);
             }
-            let mut task = app.tasks.0.lock().await;
+            let mut task = app.tasks.task(job).await;
             task.last = Some(result);
             task.execution = Execution::Idle;
         });
     }
 
-    fn info(&self) -> Value {
+    fn info(&self, job: Job) -> Value {
+        let def = job.definition();
         let state = match self.execution {
             Execution::Idle => "Idle",
             Execution::Running(_) => "Running",
             Execution::Cancelling => "Cancelling",
         };
         let mut info = json!({
-            "Id":ID, "Name":NAME, "Key":KEY, "State":state,
-            "Description":"Scan the library for new and changed media.",
-            "Category":"Library", "IsHidden":false, "Triggers":self.triggers,
+            "Id":def.id, "Name":def.name, "Key":def.key, "State":state,
+            "Description":def.description,
+            "Category":def.category, "IsHidden":false, "Triggers":self.triggers,
         });
         if let Some(result) = &self.last {
             info["LastExecutionResult"] = result.clone();
@@ -191,23 +277,29 @@ impl Task {
 }
 
 pub async fn init(app: &App) -> anyhow::Result<()> {
-    let mut task = app.tasks.0.lock().await;
-    let last: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key='scan_result'")
+    for job in JOBS {
+        let def = job.definition();
+        let mut task = app.tasks.task(job).await;
+        task.last = sqlx::query_scalar::<_, sqlx::types::Json<Value>>(
+            "SELECT value FROM settings WHERE key=?",
+        )
+        .bind(def.result_key)
+        .fetch_optional(&app.db)
+        .await?
+        .map(|entry| entry.0);
+        let stored: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key=?")
+            .bind(def.triggers_key)
             .fetch_optional(&app.db)
             .await?;
-    task.last = last.as_deref().map(serde_json::from_str).transpose()?;
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key='scan_triggers'")
-            .fetch_optional(&app.db)
-            .await?;
-    if let Some(stored) = stored {
-        let triggers: Vec<Trigger> = serde_json::from_str(&stored)?;
-        anyhow::ensure!(
-            triggers.iter().all(Trigger::valid),
-            "Invalid library scan schedule"
-        );
-        task.configure(app, triggers, true);
+        if let Some(stored) = stored {
+            let triggers: Vec<Trigger> = serde_json::from_str(&stored)?;
+            anyhow::ensure!(
+                triggers.iter().all(Trigger::valid),
+                "Invalid {} schedule",
+                def.key
+            );
+            task.configure(app, job, triggers, true);
+        }
     }
     Ok(())
 }
@@ -233,14 +325,11 @@ async fn list(_: Admin, State(app): State<App>, Query(filter): Query<Filter>) ->
     if filter.is_hidden == Some(true) || filter.is_enabled == Some(false) {
         return Json(vec![]);
     }
-    Json(vec![app.tasks.0.lock().await.info()])
-}
-
-fn check_id(id: &str) -> ApiResult<()> {
-    if id != ID {
-        return Err(ApiError(StatusCode::NOT_FOUND));
+    let mut tasks = Vec::with_capacity(JOBS.len());
+    for job in JOBS {
+        tasks.push(app.tasks.task(job).await.info(job));
     }
-    Ok(())
+    Json(tasks)
 }
 
 async fn detail(
@@ -248,19 +337,19 @@ async fn detail(
     State(app): State<App>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    check_id(&id)?;
-    Ok(Json(app.tasks.0.lock().await.info()))
+    let job = Job::find(&id)?;
+    Ok(Json(app.tasks.task(job).await.info(job)))
 }
 
 async fn start(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    check_id(&id)?;
-    app.tasks.0.lock().await.start(&app, None);
+    let job = Job::find(&id)?;
+    app.tasks.task(job).await.start(&app, job, None);
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn stop(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
-    check_id(&id)?;
-    let mut task = app.tasks.0.lock().await;
+    let job = Job::find(&id)?;
+    let mut task = app.tasks.task(job).await;
     task.execution = match std::mem::take(&mut task.execution) {
         Execution::Running(cancel) => {
             let _ = cancel.send(());
@@ -277,16 +366,17 @@ async fn update(
     Path(id): Path<String>,
     Json(triggers): Json<Vec<Trigger>>,
 ) -> ApiResult<StatusCode> {
-    check_id(&id)?;
+    let job = Job::find(&id)?;
     if triggers.len() > 64 || !triggers.iter().all(Trigger::valid) {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
-    let mut task = app.tasks.0.lock().await;
-    sqlx::query("INSERT OR REPLACE INTO settings VALUES ('scan_triggers', ?)")
+    let mut task = app.tasks.task(job).await;
+    sqlx::query("INSERT OR REPLACE INTO settings VALUES (?, ?)")
+        .bind(job.definition().triggers_key)
         .bind(json!(triggers).to_string())
         .execute(&app.db)
         .await?;
-    task.configure(&app, triggers, false);
+    task.configure(&app, job, triggers, false);
     Ok(StatusCode::NO_CONTENT)
 }
 

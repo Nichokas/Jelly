@@ -241,13 +241,20 @@ struct Probe {
     streams: String,
 }
 
-fn parse_probe(output: &[u8]) -> Option<Probe> {
+fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     let data: Value = serde_json::from_slice(output).ok()?;
-    let streams: Vec<_> = data["streams"]
+    let mut streams: Vec<_> = data["streams"]
         .as_array()?
         .iter()
         .filter_map(media_stream)
         .collect();
+    let deliverable = file.kind == "Movie" && matches!(file.container.as_str(), "mkv" | "webm");
+    for track in streams
+        .iter_mut()
+        .filter(|track| track["Type"] == "Subtitle")
+    {
+        crate::subtitles::embedded::describe(deliverable.then_some(file.id.as_str()), track);
+    }
     if streams.is_empty() {
         return None;
     }
@@ -297,7 +304,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
         Ok(output) => {
             let output = output.context("running ffprobe")?;
             if output.status.success() {
-                parse_probe(&output.stdout)
+                parse_probe(&output.stdout, &file)
             } else {
                 None
             }
@@ -324,7 +331,7 @@ pub async fn scan_with_reset(
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
         "SELECT path,size,mtime_ns,CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id)
-            WHEN container IN ('mkv','webm') THEN EXISTS(SELECT 1 FROM settings WHERE key='attachments')
+            WHEN container IN ('mkv','webm') THEN EXISTS(SELECT 1 FROM settings WHERE key='embedded_subtitles')
             ELSE 1 END FROM items",
     )
     .fetch(&app.db);
@@ -457,7 +464,7 @@ pub async fn scan_with_reset(
     use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
-    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('attachments','1')")
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('embedded_subtitles','1')")
         .execute(&mut *tx)
         .await?;
     if let Some(owner) = reset_images {

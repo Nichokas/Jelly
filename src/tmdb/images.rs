@@ -1,4 +1,6 @@
-use super::{IMAGE_ROOT, INVALID, PROVIDER, Provider, UPSTREAM, provider, resource, tmdb_id};
+use super::{
+    IMAGE_ROOT, INVALID, PROVIDER, Provider, UPSTREAM, provider, television::Target, tmdb_id,
+};
 use crate::{ApiError, ApiResult, App, editor::Record};
 use axum::{
     Json, Router,
@@ -16,6 +18,15 @@ const TYPES: [(&str, &str); 3] = [
     ("Backdrop", "backdrops"),
     ("Logo", "logos"),
 ];
+
+fn image_types(kind: &str) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        "Movie" | "Series" => &TYPES,
+        "Season" => &[("Primary", "posters")],
+        "Episode" => &[("Primary", "stills")],
+        _ => &[],
+    }
+}
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -37,8 +48,9 @@ pub(super) fn url(path: &str, size: &str) -> Option<String> {
 async fn providers(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
     let item = Record::load(&mut *app.db.acquire().await?, &id).await?;
     let mut providers = Vec::new();
-    if app.tmdb.is_some() && resource(&item.kind).is_ok() {
-        providers.push(json!({"Name":PROVIDER,"SupportedImages":TYPES.map(|(kind,_)|kind)}));
+    let types = image_types(&item.kind);
+    if app.tmdb.is_some() && !types.is_empty() {
+        providers.push(json!({"Name":PROVIDER,"SupportedImages":types.iter().map(|(kind,_)|kind).collect::<Vec<_>>()}));
     }
     Ok(Json(providers))
 }
@@ -67,17 +79,19 @@ async fn list(
     let mut images = Vec::new();
     let mut names = Vec::new();
     if let Some(client) = app.tmdb.as_ref()
-        && let Ok(kind) = resource(&item.kind)
+        && !image_types(&item.kind).is_empty()
         && query
             .provider_name
             .as_deref()
             .is_none_or(|name| name.eq_ignore_ascii_case(PROVIDER))
     {
         names.push(PROVIDER);
-        if let Some(id) = tmdb_id(&item.data()?) {
-            let data = client.api(&format!("{kind}/{id}/images"), &[]).await?;
+        let target =
+            Target::load(&mut *app.db.acquire().await?, &item, tmdb_id(&item.data()?)).await?;
+        if let Some(target) = target {
+            let data = client.api(&format!("{}/images", target.path), &[]).await?;
             let language = client.language.split('-').next().unwrap_or_default();
-            for (name, key) in TYPES {
+            for &(name, key) in image_types(&item.kind) {
                 if query
                     .kind
                     .as_deref()
@@ -176,7 +190,12 @@ pub(super) async fn defaults(
     replace: bool,
 ) -> ApiResult<Vec<Picture>> {
     let mut pictures = Vec::new();
-    for (kind, key) in [("Primary", "poster_path"), ("Backdrop", "backdrop_path")] {
+    let primary = if item.kind == "Episode" {
+        "still_path"
+    } else {
+        "poster_path"
+    };
+    for (kind, key) in [("Primary", primary), ("Backdrop", "backdrop_path")] {
         let Some(path) = data[key].as_str() else {
             continue;
         };
@@ -210,14 +229,13 @@ pub(super) async fn download(
     Query(query): Query<Download>,
 ) -> ApiResult<StatusCode> {
     let item = Record::load(&mut *app.db.acquire().await?, &id).await?;
-    resource(&item.kind)?;
     let path = query
         .url
         .strip_prefix(IMAGE_ROOT)
         .and_then(|suffix| suffix.strip_prefix("original"))
         .ok_or(INVALID)?;
-    let (kind, _) = TYPES
-        .into_iter()
+    let &(kind, _) = image_types(&item.kind)
+        .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(&query.kind))
         .ok_or(INVALID)?;
     let image = provider(&app)?.picture(kind, path).await?;

@@ -106,6 +106,17 @@ pub(crate) async fn libraries(app: &App) -> ApiResult<Vec<Library>> {
     Ok(views)
 }
 
+fn configured_ids(config: &Value, key: &str) -> Vec<String> {
+    config[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| uuid::Uuid::parse_str(id).ok())
+        .map(|id| id.simple().to_string())
+        .collect()
+}
+
 async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     let mut views = libraries(app).await?;
     if playlists::has_visible(app, user).await? {
@@ -128,6 +139,15 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
         })
         .collect();
     items.extend(crate::environment::views(app).await?);
+    let config = user.configuration(app).await?;
+    let order = configured_ids(&config, "OrderedViews");
+    items.sort_by_cached_key(|item| item["Name"].as_str().unwrap_or_default().to_lowercase());
+    items.sort_by_key(|item| {
+        order
+            .iter()
+            .position(|id| item["Id"] == *id)
+            .unwrap_or(order.len())
+    });
     Ok(items)
 }
 
@@ -1124,8 +1144,26 @@ async fn hints(
 async fn latest(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    query: Browse,
+    mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    let config = user.configuration(&app).await?;
+    if config["HidePlayedInLatest"] == true && !contains(&query.filters, "IsPlayed") {
+        query.is_played.get_or_insert(false);
+    }
+    if query.parent_id.is_empty() {
+        for folder in configured_ids(&config, "LatestItemsExcludes") {
+            let kind = match folder.as_str() {
+                MOVIES => "Movie",
+                MUSIC => "Audio",
+                TV => "Episode",
+                _ => continue,
+            };
+            if !query.exclude_item_types.is_empty() {
+                query.exclude_item_types.push(',');
+            }
+            query.exclude_item_types.push_str(kind);
+        }
+    }
     browse(&app, &user, query, Page::Latest).await
 }
 

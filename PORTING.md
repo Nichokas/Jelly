@@ -34,15 +34,15 @@ The local HTTP suite observed an expected success for **364 of 364 operations** 
 | [Music](docs/guide.md#organize-music) | Artists, album artists, albums, and music genres from audio tags. Similar albums and artists, and instant mixes from a song, album, artist, or genre. |
 | Browse by metadata | List genres, studios, people, and production years. Filter titles by name or ID, year, tag, or parental rating. Similar titles of the same type rank by shared genres, tags, studios, and people. Ranking can differ from Jellyfin. |
 | Metadata editor | An [administrator](docs/guide.md#edit-a-catalog-entry) can edit catalog fields and restore local metadata and artwork. |
-| TMDb | [Optional lookup](docs/guide.md#identify-movies-and-series-with-tmdb) for movies, series, people, and collections. Apply results to movies and series. HTTP tests use a simulated provider. Live provider behavior remains unverified. |
+| TMDb | [Optional lookup](docs/guide.md#identify-movies-and-series-with-tmdb) for movies, series, people, and collections. Apply results to movies, series, seasons and episodes. HTTP tests use a simulated provider. Live provider behavior remains unverified. |
 | Artwork | [Editable artwork and profile pictures](docs/guide.md#edit-artwork-and-avatars). Local and downloaded images, JPEG, PNG and WebP conversion, sizing, bounded cache, `HEAD`, ETags, and conditional requests. [Local images](docs/guide.md#add-artwork-for-people-genres-studios-and-artists) for people, genres, music genres, studios, and artists. |
 | Playlists | Ordered video and audio entries, duplicate tracks, reordering, owner permissions, sharing, and a basic audio mix. |
 | Collections | Administrators create and manage shared BoxSets. Users browse collections from the home screen or a member's detail page. Deleting a group leaves media untouched. |
 | [Seek previews and attachments](docs/guide.md#seek-previews-and-attachments) | On-demand Trickplay JPEG sheets on Linux and authenticated Matroska attachment downloads. |
-| Play | Playback info, source codecs and duration, original video and audio, `HEAD`, single byte ranges and seeking. Direct play uses a 64 KiB reader per stream and no encoder. Direct play does not check the download policy. |
+| Play | Playback info, source codecs and duration, original video and audio, `HEAD`, single byte ranges and seeking. Optional universal audio conversion supports MP3, AAC and Opus. Direct play uses a 64 KiB reader per stream and no encoder. Direct play does not check the download policy. |
 | [Download](docs/guide.md#download-original-files) | `/Items/{id}/Download` and `/Items/{id}/File` serve the original file with `HEAD` and single byte ranges. Only administrators and accounts with `EnableContentDownloading` can use them. |
 | Resume | Report start, progress and stop. The default [resume window](docs/guide.md#resume-playback) is 5% through 90% for titles at least five minutes long. Progress, favorites and personal ratings survive restarts. |
-| Subtitles | Authenticated [fallback fonts](docs/guide.md#add-fallback-fonts), local SRT and WebVTT, language filters, basic timed conversion and seeking. |
+| Subtitles | Authenticated [fallback fonts](docs/guide.md#add-fallback-fonts), local SRT and WebVTT, embedded Matroska text extraction, language preferences, timed conversion and seeking. |
 | Web | Optional same-origin static hosting, display preferences, session capabilities, and selected legacy routes. Jellyfin 12.4 country, culture, language, and parental rating lists. |
 | [Administration](docs/guide.md#administer-the-server) | Administrators list, rename, and revoke devices. Set the login disclaimer, custom CSS, and splash screen. Manage scan schedules, local packages and application keys. Inspect activity and client logs. Create and restore SQLite snapshots. |
 
@@ -50,9 +50,9 @@ The local comparison with Jellyfin 12.4 matched trailer and special feature coun
 
 ## Work remaining
 
-1. **Metadata and images.** Remote season and episode details, portraits, studio images, additional providers, and full editor options.
-2. **Playback and browsing.** More device profiles, HLS, embedded subtitles, and language selection.
-3. **Accounts and administration.** Library access, parental controls, and the other policy restrictions Jelly rejects. Self-service password reset, jobs beyond library scans, and migration. All Alpha accounts can read and directly play all indexed media.
+1. **Metadata and images.** Portraits, studio images, additional providers, and full editor options. Season and episode enrichment requires a TMDb series ID and local numbering.
+2. **Playback and browsing.** More device profiles, adaptive HLS video, image-based subtitle conversion and remembering per-item stream choices.
+3. **Accounts and administration.** Library access, parental controls, and the other policy restrictions Jelly rejects. Self-service password reset, jobs beyond library scans and activity cleanup, and migration. All Alpha accounts can read and directly play all indexed media.
 4. **Other Jellyfin features.** Network discovery, hardware TV tuners, automatic recording, executable plugins, and hardware acceleration.
 
 The order reflects client needs. A missing feature stays open until a test demonstrates the expected behavior. The [guide](docs/guide.md) lists known differences in search, scanning, playback, and resume behavior.

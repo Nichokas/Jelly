@@ -46,7 +46,7 @@ impl Policy {
             "AuthenticationProviderId": AUTHENTICATION_PROVIDER, "PasswordResetProviderId": "Disabled",
             "EnableMediaPlayback": true, "EnableRemoteAccess": true,
             "EnableAllDevices": true, "EnableAllFolders": true,
-            "EnableAudioPlaybackTranscoding": false,
+            "EnableAudioPlaybackTranscoding": context.transcoding,
             "EnableVideoPlaybackTranscoding": context.transcoding,
             "EnablePlaybackRemuxing": false, "EnableContentDeletion": false, "SyncPlayAccess": "None"
         })

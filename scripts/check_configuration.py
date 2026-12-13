@@ -37,6 +37,10 @@ def run(check, directory):
         assert check.request(address, '/System/Info', admin)['ServerName'] == 'Sala'
         check.request(address, system, admin, data={'ServerName': ' '}, status=400)
         check.request(address, system, admin, data={'Unsupported': True}, status=400)
+        check.request(address, system, admin, data={'ActivityLogRetentionDays': -1}, status=400)
+        check.request(address, system, admin, data={'ActivityLogRetentionDays': 14}, status=204)
+        assert check.request(address, system, admin)['ActivityLogRetentionDays'] == 14
+        check.request(address, system, admin, data={'ActivityLogRetentionDays': None}, status=204)
         options = check.request(address, "/Libraries/AvailableOptions?libraryContentType=tvshows", admin)
         assert {t["Type"] for t in options["TypeOptions"]} == {"Series", "Season", "Episode"}
         assert options["MetadataReaders"] == [{"Name": "Nfo", "DefaultEnabled": True}]

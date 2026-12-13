@@ -23,6 +23,18 @@ pub(super) struct Limits {
     max_audio_bit_depth: Option<u32>,
     #[serde(alias = "StartTimeTicks")]
     start_time_ticks: Option<u64>,
+    #[serde(alias = "AudioCodec")]
+    audio_codec: Option<String>,
+    #[serde(alias = "AudioBitRate")]
+    audio_bit_rate: Option<u64>,
+    #[serde(alias = "TranscodingContainer")]
+    transcoding_container: Option<String>,
+    #[serde(alias = "TranscodingProtocol")]
+    transcoding_protocol: Option<String>,
+    #[serde(alias = "TranscodingAudioChannels")]
+    transcoding_audio_channels: Option<u32>,
+    #[serde(alias = "EnableAudioVbrEncoding")]
+    enable_audio_vbr_encoding: Option<bool>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -45,6 +57,7 @@ pub(super) async fn stream(
     let id = id.replace('-', "");
     if limits
         .media_source_id
+        .as_ref()
         .is_some_and(|source| source.replace('-', "") != id)
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
@@ -79,19 +92,20 @@ pub(super) async fn stream(
             duration > 0
                 && i128::from(track.size) * 80_000_000 > i128::from(max) * i128::from(duration)
         });
-    // Only direct play is available for audio. Never send an incompatible file as a conversion.
-    if !compatible
+    let convert = !compatible
         || too_large
         || exceeds("Channels", limits.max_audio_channels)
         || exceeds("SampleRate", limits.max_audio_sample_rate)
         || exceeds("BitDepth", limits.max_audio_bit_depth)
-        || limits.start_time_ticks.unwrap_or_default() != 0
-    {
-        return Err(ApiError(StatusCode::NOT_ACCEPTABLE));
-    }
+        || limits.start_time_ticks.unwrap_or_default() != 0;
     let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &track.path))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    if convert {
+        let encoder = app.encoder.ok_or(UNSUPPORTED)?;
+        let plan = Plan::new(&limits, &parameters, audio, track.duration_ticks)?;
+        return encode(encoder, file, method, plan).await;
+    }
     send_file(
         file,
         size,
@@ -120,4 +134,263 @@ fn accepts_container(parameters: &[(String, String)], source: &str, source_codec
                 && (parts.peek().is_none()
                     || parts.any(|codec| codec.eq_ignore_ascii_case(source_codec)))
         })
+}
+
+const UNSUPPORTED: ApiError = ApiError(StatusCode::NOT_ACCEPTABLE);
+
+struct Format {
+    containers: &'static [&'static str],
+    codec: &'static str,
+    encoder: &'static str,
+    muxer: &'static str,
+    mime: &'static str,
+}
+
+const FORMATS: &[Format] = &[
+    Format {
+        containers: &["mp3"],
+        codec: "mp3",
+        encoder: "libmp3lame",
+        muxer: "mp3",
+        mime: "audio/mpeg",
+    },
+    Format {
+        containers: &["aac", "adts"],
+        codec: "aac",
+        encoder: "aac",
+        muxer: "adts",
+        mime: "audio/aac",
+    },
+    Format {
+        containers: &["m4a", "mp4"],
+        codec: "aac",
+        encoder: "aac",
+        muxer: "mp4",
+        mime: "audio/mp4",
+    },
+    Format {
+        containers: &["ogg", "opus"],
+        codec: "opus",
+        encoder: "libopus",
+        muxer: "ogg",
+        mime: "audio/ogg",
+    },
+    Format {
+        containers: &["webm"],
+        codec: "opus",
+        encoder: "libopus",
+        muxer: "webm",
+        mime: "audio/webm",
+    },
+];
+
+struct Plan {
+    format: &'static Format,
+    channels: u32,
+    rate: u32,
+    bitrate: u64,
+    start: Option<u64>,
+    vbr: bool,
+}
+
+impl Plan {
+    fn new(
+        limits: &Limits,
+        parameters: &[(String, String)],
+        audio: &Value,
+        duration: Option<i64>,
+    ) -> ApiResult<Self> {
+        if limits
+            .transcoding_protocol
+            .as_deref()
+            .is_some_and(|p| !p.eq_ignore_ascii_case("http"))
+            || limits
+                .start_time_ticks
+                .zip(duration)
+                .is_some_and(|(t, d)| d > 0 && t >= d as u64)
+        {
+            return Err(UNSUPPORTED);
+        }
+        // A fallback profile can specify a different container from the direct play list.
+        let output = limits
+            .transcoding_container
+            .as_deref()
+            .filter(|s| !s.is_empty());
+        let codecs = limits.audio_codec.as_deref().filter(|s| !s.is_empty());
+        let format = FORMATS
+            .iter()
+            .find(|f| {
+                let supported = f.containers.iter().any(|container| match output {
+                    Some(list) => list
+                        .split([',', '|'])
+                        .any(|c| c.eq_ignore_ascii_case(container)),
+                    None => accepts_container(parameters, container, f.codec),
+                });
+                supported
+                    && codecs.is_none_or(|list| {
+                        list.split([',', '|'])
+                            .any(|c| c.eq_ignore_ascii_case(f.codec))
+                    })
+            })
+            .ok_or(UNSUPPORTED)?;
+        let channels = limits
+            .transcoding_audio_channels
+            .unwrap_or_else(|| audio["Channels"].as_u64().unwrap_or(2).min(2) as u32)
+            .min(limits.max_audio_channels.unwrap_or(2));
+        let max_rate = limits.max_audio_sample_rate.unwrap_or(48000);
+        let rate = if format.codec == "opus" {
+            // Opus always decodes at 48 kHz, even if the input is resampled.
+            if max_rate < 48000 {
+                return Err(UNSUPPORTED);
+            }
+            48000
+        } else {
+            let ceiling = max_rate.min(audio["SampleRate"].as_u64().unwrap_or(48000) as u32);
+            [48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000]
+                .into_iter()
+                .find(|r| *r <= ceiling)
+                .ok_or(UNSUPPORTED)?
+        };
+        let mut bitrate = limits
+            .audio_bit_rate
+            .unwrap_or(192000)
+            .min(limits.max_streaming_bitrate.unwrap_or(320000))
+            .min(320000);
+        if format.codec == "mp3" {
+            let max = if rate < 32000 { 160000 } else { 320000 };
+            bitrate = [
+                320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 56, 48, 40, 32,
+            ]
+            .into_iter()
+            .map(|k| k * 1000)
+            .find(|b| *b <= bitrate.min(max))
+            .ok_or(UNSUPPORTED)?;
+        }
+        if !(1..=2).contains(&channels) || bitrate < 8000 {
+            return Err(UNSUPPORTED);
+        }
+        Ok(Self {
+            format,
+            channels,
+            rate,
+            bitrate,
+            start: limits.start_time_ticks,
+            vbr: limits.enable_audio_vbr_encoding.unwrap_or(true),
+        })
+    }
+
+    fn output(&self, command: &mut tokio::process::Command) {
+        command
+            .args([
+                "-map",
+                "0:a:0",
+                "-map_metadata",
+                "-1",
+                "-threads",
+                "1",
+                "-c:a",
+                self.format.encoder,
+                "-ac",
+            ])
+            .arg(self.channels.to_string())
+            .arg("-ar")
+            .arg(self.rate.to_string())
+            .arg("-b:a")
+            .arg(self.bitrate.to_string());
+        if self.format.muxer == "mp4" {
+            command.args([
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "-frag_duration",
+                "1000000",
+            ]);
+        }
+        if self.format.codec == "opus" {
+            command.args(["-vbr", if self.vbr { "constrained" } else { "off" }]);
+        }
+        command.args(["-f", self.format.muxer, "pipe:1"]);
+    }
+}
+
+async fn encode(
+    encoder: std::sync::Arc<tokio::sync::Semaphore>,
+    file: tokio::fs::File,
+    method: Method,
+    plan: Plan,
+) -> ApiResult<Response> {
+    use crate::scan::DEMUXERS;
+    use axum::{body::Body, http::header};
+    use futures_util::{StreamExt, stream};
+    use std::{io, process::Stdio, time::Duration};
+    use tokio::{process::Command, time::timeout};
+    use tokio_util::io::ReaderStream;
+    let response = Response::builder()
+        .header(header::CONTENT_TYPE, plan.format.mime)
+        .header(header::CACHE_CONTROL, "no-store");
+    let failure = ApiError(StatusCode::INTERNAL_SERVER_ERROR);
+    if method == Method::HEAD {
+        return response.body(Body::empty()).map_err(|_| failure);
+    }
+    let slot = encoder
+        .try_acquire_owned()
+        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+    let mut command = Command::new("ffmpeg");
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command
+        .kill_on_drop(true)
+        .stdin(file.into_std().await)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+            DEMUXERS,
+            "-max_streams",
+            "128",
+            "-threads",
+            "1",
+            "-filter_threads",
+            "1",
+        ]);
+    if let Some(ticks) = plan.start {
+        command
+            .arg("-ss")
+            .arg(format!("{:.7}", ticks as f64 / 10_000_000.0));
+    }
+    command.args(["-i", "/proc/self/fd/0"]);
+    plan.output(&mut command);
+    let mut process = command
+        .spawn()
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    let output = process
+        .stdout
+        .take()
+        .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let mut reader = ReaderStream::with_capacity(output, 64 * 1024);
+    let first = timeout(Duration::from_secs(30), reader.next())
+        .await
+        .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT))?
+        .and_then(Result::ok)
+        .ok_or(ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
+    let rest = stream::try_unfold(
+        (process, reader, slot),
+        |(mut process, mut reader, slot)| async move {
+            if let Some(chunk) = reader.next().await {
+                return Ok(Some((chunk?, (process, reader, slot))));
+            }
+            if !process.wait().await?.success() {
+                return Err(io::Error::other("FFmpeg failed"));
+            }
+            Ok(None)
+        },
+    );
+    let body = Body::from_stream(stream::once(async { Ok(first) }).chain(rest));
+    response.body(body).map_err(|_| failure)
 }

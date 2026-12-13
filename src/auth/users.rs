@@ -5,7 +5,7 @@
 //! account (`environment`) belongs to the environment: it cannot be renamed, disabled, deleted
 //! or given a password here, and with `JFRS_ADMIN=1` it stays an administrator.
 
-mod configuration;
+pub(super) mod configuration;
 mod policy;
 
 use super::{User, hash_password, password_matches, quick_connect};

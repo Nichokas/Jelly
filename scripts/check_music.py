@@ -1,6 +1,8 @@
 """Check tagged music browsing, filters, search, playback, years, artwork and instant mixes."""
+import json
 import secrets
 import subprocess
+import sys
 from urllib.parse import quote
 
 
@@ -171,3 +173,44 @@ def run(check, directory):
         assert set(items('/Artists', 'MusicArtist')) == {'Blue Sky', 'Guest'}
         assert items('/Items?includeItemTypes=Audio', 'Audio') == light
     print('PASS: tagged tracks, artists, albums, genres, similarity, instant mixes and refresh')
+    if sys.platform == 'linux':
+        with check.server(directory, password, transcode=True) as (address, _):
+            token = check.login(address, password)
+            # Fallback settings never override a compatible original.
+            assert get(compatible + '&transcodingContainer=mp3&audioCodec=mp3')[1] == body
+            mp3 = universal + ('?container=mp3&audioCodec=mp3&audioBitRate=128000'
+                               '&maxStreamingBitrate=64000&maxAudioSampleRate=22050'
+                               '&transcodingAudioChannels=1&startTimeTicks=10000000')
+            headers, empty = get(mp3, method='HEAD')
+            assert not empty and headers.get_content_type() == 'audio/mpeg'
+            headers, data = get(mp3)
+            assert headers.get_content_type() == 'audio/mpeg' and headers['Cache-Control'] == 'no-store'
+            stream = probe(data)
+            assert (stream['codec_name'], stream['channels'], stream['sample_rate']) == ('mp3', 1, '22050')
+            assert int(stream['bit_rate']) == 64000
+            # A 1 s seek into the 2 s fixture should leave about one second of audio.
+            samples = subprocess.check_output(['ffmpeg', '-nostdin', '-v', 'error', '-i', 'pipe:0',
+                                               '-f', 's16le', 'pipe:1'], input=data)
+            assert 0.95 < len(samples) / (2 * 22050) < 1.15
+            for container, codec, mime in [('aac', 'aac', 'audio/aac'), ('m4a', 'aac', 'audio/mp4'),
+                                            ('ogg', 'opus', 'audio/ogg'), ('webm', 'opus', 'audio/webm')]:
+                url = universal + f'?container=mp3&transcodingContainer={container}&audioCodec={codec}'
+                headers, data = get(url)
+                assert headers.get_content_type() == mime
+                stream = probe(data)
+                assert stream['codec_name'] == codec
+                if codec == 'opus':
+                    assert stream['sample_rate'] == '48000'
+                    get(url + '&maxAudioSampleRate=24000', status=406)
+            for option in ['transcodingProtocol=hls', 'audioCodec=unavailable', 'maxStreamingBitrate=1000',
+                           'maxAudioChannels=0', 'maxAudioSampleRate=1000', 'startTimeTicks=20000000']:
+                get(universal + '?container=mp3&' + option, status=406)
+        print('PASS: direct and transcoded audio, fallback formats, bitrate, sample rate and seeking')
+
+
+def probe(data):
+    output = subprocess.check_output(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', 'pipe:0'],
+                                     input=data)
+    stream, = json.loads(output)['streams']
+    assert stream['codec_type'] == 'audio'
+    return stream

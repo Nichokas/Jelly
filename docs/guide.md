@@ -68,7 +68,13 @@ SyncPlay groups share a queue. Players report readiness, buffering, and latency 
 
 ## Playback and scanning
 
-Set `JFRS_TRANSCODE=1` to allow one on-demand software video conversion. The fallback is progressive MPEG-TS over HTTP with H.264 video and AAC audio. It requires Linux procfs and FFmpeg with `libx264`. Clients can request `POST /Items/{id}/PlaybackInfo` with `EnableDirectPlay` set to `false` and follow `TranscodingUrl` with authentication. The stream accepts `maxHeight` from 64 to 1080, `videoBitRate` from 100000 to 12000000, and `startTimeTicks`. The bitrate is an encoder target, not a strict network cap. A second conversion returns 429. No hardware acceleration, HLS, or adaptive bitrate switching.
+Set `JFRS_TRANSCODE=1` to share one FFmpeg conversion slot between video and universal audio. When an audio client cannot play the original track, `/Audio/{id}/universal` can convert to MP3, AAC in ADTS or fragmented MP4, and Opus in Ogg or WebM. Output is mono or stereo. The server can seek to `startTimeTicks` during conversion.
+
+For video, request conversion through playback info. The fallback is progressive MPEG-TS over HTTP with H.264 video and AAC audio. It requires Linux procfs and FFmpeg with `libx264`. Clients can request `POST /Items/{id}/PlaybackInfo` with `EnableDirectPlay` set to `false` and follow `TranscodingUrl` with authentication. The stream accepts `maxHeight` from 64 to 1080, `videoBitRate` from 100000 to 12000000, and `startTimeTicks`. The bitrate is an encoder target, not a strict network cap. A second conversion returns 429. No hardware acceleration, HLS, or adaptive bitrate switching.
+
+### Select audio and subtitles
+
+Save `AudioLanguagePreference`, `PlayDefaultAudioTrack`, `SubtitleLanguagePreference` and `SubtitleMode` in the account configuration. Playback info uses the selected audio language when deciding whether Smart mode needs a full subtitle track or only forced captions. A request can override these choices with `audioStreamIndex` and `subtitleStreamIndex`. Use `-1` for subtitles to turn them off. Video conversion follows the selected audio stream.
 
 ### Resume playback
 
@@ -219,7 +225,7 @@ Administrators can manage the following settings.
 - **Diagnostics.** `/System/Info/Storage` reports space for the database, web, and media folders. `/System/Logs` includes the latest scan summary and up to 20 client logs of at most 256 KiB each. Client logs may contain private information. Administrators can read server events at `/System/ActivityLog/Entries`.
 - **Setup.** Start a fresh database with `JFRS_ADMIN=1` and `JFRS_SETUP=1`. Sign in with the environment account before creating a managed administrator via `POST /Startup/User`. Finish with `POST /Startup/Complete`. The network setting `EnableRemoteAccess` checks the directly connected peer. A reverse proxy must enforce its own network policy.
 - **Application keys.** `POST /Auth/Keys?app=Example` returns the secret once in the `X-Emby-Token` header. Keys follow the issuing administrator’s account and session revocations. The `AccessToken` field in the list is a revocation ID for `DELETE /Auth/Keys/{key}`.
-- **Tasks.** Schedule a library scan at startup, at intervals, daily or weekly. `POST /System/Shutdown` stops Jelly. `POST /System/Restart` replaces the process on Unix. A service manager may relaunch a stopped process.
+- **Tasks.** Schedule library scans and activity log cleanup independently at startup, at intervals, daily or weekly. `ActivityLogRetentionDays` defaults to 30. Setting it to zero removes the entire activity history on the next cleanup. Send `null` to restore the default. `POST /System/Shutdown` stops Jelly. `POST /System/Restart` replaces the process on Unix. A service manager may relaunch a stopped process.
 
 ### Back up the database
 
@@ -233,7 +239,7 @@ The [channel fixture](../scripts/check_channels.py) shows how to group indexed v
 
 Remote lookup is off by default. To enable it, set `JFRS_TMDB_TOKEN` to a [TMDb API read access token](https://developer.themoviedb.org/docs/authentication-application) in the server environment. Keep credentials out of shell history, URLs and logs. The default language is `en-US`. Set `JFRS_TMDB_LANGUAGE=es-ES` for Spanish.
 
-With lookup enabled, signed-in users can send movie, series and collection queries to TMDb. An administrator can also search for people and apply a movie or series result. Applying a result replaces the catalog metadata. Jelly downloads the available poster and backdrop and stores them in SQLite. Pass `replaceAllImages=false` to keep existing pictures. Use `POST /Items/{id}/Refresh?replaceAllImages=true` to discard edits and downloaded images for one item and return to local artwork.
+With lookup enabled, signed-in users can send movie, series and collection queries to TMDb. An administrator can also search for people and apply a movie or series result. For seasons and episodes, Jelly resolves the parent series TMDb ID and the local season and episode numbers. Automatic enrichment skips local NFO data and manual edits. Applying a result replaces the catalog metadata. Jelly downloads the available poster and backdrop and stores them in SQLite. Pass `replaceAllImages=false` to keep existing pictures. Use `POST /Items/{id}/Refresh?replaceAllImages=true` to discard edits and downloaded images for one item and return to local artwork.
 
 For automatic matching, also set `JFRS_TMDB_AUTO=1`. After startup and library refresh, a background worker sends eligible titles and years to TMDb. Use names such as `Movie Title (2024).mp4` or `Show Title (2024)/Season 01/`. The worker skips entries with metadata and requires a single matching normalized title and year in the returned results. Review ambiguous matches manually. A provider failure can pause matching until the next refresh. Playback and local browsing remain available.
 
@@ -251,7 +257,7 @@ Jellyfin Web shows Collections and Playlists when at least one group of that typ
 
 Place UTF-8 SRT or WebVTT files next to a movie or episode. Use the same filename stem, optionally followed by a language code and flags. For example, `A film.spa.forced.srt` and `A film.eng.vtt` belong to `A film.mp4`. Refresh the library after adding, removing, or renaming files.
 
-Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../scripts/check_remote_subtitles.py). Embedded subtitle extraction remains unavailable.
+Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../scripts/check_remote_subtitles.py). For Matroska and WebM, Jelly can extract embedded text subtitles with FFmpeg. Conversion to SRT or WebVTT may lose font and positioning information. Image-based subtitles require client support.
 
 ### Add fallback fonts
 
