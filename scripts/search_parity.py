@@ -110,9 +110,10 @@ def compare(root, binary):
             if failures:
                 raise SystemExit(f'{failures} of {len(cases)} searches differed')
             print(f'PASS: {len(cases)} movie searches matched upstream counts and ordered titles')
-            official, rust = results('river', 0, 1)
-            assert official[1] == rust[1] == ['River'] and rust[0] == 6, (official, rust)
-            print(f'One-item page returned River on both. Counts: Jellyfin {official[0]}, Rust {rust[0]}')
+            for offset in range(6):
+                official, rust = results('river', offset, 1)
+                assert official == rust and rust[0] == 3, (offset, official, rust)
+            print('PASS: one-item movie search pages matched through and beyond the result window')
         finally:
             server.terminate()
             server.wait(timeout=15)

@@ -1010,8 +1010,21 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             _ => 20,
         })
         .min(500);
+    // Jellyfin 12.4 bounds movie search results before applying StartIndex.
+    let window = query
+        .limit
+        .filter(|n| {
+            *n > 0
+                && matches!(page, Page::Library)
+                && !query.search_term.is_empty()
+                && query.include_item_types.eq_ignore_ascii_case("Movie")
+        })
+        .map(|n| n.saturating_mul(3));
+    let page_limit = window.map_or(limit, |end| {
+        limit.min(end.saturating_sub(query.start_index))
+    });
     sql.push(", entry.id LIMIT ")
-        .push_bind(limit)
+        .push_bind(page_limit)
         .push(" OFFSET ")
         .push_bind(query.start_index);
     let mut tx = app.db.begin().await?;
@@ -1029,6 +1042,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             .fetch_one(&mut *tx)
             .await?
     };
+    let total = window.map_or(total, |end| total.min(i64::from(end)));
     tx.commit().await?;
     let mut items: Vec<Value> = rows
         .iter()

@@ -46,6 +46,14 @@ def run(check, directory):
             assert len(set(rows)) == MOVIE_COUNT, (order, page)
             return rows, page['TotalRecordCount']
 
+        ordered, _ = reference('Ascending')
+        for limit in (1, 2, 3):
+            window = ordered[:3 * limit]
+            for start in range(MOVIE_COUNT + 1):
+                page = get(path('Ascending', start, limit) + '&searchTerm=Catalog')
+                assert page['TotalRecordCount'] == len(window)
+                assert ids(page) == window[start:start + limit]
+
         cases = pagination_cases(MOVIE_COUNT)
         for order in ['Ascending', 'Descending']:
             expected_ids, total = reference(order)

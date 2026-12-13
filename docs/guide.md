@@ -275,4 +275,6 @@ Jelly accepts TTF, OTF, WOFF, and WOFF2 files, matched by extension in any case.
 
 `/Items` and `/Search/Hints` share the same title index. The scanner normalizes case, accents, and separators. SQLite FTS5 indexes overlapping three-character sequences. Shorter queries check normalized strings directly. Punctuation alone produces an empty search, not a wildcard expression. Prefix matches rank first. Default sorting ignores the leading English articles `a`, `an`, and `the`.
 
-Rust counts all matches before pagination. In a 14-movie fixture, Jellyfin 12.4 returned a count of 3 for `river` with `limit=1`. Rust returned 6. Both returned `River` first. Later pages and rankings can differ. This is title search, not a search of cast, studios, or external metadata.
+When `includeItemTypes=Movie` and a nonempty search term have an explicit positive `limit`, Jelly bounds results to three times the limit before applying `startIndex`. This matches the six one-item pages tested for `river` on Jellyfin 12.4. Rankings can still differ for short queries such as `i`. Ordinary browsing counts all matches.
+
+`OrderedViews` places the specified library IDs first. Other views follow in name order. `HidePlayedInLatest` hides played titles unless the query overrides `isPlayed`. `LatestItemsExcludes` filters the built-in Movies, Music and TV Shows views before limiting the global latest list. Explicit parent queries use the requested library.
