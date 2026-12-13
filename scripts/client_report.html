@@ -1,0 +1,53 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jelly · Rendimiento HTTP local</title>
+<style>
+:root{color-scheme:light dark;--j:light-dark(#007c70,#46dfbd);--f:light-dark(#7552cb,#b29aff);--line:var(--border,light-dark(#dedee5,#353943));--dim:var(--muted-foreground,light-dark(#636779,#a6a9b5))}
+*{box-sizing:border-box}body{margin:0 auto;max-width:960px;font:14px/1.5 var(--font-sans,system-ui);color:var(--foreground,CanvasText);font-variant-numeric:tabular-nums}
+header,.flex,.legend,.tabs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.flex{justify-content:space-between}
+small,p,.legend{color:var(--dim);font-size:12px}small{font-weight:650;letter-spacing:.06em}h2{margin:6px 0;font-size:20px;letter-spacing:-.5px}
+.tabs{gap:3px;background:var(--secondary,light-dark(#f0f1f5,#232630));padding:3px;border-radius:9px}
+button{background:transparent;border:0;padding:6px 11px;font:inherit;color:inherit;cursor:pointer;border-radius:7px;font-size:13px}
+button[aria-pressed=true]{background:var(--background,Canvas);box-shadow:0 1px 4px #0002;font-weight:650}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);border-block:1px solid var(--line);margin:16px 0;padding:15px 0}
+.stats div+div{border-left:1px solid var(--line);padding-left:16px}strong{display:block;font-size:clamp(20px,4vw,30px);letter-spacing:-1px;line-height:1.2}
+.legend span::before{content:"";display:inline-block;border-radius:50%;width:9px;height:9px;margin-right:6px;background:var(--color)}
+#bars{display:grid;gap:17px;margin:20px 0}.group{display:grid;grid-template-columns:135px 1fr;align-items:center;gap:3px 12px}.op{grid-row:span 2;font-weight:550}.bar{height:20px;display:flex;align-items:center;gap:8px;font-size:12px;font-weight:650}.bar i{height:12px;background:var(--color);border-radius:0 4px 4px 0;min-width:1px}.bar b{white-space:nowrap}
+#plot{width:100%;height:180px;display:block}svg text{font:11px var(--font-sans,system-ui);fill:var(--dim)}
+section{border-top:1px solid var(--line);padding-top:14px}select{font:inherit;color:inherit;background:var(--background,Canvas);border:1px solid var(--line);padding:5px 8px;border-radius:7px}
+p{margin:6px 0}.foot{border-top:1px solid var(--line);padding-top:10px}
+@media(max-width:500px){.group{grid-template-columns:1fr}.op{grid-row:auto}.stats div+div{padding-left:8px}.stats small{font-size:10px;letter-spacing:0}button{padding:6px 9px}}
+</style>
+<header><small>HTTP LOCAL · JELLYFIN 12.4.0</small><div class="legend"><span style="--color:var(--j)">Jelly</span><span style="--color:var(--f)">Jellyfin</span></div></header>
+<div class="stats" id="stats"></div>
+<div class="flex"><div class="tabs" id="clients" aria-label="Clientes concurrentes"></div><div class="tabs" id="metric" aria-label="Métrica"></div></div>
+<h2 id="caption"></h2><p id="hint"></p>
+<div id="bars" aria-live="polite"></div>
+<section><div class="flex"><b>Al aumentar la concurrencia</b><select id="op" aria-label="Operación"></select></div>
+<svg id="plot" role="img" aria-label="Mediciones con uno, cuatro y ocho clientes"></svg></section>
+<p class="foot" id="note"></p>
+<script>
+const data=__DATA__, rows=data.rows, el=id=>document.getElementById(id);
+const names={search:'Búsqueda',detail:'Ficha',playback:'PlaybackInfo',range:'Primeros 64 KiB'},servers=['Jelly','Jellyfin'],colors=['var(--j)','var(--f)'], levels=[1,4,8];
+let clients=8,metric='p95';
+const fmt=n=>n==null?'—':n.toLocaleString('es-ES',{maximumFractionDigits:n<10?2:1});
+const sum=k=>rows.reduce((a,r)=>a+r[k],0);
+el('stats').innerHTML=[[sum('count')+sum('errors'),'Solicitudes'],[sum('errors'),'Errores'],[data.movies,'Películas']].map(([n,k])=>'<div><strong>'+fmt(n)+'</strong><small>'+k+'</small></div>').join('');
+function tabs(id,opts,choose){for(const [k,v] of Object.entries(opts)){const b=document.createElement('button');b.textContent=v;b.dataset.key=k;b.onclick=()=>{choose(k);draw()};el(id).append(b)}}
+tabs('clients',{1:'1 cliente',4:'4',8:'8'},k=>clients=+k);tabs('metric',{p50:'P50',p95:'P95',p99:'P99',rate:'Req/s'},k=>metric=k);
+for(const [k,v] of Object.entries(names))el('op').add(new Option(v,k));el('op').onchange=draw;
+function draw(){
+for(const id of ['clients','metric'])for(const b of el(id).children)b.setAttribute('aria-pressed',b.dataset.key===(id==='clients'?String(clients):metric)+'');
+const rate=metric==='rate',unit=rate?' req/s':' ms',batch=rows.filter(r=>r.clients===clients),max=Math.max(...batch.map(r=>r[metric]))||1;
+el('caption').textContent=(rate?'Rendimiento':'Latencia '+metric.toUpperCase())+' · '+clients+(clients===1?' cliente':' clientes');
+el('hint').textContent=rate?'Respuestas correctas por segundo. Más es mejor.':'El '+metric.slice(1)+' % de las respuestas correctas tardó este tiempo o menos. Menos es mejor.';
+el('bars').innerHTML=Object.entries(names).map(([k,v])=>'<div class="group"><div class="op">'+v+'</div>'+servers.map((s,i)=>{const row=batch.find(r=>r.server===s&&r.op===k),n=row[metric];return '<div class="bar" style="--color:'+colors[i]+'" title="'+s+' · '+row.count+' correctas · '+row.errors+' errores"><i style="width:calc((100% - 88px) * '+(n/max)+')"></i><b>'+fmt(n)+unit+'</b></div>'}).join('')+'</div>').join('');
+const graph=el('plot'),w=graph.clientWidth,op=el('op').value,values=servers.map(s=>levels.map(c=>rows.find(r=>r.server===s&&r.op===op&&r.clients===c)[metric]));
+const high=Math.max(...values.flat())*1.2||1,x=c=>45+(c-1)*(w-115)/7,y=n=>144-124*n/high;
+let svg='';for(let t=0;t<=3;t++){let v=high*t/3;svg+='<path d="M45 '+y(v)+'H'+(w-66)+'" stroke="var(--line)"/><text x="38" y="'+(y(v)+4)+'" text-anchor="end">'+fmt(v)+'</text>'}
+for(const c of levels)svg+='<text x="'+x(c)+'" y="164" text-anchor="middle">'+c+'</text>';
+values.forEach((vs,i)=>{const pts=vs.map((v,j)=>[x(levels[j]),y(v)]);if(!vs.includes(null))svg+='<polyline points="'+pts.join(' ')+'" fill="none" stroke="'+colors[i]+'" stroke-width="2.6"/>';pts.forEach(([a,b],j)=>{if(vs[j]!=null)svg+='<circle cx="'+a+'" cy="'+b+'" r="4.3" fill="'+colors[i]+'"><title>'+servers[i]+' · '+levels[j]+' clientes · '+fmt(vs[j])+unit+'</title></circle>'});svg+='<text x="'+(w-57)+'" y="'+(y(vs[2])+(Math.abs(y(values[0][2])-y(values[1][2]))<15?(y(vs[2])<=y(values[1-i][2])?-5:13):4))+'" style="fill:'+colors[i]+'">'+fmt(vs[2])+'</text>'});
+graph.innerHTML=svg;
+el('note').textContent='Tres rondas por escenario · '+batch.reduce((a,r)=>a+r.count+r.errors,0)+' solicitudes en esta selección. Eje horizontal en clientes, vertical en '+unit.trim()+'. Prueba local con caché caliente y datos sintéticos. PlaybackInfo mide la negociación de reproducción. El tiempo hasta el primer fotograma queda fuera de la prueba.';
+}
+draw();window.addEventListener('resize',draw);
+</script></html>

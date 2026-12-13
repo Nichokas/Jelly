@@ -1,5 +1,7 @@
 # Jelly Alpha and Jellyfin 12.4 on two simulated instances
 
+For recent HTTP measurements at 1, 4 and 8 concurrent clients, see the [interactive client comparison](clients.md).
+
 This measures an early Jelly build, [ea115f2](https://github.com/Nichokas/Jelly/commit/ea115f28394d7d287b885ddf25408ed84cc75ac5), **not the current release**. The build predates TV, indexed search, artwork, subtitles, and web hosting. Both servers used the same media, client, and resource caps.
 
 Both servers played the 1080p fixture within the 1 GB limit. Warm playback took about 40 ms on Jelly and 48 ms on Jellyfin. Most of that was client decoding. The largest direct-play difference was the first stream after a restart. The APIs do different amounts of work, and the encoders have different settings.
