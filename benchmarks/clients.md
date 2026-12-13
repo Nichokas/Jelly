@@ -6,15 +6,15 @@ Download the HTML and open it locally. The report is self-contained. The control
 
 ## Latency
 
-![Eight-client P95 in milliseconds for Jelly and Jellyfin. Search 1.86 and 40.20, details 2.26 and 32.58, playback info 1.78 and 23.56, first 64 KiB 1.96 and 15.96.](latency.png)
+![P95 latency in milliseconds at 1, 4 and 8 clients. Jelly stays between 0.35 and 2.26 ms. Jellyfin ranges from 6.74 to 40.20 ms. At eight clients: search 1.86 and 40.20, details 2.26 and 32.58, playback info 1.78 and 23.56, first 64 KiB 1.96 and 15.96.](latency.png)
 
-**Figure 1.** Each row pairs the two servers on a common linear scale. The 95th percentile is the time by which at least 95% of the 144 requests finished. The last row measures a byte-range read. It excludes video decoding.
+**Figure 1.** P95 latency by operation at 1, 4 and 8 concurrent clients. Bars show the pooled 95th percentile, the time by which at least 95% of the 144 requests finished. Whiskers span the P95 of each of the three 48-request rounds. All panels share a logarithmic vertical scale. The last group measures a byte-range read and excludes video decoding.
 
 ## Throughput
 
-![Throughput by client count. Jelly's rates flatten between four and eight clients across all four operations. Jellyfin continues to gain most on playback info and byte-range reads.](throughput.png)
+![Requests per second at 1, 4 and 8 clients. Jelly rises from 1,867–3,622 at one client to 5,381–6,484 at eight and flattens between four and eight. Jellyfin rises from 71–190 to 249–690 and continues to gain most on playback info and byte-range reads.](throughput.png)
 
-**Figure 2.** Points show the pooled request rate. Whiskers mark the lowest and highest rates across three rounds. Short whiskers can fall inside the marker. All panels share a logarithmic vertical scale, so equal vertical distances represent equal ratios.
+**Figure 2.** Successful requests per second at 1, 4 and 8 concurrent clients. Bars show the pooled rate over three rounds. Whiskers mark the lowest and highest round rates. All panels share a logarithmic vertical scale, so equal vertical distances represent equal ratios.
 
 From four to eight clients, Jelly’s title search rose from 4,974 to 5,381 requests per second while its first 64 KiB reads fell from 6,348 to 6,088. The benchmark includes the client’s work and cannot isolate the cause of the plateau.
 

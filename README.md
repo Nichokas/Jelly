@@ -11,9 +11,9 @@ Jelly is an independent Rust media server for Jellyfin clients. It targets the [
 
 ## HTTP benchmarks
 
-[![P95 latency with eight local clients. Jelly measured 1.78–2.26 ms and Jellyfin 12.4 measured 15.96–40.20 ms across four operations.](benchmarks/latency.png)](benchmarks/clients.md)
+[![P95 latency at 1, 4 and 8 local clients. Jelly measured 0.35–2.26 ms and Jellyfin 12.4 measured 6.74–40.20 ms across four operations. With eight clients, Jelly measured 1.78–2.26 ms and Jellyfin 15.96–40.20 ms.](benchmarks/latency.png)](benchmarks/clients.md)
 
-**Figure 1.** Each point summarizes 144 warm requests on one host with a 24-title library. Timing ends when the client has read the response body. The servers can return different amounts of metadata.
+**Figure 1.** P95 latency in milliseconds on a shared log scale. Each bar summarizes 144 warm requests on one host with a 24-title library. Whiskers span the P95 of each of the three rounds. Timing ends when the client has read the response body. The servers can return different amounts of metadata.
 
 [Throughput at 1, 4 and 8 clients](benchmarks/clients.md#throughput) · [Methods and interactive report](benchmarks/clients.md) · [Raw samples](benchmarks/clients.json)
 
