@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Jelly is in Alpha.** Use a separate test library on localhost. Do not replace a Jellyfin installation, open Jelly to the internet, or reuse a Jellyfin database.
 
-Jelly is an independent Rust media server for Jellyfin clients. It targets the [Jellyfin API](https://api.jellyfin.org/openapi/stable/jellyfin-openapi-12.4.json) and does not yet implement it in full.
+Jelly is an independent Rust media server for Jellyfin clients. It targets the [Jellyfin API](https://api.jellyfin.org/openapi/stable/jellyfin-openapi-12.4.json) and exercises all 364 operations in the [12.4.0 inventory](docs/operations.tsv). See the [compatibility limits](PORTING.md#work-remaining) before testing a client.
 
 - Direct play streams the original file without an encoder. Software conversion is opt-in.
 - Incremental scans skip unchanged media. SQLite indexes titles for substring search.

@@ -1,3 +1,10 @@
+mod edits;
+mod remote;
+
+pub fn routes() -> axum::Router<App> {
+    edits::routes().merge(remote::routes())
+}
+
 use crate::{ApiError, ApiResult, App, stream::open_media};
 use axum::{
     extract::{Path, Query, State},
@@ -25,7 +32,7 @@ pub async fn sync(db: &mut SqliteConnection, paths: &BTreeSet<String>) -> sqlx::
         .execute(&mut *db)
         .await?;
     if paths.is_empty() {
-        return Ok(());
+        return edits::reindex(db).await;
     }
     let mut after = String::new();
     loop {
@@ -37,7 +44,7 @@ pub async fn sync(db: &mut SqliteConnection, paths: &BTreeSet<String>) -> sqlx::
         .fetch_all(&mut *db)
         .await?;
         if movies.is_empty() {
-            return Ok(());
+            return edits::reindex(db).await;
         }
         for (id, movie, mut index) in movies {
             after.clone_from(&id);
@@ -114,6 +121,8 @@ pub struct Timing {
     end_position_ticks: Option<u64>,
     copy_timestamps: bool,
     add_vtt_time_map: bool,
+    #[serde(alias = "SegmentLength")]
+    segment_length: Option<u32>,
 }
 
 fn milliseconds(value: &str) -> Option<u64> {
@@ -215,6 +224,37 @@ fn convert(text: &str, format: &str, timing: Timing) -> ApiResult<String> {
     Ok(output)
 }
 
+async fn playlist(app: &App, id: &str, index: u32, length: Option<u32>) -> ApiResult<Response> {
+    let length = length
+        .filter(|&n| n > 0)
+        .ok_or(ApiError(StatusCode::BAD_REQUEST))?;
+    let duration: i64 = sqlx::query_scalar(
+        "SELECT duration_ticks FROM items JOIN subtitles ON owner=items.id
+         WHERE items.id=? AND stream_index=? AND duration_ticks>0",
+    )
+    .bind(id)
+    .bind(index)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let segment = i64::from(length) * 10_000_000;
+    if duration > segment.saturating_mul(100_000) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let mut manifest = format!(
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{length}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+    );
+    let mut start = 0i64;
+    while start < duration {
+        let end = start.saturating_add(segment).min(duration);
+        let seconds = (end - start) as f64 / 10_000_000.0;
+        writeln!(manifest,"#EXTINF:{seconds:.7},\nStream.vtt?startPositionTicks={start}&endPositionTicks={end}&copyTimestamps=true&addVttTimeMap=true").unwrap();
+        start = end;
+    }
+    manifest.push_str("#EXT-X-ENDLIST\n");
+    Ok(([(header::CONTENT_TYPE, "application/x-mpegURL")], manifest).into_response())
+}
+
 pub async fn stream(
     State(app): State<App>,
     Path(track): Path<Track>,
@@ -225,34 +265,42 @@ pub async fn stream(
     if track.source.replace('-', "") != id {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
+    if resource == "subtitles.m3u8" && track.start.is_none() {
+        return playlist(&app, &id, track.index, timing.segment_length).await;
+    }
     let format = resource.strip_prefix("stream.").unwrap_or("");
     let mime = match format {
         "vtt" => "text/vtt; charset=utf-8",
-        "srt" => "application/x-subrip; charset=utf-8",
-        "js" => "text/plain; charset=utf-8",
+        "srt" | "js" => "text/plain; charset=utf-8",
         _ => return Err(ApiError(StatusCode::NOT_FOUND)),
     };
-    let path: String =
-        sqlx::query_scalar("SELECT path FROM subtitles WHERE owner=? AND stream_index=?")
-            .bind(id)
-            .bind(track.index)
-            .fetch_optional(&app.db)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let same_format = path
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(format));
-    let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
-        .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-    if length > 2 * 1024 * 1024 {
-        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
-    }
-    let mut text = String::new();
-    file.take(length)
-        .read_to_string(&mut text)
-        .await
-        .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
+    let (path, codec, content): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT s.path,s.stream->>'Codec',u.content FROM subtitles s
+            LEFT JOIN subtitle_uploads u ON s.owner=u.owner AND s.path='/uploads/'||u.id
+            WHERE s.owner=? AND s.stream_index=?",
+    )
+    .bind(id)
+    .bind(track.index)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let same_format = codec.eq_ignore_ascii_case(format);
+    let mut text = if let Some(content) = content {
+        content
+    } else {
+        let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+            .await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+        if length > 2 * 1024 * 1024 {
+            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let mut text = String::new();
+        file.take(length)
+            .read_to_string(&mut text)
+            .await
+            .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
+        text
+    };
     timing.start_position_ticks = track.start.unwrap_or(timing.start_position_ticks);
     if !same_format
         || timing.start_position_ticks != 0

@@ -18,9 +18,11 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 
 mod download;
+mod universal;
 
 pub fn routes() -> Router<App> {
     download::routes()
+        .route("/Audio/{itemId}/universal", get(universal::stream))
         .route("/Playback/BitrateTest", get(bitrate_test))
         .route(
             "/Videos/{itemId}/{source}/Subtitles/{index}/{resource}",
@@ -60,7 +62,7 @@ async fn bitrate_test(Query(query): Query<BitrateTest>) -> ApiResult<Response> {
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {
+pub(crate) fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {
     if expected.file_type() != actual.file_type() {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
@@ -75,6 +77,11 @@ fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {
 }
 
 pub(crate) fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
+    let (file, size) = open_media_file(root, path)?;
+    Ok((File::from_std(file), size))
+}
+
+pub(crate) fn open_media_file(root: &Dir, path: &str) -> ApiResult<(std::fs::File, u64)> {
     let missing = |_| ApiError(StatusCode::NOT_FOUND);
     let mut parts = std::path::Path::new(path).components();
     let Some(Component::Normal(filename)) = parts.next_back() else {
@@ -101,7 +108,7 @@ pub(crate) fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
     let file = parent.open(filename).map_err(missing)?;
     let actual = file.metadata().map_err(missing)?;
     check_file(&expected, &actual)?;
-    Ok((File::from_std(file.into_std()), actual.len()))
+    Ok((file.into_std(), actual.len()))
 }
 
 fn single_range(headers: &HeaderMap, size: u64) -> Option<RangeInclusive<u64>> {
@@ -125,6 +132,7 @@ async fn stream(
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    let id = crate::versions::resolve(&app, &id, options.media_source_id.as_deref()).await?;
     let (path, container): (String, String) =
         sqlx::query_as("SELECT path, container FROM items WHERE id = ? AND kind = ?")
             .bind(id.replace('-', ""))
@@ -159,7 +167,7 @@ async fn stream(
     .await
 }
 
-fn mime(container: &str) -> &'static str {
+pub(crate) fn mime(container: &str) -> &'static str {
     match container {
         "m4a" | "m4b" => "audio/mp4",
         "ts" | "m2ts" => "video/mp2t",
@@ -174,7 +182,7 @@ fn mime(container: &str) -> &'static str {
 
 /// Answers GET or HEAD for an opened media file, honoring one byte range.
 /// The body streams in 64 KiB chunks, so memory stays bounded for any size.
-async fn send_file(
+pub(crate) async fn send_file(
     mut file: File,
     size: u64,
     mime: &str,

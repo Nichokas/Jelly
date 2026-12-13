@@ -1,4 +1,5 @@
 mod images;
+mod itunes;
 mod lookup;
 
 use crate::{ApiError, ApiResult, App, editor, editor::Record, metadata};
@@ -20,12 +21,16 @@ const IMAGE_ROOT: &str = "https://image.tmdb.org/t/p/";
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
 const UPSTREAM: ApiError = ApiError(StatusCode::BAD_GATEWAY);
 
+pub(crate) struct Http {
+    pub(crate) client: Client,
+    slots: Semaphore,
+}
+
 pub struct Provider {
-    client: Client,
+    http: Http,
     token: Option<String>,
     gateway: Option<String>,
     language: String,
-    slots: Semaphore,
     automatic: Option<Notify>,
 }
 
@@ -44,6 +49,18 @@ impl Provider {
         } else if token.is_none() {
             return Ok(None);
         }
+        Ok(Some(Arc::new(Self {
+            http: Http::new()?,
+            token,
+            gateway,
+            language: env::var("JFRS_TMDB_LANGUAGE").unwrap_or_else(|_| "en-US".into()),
+            automatic: (env::var("JFRS_TMDB_AUTO").as_deref() == Ok("1")).then(Notify::new),
+        })))
+    }
+}
+
+impl Http {
+    pub(crate) fn new() -> anyhow::Result<Self> {
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
@@ -51,17 +68,13 @@ impl Provider {
             .timeout(Duration::from_secs(12))
             .user_agent(concat!("Jelly/", env!("CARGO_PKG_VERSION")))
             .build()?;
-        Ok(Some(Arc::new(Self {
+        Ok(Self {
             client,
-            token,
-            gateway,
-            language: env::var("JFRS_TMDB_LANGUAGE").unwrap_or_else(|_| "en-US".into()),
             slots: Semaphore::new(2),
-            automatic: (env::var("JFRS_TMDB_AUTO").as_deref() == Ok("1")).then(Notify::new),
-        })))
+        })
     }
 
-    async fn fetch(&self, request: RequestBuilder, limit: usize) -> ApiResult<Vec<u8>> {
+    pub(crate) async fn fetch(&self, request: RequestBuilder, limit: usize) -> ApiResult<Vec<u8>> {
         let _slot = self
             .slots
             .try_acquire()
@@ -83,18 +96,24 @@ impl Provider {
         }
         Ok(bytes)
     }
+}
 
+impl Provider {
     async fn api(&self, path: &str, params: &[(&str, &str)]) -> ApiResult<Value> {
         let host = self
             .gateway
             .as_ref()
             .map(|addr| format!("http://{addr}"))
             .unwrap_or_else(|| "https://api.themoviedb.org".into());
-        let mut request = self.client.get(format!("{host}/3/{path}")).query(params);
+        let mut request = self
+            .http
+            .client
+            .get(format!("{host}/3/{path}"))
+            .query(params);
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
-        let body = self.fetch(request, 2 * 1024 * 1024).await?;
+        let body = self.http.fetch(request, 2 * 1024 * 1024).await?;
         serde_json::from_slice(&body).map_err(|_| UPSTREAM)
     }
 }
@@ -129,6 +148,8 @@ pub fn routes(app: &App) -> Router<App> {
             "/Items/RemoteSearch/BoxSet",
             post(lookup::search).layer(Extension("collection")),
         )
+        .route("/Items/RemoteSearch/Trailer", post(lookup::trailers))
+        .merge(itunes::routes())
         .merge(images::routes())
 }
 

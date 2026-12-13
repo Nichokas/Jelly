@@ -45,6 +45,21 @@ struct Snapshot {
     stats: Stats,
 }
 
+// Sidecar editors can preserve both file size and mtime. Hash bounded NFO
+// contents during the blocking inventory pass, without reprobing media.
+fn nfo_revision(app: &App, path: &str) -> Option<String> {
+    use crate::metadata::MAX_NFO_BYTES;
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let (file, size) = crate::stream::open_media_file(&app.media_dir, path).ok()?;
+    if size > MAX_NFO_BYTES {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let read = std::io::copy(&mut file.take(MAX_NFO_BYTES + 1), &mut hash).ok()?;
+    (read == size).then(|| format!("{:x}", hash.finalize()))
+}
+
 fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
     let root = app.root.as_path();
     let metadata = root.symlink_metadata()?;
@@ -69,6 +84,9 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             continue;
         }
         let relative = entry.path().strip_prefix(root)?;
+        if relative.starts_with(".jelly/LiveTv/Recordings") {
+            continue;
+        }
         let Some(path) = relative.to_str() else {
             continue;
         };
@@ -100,7 +118,9 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             continue;
         }
         if kind == "Nfo" {
-            snapshot.nfos.add(path, size, mtime_ns);
+            if let Some(revision) = nfo_revision(app, path) {
+                snapshot.nfos.add(path, size, revision);
+            }
             continue;
         }
         snapshot.extras.add(relative, kind == "Audio");

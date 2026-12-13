@@ -1,0 +1,58 @@
+"""Verify uploaded tracks, rescan persistence, and HLS segment timing."""
+
+import base64
+import secrets
+from urllib.parse import urljoin
+
+
+def run(check, directory):
+    movie, _ = check.fixture(directory / 'media')
+    password = secrets.token_urlsafe()
+    text = '1\n00:00:01,000 --> 00:00:03,500\nDía\n'
+    upload = dict(Language='spa', Format='srt', IsForced=True, IsHearingImpaired=True,
+                  Data=base64.b64encode(text.encode()).decode())
+
+    def tracks():
+        source, = check.request(address, f'/Items/{item}/PlaybackInfo', token)['MediaSources']
+        return [track for track in source['MediaStreams'] if track['Type'] == 'Subtitle']
+
+    with check.server(directory, password) as (address, _):
+        token = check.login(address, password)
+        video, = check.request(address, '/Items?includeItemTypes=Movie', token)['Items']
+        item = video['Id']
+        endpoint = f'/Videos/{item}/Subtitles'
+        check.request(address, endpoint, token, data=upload, status=403)
+        assert not tracks()
+
+    admin = {'JFRS_ADMIN': '1'}
+    with check.server(directory, password, settings=admin) as (address, _):
+        token = check.login(address, password)
+        check.request(address, endpoint, token, data=upload, status=204)
+        track, = tracks()
+        assert track['Language'] == 'spa' and track['IsHearingImpaired'] and track['IsForced']
+        assert check.request(address, track['DeliveryUrl'].replace('.vtt', '.srt'), token)[1] == text.encode()
+        assert check.request(address, '/Items?subtitleLanguages=spa', token)['TotalRecordCount'] == 1
+        playlist = urljoin(track['DeliveryUrl'], 'subtitles.m3u8?segmentLength=2')
+        headers, body = check.request(address, playlist, token)
+        assert headers.get_content_type() == 'application/x-mpegurl'
+        assert body.startswith(b'#EXTM3U\n') and body.endswith(b'#EXT-X-ENDLIST\n')
+        segments = [urljoin(playlist, line) for line in body.decode().splitlines() if not line.startswith('#')]
+        first, second, third = [check.request(address, uri, token)[1].decode() for uri in segments]
+        assert '00:00:01.000 --> 00:00:02.000\nDía' in first
+        assert '00:00:02.000 --> 00:00:03.500\nDía' in second
+        assert 'X-TIMESTAMP-MAP' in third and 'Día' not in third
+
+    sidecar = movie.with_suffix('.eng.vtt')
+    original = 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nDay\n'
+    sidecar.write_text(original)
+    with check.server(directory, password, settings=admin) as (address, _):
+        token = check.login(address, password)
+        local, uploaded = tracks()
+        assert local['Language'] == 'eng' and uploaded['Language'] == 'spa'
+        assert 'Día' in check.request(address, uploaded['DeliveryUrl'], token)[1].decode()
+        check.request(address, f"{endpoint}/{local['Index']}", token, method='DELETE', status=403)
+        check.request(address, f"{endpoint}/{uploaded['Index']}", token, method='DELETE', status=204)
+        assert tracks() == [local]
+        check.request(address, uploaded['DeliveryUrl'], token, status=404)
+        assert sidecar.read_text() == original
+    print('PASS: uploaded subtitles, timed WebVTT segments, rescan and removal')

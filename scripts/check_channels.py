@@ -1,0 +1,66 @@
+"""Play indexed videos from a local channel, retaining shared watch state."""
+
+import json
+import secrets
+from uuid import UUID, uuid4
+
+
+def run(check, directory):
+    media = directory / 'media'
+    film, song = check.fixture(media)
+    other = media / 'Films' / 'Zebra.mp4'
+    other.parent.mkdir()
+    other.hardlink_to(film)
+    feed = media / '.jelly' / 'Channels.json'
+    feed.parent.mkdir()
+    password = secrets.token_urlsafe()
+    with check.server(directory, password) as (address, _):
+        token = check.login(address, password)
+
+        def get(path, **options):
+            return check.request(address, path, token, **options)
+
+        check.request(address, '/Channels', status=401)
+        assert get('/Channels')['Items'] == []
+        assert get('/Channels/Features') == []
+        assert not get('/Channels/Items/Latest')['Items']
+        entries = [
+            {'Name': 'Family', 'Items': [film.name, 'Films/Zebra.mp4', 'gone.mp4', song.name]},
+            {'Name': 'Short films', 'Items': ['Films/Zebra.mp4']},
+        ]
+        feed.write_text(json.dumps(entries))
+        channels = get('/Channels?supportsLatestItems=true&supportsMediaDeletion=false')
+        first, second = channels['Items']
+        assert [first['Name'], second['Name']] == ['Family', 'Short films']
+        assert all(c['Type'] == 'Channel' and c['IsFolder'] for c in channels['Items'])
+        assert get('/Channels?limit=1&startIndex=1') == {
+            'Items': [second], 'StartIndex': 1, 'TotalRecordCount': 2}
+        assert not get('/Channels?supportsMediaDeletion=true')['Items']
+        assert not get('/Channels?supportsLatestItems=false')['Items']
+        channel = '/Channels/' + str(UUID(first['Id']))
+        features = get(channel + '/Features')
+        assert features['SupportsLatestMedia'] and features['MediaTypes'] == ['Video']
+        assert features == get('/Channels/Features')[0]
+        get('/Channels/' + uuid4().hex + '/Items', status=404)
+        items = channel + '/Items'
+        videos = get(items + '?fields=MediaSources')['Items']
+        a, z = videos
+        assert [a['Name'], z['Name']] == ['A film', 'Zebra']
+        assert all(v['ChannelId'] == first['Id'] and v['ChannelName'] == 'Family' for v in videos)
+        assert a['MediaSources'][0]['Id'] == a['Id']
+        assert get('/Videos/' + a['Id'] + '/stream.mp4')[1] == film.read_bytes()
+        page = get(items + '?sortBy=Name&sortOrder=Descending&limit=1')
+        assert page['TotalRecordCount'] == 2 and page['Items'][0]['Id'] == z['Id']
+        assert not get(items + '?filters=IsFolder')['Items']
+        get('/UserFavoriteItems/' + z['Id'], method='POST')
+        favorite, = get(items + '?filters=IsFavorite')['Items']
+        assert favorite['Id'] == z['Id']
+        latest = '/Channels/Items/Latest'
+        assert get(latest)['TotalRecordCount'] == 2
+        selected, = get(latest + '?channelIds=' + second['Id'])['Items']
+        assert selected['Id'] == z['Id'] and selected['ChannelId'] == second['Id']
+        assert not get(latest + '?channelIds=' + uuid4().hex)['Items']
+        feed.write_text(json.dumps(entries[1:]))
+        get(items, status=404)
+        assert get('/Channels')['Items'] == [second]
+    print('PASS: local channel feeds, features, paging, playback and latest videos')

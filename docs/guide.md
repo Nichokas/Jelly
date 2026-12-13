@@ -70,6 +70,12 @@ SyncPlay groups share a queue. Players report readiness, buffering, and latency 
 
 Set `JFRS_TRANSCODE=1` to allow one on-demand software video conversion. The fallback is progressive MPEG-TS over HTTP with H.264 video and AAC audio. It requires Linux procfs and FFmpeg with `libx264`. Clients can request `POST /Items/{id}/PlaybackInfo` with `EnableDirectPlay` set to `false` and follow `TranscodingUrl` with authentication. The stream accepts `maxHeight` from 64 to 1080, `videoBitRate` from 100000 to 12000000, and `startTimeTicks`. The bitrate is an encoder target, not a strict network cap. A second conversion returns 429. No hardware acceleration, HLS, or adaptive bitrate switching.
 
+### Resume playback
+
+Starting playback increments the play count. For media with a known duration of at least 300 seconds, Jelly saves positions from 5% through 90%. Beyond 90% it clears the position and marks the item played. A positive position on a shorter item also marks it played. Set `JFRS_MIN_RESUME_SECONDS` to change the duration threshold. A failed stop leaves the last saved position intact. Replaying a title preserves its played flag.
+
+For chapter-like markers, place `Film.segments.json` beside `Film.mp4`. Use a JSON array of objects with `Type`, `StartTicks` and `EndTicks`. Ten million ticks equal one second. See the [segment fixture](../scripts/check_segments.py) for examples.
+
 ### Download original files
 
 `GET /Items/{id}/Download` returns the original media file as an attachment with its file name. `GET /Items/{id}/File` returns the same file without a download name. Both accept `HEAD` and one byte range. Only administrators and accounts with `EnableContentDownloading` can use them. New accounts start without it. Other accounts get 403 before Jelly looks up the ID. Send the token in a header. `api_key` URL parameters and image cookies do not authorize these routes.
@@ -117,9 +123,27 @@ Users can manage their own profile picture through `/UserImage`. Administrators 
 
 Put an XMLTV file at `.jelly/LiveTv/guide.xml` under the media root. Jelly reads local files up to 32 MiB and ignores external icons. The guide can list up to 2,000 channels and 100,000 programs. Replace the file to update listings. Jelly checks the file size and modification time on each request.
 
-An absent, invalid, oversized or symlinked guide produces empty listings. Multiple selected categories match any of those categories. A channel needs a separate source for playback. Jelly currently provides listings only.
+An absent, invalid, oversized or symlinked guide produces empty listings. Multiple selected categories match any of those categories. Administrators can select one local XMLTV provider and remap channels. Its channels form the lineup. The countries endpoint reads a local copy of Schedules Direct data from `.jelly/LiveTv/SchedulesDirectCountries.json`.
+
+To play a guide channel from a local file, place a playlist such as `demo.m3u` in `.jelly/LiveTv`. Match `tvg-id` to the XMLTV channel ID. This example plays an indexed movie from the media root.
+
+```m3u
+#EXTM3U
+#EXTINF:-1 tvg-id="demo",Demo
+../../Movies/Example.mp4
+```
+
+An administrator can discover the playlist at `GET /LiveTv/Tuners/Discover` and register it with `POST /LiveTv/TunerHosts` using `Type` set to `m3u` and `Url` set to `demo.m3u`. Discovery reads local playlists only. Jelly skips network URLs. Clients request `/Items/{channelId}/PlaybackInfo`, pass a source’s `OpenToken` to `POST /LiveStreams/Open`, and play the returned `MediaSource.Path`. Close the stream with `POST /LiveStreams/Close?liveStreamId={id}`. Set `EnableStreamLooping` to repeat a file. Playback starts at the beginning of the file, independent of the guide clock.
+
+`GET /LiveTv/Info` lists registered tuner IDs. Hosts persist across restarts. Open streams live in memory and require authentication. They serve the original bytes without seeking, transcoding or track selection. Radio playback and `HEAD` are extensions to the video stream route. Resetting, editing or deleting a host ends its active transfers.
+
+Administrators can schedule individual programs and recurring series. All accounts share the timers. Series matching uses program titles. Jelly has no recorder, so a timer moves from `New` to `Error` when recording should start. It expires a day after the program ends.
+
+Place completed MP4, MKV, TS, M2TS or WebM files directly in `.jelly/LiveTv/Recordings`. Jelly lists and streams these files separately from the main library. When an administrator deletes a recording, Jelly moves it to a hidden `.archive-<uuid>` subdirectory. Move it back to restore it.
 
 ## Organize music
+
+Place `Track.lrc` beside `Track.flac` for timed lyrics. The lyrics API also accepts LRC and plain text uploads. Remote searches are optional. Set `JFRS_LRCLIB=1` for lyrics or `JFRS_ITUNES=1` for music metadata. Enabling these providers sends search terms to external services.
 
 Jelly reads audio tags with `ffprobe`. It uses the title, artist, album, album artist, genre, date, disc, and track tags. Albums group by album name and album artist. Without an album artist tag, Jelly uses the artist. A track with a guest artist still belongs to the album artist's album. Theme songs and soundtracks linked to a movie stay out of music listings.
 
@@ -178,7 +202,7 @@ Use a UTF-8 XML file of up to 1 MiB. Place `Film.nfo` beside `Film.mp4` or use `
 
 For TV, use `<tvshow>` in `tvshow.nfo`, `<season>` in `season.nfo`, and `<episodedetails>` in an NFO named after each episode. With episodes directly in the show directory, use `season01.nfo` for season 1. Episode numbers still come from video filenames.
 
-Refresh the library after an edit. A new title changes search results while retaining the item ID, favorites, and playback position. Removing the NFO restores the filename or folder title. Jelly ignores malformed XML, DTDs, oversized files, and symlinks. By default, IMDb, TMDb, and TVDB IDs stay local.
+Refresh the library after an edit. Each scan reads and hashes NFO files up to 1 MiB, including files whose size and modification time stayed the same. A new title changes search results while retaining the item ID, favorites, and playback position. Removing the NFO restores the filename or folder title. Jelly ignores malformed XML, DTDs, oversized files, and symlinks. By default, IMDb, TMDb, and TVDB IDs stay local.
 
 Use `/Genres`, `/Studios`, `/Persons`, and `/Years` to discover names and IDs. Try `/Items?genres=Drama&years=2024` or `/Items?personIds=<id>`. Request `fields=Overview&fields=People` to include plots and cast in lists.
 
@@ -192,7 +216,18 @@ Administrators can manage the following settings.
 
 - **Devices.** `/Devices` lists signed-in devices by `DeviceId`. `POST /Devices/Options?id=<device>` sets a custom name of up to 128 characters. `DELETE /Devices?id=<device>` signs that device out.
 - **Branding.** `POST /System/Configuration/Branding` sets the login disclaimer, custom CSS, and splash screen option. `POST /Branding/Splashscreen` accepts a PNG or JPEG of up to 16 MiB. `DELETE` restores the default image. Branding is public and persists in SQLite.
-- **Diagnostics.** `/System/Info/Storage` reports space for the database, web, and media folders. `/System/Logs` offers one `startup.log` with the latest scan counts. It excludes passwords, tokens, and paths.
+- **Diagnostics.** `/System/Info/Storage` reports space for the database, web, and media folders. `/System/Logs` includes the latest scan summary and up to 20 client logs of at most 256 KiB each. Client logs may contain private information. Administrators can read server events at `/System/ActivityLog/Entries`.
+- **Setup.** Start a fresh database with `JFRS_ADMIN=1` and `JFRS_SETUP=1`. Sign in with the environment account before creating a managed administrator via `POST /Startup/User`. Finish with `POST /Startup/Complete`. The network setting `EnableRemoteAccess` checks the directly connected peer. A reverse proxy must enforce its own network policy.
+- **Application keys.** `POST /Auth/Keys?app=Example` returns the secret once in the `X-Emby-Token` header. Keys follow the issuing administrator’s account and session revocations. The `AccessToken` field in the list is a revocation ID for `DELETE /Auth/Keys/{key}`.
+- **Tasks.** Schedule a library scan at startup, at intervals, daily or weekly. `POST /System/Shutdown` stops Jelly. `POST /System/Restart` replaces the process on Unix. A service manager may relaunch a stopped process.
+
+### Back up the database
+
+`POST /Backup/Create` saves a SQLite snapshot under `<database>.backups`. Back up media and sidecars separately. To restore a listed snapshot, set `JFRS_RESTORE=1`, start Jelly, and send its filename as `ArchiveFileName` to `POST /Backup/Restore`. Keep the option enabled for the next restart. Jelly checks integrity, server ID and media root before replacing the database. It retains the previous database as `before-restore-<uuid>.sqlite` and clears sessions and Quick Connect approvals. Changes made after the snapshot will be absent from the restored database.
+
+### Local channels and dashboard extensions
+
+The [channel fixture](../scripts/check_channels.py) shows how to group indexed videos in `.jelly/Channels.json`. Dashboard extensions use [JSON descriptors](../scripts/check_plugins.py) in `.jelly/Plugins/registry.json`. A repository URL such as `local://catalog.json` refers to `.jelly/Repositories/catalog.json`. Installation copies a descriptor into SQLite immediately or at restart with `installOnRestart=true`. Jelly does not execute Jellyfin plugin assemblies.
 
 ## Identify movies and series with TMDb
 
@@ -216,7 +251,7 @@ Jellyfin Web shows Collections and Playlists when at least one group of that typ
 
 Place UTF-8 SRT or WebVTT files next to a movie or episode. Use the same filename stem, optionally followed by a language code and flags. For example, `A film.spa.forced.srt` and `A film.eng.vtt` belong to `A film.mp4`. Refresh the library after adding, removing, or renaming files.
 
-Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Embedded subtitle extraction, subtitle uploads, and provider downloads are not implemented.
+Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../scripts/check_remote_subtitles.py). Embedded subtitle extraction remains unavailable.
 
 ### Add fallback fonts
 

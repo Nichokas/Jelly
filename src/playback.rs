@@ -3,6 +3,7 @@ use crate::{
     auth::User,
     catalog,
     sessions::{self, PlaybackInfo, Report},
+    versions,
 };
 use axum::{
     Extension, Json, Router,
@@ -132,12 +133,60 @@ async fn info(
     Query(query): Query<Options>,
     body: Option<Json<Options>>,
 ) -> ApiResult<Json<Value>> {
-    let item = catalog::find(&app, &user, &id).await?;
+    let options = body.unwrap_or_default().0;
+    let selected = query
+        .media_source_id
+        .as_deref()
+        .or(options.media_source_id.as_deref())
+        .filter(|id| !id.is_empty());
+    let item = match catalog::find(&app, &user, &id).await {
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            let mut sources = crate::livetv::channel_sources(&app, &id, selected).await?;
+            if query.enable_direct_play.or(options.enable_direct_play) == Some(false) {
+                sources.clear();
+            }
+            return Ok(playback_response(sources));
+        }
+        result => result?,
+    };
+    let selected = selected.map(|id| id.replace('-', ""));
+    let mut sources = Vec::new();
+    if selected.as_ref().is_none_or(|id| id == &item.id)
+        && let Some(source) = negotiate(&app, &item, &query, &options)?
+    {
+        sources.push(source);
+    }
+    if item.media_type() == "Video" {
+        for id in versions::alternates(&app, &item.id).await? {
+            if selected.as_ref().is_some_and(|want| want != &id) {
+                continue;
+            }
+            let alternate = catalog::find(&app, &user, &id).await?;
+            if let Some(source) = negotiate(&app, &alternate, &query, &options)? {
+                sources.push(source);
+            }
+        }
+    }
+    Ok(playback_response(sources))
+}
+
+fn playback_response(sources: Vec<Value>) -> Json<Value> {
+    if sources.is_empty() {
+        return Json(json!({"MediaSources":[],"ErrorCode":"NoCompatibleStream"}));
+    }
+    Json(json!({"MediaSources":sources,"PlaySessionId":Uuid::new_v4().simple().to_string()}))
+}
+
+fn negotiate(
+    app: &App,
+    item: &catalog::Item,
+    query: &Options,
+    options: &Options,
+) -> ApiResult<Option<Value>> {
     let mut source = item.source()?;
     let streams = source["MediaStreams"]
         .as_array()
         .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    let options = body.unwrap_or_default().0;
     let profiles = options
         .device_profile
         .as_ref()
@@ -151,22 +200,18 @@ async fn info(
         }
         _ => true,
     };
-    let valid = !query
-        .media_source_id
-        .or(options.media_source_id)
-        .is_some_and(|source_id| source_id != item.id)
-        && streams
-            .iter()
-            .any(|track| track["Type"] == item.media_type());
+    let valid = streams
+        .iter()
+        .any(|track| track["Type"] == item.media_type());
     let direct = fits
         && query.enable_direct_play.or(options.enable_direct_play) != Some(false)
-        && profiles.is_none_or(|list| list.iter().any(|profile| profile.matches(&item, streams)));
+        && profiles.is_none_or(|list| list.iter().any(|profile| profile.matches(item, streams)));
     let convert = app.encoder.is_some()
         && item.media_type() == "Video"
         && query.enable_transcoding.or(options.enable_transcoding) != Some(false)
         && limit.is_none_or(|max| max >= 228_000)
-        && options.device_profile.is_none_or(|device| {
-            device.transcoding_profiles.is_some_and(|list| {
+        && options.device_profile.as_ref().is_none_or(|device| {
+            device.transcoding_profiles.as_ref().is_some_and(|list| {
                 list.iter().any(|profile| {
                     profile.kind == "Video"
                         && profile.protocol.as_deref() == Some("http")
@@ -177,9 +222,7 @@ async fn info(
             })
         });
     if !valid || (!direct && !convert) {
-        return Ok(Json(
-            json!({"MediaSources":[],"ErrorCode":"NoCompatibleStream"}),
-        ));
+        return Ok(None);
     }
     let selection = query
         .subtitle_stream_index
@@ -210,9 +253,7 @@ async fn info(
         source["TranscodingContainer"] = json!("ts");
         source["TranscodingSubProtocol"] = json!("http");
     }
-    Ok(Json(
-        json!({"MediaSources":[source],"PlaySessionId":Uuid::new_v4().simple().to_string()}),
-    ))
+    Ok(Some(source))
 }
 
 async fn progress(
@@ -222,20 +263,28 @@ async fn progress(
     body: Bytes,
 ) -> ApiResult<StatusCode> {
     let event = PlaybackInfo::parse(&body)?;
-    if let Some(position) = event.position_ticks {
-        if position < 0 {
-            return Err(ApiError(StatusCode::BAD_REQUEST));
-        }
+    let id = event.item_id.replace('-', "");
+    if event.position_ticks.is_some_and(|ticks| ticks < 0) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let failed = matches!(kind, Report::Stop) && event.failed == Some(true);
+    if !failed && (event.position_ticks.is_some() || !matches!(kind, Report::Progress)) {
+        let started = matches!(kind, Report::Start);
+        let completed = matches!(kind, Report::Stop) && event.position_ticks.is_none();
         let changed = sqlx::query("WITH playback AS (
-                SELECT id, coalesce(duration_ticks > 0 AND ? >= duration_ticks * 0.95, 0) AS finished
-                FROM items WHERE id=?
+                SELECT id, ?1 OR coalesce(duration_ticks > 0 AND ?2 > 0 AND
+                    (duration_ticks < ?3 OR ?2 > duration_ticks * 0.90), 0) AS finished,
+                    coalesce(?2 < duration_ticks * 0.05,0) AS early
+                FROM items WHERE id=?4
             ) INSERT INTO progress(user_id,item_id,position,played,play_count,last_played)
-            SELECT ?,id,CASE WHEN finished THEN 0 ELSE ? END,finished,finished,? FROM playback WHERE true
-            ON CONFLICT(user_id,item_id) DO UPDATE SET position=excluded.position,
-                played=excluded.played, last_played=excluded.last_played,
-                play_count=progress.play_count+(excluded.played AND NOT progress.played)")
-            .bind(position).bind(event.item_id.replace('-',"")).bind(&user.id).bind(position)
-            .bind(chrono::Utc::now().to_rfc3339()).execute(&app.db).await?;
+            SELECT ?5,id,CASE WHEN finished OR early THEN 0 ELSE coalesce(?2,0) END,
+                finished,?6 OR finished,?7 FROM playback WHERE true
+            ON CONFLICT(user_id,item_id) DO UPDATE SET
+                position=CASE WHEN ?6 AND ?2 IS NULL THEN progress.position ELSE excluded.position END,
+                played=progress.played OR excluded.played, last_played=excluded.last_played,
+                play_count=progress.play_count+(?6 OR ?1 OR (excluded.played AND progress.play_count=0))")
+            .bind(completed).bind(event.position_ticks).bind(app.min_resume_ticks).bind(id)
+            .bind(&user.id).bind(started).bind(chrono::Utc::now().to_rfc3339()).execute(&app.db).await?;
         if changed.rows_affected() == 0 {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }

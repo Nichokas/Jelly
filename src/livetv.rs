@@ -1,8 +1,12 @@
 //! Live TV guide browsing over the local XMLTV file described in `livetv/xmltv.rs`.
 //!
-//! Only guide data is served. There are no tuners, streams, recordings or timers, so
-//! channel DTOs carry no media sources and a series timer filter matches nothing.
+//! M3U tuners link XMLTV channels to indexed files. PlaybackInfo advertises tokens
+//! for LiveStreams/Open. External recordings and guide timers are independent.
 
+mod providers;
+mod timers;
+mod tuners;
+pub(crate) use tuners::channel_sources;
 mod xmltv;
 
 use crate::{ApiError, ApiResult, App, auth::User};
@@ -29,6 +33,9 @@ pub fn routes() -> Router<App> {
         .route("/LiveTv/Programs", get(programs).post(programs_post))
         .route("/LiveTv/Programs/Recommended", get(recommended))
         .route("/LiveTv/Programs/{id}", get(program))
+        .merge(timers::routes())
+        .merge(providers::routes())
+        .merge(tuners::routes())
 }
 
 /// Query options shared by every guide operation. GET query strings and the POST body
@@ -345,7 +352,13 @@ fn program_dto(app: &App, guide: &Guide, program: &Program, overview: bool) -> V
     dto
 }
 
-fn channel_dto(app: &App, guide: &Guide, index: usize, current: Option<&Program>) -> Value {
+fn channel_dto(
+    app: &App,
+    guide: &Guide,
+    marks: &timers::Marks,
+    index: usize,
+    current: Option<&Program>,
+) -> Value {
     let channel = &guide.channels[index];
     let mut dto = json!({
         "Id": channel.id, "Name": channel.name, "Type": "TvChannel", "ServerId": app.server_id,
@@ -356,7 +369,9 @@ fn channel_dto(app: &App, guide: &Guide, index: usize, current: Option<&Program>
         dto["Number"] = json!(number);
     }
     if let Some(program) = current {
-        dto["CurrentProgram"] = program_dto(app, guide, program, false);
+        let mut current = program_dto(app, guide, program, false);
+        timers::mark(&mut current, marks);
+        dto["CurrentProgram"] = current;
     }
     dto
 }
@@ -457,10 +472,11 @@ async fn channels(
     });
     let current = current_programs(&guide, now);
     let add_current = params.add_current_program != Some(false);
+    let marks = timers::marks(&app, &guide).await?;
     let (total, page) = params.page(indices);
     let items = page
         .into_iter()
-        .map(|i| channel_dto(&app, &guide, i, current[i].filter(|_| add_current)))
+        .map(|i| channel_dto(&app, &guide, &marks, i, current[i].filter(|_| add_current)))
         .collect();
     Ok(result(total, params.start_index, items))
 }
@@ -480,7 +496,8 @@ async fn channel(
         .position(|channel| channel.id == id)
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let current = current_programs(&guide, Utc::now())[index];
-    Ok(Json(channel_dto(&app, &guide, index, current)))
+    let marks = timers::marks(&app, &guide).await?;
+    Ok(Json(channel_dto(&app, &guide, &marks, index, current)))
 }
 
 /// Lowercased names of series this user has started, for ranking recommendations.
@@ -500,8 +517,8 @@ async fn watched_series(app: &App, user: &User) -> ApiResult<HashSet<String>> {
 
 async fn search(app: App, user: User, params: Params, recommended: bool) -> ApiResult<Json<Value>> {
     params.check_user(&user)?;
-    // Jellyfin Web asks for upcoming airings of a library series by its item ID. An
-    // unknown series, or any series timer since none exist, matches no programs.
+    // Jellyfin Web asks for upcoming airings of a library series by its item ID, and for
+    // the programs a series timer covers by title. An unknown series matches nothing.
     let series = match &params.library_series_id {
         Some(id) => {
             let name: Option<String> =
@@ -516,9 +533,13 @@ async fn search(app: App, user: User, params: Params, recommended: bool) -> ApiR
         }
         None => None,
     };
-    if params.series_timer_id.is_some() {
-        return Ok(result(0, params.start_index, Vec::new()));
-    }
+    let series = match &params.series_timer_id {
+        Some(id) => match timers::series_name(&app, id).await? {
+            Some(name) if series.as_ref().is_none_or(|series| *series == name) => Some(name),
+            _ => return Ok(result(0, params.start_index, Vec::new())),
+        },
+        None => series,
+    };
     let guide = xmltv::load(&app).await;
     let now = Utc::now();
     let mut found: Vec<&Program> = guide
@@ -557,10 +578,15 @@ async fn search(app: App, user: User, params: Params, recommended: bool) -> ApiR
         });
     }
     let overview = params.wants("overview");
+    let marks = timers::marks(&app, &guide).await?;
     let (total, page) = params.page(found);
     let items = page
         .into_iter()
-        .map(|p| program_dto(&app, &guide, p, overview))
+        .map(|p| {
+            let mut dto = program_dto(&app, &guide, p, overview);
+            timers::mark(&mut dto, &marks);
+            dto
+        })
         .collect();
     Ok(result(total, params.start_index, items))
 }
@@ -606,5 +632,8 @@ async fn program(
         .iter()
         .find(|program| program.id == id)
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    Ok(Json(program_dto(&app, &guide, program, true)))
+    let marks = timers::marks(&app, &guide).await?;
+    let mut dto = program_dto(&app, &guide, program, true);
+    timers::mark(&mut dto, &marks);
+    Ok(Json(dto))
 }

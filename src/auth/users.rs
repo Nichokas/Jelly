@@ -137,6 +137,7 @@ pub(super) fn routes() -> Router<App> {
         .route("/Users", get(list).post(update))
         .route("/Users/Me", get(me))
         .route("/Users/New", post(create))
+        .route("/Startup/User", post(startup_user))
         .route("/Users/Password", post(password))
         .route("/Users/Configuration", post(update_configuration))
         .route("/Users/{userId}", get(by_id).delete(remove))
@@ -616,6 +617,43 @@ async fn password(
         return Err(status(StatusCode::CONFLICT));
     }
     revoke(&mut tx, &id, own.then_some(user.session_id.as_str())).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// The environment account remains under operator control. Setup provisions
+// the first managed administrator once.
+async fn startup_user(
+    _: crate::diagnostics::Admin,
+    State(app): State<App>,
+    Json(dto): Json<CreateUserByName>,
+) -> ApiResult<StatusCode> {
+    if !valid_name(&dto.name) {
+        return Err(status(StatusCode::BAD_REQUEST));
+    }
+    let hash = hash(new_password(dto.password.as_deref())?).await?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let setup: bool = sqlx::query_scalar(
+        "SELECT NOT(value->>'IsStartupWizardCompleted') FROM settings WHERE key='configuration'",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !setup {
+        return Err(status(StatusCode::FORBIDDEN));
+    }
+    let id = Uuid::new_v4().simple().to_string();
+    let inserted = sqlx::query("INSERT OR IGNORE INTO settings VALUES ('setup_user',?)")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(status(StatusCode::CONFLICT));
+    }
+    let write=sqlx::query("INSERT INTO users(id,name,password_hash,is_admin) VALUES (?,?,?,1) ON CONFLICT(name) DO NOTHING")
+        .bind(&id).bind(dto.name).bind(hash).execute(&mut *tx).await?;
+    if write.rows_affected() == 0 {
+        return Err(status(StatusCode::CONFLICT));
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

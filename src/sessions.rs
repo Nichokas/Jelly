@@ -900,6 +900,7 @@ pub enum Report {
 pub struct PlaybackInfo {
     pub item_id: String,
     pub position_ticks: Option<i64>,
+    pub failed: Option<bool>,
     can_seek: Option<bool>,
     is_paused: Option<bool>,
     is_muted: Option<bool>,

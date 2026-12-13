@@ -14,6 +14,16 @@ CREATE TABLE IF NOT EXISTS items(
 CREATE INDEX IF NOT EXISTS by_name ON items(name, id);
 CREATE INDEX IF NOT EXISTS by_kind ON items(kind, name, id);
 CREATE INDEX IF NOT EXISTS by_added ON items(added DESC, id);
+CREATE TABLE IF NOT EXISTS video_versions(
+    alternate TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    main TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    CHECK(main <> alternate)
+);
+CREATE INDEX IF NOT EXISTS video_versions_main ON video_versions(main);
+CREATE TABLE IF NOT EXISTS lyrics(
+    owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    content TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS music_tracks(
     item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     title TEXT,
@@ -40,6 +50,13 @@ CREATE TABLE IF NOT EXISTS subtitles(
     stream TEXT NOT NULL,
     PRIMARY KEY(owner,stream_index)
 );
+CREATE TABLE IF NOT EXISTS subtitle_uploads(
+    id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    stream TEXT NOT NULL,
+    content TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS subtitle_uploads_owner ON subtitle_uploads(owner);
 CREATE VIEW IF NOT EXISTS track_languages AS
     SELECT items.id AS owner, value->>'Type' AS kind, value->>'Language' AS language
         FROM items, json_each(items.streams)
@@ -135,3 +152,29 @@ CREATE VIEW IF NOT EXISTS catalog_images AS
     UNION ALL
     SELECT owner,image_type,path,tag,size,0 FROM artwork a
     WHERE NOT EXISTS (SELECT 1 FROM downloaded_images d WHERE d.owner=a.owner AND d.image_type=a.image_type);
+CREATE TABLE IF NOT EXISTS activity_log(
+    id INTEGER PRIMARY KEY,
+    created_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    overview TEXT NOT NULL,
+    severity TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS virtual_folders(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    kind TEXT NOT NULL,
+    options TEXT NOT NULL,
+    paths TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS client_logs(
+    name TEXT PRIMARY KEY,
+    created TEXT NOT NULL,
+    content TEXT NOT NULL
+);
+
+-- Activate the dashboard packages queued for this launch in the schema transaction.
+INSERT OR REPLACE INTO settings(key,value)
+    SELECT replace(key,'dashboard:pending:','dashboard:installed:'),value FROM settings
+    WHERE key GLOB 'dashboard:pending:*';
+DELETE FROM settings WHERE key GLOB 'dashboard:pending:*';

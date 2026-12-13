@@ -390,19 +390,13 @@ async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn delete(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-) -> ApiResult<StatusCode> {
-    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+pub(super) async fn delete(db: &mut SqliteConnection, user: &User, id: &str) -> ApiResult<()> {
+    let playlist = Playlist::load(db, user, id, Access::Owner).await?;
     sqlx::query("DELETE FROM playlists WHERE id=?")
         .bind(playlist.id)
-        .execute(&mut *tx)
+        .execute(db)
         .await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 enum Edit {

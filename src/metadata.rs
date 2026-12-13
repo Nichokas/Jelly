@@ -10,6 +10,8 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 use tokio::{io::AsyncReadExt, task};
 use uuid::Uuid;
 
+pub(crate) const MAX_NFO_BYTES: u64 = 1024 * 1024;
+
 struct Source {
     kind: &'static str,
     fallback: String,
@@ -155,7 +157,7 @@ async fn read(root: Arc<Dir>, path: String, kind: &'static str) -> anyhow::Resul
     let Ok((file, size)) = task::spawn_blocking(move || open_media(&root, &path)).await? else {
         return Ok(None);
     };
-    if size > 1024 * 1024 {
+    if size > MAX_NFO_BYTES {
         return Ok(None);
     }
     let mut xml = String::new();

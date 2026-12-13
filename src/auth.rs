@@ -1,4 +1,5 @@
 mod devices;
+mod keys;
 mod quick_connect;
 mod users;
 
@@ -196,6 +197,11 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
         );
         CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id);
         CREATE INDEX IF NOT EXISTS sessions_by_expiry ON sessions(expires_at);
+        CREATE TABLE IF NOT EXISTS app_keys (
+            id INTEGER PRIMARY KEY,
+            session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+            created INTEGER NOT NULL DEFAULT (unixepoch())
+        );
         CREATE TABLE IF NOT EXISTS preferences (
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             client TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
@@ -274,6 +280,7 @@ pub fn routes() -> Router<App> {
             get(preferences).post(save_preferences),
         )
         .merge(devices::routes())
+        .merge(keys::routes())
         .merge(quick_connect::routes())
         .merge(users::routes())
 }

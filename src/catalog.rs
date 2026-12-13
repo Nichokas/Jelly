@@ -1,3 +1,4 @@
+mod channels;
 mod collections;
 mod discovery;
 mod extras;
@@ -25,6 +26,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .merge(facets::routes())
         .merge(collections::routes())
+        .merge(channels::routes())
         .merge(discovery::routes())
         .merge(extras::routes())
         .merge(playlists::routes())
@@ -33,7 +35,9 @@ pub fn routes() -> Router<App> {
         .route("/UserViews", get(views))
         .route("/UserViews/GroupingOptions", get(grouping_options))
         .route("/Library/MediaFolders", get(views))
-        .route("/Items", get(list))
+        .route("/Items", get(list).delete(delete_groups))
+        .route("/Items/Root", get(root))
+        .route("/Items/Suggestions", get(suggestions))
         .route("/Shows/{id}/Seasons", get(seasons))
         .route("/Shows/{id}/Episodes", get(episodes))
         .route("/Shows/NextUp", get(next_up))
@@ -59,13 +63,38 @@ async fn delete_group(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    if let Some(status) = collections::delete(&app, &user, &id).await? {
-        return Ok(status);
-    }
-    playlists::delete(State(app), Extension(user), Path(id)).await
+    remove_groups(&app, &user, &id).await
 }
 
-async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
+async fn delete_groups(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    query: Browse,
+) -> ApiResult<StatusCode> {
+    remove_groups(&app, &user, &query.ids).await
+}
+
+async fn remove_groups(app: &App, user: &User, ids: &str) -> ApiResult<StatusCode> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let mut seen = std::collections::HashSet::new();
+    for value in ids.split(',') {
+        let id =
+            uuid::Uuid::parse_str(value.trim()).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+        if !seen.insert(id) {
+            continue;
+        }
+        let id = id.simple().to_string();
+        if !collections::delete(&mut tx, app, user, &id).await? {
+            playlists::delete(&mut tx, user, &id).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+type Library = (&'static str, &'static str, &'static str);
+
+pub(crate) async fn libraries(app: &App) -> ApiResult<Vec<Library>> {
     let mut views = vec![(MOVIES, "Movies", "movies"), (MUSIC, "Music", "music")];
     if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE parent_id=?)")
         .bind(TV)
@@ -74,6 +103,11 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     {
         views.push((TV, "TV Shows", "tvshows"));
     }
+    Ok(views)
+}
+
+async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
+    let mut views = libraries(app).await?;
     if playlists::has_visible(app, user).await? {
         views.push((playlists::FOLDER, "Playlists", "playlists"));
     }
@@ -83,7 +117,7 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     {
         views.push((collections::FOLDER, "Collections", "boxsets"));
     }
-    Ok(views
+    let mut items: Vec<Value> = views
         .into_iter()
         .map(|(id, name, collection)| {
             json!({
@@ -92,7 +126,46 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
                 "DisplayPreferencesId":id, "ImageTags":{}, "BackdropImageTags":[]
             })
         })
-        .collect())
+        .collect();
+    items.extend(crate::environment::views(app).await?);
+    Ok(items)
+}
+
+const ROOT: &str = "df669d811b67485585d42af438320d77";
+
+async fn root(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Query(q): Query<UserQuery>,
+) -> ApiResult<Json<Value>> {
+    if let Some(id) = q.user_id {
+        check_legacy_user(&user, &id)?;
+    }
+    root_item(&app, &user).await
+}
+
+async fn root_item(app: &App, user: &User) -> ApiResult<Json<Value>> {
+    Ok(Json(
+        json!({"Name":"Media", "Id":ROOT, "ServerId":app.server_id,
+        "Type":"UserRootFolder", "IsFolder":true, "MediaType":"Unknown",
+        "ChildCount":folders(app,user).await?.len()}),
+    ))
+}
+
+async fn suggestions(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    mut query: Browse,
+) -> ApiResult<Json<Value>> {
+    query.enable_total_record_count.get_or_insert(false);
+    query.is_played = Some(false);
+    query.recursive = true;
+    query.sort_by = "DateCreated".into();
+    query.sort_order = "Descending".into();
+    if query.include_item_types.is_empty() {
+        query.include_item_types = "Movie,Episode,Audio".into();
+    }
+    browse(&app, &user, query, Page::Library).await
 }
 
 async fn views(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<Json<Value>> {
@@ -149,7 +222,7 @@ async fn filters(
 async fn counts(State(app): State<App>) -> ApiResult<Json<Value>> {
     let (artists, albums) = music::counts(&app).await?;
     let (total, movies, songs, series, episodes): (i64, i64,i64,i64,i64) =
-        sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries WHERE id NOT IN (SELECT child FROM extras)")
+        sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries WHERE id NOT IN (SELECT child FROM extras) AND id NOT IN (SELECT alternate FROM video_versions)")
             .fetch_one(&app.db)
             .await?;
     Ok(Json(
@@ -386,7 +459,7 @@ struct Browse {
     search_term: String,
     #[serde(alias = "ParentId")]
     parent_id: String,
-    #[serde(alias = "IncludeItemTypes")]
+    #[serde(alias = "IncludeItemTypes", alias = "type", alias = "Type")]
     include_item_types: String,
     #[serde(alias = "ExcludeItemTypes")]
     exclude_item_types: String,
@@ -400,7 +473,7 @@ struct Browse {
     season: Option<u32>,
     #[serde(alias = "IsSpecialSeason")]
     is_special_season: Option<bool>,
-    #[serde(alias = "MediaTypes")]
+    #[serde(alias = "MediaTypes", alias = "mediaType", alias = "MediaType")]
     media_types: String,
     #[serde(alias = "HasSubtitles")]
     has_subtitles: Option<bool>,
@@ -510,6 +583,8 @@ impl FromRequestParts<App> for Browse {
                         | "includeitemtypes"
                         | "excludeitemtypes"
                         | "mediatypes"
+                        | "type"
+                        | "mediatype"
                         | "subtitlelanguages"
                         | "audiolanguages"
                         | "filters"
@@ -697,7 +772,7 @@ fn filtered(
             related ON related.owner=entry.id",
         );
     }
-    sql.push(" WHERE 1");
+    sql.push(" WHERE entry.id NOT IN (SELECT alternate FROM video_versions)");
     extras::restrict(&mut sql, query);
     facets::restrict(&mut sql, query);
     music::restrict(&mut sql, query, groups);
@@ -745,6 +820,7 @@ fn filtered(
         }
         _ => {
             sql.push(" AND (entry.parent_id=").push_bind(parent.clone());
+            crate::environment::include_members(&mut sql, &parent, recursive);
             if recursive {
                 sql.push(" OR entry.series_id=").push_bind(parent.clone());
             }
@@ -938,6 +1014,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .iter()
         .map(|item| item.dto(app, &query.fields))
         .collect::<ApiResult<_>>()?;
+    crate::versions::attach(app, user, &mut items).await?;
     if query.enable_images != Some(false) {
         artwork::attach(app, &mut items).await?;
     } else {
@@ -975,8 +1052,26 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
 async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    query: Browse,
+    mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    if query.parent_id.replace('-', "") == ROOT {
+        if let Some(id) = &query.user_id {
+            check_legacy_user(&user, id)?;
+        }
+        if !query.recursive {
+            let items = folders(&app, &user).await?;
+            let total = items.len();
+            let page: Vec<_> = items
+                .into_iter()
+                .skip(query.start_index as usize)
+                .take(query.limit.unwrap_or(500) as usize)
+                .collect();
+            return Ok(Json(
+                json!({"Items":page,"TotalRecordCount":total,"StartIndex":query.start_index}),
+            ));
+        }
+        query.parent_id.clear();
+    }
     if query.include_item_types.eq_ignore_ascii_case("Playlist")
         || query.parent_id.replace('-', "") == playlists::FOLDER
     {
@@ -1140,6 +1235,9 @@ async fn detail(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    if id.replace('-', "") == ROOT {
+        return root_item(&app, &user).await;
+    }
     if matches!(
         id.as_str(),
         MOVIES | MUSIC | TV | playlists::FOLDER | collections::FOLDER
@@ -1153,6 +1251,9 @@ async fn detail(
     let mut item = match find(&app, &user, &id).await {
         Ok(item) => item.dto(&app, "*")?,
         Err(ApiError(StatusCode::NOT_FOUND)) => {
+            if let Some(folder) = crate::environment::detail(&app, &id).await? {
+                return Ok(Json(folder));
+            }
             if let Some(playlist) = playlists::detail(&app, &user, &id).await? {
                 return Ok(playlist);
             }
@@ -1166,6 +1267,7 @@ async fn detail(
         }
         Err(error) => return Err(error),
     };
+    crate::versions::attach(&app, &user, std::slice::from_mut(&mut item)).await?;
     extras::counts(&app, &mut item).await?;
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))

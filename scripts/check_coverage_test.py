@@ -100,6 +100,22 @@ class Coverage(unittest.TestCase):
                 CONTRACT.check('GET', path, 200, {})
         self.assertEqual(CONTRACT.seen, set())
 
+    def test_web_dashboard_uses_contract_but_assets_are_ignored(self):
+        self.serve(200, 'text/html', b'<html></html>')
+        check.request(self.address, '/web/index.html')
+        self.assertEqual(CONTRACT.seen, set())
+        check.request(self.address, '/web/ConfigurationPage?name=example')
+        self.assertEqual(CONTRACT.seen, {('GET', '/web/ConfigurationPage')})
+        self.serve(404)
+        with self.assertRaisesRegex(AssertionError, 'OpenAPI mismatch'):
+            check.request(self.address, '/web/ConfigurationPages')
+
+    def test_network_configuration_validates_decoded_json(self):
+        self.serve(200, 'application/json', {'EnableRemoteAccess': 'yes'})
+        with self.assertRaisesRegex(AssertionError, 'OpenAPI mismatch'):
+            check.request(self.address, '/System/Configuration/network')
+        self.assertEqual(CONTRACT.seen, set())
+
     def test_query_and_duplicate_arrays_do_not_change_the_operation(self):
         CONTRACT.check('GET', '/Items/Counts?isFavorite=true&ids=a&ids=b&ids=a', 200, COUNTS)
         CONTRACT.check('GET', '/Items/Counts', 200, COUNTS)
@@ -132,6 +148,12 @@ class Coverage(unittest.TestCase):
         check.request(self.address, '/Items/abc/Images/Primary', method='HEAD')
         self.assertEqual(CONTRACT.seen, {('GET', '/Items/{itemId}/Images/{imageType}'),
                                          ('HEAD', '/Items/{itemId}/Images/{imageType}')})
+
+    def test_binary_response_must_match_declared_media_range(self):
+        self.serve(200, 'text/plain', b'not an image')
+        with self.assertRaisesRegex(AssertionError, 'OpenAPI mismatch'):
+            check.request(self.address, '/Items/abc/Images/Primary')
+        self.assertEqual(CONTRACT.seen, set())
 
     def test_json_validated_through_request(self):
         self.serve(200, 'application/json; charset=utf-8', {'MovieCount': 'one'})

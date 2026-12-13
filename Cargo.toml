@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
+base64 = "0.22.1"
 axum = { version = "0.8", features = ["ws"] }
 cap-std = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -22,7 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_urlencoded = "0.7"
 sha2 = "0.10"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "derive"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "derive", "json"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 unicode-normalization = "0.1"

@@ -17,7 +17,11 @@ pub fn search_key(title: &str) -> String {
             if separator && !key.is_empty() {
                 key.push(' ');
             }
-            key.extend(letter.to_lowercase());
+            key.extend(
+                letter
+                    .to_lowercase()
+                    .map(|c| if c == 'ς' { 'σ' } else { c }),
+            );
             separator = false;
         } else {
             separator = true;
@@ -83,10 +87,10 @@ impl Sidecars {
         self.0.is_empty()
     }
 
-    pub fn add(&mut self, path: &str, size: i64, mtime: i64) {
+    pub fn add(&mut self, path: &str, size: i64, revision: impl std::fmt::Display) {
         let tag = Uuid::new_v5(
             &Uuid::NAMESPACE_URL,
-            format!("{path}:{size}:{mtime}").as_bytes(),
+            format!("{path}:{size}:{revision}").as_bytes(),
         );
         let (directory, filename) = path
             .rsplit_once(std::path::MAIN_SEPARATOR)

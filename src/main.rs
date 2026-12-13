@@ -1,26 +1,36 @@
 mod artwork;
 mod attachments;
 mod auth;
+mod backup;
 mod branding;
 mod catalog;
+mod configuration;
 mod diagnostics;
 mod editor;
+mod environment;
 mod extras;
 mod fonts;
 mod library;
+mod lifecycle;
 mod livetv;
 mod localization;
+mod lyrics;
 mod metadata;
 mod nfo;
 mod playback;
+mod plugins;
+mod recordings;
 mod scan;
+mod segments;
 mod sessions;
 mod stream;
 mod subtitles;
 mod syncplay;
+mod tasks;
 mod tmdb;
 mod transcode;
 mod trickplay;
+mod versions;
 mod web;
 
 use anyhow::{Context, ensure};
@@ -45,6 +55,7 @@ pub struct App {
     pub db: SqlitePool,
     pub root: Arc<PathBuf>,
     pub server_id: String,
+    pub min_resume_ticks: i64,
     pub media_dir: Arc<cap_std::fs::Dir>,
     pub scan_lock: Arc<tokio::sync::Mutex<()>>,
     pub login_slots: Arc<tokio::sync::Semaphore>,
@@ -53,8 +64,10 @@ pub struct App {
     pub tmdb: Option<Arc<tmdb::Provider>>,
     pub sessions: sessions::Hub,
     pub syncplay: syncplay::Hub,
+    pub tasks: tasks::Scheduler,
 }
 
+#[derive(Debug)]
 pub struct ApiError(pub StatusCode);
 pub type ApiResult<T> = Result<T, ApiError>;
 
@@ -77,8 +90,15 @@ async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
         ApiError(StatusCode::SERVICE_UNAVAILABLE)
     })?;
     eprintln!("Scan: {stats:?}");
+    diagnostics::scan_completed(&app, &stats).await?;
     tmdb::notify(&app);
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn utc_time() -> Json<Value> {
+    let received = chrono::Utc::now();
+    Json(json!({"RequestReceptionTime":received.to_rfc3339(),
+        "ResponseTransmissionTime":chrono::Utc::now().to_rfc3339()}))
 }
 
 async fn ping() -> Json<&'static str> {
@@ -87,46 +107,68 @@ async fn ping() -> Json<&'static str> {
 
 async fn endpoint(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Json<Value> {
     let ip = peer.ip().to_canonical();
-    let private = match ip {
-        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
-        std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
-    };
-    Json(json!({"IsLocal":ip.is_loopback(), "IsInNetwork":ip.is_loopback() || private}))
+    Json(json!({"IsLocal":ip.is_loopback(), "IsInNetwork":in_network(ip)}))
 }
 
-fn router(app: App, address: SocketAddr) -> Router {
-    let info = json!({
-        "ServerName":"Jelly", "Id":app.server_id, "Version":"12.4.0",
-        "ProductName":"Jelly", "OperatingSystem":env::consts::OS,
-        "StartupWizardCompleted":true, "LocalAddress":format!("http://{address}")
-    });
+fn in_network(ip: std::net::IpAddr) -> bool {
+    ip.is_loopback()
+        || match ip {
+            std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+            std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+        }
+}
+
+fn router(
+    app: App,
+    address: SocketAddr,
+    control: tokio::sync::watch::Sender<lifecycle::Action>,
+) -> Router {
     let protected = auth::routes()
         .merge(artwork::routes())
         .merge(attachments::routes())
         .merge(trickplay::routes())
+        .merge(backup::routes())
         .merge(branding::routes())
         .merge(catalog::routes())
+        .merge(configuration::routes())
         .merge(diagnostics::routes())
         .merge(editor::routes(&app))
+        .merge(environment::routes())
+        .merge(lyrics::routes())
         .merge(fonts::routes())
+        .merge(lifecycle::routes(control))
         .merge(livetv::routes())
         .merge(localization::routes())
         .merge(tmdb::routes(&app))
         .merge(playback::routes())
+        .merge(plugins::routes())
+        .merge(recordings::routes())
+        .merge(segments::routes())
         .merge(sessions::routes())
         .merge(stream::routes())
+        .merge(subtitles::routes())
         .merge(syncplay::routes())
-        .route("/System/Info", get(Json(info.clone())))
+        .merge(tasks::routes())
+        .merge(versions::routes())
+        .route("/System/Info", get(configuration::info))
         .route("/System/Endpoint", get(endpoint))
         .route("/Library/Refresh", post(refresh))
+        .route("/Library/Media/Updated", post(refresh))
+        .route("/Library/Movies/Added", post(refresh))
+        .route("/Library/Movies/Updated", post(refresh))
+        .route("/Library/Series/Added", post(refresh))
+        .route("/Library/Series/Updated", post(refresh))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
     Router::new()
         .merge(auth::public_routes())
         .merge(branding::public_routes())
+        .merge(plugins::public_routes())
         .merge(protected)
-        .route("/System/Info/Public", get(Json::<Value>(info)))
+        .route("/System/Info/Public", get(configuration::info))
         .route("/System/Ping", get(ping).post(ping))
+        .route("/GetUtcTime", get(utc_time))
         .route("/health", get(|| async { "Healthy" }))
+        .layer(axum::Extension(address))
         .with_state(app)
 }
 
@@ -156,6 +198,7 @@ async fn main() -> anyhow::Result<()> {
                 PathBuf::from("jelly.db")
             }
         });
+    backup::apply_pending(&file, &root).await?;
     let options = SqliteConnectOptions::new()
         .filename(file)
         .create_if_missing(true)
@@ -205,17 +248,29 @@ async fn main() -> anyhow::Result<()> {
         .fetch_one(&db)
         .await?;
     auth::init(&db, &username, &password).await?;
+    configuration::init(
+        &db,
+        env::var("JFRS_SETUP").as_deref() == Ok("1")
+            && env::var("JFRS_ADMIN").as_deref() == Ok("1"),
+    )
+    .await?;
     drop(password);
     let app = App {
         tmdb: tmdb::Provider::configured()?,
         admin: (env::var("JFRS_ADMIN").as_deref() == Ok("1")).then_some(username),
         db,
         server_id,
+        min_resume_ticks: i64::from(
+            env::var("JFRS_MIN_RESUME_SECONDS")
+                .unwrap_or_else(|_| "300".into())
+                .parse::<u32>()?,
+        ) * 10_000_000,
         root: Arc::new(root),
         media_dir: Arc::new(media_dir),
         scan_lock: Arc::default(),
         sessions: sessions::Hub::default(),
         syncplay: syncplay::Hub::default(),
+        tasks: tasks::Scheduler::default(),
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         encoder: (cfg!(target_os = "linux") && env::var("JFRS_TRANSCODE").as_deref() == Ok("1"))
             .then(|| Arc::new(tokio::sync::Semaphore::new(1))),
@@ -223,16 +278,32 @@ async fn main() -> anyhow::Result<()> {
     let stats = scan::scan(&app).await?;
     eprintln!("Scan: {stats:?}");
     diagnostics::startup(&app, &stats).await?;
+    tasks::init(&app).await?;
     tmdb::start(&app);
-    let routes = router(app, address).merge(web);
+    let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);
+    let result = signal.clone();
+    let routes = router(app.clone(), address, control)
+        .merge(web)
+        .layer(middleware::from_fn_with_state(app, configuration::access));
     println!("{address}");
     axum::serve(
         listener,
         routes.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
+    .with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => (),
+            _ = signal.changed() => (),
+        }
     })
     .await?;
+    #[cfg(unix)]
+    if *result.borrow() == lifecycle::Action::Restart {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new(env::current_exe()?)
+            .env("JFRS_BIND", address.to_string())
+            .exec();
+        return Err(error.into());
+    }
     Ok(())
 }

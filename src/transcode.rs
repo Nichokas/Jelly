@@ -13,6 +13,8 @@ use tokio_util::io::ReaderStream;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamOptions {
+    #[serde(alias = "MediaSourceId")]
+    pub media_source_id: Option<String>,
     #[serde(rename = "static", alias = "Static")]
     direct: Option<bool>,
     #[serde(alias = "VideoCodec")]

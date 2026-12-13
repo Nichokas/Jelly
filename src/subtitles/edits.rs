@@ -1,0 +1,154 @@
+use super::{Timing, convert};
+use crate::{ApiError, ApiResult, App, diagnostics::Admin};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{delete, post},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Deserialize;
+use serde_json::json;
+use sqlx::SqliteConnection;
+
+const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
+const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND);
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/Videos/{itemId}/Subtitles", post(upload))
+        .route("/Videos/{itemId}/Subtitles/{index}", delete(remove))
+}
+
+// The catalog index is rebuilt on every sidecar scan. Uploads live separately
+// so their content survives changes to the embedded and sidecar stream counts.
+pub(super) async fn reindex(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    let uploads: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id,owner,stream FROM subtitle_uploads ORDER BY owner,id")
+            .fetch_all(&mut *db)
+            .await?;
+    for (id, owner, stream) in uploads {
+        index(db, id, &owner, &stream).await?;
+    }
+    Ok(())
+}
+
+async fn index(db: &mut SqliteConnection, id: i64, owner: &str, stream: &str) -> sqlx::Result<()> {
+    let next: i64 = sqlx::query_scalar(
+        "SELECT 1+max(
+            coalesce((SELECT max(value->>'Index') FROM json_each(items.streams)),-1),
+            coalesce((SELECT max(stream_index) FROM subtitles WHERE owner=items.id),-1)
+         ) FROM items WHERE id=?",
+    )
+    .bind(owner)
+    .fetch_one(&mut *db)
+    .await?;
+    let url = format!("/Videos/{owner}/{owner}/Subtitles/{next}/Stream.vtt");
+    // Scanned paths are relative, so this key cannot name an on-disk sidecar.
+    sqlx::query(
+        "INSERT INTO subtitles(owner,stream_index,path,stream)
+        VALUES (?,?,?,json_set(?, '$.Index', ?, '$.DeliveryUrl', ?))",
+    )
+    .bind(owner)
+    .bind(next)
+    .bind(format!("/uploads/{id}"))
+    .bind(stream)
+    .bind(next)
+    .bind(url)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(super) struct Upload {
+    pub(super) language: String,
+    pub(super) format: String,
+    pub(super) is_forced: bool,
+    pub(super) is_hearing_impaired: bool,
+    pub(super) data: String,
+}
+
+async fn upload(
+    _: Admin,
+    State(app): State<App>,
+    Path(item): Path<String>,
+    Json(upload): Json<Upload>,
+) -> ApiResult<StatusCode> {
+    store(&app, &item, upload).await
+}
+
+pub(super) async fn store(app: &App, item: &str, upload: Upload) -> ApiResult<StatusCode> {
+    let owner = item.replace('-', "");
+    let codec = upload.format.to_ascii_lowercase();
+    let language = upload.language.to_ascii_lowercase();
+    if !matches!(codec.as_str(), "vtt" | "srt")
+        || !(2..=3).contains(&language.len())
+        || !language.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return Err(INVALID);
+    }
+    let text = if upload.data.contains(" --> ") {
+        upload.data
+    } else {
+        String::from_utf8(STANDARD.decode(upload.data).map_err(|_| INVALID)?)
+            .map_err(|_| INVALID)?
+    };
+    if !convert(&text, "srt", Timing::default())?.contains(" --> ") {
+        return Err(INVALID);
+    }
+    let stream = json!({
+        "Type":"Subtitle","Codec":codec,"Language":language,
+        "DisplayTitle":language,"IsExternal":true, "IsDefault":false,
+        "IsForced":upload.is_forced,"IsHearingImpaired":upload.is_hearing_impaired,
+        "IsTextSubtitleStream":true,"SupportsExternalStream":true,
+        "DeliveryMethod":"External","IsExternalUrl":false
+    })
+    .to_string();
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO subtitle_uploads(owner,stream,content)
+         SELECT id,?,? FROM items WHERE id=? AND kind='Movie' RETURNING id",
+    )
+    .bind(&stream)
+    .bind(text)
+    .bind(&owner)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(MISSING)?;
+    index(&mut tx, id, &owner, &stream).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove(
+    _: Admin,
+    State(app): State<App>,
+    Path((item, index)): Path<(String, u32)>,
+) -> ApiResult<StatusCode> {
+    let owner = item.replace('-', "");
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let path: String =
+        sqlx::query_scalar("SELECT path FROM subtitles WHERE owner=? AND stream_index=?")
+            .bind(&owner)
+            .bind(index)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(MISSING)?;
+    let id = path
+        .strip_prefix("/uploads/")
+        .ok_or(ApiError(StatusCode::FORBIDDEN))?;
+    sqlx::query("DELETE FROM subtitle_uploads WHERE id=? AND owner=?")
+        .bind(id)
+        .bind(&owner)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM subtitles WHERE owner=? AND stream_index=?")
+        .bind(owner)
+        .bind(index)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}

@@ -1,0 +1,67 @@
+"""Merge two local cuts, select the alternate file, then split without deleting media."""
+
+import secrets
+import subprocess
+from uuid import UUID, uuid4
+
+
+def run(check, directory):
+    media = directory / 'media'
+    original, _ = check.fixture(media)
+    alternate = media / 'Short cut.mp4'
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(original),
+                    '-t', '2', '-c', 'copy', str(alternate)], check=True)
+    password = secrets.token_urlsafe()
+    settings = {'JFRS_ADMIN': '1'}
+    movies = '/Items?includeItemTypes=Movie&fields=MediaSources'
+
+    def get(path, **kwargs):
+        return check.request(address, path, token, **kwargs)
+
+    def sources(item):
+        return [source['Id'] for source in item['MediaSources']]
+
+    with check.server(directory, password, settings=settings) as (address, _):
+        token = check.login(address, password)
+        titles = {row['Name']: row['Id'] for row in get(movies)['Items']}
+        main, cut = titles['A film'], titles['Short cut']
+        song, = get('/Items?includeItemTypes=Audio')['Items']
+        merge = '/Videos/MergeVersions?ids='
+        split = f'/Videos/{main}/AlternateSources'
+        play = f'/Items/{main}/PlaybackInfo'
+        stream = f'/Videos/{main}/stream.mp4'
+        get(merge + main, method='POST', status=400)
+        get(merge + main + ',' + main, method='POST', status=400)
+        get(merge + main + ',' + cut + ',' + song['Id'], method='POST', status=400)
+        assert get(movies)['TotalRecordCount'] == 2
+        get(merge + main + ',' + cut, method='POST', status=204)
+        get(merge + main + '&ids=' + str(UUID(cut)), method='POST', status=204)
+        row, = get(movies)['Items']
+        assert row['Id'] == main and row['MediaSourceCount'] == 2
+        assert sources(row) == [main, cut]
+        assert get('/Items/Counts')['MovieCount'] == 1
+        assert sources(get('/Items/' + main)) == [main, cut]
+        assert sources(get(play)) == [main, cut]
+        assert sources(get(play, data={'MediaSourceId': cut})) == [cut]
+        assert sources(get(play + '?mediaSourceId=' + main)) == [main]
+        assert get(stream)[1] == original.read_bytes()
+        assert get(stream + '?mediaSourceId=' + cut)[1] == alternate.read_bytes()
+        get(stream + '?mediaSourceId=' + uuid4().hex, status=404)
+        get('/Library/Refresh', method='POST', status=204)
+
+    with check.server(directory, password) as (address, _):
+        token = check.login(address, password)
+        get(merge + main + ',' + cut, method='POST', status=403)
+        get(split, method='DELETE', status=403)
+        assert sources(get(play)) == [main, cut]
+
+    with check.server(directory, password, settings=settings) as (address, _):
+        token = check.login(address, password)
+        get(split, method='DELETE', status=204)
+        assert sources(get(play)) == [main]
+        assert get(play + '?mediaSourceId=' + cut)['ErrorCode'] == 'NoCompatibleStream'
+        assert get(movies)['TotalRecordCount'] == 2
+        assert get('/Items/Counts')['MovieCount'] == 2
+        assert get(f'/Videos/{cut}/stream.mp4')[1] == alternate.read_bytes()
+        get('/Videos/' + uuid4().hex + '/AlternateSources', method='DELETE', status=404)
+    print('PASS: movie versions, source selection, persistence and splitting')

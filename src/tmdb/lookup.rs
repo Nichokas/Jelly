@@ -180,3 +180,42 @@ pub(super) fn details(row: &Value) -> ApiResult<Value> {
     data["People"] = json!(people);
     Ok(data)
 }
+
+pub(super) async fn trailers(
+    State(app): State<App>,
+    Json(query): Json<Value>,
+) -> ApiResult<Json<Vec<Value>>> {
+    let Some(client) = &app.tmdb else {
+        return Ok(Json(vec![]));
+    };
+    let language = query["SearchInfo"]["MetadataLanguage"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&client.language)
+        .to_owned();
+    let Json(movies) = search(State(app.clone()), Extension("movie"), Json(query)).await?;
+    let mut trailers = vec![];
+    // Bound the number of video requests even for common movie titles.
+    for movie in movies.into_iter().take(3) {
+        let id = tmdb_id(&movie).ok_or(UPSTREAM)?;
+        let videos = client
+            .api(&format!("movie/{id}/videos"), &[("language", &language)])
+            .await?;
+        for video in videos["results"].as_array().ok_or(UPSTREAM)? {
+            if video["type"] != "Trailer" {
+                continue;
+            }
+            let Some(name) = video["name"].as_str().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let Some(key) = video["id"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let mut hit = movie.clone();
+            hit["Name"] = json!(name);
+            hit["ProviderIds"]["TmdbVideo"] = json!(key);
+            trailers.push(hit);
+        }
+    }
+    Ok(Json(trailers))
+}

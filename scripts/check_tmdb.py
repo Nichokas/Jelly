@@ -1,4 +1,4 @@
-"""Exercise provider requests, automatic matching and cached images without a TMDb account."""
+"""Exercise provider requests, automatic matching and cached images with local TMDb and iTunes fixtures."""
 import json
 import secrets
 import struct
@@ -27,6 +27,16 @@ def run(check, directory):
     images = [{'file_path': '/art.png', 'width': 64, 'height': 96, 'iso_639_1': 'es'},
               {'file_path': '/other.png', 'iso_639_1': 'de'}, {'file_path': '/../invalid.png'}]
 
+    artist = dict(artistId=900, artistName='Sam & Kit')
+    store = {
+        'ebook': dict(kind='ebook', trackId=901, trackName='Renée', description='A book',
+                      releaseDate='2021-05-01T00:00:00Z', artworkUrl100='https://example.invalid/book.png'),
+        'album': dict(wrapperType='collection', collectionType='Album', collectionId=902,
+                      collectionName='Light', releaseDate='2022-04-11T12:00:00Z', **artist),
+        'musicArtist': dict(wrapperType='artist', **artist),
+        'musicVideo': dict(kind='music-video', trackId=903, trackName='Rain', **artist),
+    }
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -41,11 +51,18 @@ def run(check, directory):
                 '/3/search/person': {'results': [{'id': 44, 'name': 'Alex'}]},
                 '/3/search/collection': {'results': [{'id': 5, 'name': 'Box'}]},
                 '/3/movie/123': title, '/3/tv/21': series,
+                '/3/movie/123/videos': {'results': [
+                    {'type': 'Teaser', 'name': 'Preview', 'id': '11'},
+                    {'type': 'Trailer', 'name': 'El jardín - Tráiler', 'id': '12'}]},
                 '/3/movie/123/images': {'posters': images},
                 '/3/movie/124': dict(title, id=124, title='Bad', poster_path='/broken.png'),
                 '/t/p/original/film.png': png, '/t/p/original/art.png': png,
                 '/t/p/original/broken.png': b'invalid',
             }.get(url.path)
+            if url.path == '/search' and query.get('entity', [''])[0] in store:
+                answer = {'results': [store[query['entity'][0]]]}
+            if url.path == '/lookup':
+                answer = {'results': [*store.values(), dict(store['ebook'], trackId=910)]}
             if query.get('query') == ['Twin']:
                 pair = dict(title, title='Twin')
                 answer = {'results': [pair, dict(pair, id=454)]}
@@ -62,11 +79,12 @@ def run(check, directory):
         worker = threading.Thread(target=gateway.serve_forever, daemon=True)
         worker.start()
         settings = {'JFRS_ADMIN': '1', 'JFRS_TMDB_GATEWAY': f'127.0.0.1:{gateway.server_port}',
-                    'JFRS_TMDB_LANGUAGE': 'es-ES'}
+                    'JFRS_TMDB_LANGUAGE': 'es-ES', 'JFRS_ITUNES_GATEWAY': f'127.0.0.1:{gateway.server_port}'}
         remote = '/Items/RemoteSearch/'
         with check.server(directory, password) as (address, _):
             reader = check.login(address, password)
-            assert not check.request(address, remote + 'Movie', reader, data={'SearchInfo': {'Name': 'Movie'}})
+            for kind in ['Movie', 'Trailer', 'MusicAlbum', 'MusicArtist', 'MusicVideo', 'Book']:
+                assert not check.request(address, remote + kind, reader, data={'SearchInfo': {'Name': kind}})
         with check.server(directory, password, 'editor', settings=settings) as (address, _):
             token = check.login(address, password, 'editor')
 
@@ -87,6 +105,36 @@ def run(check, directory):
                 match, = get(remote + kind, data={'SearchInfo': {'Name': name}})
                 assert match['Name'] == name
             assert get(remote + 'Movie', data={'SearchInfo': {'ProviderIds': hit['ProviderIds']}}) == [hit]
+            trailer, = get(remote + 'Trailer', data={'SearchInfo': {'Name': 'Garden', 'MetadataLanguage': 'es'}})
+            assert trailer['Name'] == 'El jardín - Tráiler'
+            assert trailer['ProviderIds'] == {'Tmdb': '123', 'TmdbVideo': '12'}
+            assert log[-1] == ('/3/movie/123/videos', {'language': ['es']}, None)
+            assert get(remote + 'Trailer', data={'SearchInfo': {'ProviderIds': {'Tmdb': '123'}}}) == [trailer]
+            before = len(log)
+            assert not get(remote + 'MusicAlbum', data={'SearchProviderName': 'Other'})
+            assert len(log) == before
+            for kind, entity, name, store_id, extra in [
+                    ('Book', 'ebook', 'Renée', '901', {}),
+                    ('MusicArtist', 'musicArtist', 'Sam & Kit', '900', {}),
+                    ('MusicAlbum', 'album', 'Light', '902', {'AlbumArtists': ['Sam & Kit']}),
+                    ('MusicVideo', 'musicVideo', 'Rain', '903', {'Artists': ['Sam & Kit']})]:
+                query = dict(Name=name, MetadataCountryCode='ES', **extra)
+                match, = get(remote + kind, data={'SearchInfo': query})
+                assert match['Name'] == name and match['SearchProviderName'] == 'iTunes'
+                assert match['ProviderIds'] == {'iTunes': store_id}
+                assert log[-1][0] == '/search' and log[-1][2] is None
+                assert log[-1][1]['entity'] == [entity] and log[-1][1]['country'] == ['ES']
+                assert log[-1][1]['term'] == [name + (' Sam & Kit' if extra else '')]
+                assert get(remote + kind, data={'SearchInfo': {'ProviderIds': match['ProviderIds']}}) == [match]
+                assert log[-1] == ('/lookup', {'id': [store_id], 'country': ['US']}, None)
+                if kind == 'Book':
+                    assert match['ProductionYear'] == 2021 and match['Overview'] == 'A book'
+                    assert match['ImageUrl'] == 'https://example.invalid/book.png'
+                    assert not get(remote + kind, data={'SearchInfo': dict(query, Year=2001)})
+                if kind == 'MusicAlbum':
+                    assert match['AlbumArtist']['Name'] == 'Sam & Kit' and match['ProductionYear'] == 2022
+                if kind == 'MusicVideo':
+                    assert match['Artists'][0]['ProviderIds'] == {'iTunes': '900'}
             get(apply, data=dict(hit, Name='Ignored', ImageUrl='http://example.invalid'), status=204)
             info = get(route)
             assert info['Name'] == 'El jardín' and info['ProviderIds'] == {'Tmdb': '123', 'Imdb': 'tt12345'}
@@ -136,4 +184,4 @@ def run(check, directory):
         assert get(route)['Name'] == info['Name'] and not get(route)['ImageTags']
         get(route + '/Images/Primary', status=404)
         assert all(get('/Items/' + row['Id'])['ImageTags'] for row in results['Items'] if row['Id'] != item['Id'])
-    print('PASS: simulated TMDb search, identify, images, automatic matches, rollback and offline restart')
+    print('PASS: simulated TMDb and iTunes search, identify, images, automatic matches, rollback and offline restart')

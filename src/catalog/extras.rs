@@ -23,7 +23,9 @@ enum Group {
 }
 
 pub(super) fn routes() -> Router<App> {
-    let mut router = Router::new().route("/Trailers", get(trailers));
+    let mut router = Router::new()
+        .route("/Trailers", get(trailers))
+        .route("/Trailers/{id}/Similar", get(similar));
     for (path, group) in [
         ("/Users/{userId}/Items/{id}/Intros", Group::Intros),
         (
@@ -112,6 +114,32 @@ pub(super) async fn counts(app: &App, dto: &mut Value) -> ApiResult<()> {
         dto["PartCount"] = json!(parts + 1);
     }
     Ok(())
+}
+
+async fn similar(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    mut query: Browse,
+) -> ApiResult<Json<Value>> {
+    let source = super::find(&app, &user, &id).await?;
+    if source.extra_kind.as_deref() != Some("Trailer") {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    let siblings: Vec<String> = sqlx::query_scalar(
+        "SELECT child FROM extras WHERE kind='Trailer' AND owner=? AND child<>?",
+    )
+    .bind(source.extra_owner)
+    .bind(source.id)
+    .fetch_all(&app.db)
+    .await?;
+    if siblings.is_empty() {
+        return Ok(Json(
+            json!({"Items":[],"TotalRecordCount":0,"StartIndex":query.start_index}),
+        ));
+    }
+    query.ids = siblings.join(",");
+    trailers(State(app), Extension(user), query).await
 }
 
 async fn trailers(

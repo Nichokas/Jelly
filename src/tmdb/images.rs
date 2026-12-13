@@ -142,7 +142,10 @@ impl Provider {
         if let Some(address) = &self.gateway {
             target = format!("http://{address}/t/p/original{path}");
         }
-        let bytes = self.fetch(self.client.get(target), 8 * 1024 * 1024).await?;
+        let bytes = self
+            .http
+            .fetch(self.http.client.get(target), 8 * 1024 * 1024)
+            .await?;
         let format = image::guess_format(&bytes).map_err(|_| UPSTREAM)?;
         if Some(format) != image::ImageFormat::from_path(path).ok() {
             return Err(UPSTREAM);

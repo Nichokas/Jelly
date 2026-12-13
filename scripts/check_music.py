@@ -97,6 +97,24 @@ def run(check, directory):
         _, body = get(f'/Audio/{songs["Noon"]}/stream')
         assert body == (media / 'One/b.flac').read_bytes()
 
+        universal = f'/Audio/{songs["Noon"]}/universal'
+        source_id = info['MediaSources'][0]['Id']
+        compatible = (f'{universal}?mediaSourceId={source_id}&container=mp3,aac&container=FLAC%7Cflac'
+                      '&maxAudioChannels=2&maxAudioSampleRate=44100&maxStreamingBitrate=1000000')
+        check.request(address, universal, status=401)
+        headers, audio_body = get(compatible)
+        assert headers['Content-Type'].startswith('audio/') and audio_body == body
+        head, empty = get(universal, method='HEAD')
+        assert not empty and int(head['Content-Length']) == len(body)
+        assert head['Content-Type'] == headers['Content-Type']
+        partial, chunk = get(compatible, Range='bytes=36-52', status=206)
+        assert chunk == body[36:53] and partial['Content-Range'] == f'bytes 36-52/{len(body)}'
+        get(f'/Audio/{film_id}/universal', status=404)
+        get(f'{universal}?mediaSourceId={songs["Dawn"]}', status=404)
+        for option in ['container=mp3', 'container=flac%7Caac', 'maxStreamingBitrate=1000',
+                       'maxAudioSampleRate=22050', 'maxAudioBitDepth=8', 'startTimeTicks=10000000']:
+            get(f'{universal}?{option}', status=406)
+
         # Album and artist filters, by name and by ID.
         lead, cloud, guest = artists['Blue Sky'], artists['Cloud'], artists['Guest']
         audio = '/Items?recursive=true&includeItemTypes=Audio&'

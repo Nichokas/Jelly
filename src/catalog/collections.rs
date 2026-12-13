@@ -330,17 +330,19 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
     ))
 }
 
-pub(super) async fn delete(app: &App, user: &User, id: &str) -> ApiResult<Option<StatusCode>> {
-    let Ok(id) = uuid(id) else { return Ok(None) };
-    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    if !exists(&mut tx, &id).await? {
-        return Ok(None);
+pub(super) async fn delete(
+    db: &mut SqliteConnection,
+    app: &App,
+    user: &User,
+    id: &str,
+) -> ApiResult<bool> {
+    if !exists(db, id).await? {
+        return Ok(false);
     }
     admin(app, user)?;
     sqlx::query("DELETE FROM collections WHERE id=?")
         .bind(id)
-        .execute(&mut *tx)
+        .execute(db)
         .await?;
-    tx.commit().await?;
-    Ok(Some(StatusCode::NO_CONTENT))
+    Ok(true)
 }

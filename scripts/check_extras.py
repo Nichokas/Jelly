@@ -92,6 +92,8 @@ def run(check, directory):
         assert {row['Id'] for row in get('/Items?includeItemTypes=Trailer')['Items']} == {row['Id'] for row in trailers}
         mixed = get('/Items?includeItemTypes=Movie&includeItemTypes=Trailer')['Items']
         assert {row['Id'] for row in mixed} == {row['Id'] for row in movies + trailers}
+        similar = get('/Trailers/' + trailers[0]['Id'] + '/Similar')
+        assert [row['Id'] for row in similar['Items']] == [trailers[1]['Id']]
         filtered = get('/Trailers?excludeItemIds=' + trailers[0]['Id'])
         assert filtered['TotalRecordCount'] == 1 and filtered['Items'][0]['Id'] == trailers[1]['Id']
         compact = get('/Trailers?enableUserData=false&enableTotalRecordCount=false')
@@ -134,6 +136,9 @@ def run(check, directory):
         (folder / 'trailers/Promo.mp4').unlink()
         refresh()
         assert get(item)['LocalTrailerCount'] == 1
+        only, = get(item + '/LocalTrailers')
+        assert get('/Trailers/' + only['Id'] + '/Similar') == {
+            'Items': [], 'StartIndex': 0, 'TotalRecordCount': 0}
         second = folder / 'Another.mp4'
         second.hardlink_to(movie)
         refresh()

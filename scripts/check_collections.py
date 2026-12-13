@@ -125,6 +125,15 @@ def run(check, directory):
         assert request(address, detail, viewer)['LockData']
         assert request(address, catalog, viewer)['TotalRecordCount'] == 2
 
+        batch = [request(address, '/Collections?name=Batch' + str(i), editor, method='POST')['Id']
+                 for i in range(2)]
+        path = '/Items?ids=' + '&ids='.join(batch)
+        request(address, path, viewer, method='DELETE', status=403)
+        request(address, path + ',' + film, editor, method='DELETE', status=404)
+        assert set(batch).issubset(ids(catalog))
+        request(address, path + ',' + batch[0], editor, method='DELETE', status=204)
+        assert set(batch).isdisjoint(ids(catalog))
+
         # Deleting a collection removes only the collection, never its media.
         request(address, '/Items/' + empty, editor, method='DELETE', status=204)
         request(address, '/Items/' + empty, editor, status=404)

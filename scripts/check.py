@@ -30,9 +30,13 @@ class Contract:
                     self.operations[method.upper(), route] = (re.compile(pattern), operation)
         self.routes = sorted(self.operations, key=lambda key: (key[1].count('{'), -len(key[1])))
 
-    def check(self, method, path, status, payload, *, is_json=False):
+    def is_static(self, method, path):
         path = path.partition('?')[0]
-        if path.startswith('/web/') or path == '/':
+        return path == '/' or (path.startswith('/web/') and (method, path) not in self.operations)
+
+    def check(self, method, path, status, payload, *, is_json=False, raw_body=None, media_type=None):
+        path = path.partition('?')[0]
+        if self.is_static(method, path):
             return
         key = next((key for key in self.routes if key[0] == method
                     and self.operations[key][0].fullmatch(path)), None)
@@ -40,9 +44,19 @@ class Contract:
         operation = self.operations[key][1]
         response = operation['responses'][str(status)]
         content = response.get('content', {})
+        if content and media_type is not None:
+            allowed = {key.partition(';')[0].lower() for key in content}
+            assert allowed.intersection({media_type, media_type.partition('/')[0] + '/*', '*/*'}), (
+                method, path, media_type, allowed)
         if is_json or payload is not None:
             schema = content['application/json']['schema']
-            self.validator.evolve(schema=schema).validate(payload)
+            if schema.get('format') == 'binary' and raw_body is not None:
+                # A JSON file has a binary wire schema and a decoded document.
+                self.validator.evolve(schema=schema).validate(raw_body.decode())
+                if path == '/System/Configuration/network':
+                    self.validator.evolve(schema={'$ref': '#/components/schemas/NetworkConfiguration'}).validate(payload)
+            else:
+                self.validator.evolve(schema=schema).validate(payload)
         elif method != 'HEAD' and content and all(t.partition(';')[0] == 'application/json' for t in content):
             raise AssertionError(f'{method} {path} must return JSON')
         self.seen.add(key)
@@ -82,7 +96,7 @@ def server(directory, password, user='viewer', transcode=False, web=None, settin
                JFRS_USER=user, JFRS_PASSWORD=password, JFRS_TRANSCODE=str(int(transcode)))
     env.pop('JFRS_WEB', None)
     for key in list(env):
-        if key.startswith('JFRS_TMDB') or key in ('JFRS_ADMIN', 'JFRS_QUICKCONNECT'):
+        if key.startswith(('JFRS_TMDB', 'JFRS_ITUNES', 'JFRS_LRCLIB')) or key in ('JFRS_SUBTITLE_GATEWAY', 'JFRS_MIN_RESUME_SECONDS', 'JFRS_ADMIN', 'JFRS_RESTORE', 'JFRS_SETUP', 'JFRS_QUICKCONNECT'):
             del env[key]
     env.update(settings or {})
     if web:
@@ -98,7 +112,7 @@ def server(directory, password, user='viewer', transcode=False, web=None, settin
             proc.wait(timeout=10)
 
 
-def request(address, path, token=None, *, method='GET', data=None, status=200, response_headers=None, **headers):
+def request(address, path, token=None, *, method='GET', data=None, status=200, response_headers=None, raw=None, **headers):
     if token:
         headers['X-Emby-Token'] = token
     if data is not None:
@@ -106,19 +120,20 @@ def request(address, path, token=None, *, method='GET', data=None, status=200, r
         headers['Content-Type'] = 'application/json'
     connection = http.client.HTTPConnection(address, timeout=20)
     try:
-        connection.request(method, path, json.dumps(data) if data is not None else None, headers)
+        connection.request(method, path, json.dumps(data) if data is not None else raw, headers)
         response = connection.getresponse()
         if response_headers is not None:
             response_headers.update(response.getheaders())
         body = response.read()
-        if contract and status in (200, 204) and response.status in (404, 405) and not path.startswith('/web/'):
+        if contract and status in (200, 204) and response.status in (404, 405) and not contract.is_static(method, path):
             raise AssertionError(f'OpenAPI mismatch: {method} {path.partition("?")[0]} returned {response.status}')
         assert response.status == status, (method, path.split('?')[0], response.status, body[:200])
-        is_json = bool(body) and response.getheader('Content-Type', '').partition(';')[0].strip().lower() == 'application/json'
+        media_type = response.getheader('Content-Type', '').partition(';')[0].strip().lower()
+        is_json = bool(body) and media_type == 'application/json'
         payload = json.loads(body) if is_json else None
         if contract and status in (200, 204):
             try:
-                contract.check(method, path, status, payload, is_json=is_json)
+                contract.check(method, path, status, payload, is_json=is_json, raw_body=body, media_type=media_type)
             except Exception as error:
                 raise AssertionError(f'OpenAPI mismatch: {method} {path.partition("?")[0]} '
                                      f'({type(error).__name__})') from None
@@ -240,7 +255,7 @@ def metadata(directory):
         '<episodedetails><title>El sol</title><aired>2025-04-09</aired>'
         '<plot><![CDATA[Una luz & un viaje.]]></plot></episodedetails>')
     password = secrets.token_urlsafe()
-    with server(directory, password) as (address, _):
+    with server(directory, password, settings={'JFRS_MIN_RESUME_SECONDS': '0'}) as (address, _):
         token = login(address, password)
 
         def get(path):
@@ -328,7 +343,7 @@ def television(directory):
     (season / 'poster.png').write_bytes(image)
     (season / (paths[2].stem + '-thumb.png')).write_bytes(image)
     password = secrets.token_urlsafe()
-    with server(directory, password) as (address, _):
+    with server(directory, password, settings={'JFRS_MIN_RESUME_SECONDS': '0'}) as (address, _):
         token = login(address, password)
 
         def get(path):
@@ -495,7 +510,12 @@ def check(directory):
     movie, audio = fixture(media)
     (media / 'ignore.mp4').symlink_to(movie)
     password = secrets.token_urlsafe()
-    with server(directory, password) as (address, _):
+    with server(directory, password, settings={'JFRS_MIN_RESUME_SECONDS': '0'}) as (address, _):
+        from datetime import datetime, timezone
+        before = datetime.now(timezone.utc)
+        times = request(address, '/GetUtcTime')
+        assert before <= datetime.fromisoformat(times['RequestReceptionTime']) <= datetime.fromisoformat(
+            times['ResponseTransmissionTime']) <= datetime.now(timezone.utc)
         info = request(address, '/System/Info/Public')
         assert info['StartupWizardCompleted'] and info['Id']
         assert info['ProductName'] == info['ServerName'] == 'Jelly'
@@ -532,6 +552,13 @@ def check(directory):
         request(address, '/Items?ApiKey=' + token, status=401)
         assert request(address, '/Items?startIndex=2', token)['Items'] == []
         views = request(address, '/UserViews', token)['Items']
+        root = request(address, '/Items/Root?userId=' + user['Id'], token)
+        assert root['IsFolder'] and root['ChildCount'] == len(views)
+        assert request(address, '/Items/' + root['Id'], token) == root
+        assert request(address, '/Items?parentId=' + root['Id'], token)['Items'] == views
+        suggested = request(address, '/Items/Suggestions?type=Movie&type=Audio&mediaType=Video&enableTotalRecordCount=true', token)
+        assert suggested['TotalRecordCount'] == 1 and suggested['Items'][0]['Type'] == 'Movie'
+        assert not request(address, '/Items/Suggestions?type=Movie&startIndex=1', token)['Items']
         assert request(address, '/Library/MediaFolders', token)['Items'] == views
         assert request(address, '/UserViews/GroupingOptions', token) == [
             {'Name': view['Name'], 'Id': view['Id']} for view in views]
@@ -633,34 +660,18 @@ def check(directory):
 
 if __name__ == '__main__':
     import sys
-    import check_attachments
-    import check_trickplay
-    import check_branding
-    import check_collections
-    import check_devices
-    import check_download
-    import check_users
-    import check_discovery
-    import check_diagnostics
-    import check_editor
-    import check_entity_images
-    import check_extras
-    import check_fonts
-    import check_image_edits
-    import check_images
-    import check_livetv
-    import check_localization
-    import check_music
-    import check_playlists
-    import check_quickconnect
-    import check_sessions
-    import check_syncplay
-    import check_tmdb
-    import check_years
-    for suite in [check_editor, check_images, check_image_edits, check_tmdb, check_playlists, check_collections, check_extras,
-                  check_livetv, check_localization, check_branding, check_years, check_music, check_diagnostics,
-                  check_entity_images, check_quickconnect, check_devices, check_users, check_download, check_discovery, check_fonts, check_sessions, check_syncplay,
-                  check_attachments, check_trickplay]:
+    from importlib import import_module
+
+    suites = """
+        api_keys attachments backup branding catalog_pages channels collections configuration
+        cue_timing devices diagnostics discovery download editor entity_images environment extras
+        fonts guide_providers guide_times image_edits images lifecycle live_playback livetv localization lyrics media_ranges
+        music packages playlist_sequences playlists plugins poster_changes quickconnect recordings
+        remote_subtitles resume_sequences segments sessions subtitle_edits syncplay tasks tmdb
+        trickplay tuners unicode_search users versions years
+    """.split()
+    for name in suites:
+        suite = import_module(f'check_{name}')
         with tempfile.TemporaryDirectory() as folder:
             suite.run(sys.modules[__name__], Path(folder))
     with tempfile.TemporaryDirectory() as folder:

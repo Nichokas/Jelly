@@ -42,6 +42,7 @@ impl Policy {
             "IsAdministrator": administrator, "IsHidden": self.hidden, "IsDisabled": self.disabled,
             "EnableContentDownloading": self.can_download(context),
             "EnableCollectionManagement": administrator,
+            "EnableLiveTvManagement": administrator,
             "AuthenticationProviderId": AUTHENTICATION_PROVIDER, "PasswordResetProviderId": "Disabled",
             "EnableMediaPlayback": true, "EnableRemoteAccess": true,
             "EnableAllDevices": true, "EnableAllFolders": true,
