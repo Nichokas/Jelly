@@ -40,9 +40,13 @@ Set `JFRS_ADMIN=1` only for a trusted `JFRS_USER`. That account is then an admin
 | `POST /Users/{id}/Policy` | Administrator | Changes the stored policy flags described below. |
 | `DELETE /Users/{id}` | Administrator | Deletes the account. |
 
-Jelly stores four policy flags for each account: `IsAdministrator`, `IsDisabled`, `IsHidden`, and `EnableContentDownloading`. Every other policy field reports what Jelly does for all accounts. A policy update may repeat the reported value or send an empty value, such as `false`, `0`, `-1`, `null`, or an empty list. Any other value returns 400 and changes nothing.
+The policy stores `IsAdministrator`, `IsDisabled`, `IsHidden`, `EnableContentDownloading`, `EnableAudioPlaybackTranscoding`, `EnableVideoPlaybackTranscoding` and `MaxActiveSessions` per account. Every other policy field reports what Jelly does for all accounts. A policy update may repeat the reported value or send an empty value, such as `false`, `0`, `-1`, `null`, or an empty list. Any other value returns 400 and changes nothing.
 
-**Jelly does not support per-account access restrictions.** Every account can browse, search, and directly play all indexed media. Jelly rejects requests for library or folder limits, parental ratings, blocked or allowed tags, device limits, session limits, login lockout, access schedules, remote access limits, content deletion, transcoding or remuxing toggles, Live TV, SyncPlay, and password reset providers.
+Both conversion permissions default to true. The server still needs `JFRS_TRANSCODE=1` to run the encoder. The audio permission controls universal audio conversion. The video permission controls the whole video conversion job, including its audio track. Changing either permission takes effect on the next request and leaves direct play available.
+
+A positive `MaxActiveSessions` caps password and Quick Connect sign-ins. Once the account reaches its limit, sign-in returns 403 even on the same device. Sign out or revoke a device to free a slot. Jelly counts unexpired user sessions across restarts and excludes application keys. Lowering the limit leaves existing sessions connected.
+
+**Library access is shared.** Every account can browse, search, and directly play all indexed media. Jelly rejects requests for library or folder limits, parental ratings, blocked or allowed tags, device limits, login lockout, access schedules, remote access limits, content deletion, remuxing toggles, Live TV, SyncPlay, and password reset providers.
 
 Disabling an account revokes its sessions and its unused Quick Connect approvals. The account then cannot sign in, use an existing token, or redeem a Quick Connect code. You cannot disable your own account or the `JFRS_USER` account.
 
@@ -69,6 +73,8 @@ SyncPlay groups share a queue. Players report readiness, buffering, and latency 
 ## Playback and scanning
 
 Set `JFRS_TRANSCODE=1` to share one FFmpeg conversion slot between video and universal audio. When an audio client cannot play the original track, `/Audio/{id}/universal` can convert to MP3, AAC in ADTS or fragmented MP4, and Opus in Ogg or WebM. Output is mono or stereo. The server can seek to `startTimeTicks` during conversion.
+
+Playback info checks the selected audio track and the video against the device’s direct play profiles. Codec and container conditions can restrict resolution, frame rate, codec level, video range, audio channels and sample rate. Jelly identifies HLG and HDR10 from color transfer metadata. It does not distinguish Dolby Vision or HDR10+ enhancements. Some profile properties remain unsupported. The fallback encoder uses its own output settings.
 
 For video, request conversion through playback info. The fallback is progressive MPEG-TS over HTTP with H.264 video and AAC audio. It requires Linux procfs and FFmpeg with `libx264`. Clients can request `POST /Items/{id}/PlaybackInfo` with `EnableDirectPlay` set to `false` and follow `TranscodingUrl` with authentication. The stream accepts `maxHeight` from 64 to 1080, `videoBitRate` from 100000 to 12000000, and `startTimeTicks`. The bitrate is an encoder target, not a strict network cap. A second conversion returns 429. No hardware acceleration, HLS, or adaptive bitrate switching.
 
@@ -98,7 +104,7 @@ SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a si
 
 On Linux, Jelly generates seek previews when a client requests them. FFmpeg samples one frame every five seconds at 320 pixels wide. Each JPEG holds up to four previews. One render runs at a time, and the server caches up to 16 sheets in memory. Clients must authenticate each image request. The playlist contains no credentials.
 
-Jelly indexes Matroska attachments during scanning. The first scan after upgrading checks existing MKV and WebM files again. Attachments appear in `MediaSources[].MediaAttachments`. On Linux, FFmpeg extracts them on demand with a 16 MiB limit per attachment and at most two extractions at once.
+Jelly indexes Matroska attachments during scanning. The first scan after this upgrade runs FFprobe once on each existing video to populate device profile fields and subtitle delivery URLs. Large libraries may take longer to start. Attachments appear in `MediaSources[].MediaAttachments`. On Linux, FFmpeg extracts them on demand with a 16 MiB limit per attachment and at most two extractions at once.
 
 ## Organize TV shows and artwork
 
@@ -261,7 +267,7 @@ Jellyfin Web shows Collections and Playlists when at least one group of that typ
 
 Place UTF-8 SRT or WebVTT files next to a movie or episode. Use the same filename stem, optionally followed by a language code and flags. For example, `A film.spa.forced.srt` and `A film.eng.vtt` belong to `A film.mp4`. Refresh the library after adding, removing, or renaming files.
 
-Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../scripts/check_remote_subtitles.py). For Matroska and WebM, Jelly can extract embedded text subtitles with FFmpeg. Conversion to SRT or WebVTT may lose font and positioning information. Image-based subtitles require client support.
+Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../scripts/check_remote_subtitles.py). FFmpeg extracts embedded text subtitles from Matroska and WebM and `mov_text` tracks from MP4, M4V and MOV. Outside Linux the embedded extractor needs FFmpeg with the `fd:` protocol. Conversion to SRT or WebVTT may lose font and positioning information. Image-based subtitles require client support.
 
 ### Add fallback fonts
 

@@ -169,7 +169,7 @@ fn media_stream(track: &Value) -> Option<Value> {
         let rate = frames.parse::<f64>().ok()? / seconds.parse::<f64>().ok()?;
         (rate.is_finite() && rate > 0.0).then_some(rate)
     };
-    Some(json!({
+    let mut stream = json!({
         "Type": kind, "Index": track["index"].as_i64()?, "Codec": track["codec_name"],
         "Title": track["tags"]["title"], "Language": track["tags"]["language"],
         "IsDefault": disposition["default"] == 1, "IsForced": disposition["forced"] == 1,
@@ -179,7 +179,35 @@ fn media_stream(track: &Value) -> Option<Value> {
         "Profile": track["profile"], "BitRate": number("bit_rate"), "BitDepth": number("bits_per_raw_sample"),
         "AverageFrameRate": rate("avg_frame_rate"), "RealFrameRate": rate("r_frame_rate"),
         "Channels": track["channels"], "ChannelLayout": track["channel_layout"], "SampleRate": number("sample_rate"),
-    }))
+    });
+    if kind == "Video" {
+        stream["ColorRange"] = track["color_range"].clone();
+        stream["ColorSpace"] = track["color_space"].clone();
+        stream["ColorTransfer"] = track["color_transfer"].clone();
+        stream["ColorPrimaries"] = track["color_primaries"].clone();
+        let (range, kind) = match track["color_transfer"].as_str() {
+            Some("arib-std-b67") => ("HDR", "HLG"),
+            Some("smpte2084") => ("HDR", "HDR10"),
+            _ => ("SDR", "SDR"),
+        };
+        stream["VideoRange"] = json!(range);
+        stream["VideoRangeType"] = json!(kind);
+        stream["Level"] = json!(track["level"].as_u64());
+        stream["RefFrames"] = track["refs"].clone();
+        stream["CodecTag"] = track["codec_tag_string"].clone();
+        stream["IsAVC"] = json!(
+            track["is_avc"]
+                .as_str()
+                .and_then(|s| s.parse::<bool>().ok())
+        );
+        let anamorphic = track["sample_aspect_ratio"].as_str().and_then(|ratio| {
+            let (width, height) = ratio.split_once(':')?;
+            let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
+            (width > 0 && height > 0).then_some(width != height)
+        });
+        stream["IsAnamorphic"] = json!(anamorphic);
+    }
+    Some(stream)
 }
 
 #[derive(Default)]
@@ -248,11 +276,16 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
         .iter()
         .filter_map(media_stream)
         .collect();
-    let deliverable = file.kind == "Movie" && matches!(file.container.as_str(), "mkv" | "webm");
     for track in streams
         .iter_mut()
         .filter(|track| track["Type"] == "Subtitle")
     {
+        let deliverable = file.kind == "Movie"
+            && match file.container.as_str() {
+                "mkv" | "webm" => true,
+                "mp4" | "m4v" | "mov" => track["Codec"] == "mov_text",
+                _ => false,
+            };
         crate::subtitles::embedded::describe(deliverable.then_some(file.id.as_str()), track);
     }
     if streams.is_empty() {
@@ -297,7 +330,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,field_order,profile,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,filename,mimetype,comment:stream_disposition=default,forced,hearing_impaired,attached_pic",
+            "format=duration:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,filename,mimetype,comment:stream_disposition=default,forced,hearing_impaired,attached_pic",
             "-of", "json", "-i"])
         .arg(path);
     let result = match timeout(Duration::from_secs(15), command.output()).await {
@@ -327,13 +360,19 @@ pub async fn scan_with_reset(
         .scan_lock
         .try_lock()
         .context("scan already in progress")?;
+    let (upgrade, upgrade_video) = sqlx::query_as::<_, (bool, bool)>(
+        "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE key='extras'),
+                NOT EXISTS(SELECT 1 FROM settings WHERE key='video_profiles')",
+    )
+    .fetch_one(&app.db)
+    .await?;
     let mut snapshot = Snapshot::default();
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
         "SELECT path,size,mtime_ns,CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id)
-            WHEN container IN ('mkv','webm') THEN EXISTS(SELECT 1 FROM settings WHERE key='embedded_subtitles')
-            ELSE 1 END FROM items",
+            ELSE NOT ? END FROM items",
     )
+    .bind(upgrade_video)
     .fetch(&app.db);
     while let Some((path, size, mtime, complete)) = rows.try_next().await? {
         snapshot.missing.insert(path, (size, mtime, complete));
@@ -359,10 +398,6 @@ pub async fn scan_with_reset(
     let previous: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key='nfo'")
         .fetch_optional(&app.db)
         .await?;
-    let upgrade =
-        !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM settings WHERE key='extras')")
-            .fetch_one(&app.db)
-            .await?;
     let membership_changed = upgrade || stats.added > 0 || stats.removed > 0;
     let mut sources = (reset.is_some()
         || previous.as_ref().is_some_and(|old| old != &nfo_key)
@@ -376,6 +411,7 @@ pub async fn scan_with_reset(
     let update_subtitles = previous.as_ref() != Some(&subtitle_key) || !changed.is_empty();
     if !update_subtitles
         && !upgrade
+        && !upgrade_video
         && missing.is_empty()
         && new_artwork.is_none()
         && sources.is_none()
@@ -464,7 +500,7 @@ pub async fn scan_with_reset(
     use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
-    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('embedded_subtitles','1')")
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('video_profiles','1')")
         .execute(&mut *tx)
         .await?;
     if let Some(owner) = reset_images {

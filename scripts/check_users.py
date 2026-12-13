@@ -120,7 +120,22 @@ def run(check, directory):
         # Policy: enforced flags change, anything else must repeat what is reported.
         policy(address, admin, alice_id, {})
         policy(address, admin, alice_id, {'EnableContentDeletion': True}, status=400)
-        policy(address, admin, alice_id, {'MaxActiveSessions': 2}, status=400)
+        policy(address, admin, alice_id, {'MaxActiveSessions': 2})
+        assert me(address, alice)['Policy']['MaxActiveSessions'] == 2
+        sign_in(address, 'alice', alice_password, 'tablet', status=403)
+        sign_in(address, 'alice', alice_password, 'phone', status=403)
+        assert me(address, alice)['Id'] == alice_id
+        policy(address, admin, alice_id, {'MaxActiveSessions': 2**31}, status=400)
+        pending = request(address, '/QuickConnect/Initiate', method='POST', Authorization=client('tv'))
+        request(address, '/QuickConnect/Authorize?code=' + pending['Code'], alice, method='POST')
+        request(address, '/Users/AuthenticateWithQuickConnect', data={'Secret': pending['Secret']},
+                status=403, Authorization=client('tv'))
+        laptop = next(row for row in request(address, '/Sessions', admin)
+                      if row['DeviceId'] == 'laptop' and row['UserId'] == alice_id)
+        request(address, '/Devices?id=' + laptop['DeviceId'], admin, method='DELETE', status=204)
+        tablet = sign_in(address, 'alice', alice_password, 'tablet')['AccessToken']
+        request(address, '/Sessions/Logout', tablet, method='POST', status=204)
+        sign_in(address, 'alice', alice_password, 'laptop')
         policy(address, admin, alice_id, {'PasswordResetProviderId': 'Default'}, status=400)
         policy(address, admin, alice_id, {'MaxActiveSessions': 0, 'BlockedTags': [], 'EnableLiveTvAccess': False})
         policy(address, admin, alice_id, {'EnableContentDownloading': True, 'IsHidden': False})

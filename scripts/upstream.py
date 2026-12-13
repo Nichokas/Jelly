@@ -2,8 +2,12 @@
 
 import http.client
 import json
+import secrets
 import shutil
+import socket
+import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -96,3 +100,25 @@ def setup(address: str, media: Path, password: str) -> str:
     _request(address, '/Library/VirtualFolders?' + query, {'LibraryOptions': options}, token)
     _request(address, '/Library/Refresh', token=token)
     return token
+
+
+@contextmanager
+def movie_server(binary, root):
+    """Run a local reference server over the generated movie fixture at root/media."""
+    media = root / 'media'
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    address = f'127.0.0.1:{port}'
+    args = command(binary, root / 'upstream', port)
+    with subprocess.Popen(args, cwd=root, stdout=subprocess.DEVNULL) as server:
+        try:
+            token = setup(address, media, secrets.token_urlsafe())
+
+            def request(path, data=None):
+                return _request(address, path, data, token, method='GET' if data is None else 'POST')
+
+            yield request
+        finally:
+            server.terminate()
+            server.wait(timeout=15)

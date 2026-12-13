@@ -42,7 +42,7 @@ pub(super) struct Account {
 }
 
 const ACCOUNT: &str = "SELECT id, name, environment, is_admin, is_disabled, is_hidden,
-    allow_downloads, configuration,
+    allow_downloads, audio_transcoding, video_transcoding, max_active_sessions, configuration,
     (SELECT MAX(last_activity) FROM sessions WHERE user_id = users.id) AS last_activity,
     (SELECT tag FROM user_images WHERE user_id = users.id) AS image_tag
     FROM users";
@@ -53,6 +53,9 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
         ("is_disabled", "INTEGER NOT NULL DEFAULT 0"),
         ("is_hidden", "INTEGER NOT NULL DEFAULT 1"),
         ("allow_downloads", "INTEGER NOT NULL DEFAULT 0"),
+        ("audio_transcoding", "INTEGER NOT NULL DEFAULT 1"),
+        ("video_transcoding", "INTEGER NOT NULL DEFAULT 1"),
+        ("max_active_sessions", "INTEGER NOT NULL DEFAULT 0"),
         ("environment", "INTEGER NOT NULL DEFAULT 0"),
         ("configuration", "TEXT NOT NULL DEFAULT '{}'"),
     ] {
@@ -102,7 +105,6 @@ impl Account {
     fn context(&self, app: &App) -> Context {
         Context {
             bootstrap: bootstrap(app, &self.name),
-            transcoding: app.encoder.is_some(),
         }
     }
 
@@ -532,13 +534,17 @@ async fn update_policy(
         ..requested
     };
     sqlx::query(
-        "UPDATE users SET is_admin = ?, is_disabled = ?, is_hidden = ?, allow_downloads = ?
+        "UPDATE users SET is_admin = ?, is_disabled = ?, is_hidden = ?, allow_downloads = ?,
+         audio_transcoding = ?, video_transcoding = ?, max_active_sessions = ?
          WHERE id = ?",
     )
     .bind(stored.administrator)
     .bind(stored.disabled)
     .bind(stored.hidden)
     .bind(stored.downloads)
+    .bind(stored.audio_transcoding)
+    .bind(stored.video_transcoding)
+    .bind(stored.max_active_sessions)
     .bind(&id)
     .execute(&mut *tx)
     .await?;

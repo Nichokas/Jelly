@@ -1,6 +1,7 @@
 use super::{mime, open_media, send_file};
 use crate::{ApiError, ApiResult, App};
 use axum::{
+    Extension,
     extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode},
     response::Response,
@@ -48,6 +49,7 @@ struct Track {
 
 pub(super) async fn stream(
     State(app): State<App>,
+    Extension(user): Extension<crate::auth::User>,
     Path(id): Path<String>,
     Query(limits): Query<Limits>,
     Query(parameters): Query<Vec<(String, String)>>,
@@ -98,6 +100,9 @@ pub(super) async fn stream(
         || exceeds("SampleRate", limits.max_audio_sample_rate)
         || exceeds("BitDepth", limits.max_audio_bit_depth)
         || limits.start_time_ticks.unwrap_or_default() != 0;
+    if convert && !user.audio_transcoding {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &track.path))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;

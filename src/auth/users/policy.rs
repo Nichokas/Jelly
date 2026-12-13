@@ -1,4 +1,4 @@
-//! The account policy Jelly enforces. Four flags are stored per account. Every other
+//! The account policy Jelly enforces. Every unimplemented
 //! `UserPolicy` field reports what the server does for everyone, so an update may only
 //! repeat a reported value or send an empty one for a field Jelly does not report.
 
@@ -14,6 +14,9 @@ pub struct Policy {
     pub hidden: bool,
     #[sqlx(rename = "allow_downloads")]
     pub downloads: bool,
+    pub audio_transcoding: bool,
+    pub video_transcoding: bool,
+    pub max_active_sessions: i32,
 }
 
 /// Server facts the reported policy depends on.
@@ -21,7 +24,6 @@ pub struct Policy {
 pub struct Context {
     /// The account is the `JFRS_USER` administrator, which `JFRS_ADMIN=1` keeps an administrator.
     pub bootstrap: bool,
-    pub transcoding: bool,
 }
 
 pub const AUTHENTICATION_PROVIDER: &str = "Local";
@@ -40,14 +42,15 @@ impl Policy {
         let administrator = self.is_administrator(context);
         json!({
             "IsAdministrator": administrator, "IsHidden": self.hidden, "IsDisabled": self.disabled,
+            "MaxActiveSessions": self.max_active_sessions,
             "EnableContentDownloading": self.can_download(context),
             "EnableCollectionManagement": administrator,
             "EnableLiveTvManagement": administrator,
             "AuthenticationProviderId": AUTHENTICATION_PROVIDER, "PasswordResetProviderId": "Disabled",
             "EnableMediaPlayback": true, "EnableRemoteAccess": true,
             "EnableAllDevices": true, "EnableAllFolders": true,
-            "EnableAudioPlaybackTranscoding": context.transcoding,
-            "EnableVideoPlaybackTranscoding": context.transcoding,
+            "EnableAudioPlaybackTranscoding": self.audio_transcoding,
+            "EnableVideoPlaybackTranscoding": self.video_transcoding,
             "EnablePlaybackRemuxing": false, "EnableContentDeletion": false, "SyncPlayAccess": "None"
         })
     }
@@ -62,15 +65,18 @@ impl Policy {
             Some(value) => value.as_bool(),
         };
         let requested = Policy {
+            max_active_sessions: match body.get("MaxActiveSessions") {
+                Some(n) => i32::try_from(n.as_i64()?).ok()?,
+                None => self.max_active_sessions,
+            },
             administrator: flag("IsAdministrator", self.is_administrator(context))?,
             disabled: flag("IsDisabled", self.disabled)?,
             hidden: flag("IsHidden", self.hidden)?,
             downloads: flag("EnableContentDownloading", self.downloads)?,
+            audio_transcoding: flag("EnableAudioPlaybackTranscoding", self.audio_transcoding)?,
+            video_transcoding: flag("EnableVideoPlaybackTranscoding", self.video_transcoding)?,
         };
-        let plain = Context {
-            bootstrap: false,
-            ..context
-        };
+        let plain = Context { bootstrap: false };
         let (before, after) = (self.dto(context), requested.dto(plain));
         // A client that saves the policy it was shown repeats derived values it did not touch.
         body.iter()
@@ -102,11 +108,11 @@ mod tests {
         disabled: false,
         hidden: true,
         downloads: false,
+        audio_transcoding: true,
+        video_transcoding: true,
+        max_active_sessions: 0,
     };
-    const PLAIN: Context = Context {
-        bootstrap: false,
-        transcoding: false,
-    };
+    const PLAIN: Context = Context { bootstrap: false };
 
     #[test]
     fn downloads_follow_opt_in_and_administrators() {
@@ -116,10 +122,7 @@ mod tests {
             ..VIEWER
         };
         assert!(opted.can_download(PLAIN));
-        let bootstrap = Context {
-            bootstrap: true,
-            ..PLAIN
-        };
+        let bootstrap = Context { bootstrap: true };
         assert!(VIEWER.can_download(bootstrap));
         let admin = Policy {
             administrator: true,
@@ -146,7 +149,7 @@ mod tests {
         for (key, value) in [
             ("EnableContentDeletion", json!(true)),
             ("EnableAllFolders", json!(false)),
-            ("MaxActiveSessions", json!(3)),
+            ("MaxActiveSessions", json!(2147483648_i64)),
             ("BlockedTags", json!(["kids"])),
             ("PasswordResetProviderId", json!("Default")),
             ("IsDisabled", json!("yes")),

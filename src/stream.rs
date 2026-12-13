@@ -126,6 +126,7 @@ fn single_range(headers: &HeaderMap, size: u64) -> Option<RangeInclusive<u64>> {
 
 async fn stream(
     State(app): State<App>,
+    Extension(user): Extension<crate::auth::User>,
     Extension(kind): Extension<&'static str>,
     Path((id, resource)): Path<(String, String)>,
     Query(options): Query<crate::transcode::StreamOptions>,
@@ -141,6 +142,9 @@ async fn stream(
             .await?
             .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let convert = resource == "stream.ts" && kind == "Movie" && options.convert();
+    if convert && !user.video_transcoding {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     if convert && let Some(index) = options.audio_stream_index {
         let valid: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM items, json_each(items.streams) AS track

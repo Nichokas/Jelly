@@ -148,28 +148,12 @@ def run(check, directory):
 
 
 def verify_upstream(binary, root):
-    import socket
     import upstream
 
-    media = root / 'media'
-    fixture(media)
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
-    address = f'127.0.0.1:{port}'
-    command = upstream.command(binary, root / 'upstream', port)
-    with subprocess.Popen(command, cwd=root, stdout=subprocess.DEVNULL) as server:
-        try:
-            token = upstream.setup(address, media, secrets.token_urlsafe())
-
-            def request(path, data=None):
-                return upstream._request(address, path, data, token, method='GET' if data is None else 'POST')
-
-            verify(request)
-            remember(request)
-        finally:
-            server.terminate()
-            server.wait(timeout=15)
+    fixture(root / 'media')
+    with upstream.movie_server(binary, root) as request:
+        verify(request)
+        remember(request)
     print('PASS: 50 track combinations and selection memory matched the reference server')
 
 

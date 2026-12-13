@@ -45,6 +45,14 @@ To compare ordered search results, movie metadata, and genre, studio, and people
 JFRS_UPSTREAM=/path/to/jellyfin python3 scripts/search_parity.py
 ```
 
+With the release build available, compare device profile decisions and saved audio and subtitle preferences on both servers.
+
+```bash
+export JFRS_UPSTREAM=/path/to/jellyfin
+python3 scripts/check_profiles.py
+python3 scripts/check_track_preferences.py
+```
+
 To test the unmodified Jellyfin Web 12.4 application, install Python Playwright and Chromium. Point `JFRS_WEB` at the directory containing `index.html`. Jelly serves the assets and the API from one isolated process.
 
 ```bash

@@ -1,4 +1,4 @@
-//! Text subtitle streams muxed into indexed Matroska files, extracted to SRT
+//! Text subtitle streams muxed into indexed Matroska or MOV files, extracted to SRT
 //! on demand so the sidecar conversion and timing paths can serve them.
 
 use crate::{ApiError, ApiResult, App, stream::open_media};
@@ -57,7 +57,7 @@ pub fn describe(item_id: Option<&str>, track: &mut Value) {
 
 /// SQL condition matching extractable embedded stream `?2` of `items`.
 pub const EXISTS: &str = "EXISTS(SELECT 1 FROM json_each(items.streams)
-    WHERE items.kind='Movie' AND items.container IN ('mkv','webm')
+    WHERE items.kind='Movie' AND items.container IN ('mkv','webm','mp4','m4v','mov')
     AND value->>'Type'='Subtitle' AND value->>'IsTextSubtitleStream'
     AND value->>'DeliveryUrl' IS NOT NULL AND value->>'Index'=?2)";
 
@@ -135,10 +135,11 @@ async fn extract(file: File, index: u32) -> ApiResult<String> {
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }
+    // A MOV file can store its sample table at the end, so FFmpeg needs seekable input.
     #[cfg(target_os = "linux")]
     let (input, protocol) = ("/proc/self/fd/0", "file");
     #[cfg(not(target_os = "linux"))]
-    let (input, protocol) = ("pipe:0", "pipe");
+    let (input, protocol) = ("fd:", "fd");
     let mut child = command
         .kill_on_drop(true)
         .stdin(file.into_std().await)
@@ -156,8 +157,8 @@ async fn extract(file: File, index: u32) -> ApiResult<String> {
             "128",
             "-protocol_whitelist",
             protocol,
-            "-f",
-            "matroska",
+            "-format_whitelist",
+            "matroska,mov",
             "-i",
             input,
             // Keep container timestamps so cues line up with direct play.
@@ -206,9 +207,9 @@ mod tests {
         assert_eq!(image["IsTextSubtitleStream"], false);
         assert!(image.get("DeliveryUrl").is_none());
         let mut mp4 = json!({"Type":"Subtitle","Index":1,"Codec":"mov_text"});
-        describe(None, &mut mp4);
+        describe(Some("abc"), &mut mp4);
         assert_eq!(mp4["IsTextSubtitleStream"], true);
-        assert_eq!(mp4["SupportsExternalStream"], false);
-        assert!(mp4.get("DeliveryUrl").is_none());
+        assert_eq!(mp4["SupportsExternalStream"], true);
+        assert_eq!(mp4["DeliveryUrl"], "/Videos/abc/abc/Subtitles/1/Stream.vtt");
     }
 }

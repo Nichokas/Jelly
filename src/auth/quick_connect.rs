@@ -330,6 +330,7 @@ async fn redeem(State(app): State<App>, headers: HeaderMap, body: Bytes) -> ApiR
         client,
         version,
     };
+    super::check_session_limit(&mut tx, &user_id).await?;
     let grant = grant(&mut tx, &user_id, &info, None).await?;
     tx.commit().await?;
     Ok(authentication(&app, grant, &info))

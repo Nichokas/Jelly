@@ -1,3 +1,4 @@
+mod profiles;
 mod tracks;
 
 use crate::{
@@ -81,6 +82,11 @@ fn stream_index<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<i32
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Device {
+    max_streaming_bitrate: Option<u64>,
+    #[serde(default)]
+    codec_profiles: Vec<profiles::Rule>,
+    #[serde(default)]
+    container_profiles: Vec<profiles::Rule>,
     direct_play_profiles: Option<Vec<Profile>>,
     transcoding_profiles: Option<Vec<Profile>>,
 }
@@ -103,31 +109,6 @@ fn accepts(allowed: Option<&str>, value: &str) -> bool {
                 .split(',')
                 .any(|entry| entry.trim().eq_ignore_ascii_case(value))
     })
-}
-
-impl Profile {
-    fn matches(&self, item: &catalog::Item, streams: &[Value]) -> bool {
-        if self.kind != item.media_type() || !accepts(self.container.as_deref(), &item.container) {
-            return false;
-        }
-        for (kind, codecs) in [("Video", &self.video_codec), ("Audio", &self.audio_codec)] {
-            let mut tracks = streams
-                .iter()
-                .filter(|track| track["Type"] == kind)
-                .peekable();
-            if tracks.peek().is_some()
-                && !tracks.any(|track| {
-                    accepts(
-                        codecs.as_deref(),
-                        track["Codec"].as_str().unwrap_or_default(),
-                    )
-                })
-            {
-                return false;
-            }
-        }
-        true
-    }
 }
 
 async fn info(
@@ -196,13 +177,10 @@ async fn negotiate(
     let streams = source["MediaStreams"]
         .as_array()
         .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    let profiles = options
-        .device_profile
-        .as_ref()
-        .and_then(|device| device.direct_play_profiles.as_ref());
     let limit = query
         .max_streaming_bitrate
-        .or(options.max_streaming_bitrate);
+        .or(options.max_streaming_bitrate)
+        .or_else(|| options.device_profile.as_ref()?.max_streaming_bitrate);
     let fits = match (limit, item.duration_ticks) {
         (Some(limit), Some(duration)) if duration > 0 => {
             i128::from(item.size) * 80_000_000 <= i128::from(limit) * i128::from(duration)
@@ -212,10 +190,8 @@ async fn negotiate(
     let valid = streams
         .iter()
         .any(|track| track["Type"] == item.media_type());
-    let direct = fits
-        && query.enable_direct_play.or(options.enable_direct_play) != Some(false)
-        && profiles.is_none_or(|list| list.iter().any(|profile| profile.matches(item, streams)));
     let convert = app.encoder.is_some()
+        && user.video_transcoding
         && item.media_type() == "Video"
         && query.enable_transcoding.or(options.enable_transcoding) != Some(false)
         && limit.is_none_or(|max| max >= 228_000)
@@ -230,7 +206,7 @@ async fn negotiate(
                 })
             })
         });
-    if !valid || (!direct && !convert) {
+    if !valid {
         return Ok(None);
     }
     let (audio, subtitle) = sqlx::query_as::<_, (Option<i32>, Option<i32>)>(
@@ -264,6 +240,15 @@ async fn negotiate(
     );
     if requested.is_none() && subtitle == Some(-1) {
         source["DefaultSubtitleStreamIndex"] = json!(-1);
+    }
+    let direct = fits
+        && query.enable_direct_play.or(options.enable_direct_play) != Some(false)
+        && options
+            .device_profile
+            .as_ref()
+            .is_none_or(|device| device.direct_play(item, &source));
+    if !direct && !convert {
+        return Ok(None);
     }
     source["SupportsDirectPlay"] = json!(direct);
     source["SupportsTranscoding"] = json!(convert);

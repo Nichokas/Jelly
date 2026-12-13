@@ -32,6 +32,8 @@ pub struct User {
     stale: bool,
     admin: bool,
     downloads: bool,
+    pub(crate) audio_transcoding: bool,
+    pub(crate) video_transcoding: bool,
 }
 
 /// Client identity from the `MediaBrowser` authorization header, capped for storage.
@@ -61,6 +63,24 @@ struct Grant {
     token: String,
     image_key: String,
     device_id: String,
+}
+
+/// Password and Quick Connect sign-ins count existing sessions before device
+/// replacement. The caller holds an immediate transaction through issuance.
+async fn check_session_limit(tx: &mut SqliteConnection, user_id: &str) -> ApiResult<()> {
+    let full: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users u WHERE u.id = ? AND u.max_active_sessions > 0
+           AND u.max_active_sessions <= (SELECT count(*) FROM sessions s
+             WHERE s.user_id = u.id AND s.expires_at > unixepoch()
+             AND NOT EXISTS (SELECT 1 FROM app_keys k WHERE k.session_id = s.id)))",
+    )
+    .bind(user_id)
+    .fetch_one(tx)
+    .await?;
+    if full {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    Ok(())
 }
 
 /// Opens a session for `user_id`, replacing that account's earlier session on the same device.
@@ -405,7 +425,8 @@ async fn login(
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
     .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let client = ClientInfo::from_headers(&headers);
-    let mut tx = app.db.begin().await?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    check_session_limit(&mut tx, &id).await?;
     let grant = grant(&mut tx, &id, &client, Some(&hash)).await?;
     tx.commit().await?;
     Ok(authentication(&app, grant, &client))
@@ -496,7 +517,8 @@ pub async fn require(
     let user = sqlx::query_as::<_, User>(&format!(
         "SELECT users.id, users.name, sessions.id AS session_id,
             COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
-            users.is_admin AS admin, users.allow_downloads AS downloads
+            users.is_admin AS admin, users.allow_downloads AS downloads,
+            users.audio_transcoding, users.video_transcoding
          {query} AND expires_at > unixepoch() AND NOT users.is_disabled"
     ))
     .bind(Sha256::digest(key).to_vec())
