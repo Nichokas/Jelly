@@ -65,13 +65,6 @@ const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit FROM playlist
 
 pub(super) const FOLDER: &str = "bf79f3055bed4a178d65bcf7439fde81";
 
-pub(super) async fn has_visible(app: &App, user: &User) -> ApiResult<bool> {
-    Ok(sqlx::query_scalar(&format!("SELECT EXISTS({VISIBLE})"))
-        .bind(&user.id)
-        .fetch_one(&app.db)
-        .await?)
-}
-
 impl Playlist {
     async fn load(
         db: &mut SqliteConnection,
@@ -329,6 +322,7 @@ async fn create(
         playlist.share(&mut tx, share).await?;
     }
     tx.commit().await?;
+    app.catalog.invalidate_playlists();
     Ok(Json(json!({"Id":id})))
 }
 
@@ -387,6 +381,7 @@ async fn update(
         }
     }
     tx.commit().await?;
+    app.catalog.invalidate_playlists();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -402,6 +397,7 @@ pub(super) async fn delete(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.catalog.invalidate_playlists();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -543,6 +539,7 @@ async fn set_user(
         playlist.share(&mut tx, Share { user_id, can_edit }).await?;
     }
     tx.commit().await?;
+    app.catalog.invalidate_playlists();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -562,6 +559,7 @@ async fn remove_user(
         return Err(NOT_FOUND);
     }
     tx.commit().await?;
+    app.catalog.invalidate_playlists();
     Ok(StatusCode::NO_CONTENT)
 }
 

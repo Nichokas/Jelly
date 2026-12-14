@@ -152,6 +152,76 @@ async fn list(
     if !query.appears_in_item_id.is_empty() {
         query.ids = std::mem::take(&mut query.appears_in_item_id);
     }
+    let limit = query.limit.unwrap_or(100).min(500);
+    // Fast path from in-memory catalog when no cross-item filters are active.
+    let simple = query.parent_id.is_empty()
+        && query.include_item_types.is_empty()
+        && query.exclude_item_types.is_empty()
+        && query.media_types.is_empty()
+        && query.ids.is_empty()
+        && query.exclude_item_ids.is_empty()
+        && query.genres.is_empty()
+        && query.genre_ids.is_empty()
+        && query.studios.is_empty()
+        && query.studio_ids.is_empty()
+        && query.person.is_empty()
+        && query.person_ids.is_empty()
+        && query.person_types.is_empty()
+        && query.exclude_person_types.is_empty()
+        && query.tags.is_empty()
+        && query.years.is_empty()
+        && query.official_ratings.is_empty()
+        && query.is_played.is_none()
+        && query.is_favorite.is_none()
+        && query.filters.is_empty()
+        && query.has_subtitles.is_none()
+        && query.subtitle_languages.is_empty()
+        && query.audio_languages.is_empty()
+        && query.series_id.is_empty()
+        && query.season_id.is_empty()
+        && query.season.is_none()
+        && query.is_special_season.is_none()
+        && query.has_trailer.is_none()
+        && query.has_theme_song.is_none()
+        && query.has_theme_video.is_none()
+        && query.has_special_feature.is_none()
+        && query.artists.is_empty()
+        && query.artist_ids.is_empty()
+        && query.exclude_artist_ids.is_empty()
+        && query.album_artist_ids.is_empty()
+        && query.contributing_artist_ids.is_empty()
+        && query.albums.is_empty()
+        && query.album_ids.is_empty();
+    if simple {
+        let snap = app.catalog.snapshot(&app).await?;
+        let all = snap
+            .distinct_facets
+            .get(kind)
+            .map_or(&[][..], Vec::as_slice);
+        let search_low = search.to_ascii_lowercase();
+        let starts_low = query.name_starts_with.to_ascii_lowercase();
+        let mut matched: Vec<&(String, String)> = all
+            .iter()
+            .filter(|(_, name)| {
+                (search_low.is_empty() || name.to_ascii_lowercase().contains(&search_low))
+                    && (starts_low.is_empty() || name.to_ascii_lowercase().starts_with(&starts_low))
+            })
+            .collect();
+        if contains(&query.sort_order, "Descending") {
+            matched
+                .sort_by(|a, b| crate::cache::cmp_nocase(&b.1, &a.1).then_with(|| a.0.cmp(&b.0)));
+        }
+        let total = matched.len();
+        let items: Vec<_> = matched
+            .into_iter()
+            .skip(query.start_index as usize)
+            .take(limit as usize)
+            .map(|(id, name)| dto(&app, (kind.to_owned(), id.clone(), name.clone())))
+            .collect();
+        return Ok(Json(
+            json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
+        ));
+    }
     let selection = |projection| {
         let mut sql = filtered(&query, &Page::Library, &user, projection);
         sql.push(" AND facet.kind=").push_bind(kind);
@@ -170,7 +240,6 @@ async fn list(
         }
         sql
     };
-    let limit = query.limit.unwrap_or(100).min(500);
     let mut sql = selection(Projection::Facets);
     sql.push(" ORDER BY facet.name");
     if contains(&query.sort_order, "Descending") {

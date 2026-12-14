@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use sqlx::QueryBuilder;
 use std::collections::{HashMap, HashSet};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncReadExt, BufReader},
     task,
 };
 use tokio_util::io::ReaderStream;
@@ -71,6 +71,10 @@ pub fn routes() -> Router<App> {
 struct Tags {
     images: Map<String, Value>,
     backdrops: Vec<String>,
+}
+
+pub async fn attach_entities(app: &App, items: &mut [Value]) -> ApiResult<()> {
+    entities::attach(app, items).await
 }
 
 pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
@@ -235,18 +239,14 @@ async fn image(
         ..query
     };
     let owner = owner_id(request.id);
-    let (path, tag, size, origin): (String, String, i64, i64) = sqlx::query_as(
-        "SELECT path, tag, size, origin FROM item_images
-         WHERE owner = ? AND image_type = ? AND image_index = ?",
-    )
-    .bind(&owner)
-    .bind(kind)
-    .bind(index)
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let size = u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-    let origin = match origin {
+    let snap = app.catalog.snapshot(&app).await?;
+    let cached = snap
+        .lookup_image(&owner, kind, index)
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let path = cached.path.clone();
+    let tag = cached.tag.clone();
+    let size = cached.size;
+    let origin = match cached.origin {
         0 => Origin::Local(path),
         1 => Origin::Downloaded { owner, kind, path },
         _ => Origin::Uploaded(path),
@@ -295,26 +295,58 @@ async fn serve(
         tag,
         size: length,
     } = picture;
-    let (source, local) = match &origin {
+    const INLINE_IMAGE_LIMIT: u64 = 2 * 1024 * 1024;
+    let (source, local, inline_bytes) = match &origin {
         Origin::Downloaded { path, .. } | Origin::Uploaded(path) => (
             ImageFormat::from_path(path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
             None,
+            None,
         ),
         Origin::Local(path) => {
-            let (media, local) = (app.media_dir.clone(), path.clone());
-            let (file, actual) = task::spawn_blocking(move || open_media(&media, &local))
-                .await
-                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-            if actual != length {
-                return Err(ApiError(StatusCode::NOT_FOUND));
-            }
-            let mut reader = BufReader::new(file);
-            let prefix = reader
-                .fill_buf()
-                .await
-                .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-            let source = image_format(path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
-            (source, Some(reader))
+            let (media, local_path) = (app.media_dir.clone(), path.clone());
+            let has_variant_params = query.width.is_some()
+                || query.height.is_some()
+                || query.max_width.is_some()
+                || query.max_height.is_some()
+                || query.format.is_some();
+            let read_all = method != Method::HEAD
+                && length <= INLINE_IMAGE_LIMIT
+                && !headers.contains_key(header::IF_NONE_MATCH)
+                && !has_variant_params;
+            let (source, file, bytes) = task::spawn_blocking(move || -> ApiResult<_> {
+                use std::io::Read;
+                let (file, actual) = open_media(&media, &local_path)?;
+                if actual != length {
+                    return Err(ApiError(StatusCode::NOT_FOUND));
+                }
+                let mut std_file = file
+                    .try_into_std()
+                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+                if read_all {
+                    let mut buf = vec![0u8; length as usize];
+                    std_file
+                        .read_exact(&mut buf)
+                        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+                    let source =
+                        image_format(&local_path, &buf).ok_or(ApiError(StatusCode::NOT_FOUND))?;
+                    Ok((source, None, Some(buf)))
+                } else {
+                    let mut prefix = [0u8; 16];
+                    let n = std_file
+                        .read(&mut prefix)
+                        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+                    let source = image_format(&local_path, &prefix[..n])
+                        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+                    use std::io::{Seek, SeekFrom};
+                    std_file
+                        .seek(SeekFrom::Start(0))
+                        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+                    Ok((source, Some(tokio::fs::File::from_std(std_file)), None))
+                }
+            })
+            .await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+            (source, file.map(BufReader::new), bytes)
         }
     };
     let variant = variants::Variant::new(&tag, source, query);
@@ -352,7 +384,9 @@ async fn serve(
     let (format, length, body) = if let Some(variant) = variant {
         let format = variant.format;
         let input = async {
-            if let Some(mut reader) = local {
+            if let Some(bytes) = inline_bytes {
+                Ok(bytes)
+            } else if let Some(mut reader) = local {
                 let mut bytes = vec![0; length as usize];
                 reader
                     .read_exact(&mut bytes)
@@ -368,8 +402,10 @@ async fn serve(
     } else {
         let body = if method == Method::HEAD {
             Body::empty()
+        } else if let Some(bytes) = inline_bytes {
+            Body::from(bytes)
         } else if let Some(reader) = local {
-            Body::from_stream(ReaderStream::new(reader.take(length)))
+            Body::from_stream(ReaderStream::with_capacity(reader.take(length), 256 * 1024))
         } else {
             Body::from(stored.await?)
         };

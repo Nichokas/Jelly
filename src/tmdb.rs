@@ -199,6 +199,7 @@ async fn identify(app: &App, item: &Record, id: u64, replace: bool) -> ApiResult
         picture.save(&mut tx, &item.id).await?;
     }
     tx.commit().await?;
+    app.catalog.invalidate();
     Ok(())
 }
 

@@ -210,14 +210,21 @@ async fn remove(
     Query(query): Query<IdQuery>,
 ) -> ApiResult<StatusCode> {
     require_admin(&app, &user)?;
-    let live: Vec<bool> = sqlx::query_scalar(
+    let deleted: Vec<(String, bool)> = sqlx::query_as(
         "DELETE FROM sessions WHERE COALESCE(device_id, id) = ?
-         RETURNING expires_at > unixepoch()",
+         RETURNING id, expires_at > unixepoch()",
     )
     .bind(query.required()?)
     .fetch_all(&app.db)
     .await?;
-    if !live.contains(&true) {
+    let mut had_live = false;
+    for (session_id, is_live) in deleted {
+        app.auth_cache.invalidate_session(&session_id);
+        if is_live {
+            had_live = true;
+        }
+    }
+    if !had_live {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
     Ok(StatusCode::NO_CONTENT)

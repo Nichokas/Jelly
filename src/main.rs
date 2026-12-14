@@ -2,6 +2,7 @@ mod artwork;
 mod attachments;
 mod auth;
 mod branding;
+mod cache;
 mod catalog;
 mod diagnostics;
 mod editor;
@@ -31,11 +32,12 @@ use axum::{
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
+    serve::ListenerExt,
 };
 use serde_json::{Value, json};
 use sqlx::{
     SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
 use uuid::Uuid;
@@ -46,13 +48,16 @@ pub struct App {
     pub root: Arc<PathBuf>,
     pub server_id: String,
     pub media_dir: Arc<cap_std::fs::Dir>,
-    pub scan_lock: Arc<tokio::sync::Mutex<()>>,
+    pub scan_lock: Arc<tokio::sync::Mutex<Option<scan::ScanCache>>>,
+    pub progress_write_lock: Arc<tokio::sync::Mutex<()>>,
     pub login_slots: Arc<tokio::sync::Semaphore>,
     pub encoder: Option<Arc<tokio::sync::Semaphore>>,
     pub admin: Option<String>,
     pub tmdb: Option<Arc<tmdb::Provider>>,
     pub sessions: sessions::Hub,
     pub syncplay: syncplay::Hub,
+    pub auth_cache: auth::Cache,
+    pub catalog: cache::CatalogCache,
 }
 
 pub struct ApiError(pub StatusCode);
@@ -160,10 +165,14 @@ async fn main() -> anyhow::Result<()> {
         .filename(file)
         .create_if_missing(true)
         .foreign_keys(true)
-        .pragma("temp_store", "FILE")
-        .journal_mode(SqliteJournalMode::Wal);
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .pragma("temp_store", "MEMORY")
+        .pragma("cache_size", "-4096")
+        .pragma("mmap_size", "67108864");
+    let pool_size = cache::effective_cpus().clamp(4, 8) as u32;
     let db = SqlitePoolOptions::new()
-        .max_connections(4)
+        .max_connections(pool_size)
         .connect_with(options)
         .await?;
     let mut schema = db.begin_with("BEGIN IMMEDIATE").await?;
@@ -214,8 +223,11 @@ async fn main() -> anyhow::Result<()> {
         root: Arc::new(root),
         media_dir: Arc::new(media_dir),
         scan_lock: Arc::default(),
+        progress_write_lock: Arc::default(),
         sessions: sessions::Hub::default(),
         syncplay: syncplay::Hub::default(),
+        auth_cache: auth::Cache::default(),
+        catalog: cache::CatalogCache::default(),
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         encoder: (cfg!(target_os = "linux") && env::var("JFRS_TRANSCODE").as_deref() == Ok("1"))
             .then(|| Arc::new(tokio::sync::Semaphore::new(1))),
@@ -224,8 +236,15 @@ async fn main() -> anyhow::Result<()> {
     eprintln!("Scan: {stats:?}");
     diagnostics::startup(&app, &stats).await?;
     tmdb::start(&app);
+    let warm = app.clone();
     let routes = router(app, address).merge(web);
     println!("{address}");
+    tokio::spawn(async move {
+        let _ = warm.catalog.snapshot(&warm).await;
+    });
+    let listener = listener.tap_io(|stream| {
+        let _ = stream.set_nodelay(true);
+    });
     axum::serve(
         listener,
         routes.into_make_service_with_connect_info::<SocketAddr>(),

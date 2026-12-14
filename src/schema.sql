@@ -33,6 +33,7 @@ CREATE INDEX IF NOT EXISTS music_artist ON music_tracks(artist_id);
 CREATE INDEX IF NOT EXISTS music_album_artist ON music_tracks(album_artist_id);
 CREATE INDEX IF NOT EXISTS music_album ON music_tracks(album_id);
 CREATE INDEX IF NOT EXISTS music_genre ON music_tracks(genre_id);
+CREATE INDEX IF NOT EXISTS music_year ON music_tracks(year) WHERE year IS NOT NULL;
 CREATE TABLE IF NOT EXISTS subtitles(
     owner TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
     stream_index INTEGER NOT NULL,
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS progress(
     PRIMARY KEY(user_id, item_id)
 );
 CREATE INDEX IF NOT EXISTS by_resume ON progress(user_id, last_played DESC) WHERE position > 0;
+CREATE INDEX IF NOT EXISTS by_played ON progress(user_id, played, last_played DESC) WHERE played = 1;
 
 CREATE TABLE IF NOT EXISTS entries(
     rowid INTEGER PRIMARY KEY,
@@ -76,6 +78,7 @@ CREATE TABLE IF NOT EXISTS entries(
     episode_number INTEGER
 );
 CREATE INDEX IF NOT EXISTS entry_name ON entries(sort_name,name,id);
+CREATE INDEX IF NOT EXISTS entry_kind ON entries(kind,sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_parent ON entries(parent_id,sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_series ON entries(series_id,kind,season_number,episode_number);
 CREATE TABLE IF NOT EXISTS extras(
@@ -113,6 +116,7 @@ CREATE TABLE IF NOT EXISTS facets(
 );
 CREATE INDEX IF NOT EXISTS facet_name ON facets(kind,name,owner);
 CREATE INDEX IF NOT EXISTS facet_id ON facets(entity_id,owner);
+CREATE INDEX IF NOT EXISTS facet_kind_entity ON facets(kind,entity_id,owner);
 CREATE TABLE IF NOT EXISTS artwork(
     owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
     image_type TEXT NOT NULL,

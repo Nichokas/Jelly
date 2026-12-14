@@ -194,6 +194,7 @@ async fn update(
     edit(&mut details, update)?;
     metadata::store(&mut tx, &item.id, "manual", &item.fallback, details).await?;
     tx.commit().await?;
+    app.catalog.invalidate();
     Ok(StatusCode::NO_CONTENT)
 }
 

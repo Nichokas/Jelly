@@ -81,24 +81,70 @@ async fn list(
     }
     query.recursive = options.recursive.unwrap_or(true);
     music_scope(&mut query);
-    let mut sql = filtered(&query, &Page::Library, &user, Projection::FilterOptions);
-    sql.push(" AND facet.kind='Year' ORDER BY ");
-    if query.sort_by.eq_ignore_ascii_case("Random") {
-        sql.push("random()");
-    } else {
-        sql.push("CAST(facet.name AS INTEGER)");
+    let simple = !query.sort_by.eq_ignore_ascii_case("Random")
+        && query.parent_id.is_empty()
+        && query.include_item_types.is_empty()
+        && query.exclude_item_types.is_empty()
+        && query.media_types.is_empty()
+        && query.ids.is_empty()
+        && query.exclude_item_ids.is_empty()
+        && query.search_term.is_empty()
+        && query.genres.is_empty()
+        && query.genre_ids.is_empty()
+        && query.studios.is_empty()
+        && query.studio_ids.is_empty()
+        && query.person.is_empty()
+        && query.person_ids.is_empty()
+        && query.tags.is_empty()
+        && query.years.is_empty()
+        && query.official_ratings.is_empty()
+        && query.is_played.is_none()
+        && query.is_favorite.is_none()
+        && query.filters.is_empty()
+        && query.has_subtitles.is_none()
+        && query.subtitle_languages.is_empty()
+        && query.audio_languages.is_empty()
+        && query.series_id.is_empty()
+        && query.season_id.is_empty()
+        && query.season.is_none()
+        && query.is_special_season.is_none()
+        && query.has_trailer.is_none()
+        && query.has_theme_song.is_none()
+        && query.has_theme_video.is_none()
+        && query.has_special_feature.is_none()
+        && query.artists.is_empty()
+        && query.artist_ids.is_empty()
+        && query.exclude_artist_ids.is_empty()
+        && query.album_artist_ids.is_empty()
+        && query.contributing_artist_ids.is_empty()
+        && query.albums.is_empty()
+        && query.album_ids.is_empty();
+    let years: Vec<i32> = if simple {
+        let snap = app.catalog.snapshot(&app).await?;
+        let mut list = snap.all_years.clone();
         if contains(&query.sort_order, "Descending") {
-            sql.push(" DESC");
+            list.reverse();
         }
-    }
-    let rows: Vec<(String, String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
-    // NFO years and audio tag years for the same year are one entry.
-    let mut seen = std::collections::HashSet::new();
-    let years: Vec<_> = rows
-        .into_iter()
-        .filter_map(|(_, _, name)| name.parse::<i32>().ok())
-        .filter(|year| seen.insert(*year))
-        .collect();
+        list
+    } else {
+        let mut sql = filtered(&query, &Page::Library, &user, Projection::FilterOptions);
+        sql.push(" AND facet.kind='Year' ORDER BY ");
+        if query.sort_by.eq_ignore_ascii_case("Random") {
+            sql.push("random()");
+        } else {
+            sql.push("CAST(facet.name AS INTEGER)");
+            if contains(&query.sort_order, "Descending") {
+                sql.push(" DESC");
+            }
+        }
+        let rows: Vec<(String, String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
+        // NFO years and audio tag years for the same year are one entry.
+        let mut seen = std::collections::HashSet::new();
+        rows.into_iter()
+            .filter_map(|(_, _, name)| name.parse::<i32>().ok())
+            .filter(|year| seen.insert(*year))
+            .collect()
+    };
     let total = years.len();
     let items: Vec<_> = years
         .into_iter()

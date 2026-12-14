@@ -98,22 +98,6 @@ pub(super) fn describe(dto: &mut Value, kind: &str) {
     }
 }
 
-pub(super) async fn counts(app: &App, dto: &mut Value) -> ApiResult<()> {
-    let sql = format!(
-        "SELECT count(*) FILTER (WHERE kind='Trailer'), count(*) FILTER (WHERE {FEATURE}), count(*) FILTER (WHERE kind='Part') FROM extras WHERE owner=?"
-    );
-    let (trailers, features, parts): (i64, i64, i64) = sqlx::query_as(&sql)
-        .bind(dto["Id"].as_str())
-        .fetch_one(&app.db)
-        .await?;
-    dto["LocalTrailerCount"] = json!(trailers);
-    dto["SpecialFeatureCount"] = json!(features);
-    if parts > 0 {
-        dto["PartCount"] = json!(parts + 1);
-    }
-    Ok(())
-}
-
 async fn trailers(
     State(app): State<App>,
     Extension(user): Extension<User>,

@@ -287,6 +287,7 @@ async fn change(
     }
     collect_garbage(&mut tx).await?;
     tx.commit().await?;
+    app.catalog.invalidate();
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -20,15 +20,103 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicI64, Ordering},
+    },
+};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
-#[derive(Clone, sqlx::FromRow)]
+const AUTH_CACHE_LIMIT: usize = 4096;
+
+#[derive(Clone)]
+struct CachedAuth {
+    user: User,
+    expires_at: i64,
+    last_activity: Arc<AtomicI64>,
+}
+
+#[derive(Default)]
+struct CacheInner {
+    tokens: HashMap<[u8; 32], CachedAuth>,
+    assets: HashMap<[u8; 32], CachedAuth>,
+}
+
+/// In-memory session and image-access token cache, invalidated on every auth mutation.
+#[derive(Clone, Default)]
+pub struct Cache(Arc<RwLock<CacheInner>>);
+
+impl Cache {
+    fn get(
+        &self,
+        is_token: bool,
+        hash: &[u8; 32],
+        now: i64,
+    ) -> Option<(User, bool, Arc<AtomicI64>)> {
+        let guard = self.0.read().unwrap_or_else(|e| e.into_inner());
+        let map = if is_token {
+            &guard.tokens
+        } else {
+            &guard.assets
+        };
+        let entry = map.get(hash)?;
+        if entry.expires_at <= now {
+            return None;
+        }
+        let stale = entry.last_activity.load(Ordering::Relaxed) < now - 60;
+        Some((entry.user.clone(), stale, entry.last_activity.clone()))
+    }
+
+    fn insert(&self, is_token: bool, hash: [u8; 32], entry: CachedAuth) {
+        let mut guard = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let map = if is_token {
+            &mut guard.tokens
+        } else {
+            &mut guard.assets
+        };
+        if map.len() >= AUTH_CACHE_LIMIT {
+            map.clear();
+        }
+        map.insert(hash, entry);
+    }
+
+    pub fn invalidate_session(&self, session_id: &str) {
+        let mut guard = self.0.write().unwrap_or_else(|e| e.into_inner());
+        guard
+            .tokens
+            .retain(|_, entry| entry.user.session_id != session_id);
+        guard
+            .assets
+            .retain(|_, entry| entry.user.session_id != session_id);
+    }
+
+    pub fn invalidate_user(&self, user_id: &str) {
+        let mut guard = self.0.write().unwrap_or_else(|e| e.into_inner());
+        guard.tokens.retain(|_, entry| entry.user.id != user_id);
+        guard.assets.retain(|_, entry| entry.user.id != user_id);
+    }
+}
+
+#[derive(Clone)]
 pub struct User {
     pub id: String,
     pub name: String,
     pub(crate) session_id: String,
-    stale: bool,
+    admin: bool,
+    downloads: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct AuthRow {
+    id: String,
+    name: String,
+    session_id: String,
+    expires_at: i64,
+    last_activity: i64,
     admin: bool,
     downloads: bool,
 }
@@ -60,6 +148,7 @@ struct Grant {
     token: String,
     image_key: String,
     device_id: String,
+    replaced_sessions: Vec<String>,
 }
 
 /// Opens a session for `user_id`, replacing that account's earlier session on the same device.
@@ -76,11 +165,12 @@ async fn grant(
         .device_id
         .clone()
         .unwrap_or_else(|| session_id.clone());
-    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND device_id = ?")
-        .bind(user_id)
-        .bind(&device_id)
-        .execute(&mut *tx)
-        .await?;
+    let replaced_sessions: Vec<String> =
+        sqlx::query_scalar("DELETE FROM sessions WHERE user_id = ? AND device_id = ? RETURNING id")
+            .bind(user_id)
+            .bind(&device_id)
+            .fetch_all(&mut *tx)
+            .await?;
     let token: String = rand::thread_rng()
         .sample_iter(Alphanumeric)
         .take(48)
@@ -119,6 +209,7 @@ async fn grant(
         token,
         image_key,
         device_id,
+        replaced_sessions,
     })
 }
 
@@ -129,7 +220,11 @@ fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
         token,
         image_key,
         device_id,
+        replaced_sessions,
     } = grant;
+    for old_id in &replaced_sessions {
+        app.auth_cache.invalidate_session(old_id);
+    }
     let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
         (
             header::SET_COOKIE,
@@ -404,12 +499,12 @@ async fn login(
     Ok(authentication(&app, grant, &client))
 }
 
-enum Credential {
-    Token(String),
-    Asset(String),
+enum Credential<'a> {
+    Token(Cow<'a, str>),
+    Asset(Cow<'a, str>),
 }
 
-fn stream_key(request: &Request) -> Option<Credential> {
+fn stream_key(request: &Request) -> Option<Credential<'_>> {
     #[derive(Deserialize)]
     struct StreamQuery {
         #[serde(alias = "ApiKey", alias = "apiKey")]
@@ -420,7 +515,7 @@ fn stream_key(request: &Request) -> Option<Credential> {
     }
     if request.uri().path() == "/socket" && request.method() == Method::GET {
         let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
-        return Some(Credential::Token(query.api_key));
+        return Some(Credential::Token(Cow::Owned(query.api_key)));
     }
     let mut segments = request.uri().path().strip_prefix('/')?.split('/');
     let kind = segments.next()?;
@@ -441,7 +536,7 @@ fn stream_key(request: &Request) -> Option<Credential> {
         return None;
     }
     if let Ok(Query(query)) = Query::<StreamQuery>::try_from_uri(request.uri()) {
-        return Some(Credential::Token(query.api_key));
+        return Some(Credential::Token(Cow::Owned(query.api_key)));
     }
     if kind != "Items" && !subtitle {
         return None;
@@ -450,58 +545,95 @@ fn stream_key(request: &Request) -> Option<Credential> {
     cookies
         .split(';')
         .find_map(|part| part.trim().strip_prefix("jfrs_art="))
-        .map(|key| Credential::Asset(key.to_owned()))
+        .map(|key| Credential::Asset(Cow::Borrowed(key)))
 }
+
+const TOKEN_QUERY: &str = "SELECT users.id, users.name, sessions.id AS session_id,
+    sessions.expires_at, COALESCE(sessions.last_activity, 0) AS last_activity,
+    users.is_admin AS admin, users.allow_downloads AS downloads
+    FROM sessions JOIN users ON users.id = sessions.user_id
+    WHERE token_hash = ? AND expires_at > unixepoch() AND NOT users.is_disabled";
+
+const ASSET_QUERY: &str = "SELECT users.id, users.name, sessions.id AS session_id,
+    sessions.expires_at, COALESCE(sessions.last_activity, 0) AS last_activity,
+    users.is_admin AS admin, users.allow_downloads AS downloads
+    FROM image_access JOIN sessions ON sessions.id = image_access.session_id
+    JOIN users ON users.id = sessions.user_id
+    WHERE key_hash = ? AND expires_at > unixepoch() AND NOT users.is_disabled";
 
 pub async fn require(
     State(app): State<App>,
     mut request: Request,
     next: Next,
 ) -> ApiResult<Response> {
-    let headers = request.headers();
-    let credential = parameter(headers, "Token")
-        .or_else(|| {
-            ["x-emby-token", "x-mediabrowser-token"]
-                .into_iter()
-                .find_map(|name| {
-                    headers
-                        .get(name)?
-                        .to_str()
-                        .ok()
-                        .filter(|value| !value.is_empty())
-                })
-        })
-        .map(|key| Credential::Token(key.to_owned()))
-        .or_else(|| stream_key(&request))
-        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-    let (query, key) = match credential {
-        Credential::Token(key) => (
-            "FROM sessions JOIN users ON users.id = sessions.user_id
-            WHERE token_hash = ?",
-            key,
-        ),
-        Credential::Asset(key) => (
-            "FROM image_access JOIN sessions ON sessions.id = image_access.session_id
-            JOIN users ON users.id = sessions.user_id WHERE key_hash = ?",
-            key,
-        ),
+    let (is_token, hash): (bool, [u8; 32]) = {
+        let headers = request.headers();
+        let credential = parameter(headers, "Token")
+            .or_else(|| {
+                ["x-emby-token", "x-mediabrowser-token"]
+                    .into_iter()
+                    .find_map(|name| {
+                        headers
+                            .get(name)?
+                            .to_str()
+                            .ok()
+                            .filter(|value| !value.is_empty())
+                    })
+            })
+            .map(|key| Credential::Token(Cow::Borrowed(key)))
+            .or_else(|| stream_key(&request))
+            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+        match credential {
+            Credential::Token(key) => (true, Sha256::digest(key.as_bytes()).into()),
+            Credential::Asset(key) => (false, Sha256::digest(key.as_bytes()).into()),
+        }
     };
-    let user = sqlx::query_as::<_, User>(&format!(
-        "SELECT users.id, users.name, sessions.id AS session_id,
-            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
-            users.is_admin AS admin, users.allow_downloads AS downloads
-         {query} AND expires_at > unixepoch() AND NOT users.is_disabled"
-    ))
-    .bind(Sha256::digest(key).to_vec())
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-    if user.stale {
-        sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
-            .bind(&user.session_id)
-            .execute(&app.db)
-            .await?;
-    }
+    let now = chrono::Utc::now().timestamp();
+    let user = if let Some((user, stale, last_activity)) = app.auth_cache.get(is_token, &hash, now)
+    {
+        if stale {
+            last_activity.store(now, Ordering::Relaxed);
+            sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
+                .bind(&user.session_id)
+                .execute(&app.db)
+                .await?;
+        }
+        user
+    } else {
+        let query = if is_token { TOKEN_QUERY } else { ASSET_QUERY };
+        let row: AuthRow = sqlx::query_as(query)
+            .bind(hash.as_slice())
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+        let stale = row.last_activity < now - 60;
+        let last_activity = if stale {
+            sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
+                .bind(&row.session_id)
+                .execute(&app.db)
+                .await?;
+            now
+        } else {
+            row.last_activity
+        };
+        let user = User {
+            id: row.id,
+            name: row.name,
+            session_id: row.session_id,
+            admin: row.admin,
+            downloads: row.downloads,
+        };
+        app.auth_cache.insert(
+            is_token,
+            hash,
+            CachedAuth {
+                user: user.clone(),
+                expires_at: row.expires_at,
+                last_activity: Arc::new(AtomicI64::new(last_activity)),
+            },
+        );
+        user
+    };
     request.extensions_mut().insert(user);
     Ok(next.run(request).await)
 }
@@ -526,7 +658,64 @@ async fn logout(State(app): State<App>, Extension(user): Extension<User>) -> Api
         .bind(&user.session_id)
         .execute(&app.db)
         .await?;
+    app.auth_cache.invalidate_session(&user.session_id);
     app.sessions.revoke(&user.session_id);
     crate::syncplay::session_ended(&app, &user.session_id).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_invalidates_by_session_user_and_expiry() {
+        let cache = Cache::default();
+        let hash = [1u8; 32];
+        let asset_hash = [2u8; 32];
+        let user = User {
+            id: "u1".into(),
+            name: "alice".into(),
+            session_id: "s1".into(),
+            admin: false,
+            downloads: false,
+        };
+        let entry = CachedAuth {
+            user: user.clone(),
+            expires_at: 2000,
+            last_activity: Arc::new(AtomicI64::new(1000)),
+        };
+        cache.insert(true, hash, entry.clone());
+        cache.insert(false, asset_hash, entry);
+
+        // Fresh hit
+        let (got, stale, _) = cache.get(true, &hash, 1030).unwrap();
+        assert_eq!(got.id, "u1");
+        assert!(!stale);
+
+        // Stale after 60s
+        let (_, stale, _) = cache.get(true, &hash, 1061).unwrap();
+        assert!(stale);
+
+        // Expired at expires_at
+        assert!(cache.get(true, &hash, 2000).is_none());
+
+        // Session invalidation clears both token and asset keys
+        cache.invalidate_session("s1");
+        assert!(cache.get(true, &hash, 1030).is_none());
+        assert!(cache.get(false, &asset_hash, 1030).is_none());
+
+        // User invalidation clears all sessions for that user
+        cache.insert(
+            true,
+            hash,
+            CachedAuth {
+                user,
+                expires_at: 2000,
+                last_activity: Arc::new(AtomicI64::new(1000)),
+            },
+        );
+        cache.invalidate_user("u1");
+        assert!(cache.get(true, &hash, 1030).is_none());
+    }
 }

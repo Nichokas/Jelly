@@ -377,6 +377,8 @@ async fn remove(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.auth_cache.invalidate_user(&id);
+    app.catalog.invalidate_user_progress(&id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -452,6 +454,7 @@ async fn update(
         save_configuration(&mut *tx, &id, &configuration).await?;
     }
     tx.commit().await?;
+    app.auth_cache.invalidate_user(&id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -545,6 +548,7 @@ async fn update_policy(
         revoke(&mut tx, &id, None).await?;
     }
     tx.commit().await?;
+    app.auth_cache.invalidate_user(&id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -617,5 +621,6 @@ async fn password(
     }
     revoke(&mut tx, &id, own.then_some(user.session_id.as_str())).await?;
     tx.commit().await?;
+    app.auth_cache.invalidate_user(&id);
     Ok(StatusCode::NO_CONTENT)
 }

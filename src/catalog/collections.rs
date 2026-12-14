@@ -127,6 +127,7 @@ async fn create(
         .await?;
     insert(&mut tx, &id, &params.ids).await?;
     tx.commit().await?;
+    app.catalog.invalidate();
     Ok(Json(json!({"Id":id})))
 }
 
@@ -342,5 +343,6 @@ pub(super) async fn delete(app: &App, user: &User, id: &str) -> ApiResult<Option
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.catalog.invalidate();
     Ok(Some(StatusCode::NO_CONTENT))
 }

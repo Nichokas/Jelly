@@ -1,21 +1,26 @@
 use crate::{ApiError, ApiResult, App};
 use axum::{
     Extension, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::Response,
     routing::get,
 };
 use cap_std::fs::{Dir, Metadata};
+use futures_util::stream;
 use http_range_header::{RangeUnsatisfiableError, parse_range_header};
-use std::{io::SeekFrom, ops::RangeInclusive, path::Component};
-use tokio::{
-    fs::File,
-    io::{AsyncReadExt, AsyncSeekExt},
-    task,
+use std::{
+    io::{self, Read, Seek, SeekFrom},
+    path::Component,
+    sync::Arc,
 };
+use tokio::{fs::File, io::AsyncReadExt, task};
 use tokio_util::io::ReaderStream;
+
+const INLINE_LIMIT: u64 = 512 * 1024;
+/// Stays below glibc's default 128 KiB `M_MMAP_THRESHOLD` to avoid per-chunk `mmap`/`munmap` TLB shootdowns.
+const STREAM_CHUNK: usize = 112 * 1024;
 
 mod download;
 
@@ -74,7 +79,7 @@ fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {
     Ok(())
 }
 
-pub(crate) fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
+pub(crate) fn open_media_std(root: &Dir, path: &str) -> ApiResult<(std::fs::File, u64)> {
     let missing = |_| ApiError(StatusCode::NOT_FOUND);
     let mut parts = std::path::Path::new(path).components();
     let Some(Component::Normal(filename)) = parts.next_back() else {
@@ -101,20 +106,12 @@ pub(crate) fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
     let file = parent.open(filename).map_err(missing)?;
     let actual = file.metadata().map_err(missing)?;
     check_file(&expected, &actual)?;
-    Ok((File::from_std(file.into_std()), actual.len()))
+    Ok((file.into_std(), actual.len()))
 }
 
-fn single_range(headers: &HeaderMap, size: u64) -> Option<RangeInclusive<u64>> {
-    let mut values = headers.get_all(header::RANGE).iter();
-    let value = values.next()?.to_str().ok()?;
-    if size == 0 || values.next().is_some() || value.contains(',') {
-        return None;
-    }
-    match parse_range_header(value).ok()?.validate(size) {
-        Ok(mut ranges) => ranges.pop(),
-        Err(RangeUnsatisfiableError::FileSuffixOutOfBounds) => Some(0..=size - 1),
-        Err(_) => None,
-    }
+pub(crate) fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
+    let (file, size) = open_media_std(root, path)?;
+    Ok((File::from_std(file), size))
 }
 
 async fn stream(
@@ -125,32 +122,32 @@ async fn stream(
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let (path, container): (String, String) =
-        sqlx::query_as("SELECT path, container FROM items WHERE id = ? AND kind = ?")
-            .bind(id.replace('-', ""))
-            .bind(kind)
-            .fetch_optional(&app.db)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let convert = resource == "stream.ts" && kind == "Movie" && options.convert();
+    let snap = app.catalog.snapshot(&app).await?;
+    let (path, item_kind, container) = snap
+        .lookup_stream(&id)
+        .filter(|(_, k, _)| *k == kind)
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let convert = resource == "stream.ts" && *item_kind == "Movie" && options.convert();
     if !convert
         && resource != "stream"
         && !resource
             .strip_prefix("stream.")
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(&container))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(container))
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
 
-    let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
-        .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    let path = path.clone();
+    let container = container.clone();
     if convert {
+        let (file, _) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+            .await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
         return crate::transcode::encode(app.encoder, file, options, method).await;
     }
-    send_file(
-        file,
-        size,
+    send_media_path(
+        app.media_dir,
+        path,
         mime(&container),
         &method,
         &headers,
@@ -172,43 +169,182 @@ fn mime(container: &str) -> &'static str {
     }
 }
 
-/// Answers GET or HEAD for an opened media file, honoring one byte range.
-/// The body streams in 64 KiB chunks, so memory stays bounded for any size.
-async fn send_file(
-    mut file: File,
-    size: u64,
+/// Answers GET or HEAD for a media file path under `root`, honoring one byte range.
+/// Small reads (<= 512 KiB, including 256 KiB random ranges and suffix ranges) complete in
+/// a single blocking I/O call with zero streaming overhead; larger streams transfer in
+/// 512 KiB chunks directly from `std::fs::File` to avoid double buffering.
+pub(crate) async fn send_media_path(
+    root: Arc<Dir>,
+    path: String,
     mime: &str,
     method: &Method,
     headers: &HeaderMap,
     response: axum::http::response::Builder,
 ) -> ApiResult<Response> {
+    let has_range = headers.contains_key(header::RANGE);
+    let range_header = headers
+        .get_all(header::RANGE)
+        .iter()
+        .map(|v| v.to_str().ok().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let is_head = *method == Method::HEAD;
+
+    enum Prepared {
+        Unsatisfiable(u64),
+        Head {
+            size: u64,
+            range: Option<(u64, u64)>,
+            length: u64,
+        },
+        Inline {
+            size: u64,
+            range: Option<(u64, u64)>,
+            bytes: Bytes,
+        },
+        Stream {
+            size: u64,
+            range: Option<(u64, u64)>,
+            length: u64,
+            file: std::fs::File,
+        },
+    }
+
+    let prepared = task::spawn_blocking(move || -> ApiResult<Prepared> {
+        let (mut file, size) = open_media_std(&root, &path)?;
+        let (range, start, length) = if has_range {
+            let parsed = if size == 0 || range_header.len() != 1 {
+                None
+            } else if let Some(Some(value)) = range_header.first() {
+                if value.contains(',') {
+                    None
+                } else {
+                    match parse_range_header(value).ok().map(|r| r.validate(size)) {
+                        Some(Ok(mut ranges)) => ranges.pop(),
+                        Some(Err(RangeUnsatisfiableError::FileSuffixOutOfBounds)) => {
+                            Some(0..=size - 1)
+                        }
+                        _ => None,
+                    }
+                }
+            } else {
+                None
+            };
+            let Some(range) = parsed else {
+                return Ok(Prepared::Unsatisfiable(size));
+            };
+            let (start, end) = range.into_inner();
+            (Some((start, end)), start, end - start + 1)
+        } else {
+            (None, 0, size)
+        };
+        if is_head {
+            return Ok(Prepared::Head {
+                size,
+                range,
+                length,
+            });
+        }
+        if length <= INLINE_LIMIT {
+            let mut buf = vec![0u8; length as usize];
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileExt;
+                file.read_exact_at(&mut buf, start)
+                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+            }
+            #[cfg(not(unix))]
+            {
+                if start != 0 {
+                    file.seek(SeekFrom::Start(start))
+                        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+                }
+                file.read_exact(&mut buf)
+                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+            }
+            return Ok(Prepared::Inline {
+                size,
+                range,
+                bytes: Bytes::from(buf),
+            });
+        }
+        if start != 0 {
+            file.seek(SeekFrom::Start(start))
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        }
+        Ok(Prepared::Stream {
+            size,
+            range,
+            length,
+            file,
+        })
+    })
+    .await
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+
     let mut response = response.header(header::ACCEPT_RANGES, "bytes");
-    let (start, length) = if headers.contains_key(header::RANGE) {
-        let Some(range) = single_range(headers, size) else {
+    let (length, body) = match prepared {
+        Prepared::Unsatisfiable(size) => {
             return response
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header(header::CONTENT_RANGE, format!("bytes */{size}"))
                 .header(header::CONTENT_LENGTH, 0)
                 .body(Body::empty())
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
-        };
-        let (start, end) = range.into_inner();
-        response = response
-            .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
-        (start, end - start + 1)
-    } else {
-        (0, size)
-    };
-    let body = if method == Method::HEAD {
-        Body::empty()
-    } else {
-        if start != 0 {
-            file.seek(SeekFrom::Start(start))
-                .await
-                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         }
-        Body::from_stream(ReaderStream::with_capacity(file.take(length), 64 * 1024))
+        Prepared::Head {
+            size,
+            range,
+            length,
+        } => {
+            if let Some((start, end)) = range {
+                response = response
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+            }
+            (length, Body::empty())
+        }
+        Prepared::Inline { size, range, bytes } => {
+            if let Some((start, end)) = range {
+                response = response
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+            }
+            (bytes.len() as u64, Body::from(bytes))
+        }
+        Prepared::Stream {
+            size,
+            range,
+            length,
+            file,
+        } => {
+            if let Some((start, end)) = range {
+                response = response
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+            }
+            let body_stream =
+                stream::try_unfold((file, length), |(mut file, remaining)| async move {
+                    if remaining == 0 {
+                        return Ok::<_, io::Error>(None);
+                    }
+                    let to_read = remaining.min(STREAM_CHUNK as u64) as usize;
+                    let (file, chunk) =
+                        task::spawn_blocking(move || -> io::Result<(std::fs::File, Bytes)> {
+                            let mut buf = vec![0u8; to_read];
+                            let n = file.read(&mut buf)?;
+                            buf.truncate(n);
+                            Ok((file, Bytes::from(buf)))
+                        })
+                        .await
+                        .map_err(io::Error::other)??;
+                    if chunk.is_empty() {
+                        return Ok(None);
+                    }
+                    let next_remaining = remaining - chunk.len() as u64;
+                    Ok(Some((chunk, (file, next_remaining))))
+                });
+            (length, Body::from_stream(body_stream))
+        }
     };
     response
         .header(header::CONTENT_TYPE, mime)

@@ -24,6 +24,12 @@ pub struct Stats {
     pub probe_failures: usize,
 }
 
+#[derive(Clone)]
+pub struct ScanCache {
+    items: HashMap<String, (i64, i64, bool)>,
+    settings: HashMap<String, String>,
+}
+
 struct MediaFile {
     id: String,
     path: String,
@@ -296,22 +302,43 @@ pub async fn scan_with_reset(
     reset: Option<&str>,
     reset_images: Option<&str>,
 ) -> anyhow::Result<Stats> {
-    let _guard = app
+    let mut cache_guard = app
         .scan_lock
         .try_lock()
         .context("scan already in progress")?;
-    let mut snapshot = Snapshot::default();
-    let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
-        "SELECT path,size,mtime_ns,CASE
-            WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id)
-            WHEN container IN ('mkv','webm') THEN EXISTS(SELECT 1 FROM settings WHERE key='attachments')
-            ELSE 1 END FROM items",
-    )
-    .fetch(&app.db);
-    while let Some((path, size, mtime, complete)) = rows.try_next().await? {
-        snapshot.missing.insert(path, (size, mtime, complete));
-    }
-    drop(rows);
+    let (settings, items_map) = if reset.is_none()
+        && reset_images.is_none()
+        && let Some(cached) = cache_guard.as_ref()
+    {
+        (cached.settings.clone(), cached.items.clone())
+    } else {
+        let settings: HashMap<String, String> = sqlx::query_as(
+            "SELECT key, value FROM settings WHERE key IN ('artwork','nfo','extras','subtitles','attachments')",
+        )
+        .fetch_all(&app.db)
+        .await?
+        .into_iter()
+        .collect();
+        let has_attachments = settings.contains_key("attachments");
+        let mut items_map = HashMap::new();
+        let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
+            "SELECT path,size,mtime_ns,CASE
+                WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id)
+                WHEN container IN ('mkv','webm') THEN ?1
+                ELSE 1 END FROM items",
+        )
+        .bind(has_attachments)
+        .fetch(&app.db);
+        while let Some((path, size, mtime, complete)) = rows.try_next().await? {
+            items_map.insert(path, (size, mtime, complete));
+        }
+        drop(rows);
+        (settings, items_map)
+    };
+    let snapshot = Snapshot {
+        missing: items_map.clone(),
+        ..Default::default()
+    };
     let scanner = app.clone();
     let Snapshot {
         extras,
@@ -323,30 +350,17 @@ pub async fn scan_with_reset(
         mut stats,
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
     let fingerprint = pictures.fingerprint();
-    let previous: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
-            .fetch_optional(&app.db)
-            .await?;
-    let new_artwork = (previous.as_ref() != Some(&fingerprint)).then_some(fingerprint);
+    let new_artwork = (settings.get("artwork") != Some(&fingerprint)).then_some(fingerprint);
     let nfo_key = nfos.fingerprint();
-    let previous: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key='nfo'")
-        .fetch_optional(&app.db)
-        .await?;
-    let upgrade =
-        !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM settings WHERE key='extras')")
-            .fetch_one(&app.db)
-            .await?;
+    let previous_nfo = settings.get("nfo");
+    let upgrade = !settings.contains_key("extras");
     let membership_changed = upgrade || stats.added > 0 || stats.removed > 0;
     let mut sources = (reset.is_some()
-        || previous.as_ref().is_some_and(|old| old != &nfo_key)
-        || (!nfos.is_empty() && (previous.is_none() || membership_changed)))
+        || previous_nfo.is_some_and(|old| old != &nfo_key)
+        || (!nfos.is_empty() && (previous_nfo.is_none() || membership_changed)))
         .then(|| crate::metadata::Sources::new(nfos));
     let subtitle_key = crate::subtitles::fingerprint(&subtitles);
-    let previous: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key='subtitles'")
-            .fetch_optional(&app.db)
-            .await?;
-    let update_subtitles = previous.as_ref() != Some(&subtitle_key) || !changed.is_empty();
+    let update_subtitles = settings.get("subtitles") != Some(&subtitle_key) || !changed.is_empty();
     if !update_subtitles
         && !upgrade
         && missing.is_empty()
@@ -354,9 +368,17 @@ pub async fn scan_with_reset(
         && sources.is_none()
         && reset_images.is_none()
     {
+        if cache_guard.is_none() {
+            *cache_guard = Some(ScanCache {
+                items: items_map,
+                settings,
+            });
+        }
         return Ok(stats);
     }
-    let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(2));
+    *cache_guard = None;
+    let cpus = crate::cache::effective_cpus();
+    let workers = if cpus <= 1 { 2 } else { (cpus * 2).min(12) };
     let mut files = stream::iter(changed)
         .map(|file| probe(app, file))
         .buffer_unordered(workers)
@@ -518,5 +540,10 @@ pub async fn scan_with_reset(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    if stats.removed > 0 {
+        app.catalog.invalidate_with_progress();
+    } else {
+        app.catalog.invalidate();
+    }
     Ok(stats)
 }

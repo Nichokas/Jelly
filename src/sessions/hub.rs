@@ -81,8 +81,9 @@ pub struct PlayState {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct QueueItem {
+    #[serde(alias = "id")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, alias = "playlistItemId")]
     pub playlist_item_id: Option<String>,
 }
 

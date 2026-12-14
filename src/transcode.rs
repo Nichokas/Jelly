@@ -63,6 +63,10 @@ pub async fn encode(
     let slot = encoder
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+    let cpus = crate::cache::effective_cpus();
+    let decode_threads = if cpus <= 1 { 1 } else { cpus.min(4) }.to_string();
+    let filter_threads = if cpus <= 1 { 1 } else { cpus.min(2) }.to_string();
+    let encode_threads = if cpus <= 1 { 2 } else { cpus }.to_string();
     let mut command = Command::new("ffmpeg");
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
@@ -84,9 +88,9 @@ pub async fn encode(
             "-max_streams",
             "128",
             "-threads",
-            "1",
+            &decode_threads,
             "-filter_threads",
-            "1",
+            &filter_threads,
         ]);
     if let Some(ticks) = options.start_time_ticks {
         command
@@ -95,9 +99,9 @@ pub async fn encode(
     }
     command.args(["-i","/proc/self/fd/0","-map","0:V:0","-map","0:a:0?","-vf"])
         .arg(format!("scale=w='min(iw,1920)':h='min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2"))
-        .args(["-c:v","libx264","-preset","veryfast","-threads","2","-pix_fmt","yuv420p","-b:v"])
+        .args(["-c:v","libx264","-preset","veryfast","-threads",&encode_threads,"-pix_fmt","yuv420p","-b:v"])
         .arg(bitrate.to_string())
-        .args(["-c:a","aac","-ac","2","-b:a","128k","-muxdelay","0","-f","mpegts","pipe:1"]);
+        .args(["-c:a","aac","-ac","2","-b:a","128k","-muxdelay","0","-flush_packets","1","-f","mpegts","pipe:1"]);
     let mut process = command
         .spawn()
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
@@ -105,7 +109,7 @@ pub async fn encode(
         .stdout
         .take()
         .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    let mut reader = ReaderStream::with_capacity(output, 64 * 1024);
+    let mut reader = ReaderStream::with_capacity(output, 256 * 1024);
     let first = timeout(Duration::from_secs(30), reader.next())
         .await
         .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT))?

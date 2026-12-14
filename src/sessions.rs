@@ -898,34 +898,58 @@ pub enum Report {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct PlaybackInfo {
+    #[serde(alias = "itemId")]
     pub item_id: String,
+    #[serde(alias = "positionTicks")]
     pub position_ticks: Option<i64>,
+    #[serde(alias = "canSeek")]
     can_seek: Option<bool>,
+    #[serde(alias = "isPaused")]
     is_paused: Option<bool>,
+    #[serde(alias = "isMuted")]
     is_muted: Option<bool>,
+    #[serde(alias = "volumeLevel")]
     volume_level: Option<i32>,
+    #[serde(alias = "audioStreamIndex")]
     audio_stream_index: Option<i32>,
+    #[serde(alias = "subtitleStreamIndex")]
     subtitle_stream_index: Option<i32>,
+    #[serde(alias = "mediaSourceId")]
     media_source_id: Option<String>,
+    #[serde(alias = "playMethod")]
     play_method: Option<hub::PlayMethod>,
+    #[serde(alias = "repeatMode")]
     repeat_mode: Option<RepeatMode>,
+    #[serde(alias = "playbackOrder")]
     playback_order: Option<PlaybackOrder>,
+    #[serde(alias = "liveStreamId")]
     live_stream_id: Option<String>,
+    #[serde(alias = "nowPlayingQueue")]
     now_playing_queue: Option<Vec<QueueItem>>,
+    #[serde(alias = "playlistItemId")]
     playlist_item_id: Option<String>,
 }
 
 impl PlaybackInfo {
     pub fn parse(body: &[u8]) -> ApiResult<Self> {
-        serde_json::from_value(Value::Object(json_object(body)?)).map_err(|_| bad())
+        serde_json::from_slice(body).map_err(|_| bad())
     }
 }
 
 /// Records a playback report from the caller's own session as its now-playing state.
-pub async fn report(app: &App, user: &User, kind: Report, info: PlaybackInfo) -> ApiResult<()> {
+pub async fn report(
+    app: &App,
+    user: &User,
+    kind: Report,
+    info: PlaybackInfo,
+    item_exists: bool,
+) -> ApiResult<()> {
     let item = item_key(&info.item_id)?;
-    if item_summary(app, &item).await?.is_none() {
-        return Ok(());
+    if !item_exists {
+        let snap = app.catalog.snapshot(app).await?;
+        if snap.get(&item).is_none() {
+            return Ok(());
+        }
     }
     let now = chrono::Utc::now().timestamp();
     let short = |text: Option<String>| text.map(|text| capped(&text, 128));

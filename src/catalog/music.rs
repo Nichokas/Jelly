@@ -53,15 +53,6 @@ const MEMBERS: &str = "WITH songs AS (
     UNION ALL SELECT item_id,genre_id,genre,'MusicGenre' FROM songs WHERE genre_id IS NOT NULL
 ) ";
 
-pub(super) async fn counts(app: &App) -> ApiResult<(i64, i64)> {
-    Ok(sqlx::query_as(&format!(
-        "{MEMBERS} SELECT count(DISTINCT id) FILTER(WHERE kind='MusicArtist'),
-         count(DISTINCT id) FILTER(WHERE kind='MusicAlbum') FROM members"
-    ))
-    .fetch_one(&app.db)
-    .await?)
-}
-
 pub(super) fn groups(q: &Browse, page: &Page) -> bool {
     if !matches!(page, Page::Library | Page::Hints | Page::Latest) {
         return false;

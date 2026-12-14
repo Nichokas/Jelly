@@ -224,5 +224,6 @@ pub(super) async fn download(
     }
     image.save(&mut tx, &item.id).await?;
     tx.commit().await?;
+    app.catalog.invalidate();
     Ok(StatusCode::NO_CONTENT)
 }

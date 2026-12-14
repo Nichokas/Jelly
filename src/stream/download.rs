@@ -7,7 +7,7 @@
 //! `EnableContentDownloading` policy and answer 403 without it, before any
 //! lookup, so a denied account learns nothing about which ids exist.
 
-use super::{mime, open_media, send_file};
+use super::{mime, send_media_path};
 use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
     Extension, Router,
@@ -16,7 +16,6 @@ use axum::{
     response::Response,
     routing::get,
 };
-use tokio::task;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -49,25 +48,28 @@ async fn serve(
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-    let (path, container): (String, String) =
-        sqlx::query_as("SELECT path, container FROM items WHERE id = ?")
-            .bind(id.simple().to_string())
-            .fetch_optional(&app.db)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let name = std::path::Path::new(&path)
+    let snap = app.catalog.snapshot(&app).await?;
+    let (path, _, container) = snap
+        .lookup_stream(&id.simple().to_string())
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let name = std::path::Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("download")
         .to_owned();
-    let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
-        .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
     let mut response = Response::builder();
     if let Disposition::Attachment = disposition {
         response = response.header(header::CONTENT_DISPOSITION, attachment(&name));
     }
-    send_file(file, size, mime(&container), &method, &headers, response).await
+    send_media_path(
+        app.media_dir,
+        path.clone(),
+        mime(container),
+        &method,
+        &headers,
+        response,
+    )
+    .await
 }
 
 /// RFC 6266 value with an ASCII fallback and an RFC 8187 UTF-8 name.
