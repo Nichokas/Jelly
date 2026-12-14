@@ -172,25 +172,40 @@ pub(super) async fn defaults(
     data: &Value,
     replace: bool,
 ) -> ApiResult<Vec<Picture>> {
-    let mut pictures = Vec::new();
+    let existing: Vec<String> = if replace {
+        Vec::new()
+    } else {
+        sqlx::query_scalar(
+            "SELECT DISTINCT image_type FROM catalog_images WHERE owner=? AND image_type IN ('Primary','Backdrop')",
+        )
+        .bind(&item.id)
+        .fetch_all(&app.db)
+        .await?
+    };
+    let mut pending: Vec<(&'static str, &str)> = Vec::with_capacity(2);
     for (kind, key) in [("Primary", "poster_path"), ("Backdrop", "backdrop_path")] {
         let Some(path) = data[key].as_str() else {
             continue;
         };
-        if !replace
-            && sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM catalog_images WHERE owner=? AND image_type=?)",
-            )
-            .bind(&item.id)
-            .bind(kind)
-            .fetch_one(&app.db)
-            .await?
-        {
+        if !replace && existing.iter().any(|found| found == kind) {
             continue;
         }
-        pictures.push(provider(app)?.picture(kind, path).await?);
+        pending.push((kind, path));
     }
-    Ok(pictures)
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let client = provider(app)?;
+    match pending.as_slice() {
+        [(kind, path)] => Ok(vec![client.picture(kind, path).await?]),
+        [(k1, p1), (k2, p2)] => {
+            let (first, second) =
+                futures_util::future::try_join(client.picture(k1, p1), client.picture(k2, p2))
+                    .await?;
+            Ok(vec![first, second])
+        }
+        _ => unreachable!(),
+    }
 }
 
 #[derive(Deserialize)]

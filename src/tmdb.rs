@@ -47,6 +47,9 @@ impl Provider {
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
+            .tcp_nodelay(true)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(4)
             .connect_timeout(Duration::from_secs(4))
             .timeout(Duration::from_secs(12))
             .user_agent(concat!("Jelly/", env!("CARGO_PKG_VERSION")))
@@ -74,7 +77,15 @@ impl Provider {
             }
             _ => return Err(UPSTREAM),
         }
-        let mut bytes = Vec::new();
+        if let Some(len) = response.content_length()
+            && len > limit as u64
+        {
+            return Err(UPSTREAM);
+        }
+        let initial = response
+            .content_length()
+            .map_or(0, |len| (len as usize).min(limit));
+        let mut bytes = Vec::with_capacity(initial);
         while let Some(chunk) = response.chunk().await.map_err(|_| UPSTREAM)? {
             if bytes.len() + chunk.len() > limit {
                 return Err(UPSTREAM);
