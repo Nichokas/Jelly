@@ -123,7 +123,7 @@ Jelly remembers the audio and subtitle indices sent to `POST /Sessions/Playing/P
 
 Starting playback increments the play count. For media with a known duration of at least 300 seconds, Jelly saves positions from 5% through 90%. Beyond 90% it clears the position and marks the item played. A positive position on a shorter item also marks it played. Set `JFRS_MIN_RESUME_SECONDS` to change the duration threshold. A failed stop leaves the last saved position intact. Replaying a title preserves its played flag.
 
-For chapter-like markers, place `Film.segments.json` beside `Film.mp4`. Use a JSON array of objects with `Type`, `StartTicks` and `EndTicks`. Ten million ticks equal one second. See the [segment fixture](../scripts/check_segments.py) for examples.
+For chapter-like markers, place `Film.segments.json` beside `Film.mp4`. Use a JSON array of objects with `Type`, `StartTicks` and `EndTicks`. Ten million ticks equal one second. See the [segment fixture](../scripts/check_segments.py) for examples. When Intro Skipper is installed, its detected Intro and Outro rows are merged with these sidecars in `/MediaSegments/{itemId}`.
 
 ### Download original files
 
@@ -277,6 +277,18 @@ Administrators can manage the following settings.
 ### Local channels and dashboard extensions
 
 The [channel fixture](../scripts/check_channels.py) shows how to group indexed videos in `.jelly/Channels.json`. Dashboard extensions use [JSON descriptors](../scripts/check_plugins.py) in `.jelly/Plugins/registry.json`. A repository URL such as `local://catalog.json` refers to `.jelly/Repositories/catalog.json`. Installation copies a descriptor into SQLite immediately or at restart with `installOnRestart=true`. Jelly does not execute Jellyfin plugin assemblies.
+
+### Detect introductions and credits
+
+Jelly includes a native, clean-room implementation of Intro Skipper. The port stays dormant until an administrator installs **Intro Skipper** from `/Packages`. Installation, enabling, disabling, configuration and removal then use the normal plugin routes. The dashboard lists the configuration page as **Intro Skipper**. The configuration uses the upstream keys.
+
+Analysis requires an `ffmpeg` build with the `chromaprint` muxer. After a library scan, Jelly fingerprints episodes in the same season. An administrator can also start **Detect and Analyze Media Segments** from `/ScheduledTasks`. The detector looks for a dense repeated passage in the configured analysis window. Credits use repeated tail audio, black frames and chapter names such as `Opening` and `End Credits`. A sufficiently long black ending can also identify credits without a fingerprint consensus.
+
+The detector honors `AnalysisPercent`, `AnalysisLengthLimit` and the duration limits. It also honors fingerprint tolerance, exclusions, season-zero handling, `ScanIntroduction`, `ScanCredits`, `AutoDetectIntros`, `UpdateMediaSegments`, `ScanTimeoutSeconds` and `MaxParallelism`.
+
+Jelly stores detected rows in SQLite with the file size, modification time and duration. Replacing an episode and refreshing the library invalidates and recomputes its rows. `/MediaSegments/{itemId}` returns the results as ordinary `Intro` and `Outro` entries. Clients that already understand Jellyfin media segments need no Intro Skipper-specific API or client plugin. Account library restrictions apply to those responses.
+
+The port does not detect Recap, Preview or Commercial segments. It does not implement silence-based boundary adjustment, keyframe snapping, process priority or non-black-frame credits detection. It also omits the upstream cache-cleanup task and the upstream JavaScript and CSS resource pages. Chapter matching uses conservative words rather than the full upstream regular expressions. Movies receive chapter and black-frame credits evidence but not cross-movie fingerprint consensus.
 
 ## Identify movies and series with TMDb
 

@@ -47,6 +47,7 @@ The local HTTP suite observed an expected success for **364 of 364 operations** 
 | Subtitles | Authenticated [fallback fonts](docs/guide.md#add-fallback-fonts), local SRT and WebVTT, embedded Matroska, WebM and MP4-family text extraction, language preferences, timed conversion and seeking. |
 | Web | Optional same-origin static hosting, display preferences, session capabilities, and selected legacy routes. Jellyfin 12.4 country, culture, language, and parental rating lists. |
 | [Administration](docs/guide.md#administer-the-server) | Administrators list, rename, and revoke devices. Set the login disclaimer, custom CSS, and splash screen. Manage scan schedules, local packages and application keys. Inspect activity and client logs. Create and restore SQLite snapshots. |
+| [Intro Skipper](docs/guide.md#detect-introductions-and-credits) | Native catalog installation, plugin configuration and image, an upstream-compatible detection task, Chromaprint intro/credits consensus with black-frame and chapter evidence, SQLite persistence and native Intro/Outro media segments. Recap, Preview and Commercial detection, silence and keyframe adjustment, and upstream resource pages remain missing. |
 
 The local comparison with Jellyfin 12.4 matched trailer and special feature counts, names, types, and theme media for the [movie fixture](scripts/search_parity.py). Adding `soundtrack/Finale.flac` to that folder made Jellyfin return empty extras lists in two runs. Jelly still returned the extras and exposed the track in `SoundtrackSongsResult`. The [HTTP tests](scripts/check_extras.py) cover that layout separately.
 
@@ -55,6 +56,6 @@ The local comparison with Jellyfin 12.4 matched trailer and special feature coun
 1. **Metadata and images.** Portraits, studio images, additional providers, and full editor options. Season and episode enrichment requires a TMDb series ID and local numbering.
 2. **Playback and browsing.** More device profiles, hardware encoding, HDR tone mapping, multi-bitrate HLS variants, live TV conversion and image-based subtitle conversion to text.
 3. **Accounts and administration.** Device, channel and access schedule limits. Self-service password reset, jobs beyond library scans and activity cleanup, and migration.
-4. **Other Jellyfin features.** Network discovery, hardware TV tuners, automatic recording, executable plugins, and hardware acceleration.
+4. **Other Jellyfin features.** Network discovery, hardware TV tuners, automatic recording, additional native plugin ports and executable plugins, and hardware acceleration.
 
 The order reflects client needs. A missing feature stays open until a test demonstrates the expected behavior. The [guide](docs/guide.md) lists known differences in search, scanning, playback, and resume behavior.
