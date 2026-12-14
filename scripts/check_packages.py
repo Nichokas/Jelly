@@ -33,10 +33,14 @@ def run(check, directory):
 
     with check.server(directory, password, settings=settings) as (address, _):
         token = check.login(address, password)
-        assert request('/Repositories') == request('/Packages') == []
+        assert request('/Repositories') == []
+        native, = request('/Packages')
+        assert native['name'] == 'Intro Skipper'
+        assert native['guid'] == 'c83d86bba1e04c35a113e2101cf4ee6b'
+        assert native['category'] == 'MoviesAndShows'
         request('/Repositories', data=[repository], status=204)
         assert request('/Repositories') == [repository]
-        package, = request('/Packages')
+        package, = [item for item in request('/Packages') if item['guid'] == key.hex]
         assert package['guid'] == key.hex and package['name'] == descriptor['Name']
         assert [v['version'] for v in package['versions']] == ['1.10', '1.2']
         assert all(v['repositoryUrl'] == repository['Url'] for v in package['versions'])
@@ -65,7 +69,7 @@ def run(check, directory):
         assert item['Version'] == '1.10'
         request(plugin + '/1.2', method='DELETE', status=404)
         request('/Repositories', data=[dict(repository, Enabled=False)], status=204)
-        assert request('/Packages') == []
+        assert [item['name'] for item in request('/Packages')] == ['Intro Skipper']
         request(install, method='POST', status=404)
 
     with check.server(directory, password, settings=settings) as (address, _):

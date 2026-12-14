@@ -1,6 +1,9 @@
 //! A local repository is an array of dashboard descriptors under .jelly/Repositories.
 //! Installation copies one descriptor into SQLite. Removing a repository leaves it installed.
-use super::{Admin, ApiError, ApiResult, App, MISSING, Plugin, UNAVAILABLE, descriptors, registry};
+use super::{
+    Admin, ApiError, ApiResult, App, MISSING, Plugin, UNAVAILABLE, descriptors, intro_skipper,
+    registry,
+};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -97,6 +100,9 @@ struct Package(Vec<Release>);
 impl Package {
     fn info(&self) -> Value {
         let p = &self.0[0].descriptor;
+        if p.id == intro_skipper::ID {
+            return intro_skipper::package_info();
+        }
         let versions: Vec<_> = self
             .0
             .iter()
@@ -112,6 +118,16 @@ impl Package {
 async fn catalog(admin: Admin, app: &App) -> ApiResult<Vec<Package>> {
     let Json(repos) = repositories(admin, State(app.clone())).await?;
     let mut packages = BTreeMap::<String, Package>::new();
+    let native = intro_skipper::descriptor();
+    packages.insert(
+        intro_skipper::ID.into(),
+        Package(vec![Release {
+            number: vec![12, 0, 8, 0],
+            repository: intro_skipper::NAME.into(),
+            url: "https://intro-skipper.org/manifest.json".into(),
+            descriptor: native,
+        }]),
+    );
     for repo in repos.into_iter().filter(|r| r.enabled) {
         for descriptor in descriptors(app, repo.path()?).await? {
             let number: Vec<u32> = descriptor

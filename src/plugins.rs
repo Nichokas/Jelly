@@ -1,4 +1,5 @@
 //! Data-only dashboard extensions. No assembly or HTML is loaded from the media mount.
+pub(crate) mod intro_skipper;
 mod packages;
 
 use crate::{ApiError, ApiResult, App, diagnostics::Admin, stream::open_media};
@@ -40,18 +41,20 @@ pub fn public_routes() -> Router<App> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
-struct Plugin {
+pub(crate) struct Plugin {
     id: String,
     name: String,
     version: String,
     #[serde(default)]
     description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    configuration_file_name: Option<String>,
     #[serde(skip)]
     disabled: bool,
     #[serde(skip)]
     installed: bool,
     #[serde(skip)]
-    config: Config,
+    config: Value,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -109,6 +112,29 @@ async fn descriptors(app: &App, path: String) -> ApiResult<Vec<Plugin>> {
     Ok(plugins)
 }
 
+fn empty_config() -> Value {
+    Value::Object(Default::default())
+}
+
+fn parse_config(id: &str, raw: Option<&String>) -> ApiResult<Value> {
+    if id == intro_skipper::ID {
+        return raw.map_or_else(
+            || Ok(intro_skipper::defaults()),
+            |raw| intro_skipper::stored(raw),
+        );
+    }
+    let Some(raw) = raw else {
+        return Ok(empty_config());
+    };
+    let config: Config = serde_json::from_str(raw).map_err(|_| UNAVAILABLE)?;
+    serde_json::to_value(config).map_err(|_| UNAVAILABLE)
+}
+
+/// Creates first-run native plugin state and detection tables.
+pub async fn migrate(db: &mut sqlx::SqliteConnection) -> sqlx::Result<()> {
+    intro_skipper::migrate(db).await
+}
+
 async fn registry(app: &App) -> ApiResult<Vec<Plugin>> {
     let mut plugins = descriptors(app, ".jelly/Plugins/registry.json".into()).await?;
     let mut ids = HashSet::new();
@@ -136,9 +162,10 @@ async fn registry(app: &App) -> ApiResult<Vec<Plugin>> {
     plugins.extend(installed);
     for plugin in &mut plugins {
         plugin.disabled = settings.contains_key(&format!("dashboard:{}:disabled", plugin.id));
-        if let Some(raw) = settings.get(&format!("dashboard:{}:config", plugin.id)) {
-            plugin.config = serde_json::from_str(raw).map_err(|_| UNAVAILABLE)?;
-        }
+        plugin.config = parse_config(
+            &plugin.id,
+            settings.get(&format!("dashboard:{}:config", plugin.id)),
+        )?;
     }
     Ok(plugins)
 }
@@ -156,6 +183,9 @@ async fn find(app: &App, id: &str, version: Option<&str>) -> ApiResult<Plugin> {
 }
 
 async fn png(app: &App, plugin: &Plugin) -> ApiResult<Vec<u8>> {
+    if plugin.id == intro_skipper::ID {
+        return Ok(intro_skipper::IMAGE.to_vec());
+    }
     let bytes = read(
         app,
         format!(".jelly/Plugins/{}.png", plugin.id),
@@ -172,8 +202,12 @@ async fn list(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
     let mut items = Vec::new();
     for p in registry(&app).await? {
         let image = png(&app, &p).await.is_ok();
-        items.push(json!({"Name":p.name,"Description":p.description,"Version":p.version,
-          "Id":p.id,"HasImage":image,"CanUninstall":p.installed,"Status":if p.disabled {"Disabled"} else {"Active"}}));
+        let mut item = json!({"Name":p.name,"Description":p.description,"Version":p.version,
+          "Id":p.id,"HasImage":image,"CanUninstall":p.installed,"Status":if p.disabled {"Disabled"} else {"Active"}});
+        if let Some(file) = p.configuration_file_name {
+            item["ConfigurationFileName"] = json!(file);
+        }
+        items.push(item);
     }
     Ok(Json(items))
 }
@@ -209,7 +243,7 @@ async fn configuration(
     _: Admin,
     State(app): State<App>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Config>> {
+) -> ApiResult<Json<Value>> {
     Ok(Json(find(&app, &id, None).await?.config))
 }
 
@@ -217,15 +251,22 @@ async fn update(
     _: Admin,
     State(app): State<App>,
     Path(id): Path<String>,
-    Json(config): Json<Config>,
+    Json(value): Json<Value>,
 ) -> ApiResult<StatusCode> {
     let plugin = find(&app, &id, None).await?;
-    if config.message.as_ref().is_some_and(|s| s.len() > 8192) {
-        return Err(ApiError(StatusCode::BAD_REQUEST));
-    }
+    let config = if plugin.id == intro_skipper::ID {
+        intro_skipper::update(value)?
+    } else {
+        let config: Config =
+            serde_json::from_value(value).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+        if config.message.as_ref().is_some_and(|s| s.len() > 8192) {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        serde_json::to_value(config).map_err(|_| UNAVAILABLE)?
+    };
     sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)")
         .bind(format!("dashboard:{}:config", plugin.id))
-        .bind(json!(config).to_string())
+        .bind(config.to_string())
         .execute(&app.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -270,12 +311,22 @@ async fn pages(
 ) -> ApiResult<Json<Vec<Value>>> {
     let mut pages = Vec::new();
     for plugin in registry(&app).await? {
-        let menu = plugin.config.enable_in_main_menu.unwrap_or(false);
+        let menu_key = if plugin.id == intro_skipper::ID {
+            "EnableMainMenu"
+        } else {
+            "EnableInMainMenu"
+        };
+        let menu = plugin.config[menu_key].as_bool().unwrap_or(false);
         if plugin.disabled || query.menu.is_some_and(|show| show != menu) {
             continue;
         }
+        let page_name = if plugin.id == intro_skipper::ID {
+            intro_skipper::NAME
+        } else {
+            plugin.id.as_str()
+        };
         pages.push(json!({
-            "Name":plugin.id, "PluginId":plugin.id,
+            "Name":page_name, "PluginId":plugin.id,
             "DisplayName":plugin.name, "EnableInMainMenu":menu
         }));
     }
@@ -289,9 +340,27 @@ struct Page {
 }
 
 async fn page(State(app): State<App>, Query(query): Query<Page>) -> ApiResult<Response> {
-    let plugin = find(&app, query.name.as_deref().ok_or(MISSING)?, None).await?;
+    let name = query.name.as_deref().ok_or(MISSING)?;
+    let plugin = if name == intro_skipper::NAME {
+        find(&app, intro_skipper::ID, None).await?
+    } else {
+        find(&app, name, None).await?
+    };
     if plugin.disabled {
         return Err(MISSING);
+    }
+    if plugin.id == intro_skipper::ID {
+        return Ok((
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'",
+                ),
+            ],
+            Html(intro_skipper::configuration_page()),
+        )
+            .into_response());
     }
     let escape = |s: &str| {
         s.replace('&', "&amp;")
@@ -300,10 +369,8 @@ async fn page(State(app): State<App>, Query(query): Query<Page>) -> ApiResult<Re
     };
     let name = escape(&plugin.name);
     let message = escape(
-        plugin
-            .config
-            .message
-            .as_deref()
+        plugin.config["Message"]
+            .as_str()
             .unwrap_or(&plugin.description),
     );
     let html = Html(format!(
