@@ -34,11 +34,10 @@ use uuid::Uuid;
 const AUTH_CACHE_SHARDS: usize = 16;
 const AUTH_SHARD_LIMIT: usize = 256;
 
-#[derive(Clone)]
 struct CachedAuth {
     user: User,
     expires_at: i64,
-    last_activity: Arc<AtomicI64>,
+    last_activity: AtomicI64,
 }
 
 #[derive(Default)]
@@ -67,12 +66,7 @@ impl Cache {
         &self.0[(hash[0] as usize) & (AUTH_CACHE_SHARDS - 1)].0
     }
 
-    fn get(
-        &self,
-        is_token: bool,
-        hash: &[u8; 32],
-        now: i64,
-    ) -> Option<(User, bool, Arc<AtomicI64>)> {
+    fn get(&self, is_token: bool, hash: &[u8; 32], now: i64) -> Option<(User, bool)> {
         let guard = self.shard(hash).read().unwrap_or_else(|e| e.into_inner());
         let map = if is_token {
             &guard.tokens
@@ -84,7 +78,10 @@ impl Cache {
             return None;
         }
         let stale = entry.last_activity.load(Ordering::Relaxed) < now - 60;
-        Some((entry.user.clone(), stale, entry.last_activity.clone()))
+        if stale {
+            entry.last_activity.store(now, Ordering::Relaxed);
+        }
+        Some((entry.user.clone(), stale))
     }
 
     fn insert(&self, is_token: bool, hash: [u8; 32], entry: CachedAuth) {
@@ -609,10 +606,8 @@ pub async fn require(
         }
     };
     let now = chrono::Utc::now().timestamp();
-    let user = if let Some((user, stale, last_activity)) = app.auth_cache.get(is_token, &hash, now)
-    {
+    let user = if let Some((user, stale)) = app.auth_cache.get(is_token, &hash, now) {
         if stale {
-            last_activity.store(now, Ordering::Relaxed);
             sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
                 .bind(&user.session_id)
                 .execute(&app.db)
@@ -649,7 +644,7 @@ pub async fn require(
             CachedAuth {
                 user: user.clone(),
                 expires_at: row.expires_at,
-                last_activity: Arc::new(AtomicI64::new(last_activity)),
+                last_activity: AtomicI64::new(last_activity),
             },
         );
         user
@@ -700,22 +695,35 @@ mod tests {
             admin: false,
             downloads: false,
         };
-        let entry = CachedAuth {
-            user: user.clone(),
-            expires_at: 2000,
-            last_activity: Arc::new(AtomicI64::new(1000)),
-        };
-        cache.insert(true, hash, entry.clone());
-        cache.insert(false, asset_hash, entry);
+        cache.insert(
+            true,
+            hash,
+            CachedAuth {
+                user: user.clone(),
+                expires_at: 2000,
+                last_activity: AtomicI64::new(1000),
+            },
+        );
+        cache.insert(
+            false,
+            asset_hash,
+            CachedAuth {
+                user: user.clone(),
+                expires_at: 2000,
+                last_activity: AtomicI64::new(1000),
+            },
+        );
 
         // Fresh hit
-        let (got, stale, _) = cache.get(true, &hash, 1030).unwrap();
+        let (got, stale) = cache.get(true, &hash, 1030).unwrap();
         assert_eq!(got.id, "u1");
         assert!(!stale);
 
-        // Stale after 60s
-        let (_, stale, _) = cache.get(true, &hash, 1061).unwrap();
+        // Stale after 60s (marks activity fresh immediately)
+        let (_, stale) = cache.get(true, &hash, 1061).unwrap();
         assert!(stale);
+        let (_, stale) = cache.get(true, &hash, 1062).unwrap();
+        assert!(!stale);
 
         // Expired at expires_at
         assert!(cache.get(true, &hash, 2000).is_none());
@@ -732,7 +740,7 @@ mod tests {
             CachedAuth {
                 user,
                 expires_at: 2000,
-                last_activity: Arc::new(AtomicI64::new(1000)),
+                last_activity: AtomicI64::new(1000),
             },
         );
         cache.invalidate_user("u1");

@@ -1,4 +1,4 @@
-use crate::{ApiError, ApiResult, App, library, stream::open_media};
+use crate::{ApiError, ApiResult, App, library, stream::open_media_std};
 use axum::{
     Extension, Json, Router,
     body::Body,
@@ -315,13 +315,10 @@ async fn serve(
                 && !has_variant_params;
             let (source, file, bytes) = task::spawn_blocking(move || -> ApiResult<_> {
                 use std::io::Read;
-                let (file, actual) = open_media(&media, &local_path)?;
+                let (mut std_file, actual) = open_media_std(&media, &local_path)?;
                 if actual != length {
                     return Err(ApiError(StatusCode::NOT_FOUND));
                 }
-                let mut std_file = file
-                    .try_into_std()
-                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
                 if read_all {
                     let mut buf = Vec::with_capacity(length as usize);
                     (&mut std_file)

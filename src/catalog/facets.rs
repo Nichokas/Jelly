@@ -3,11 +3,13 @@ use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
-    http::StatusCode,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, Sqlite};
+use std::fmt::Write as _;
 
 type Sql = QueryBuilder<'static, Sqlite>;
 
@@ -141,12 +143,41 @@ fn dto(app: &App, (kind, id, name): (String, String, String)) -> Value {
         "MediaType":"Unknown","ImageTags":{},"BackdropImageTags":[]})
 }
 
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn append_facet_json(out: &mut String, kind: &str, id: &str, name: &str, server_id: &str) {
+    let _ = write!(out, "{{\"Type\":\"{kind}\",\"Id\":\"{id}\",\"Name\":");
+    push_json_str(out, name);
+    let _ = write!(
+        out,
+        ",\"ServerId\":\"{server_id}\",\"MediaType\":\"Unknown\",\"ImageTags\":{{}},\"BackdropImageTags\":[]}}"
+    );
+}
+
 async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     mut query: Browse,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     let search = std::mem::take(&mut query.search_term);
     query.recursive = true;
     if !query.appears_in_item_id.is_empty() {
@@ -198,29 +229,55 @@ async fn list(
             .distinct_facets
             .get(kind)
             .map_or(&[][..], Vec::as_slice);
-        let search_low = search.to_ascii_lowercase();
-        let starts_low = query.name_starts_with.to_ascii_lowercase();
-        let mut matched: Vec<&(String, String)> = all
-            .iter()
-            .filter(|(_, name)| {
-                (search_low.is_empty() || name.to_ascii_lowercase().contains(&search_low))
-                    && (starts_low.is_empty() || name.to_ascii_lowercase().starts_with(&starts_low))
-            })
-            .collect();
-        if contains(&query.sort_order, "Descending") {
-            matched
-                .sort_by(|a, b| crate::cache::cmp_nocase(&b.1, &a.1).then_with(|| a.0.cmp(&b.0)));
-        }
-        let total = matched.len();
-        let items: Vec<_> = matched
-            .into_iter()
-            .skip(query.start_index as usize)
-            .take(limit as usize)
-            .map(|(id, name)| dto(&app, (kind.to_owned(), id.clone(), name.clone())))
-            .collect();
-        return Ok(Json(
-            json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
-        ));
+        let desc = contains(&query.sort_order, "Descending");
+        let start = query.start_index as usize;
+        let limit_usize = limit as usize;
+        let mut out = String::with_capacity(limit_usize.min(all.len()) * 160 + 64);
+        out.push_str("{\"Items\":[");
+        let total = if search.is_empty() && query.name_starts_with.is_empty() && !desc {
+            for (pos, (id, name)) in all.iter().skip(start).take(limit_usize).enumerate() {
+                if pos > 0 {
+                    out.push(',');
+                }
+                append_facet_json(&mut out, kind, id, name, &app.server_id);
+            }
+            all.len()
+        } else {
+            let search_low = search.to_ascii_lowercase();
+            let starts_low = query.name_starts_with.to_ascii_lowercase();
+            let mut matched: Vec<&(String, String)> = all
+                .iter()
+                .filter(|(_, name)| {
+                    (search_low.is_empty() || name.to_ascii_lowercase().contains(&search_low))
+                        && (starts_low.is_empty()
+                            || name.to_ascii_lowercase().starts_with(&starts_low))
+                })
+                .collect();
+            if desc {
+                matched.sort_by(|a, b| {
+                    crate::cache::cmp_nocase(&b.1, &a.1).then_with(|| a.0.cmp(&b.0))
+                });
+            }
+            let total = matched.len();
+            for (pos, (id, name)) in matched
+                .into_iter()
+                .skip(start)
+                .take(limit_usize)
+                .enumerate()
+            {
+                if pos > 0 {
+                    out.push(',');
+                }
+                append_facet_json(&mut out, kind, id, name, &app.server_id);
+            }
+            total
+        };
+        let _ = write!(
+            out,
+            "],\"StartIndex\":{},\"TotalRecordCount\":{total}}}",
+            query.start_index
+        );
+        return Ok(([(header::CONTENT_TYPE, "application/json")], out).into_response());
     }
     let selection = |projection| {
         let mut sql = filtered(&query, &Page::Library, &user, projection);
@@ -261,9 +318,10 @@ async fn list(
     };
     transaction.commit().await?;
     let items: Vec<_> = rows.into_iter().map(|row| dto(&app, row)).collect();
-    Ok(Json(
-        json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
-    ))
+    Ok(
+        Json(json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}))
+            .into_response(),
+    )
 }
 
 async fn named(

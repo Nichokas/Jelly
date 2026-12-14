@@ -3,11 +3,13 @@ use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::fmt::Write as _;
 use uuid::Uuid;
 
 pub(super) fn routes() -> Router<App> {
@@ -70,12 +72,36 @@ fn dto(app: &App, year: i32, images: bool, user_data: bool) -> Value {
     item
 }
 
+fn append_year_json(
+    out: &mut String,
+    server_id: &str,
+    year: i32,
+    id: &str,
+    images: bool,
+    user_data: bool,
+) {
+    let _ = write!(
+        out,
+        "{{\"Id\":\"{id}\",\"Name\":\"{year}\",\"ProductionYear\":{year},\"Type\":\"Year\",\"ServerId\":\"{server_id}\",\"MediaType\":\"Unknown\""
+    );
+    if images {
+        out.push_str(",\"ImageTags\":{},\"BackdropImageTags\":[]");
+    }
+    if user_data {
+        let _ = write!(
+            out,
+            ",\"UserData\":{{\"ItemId\":\"{id}\",\"Key\":\"{id}\",\"PlaybackPositionTicks\":0,\"Played\":false,\"IsFavorite\":false,\"PlayCount\":0}}"
+        );
+    }
+    out.push('}');
+}
+
 async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Query(options): Query<Options>,
     mut query: Browse,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     if let Some(id) = &query.user_id {
         check_legacy_user(&user, id)?;
     }
@@ -119,49 +145,74 @@ async fn list(
         && query.contributing_artist_ids.is_empty()
         && query.albums.is_empty()
         && query.album_ids.is_empty();
-    let years: Vec<i32> = if simple {
+    let images = options.enable_images.unwrap_or(true);
+    let user_data = query.enable_user_data.unwrap_or(query.user_id.is_some());
+    let limit = query.limit.unwrap_or(100).min(500) as usize;
+    let start = query.start_index as usize;
+    if simple {
         let snap = app.catalog.snapshot(&app).await?;
-        let mut list = snap.all_years.clone();
-        if contains(&query.sort_order, "Descending") {
-            list.reverse();
-        }
-        list
-    } else {
-        let mut sql = filtered(&query, &Page::Library, &user, Projection::FilterOptions);
-        sql.push(" AND facet.kind='Year' ORDER BY ");
-        if query.sort_by.eq_ignore_ascii_case("Random") {
-            sql.push("random()");
+        let total = snap.all_years.len();
+        let desc = contains(&query.sort_order, "Descending");
+        let mut out = String::with_capacity(limit.min(total) * 200 + 64);
+        out.push_str("{\"Items\":[");
+        if desc {
+            for (pos, (year, id)) in snap
+                .all_years
+                .iter()
+                .rev()
+                .skip(start)
+                .take(limit)
+                .enumerate()
+            {
+                if pos > 0 {
+                    out.push(',');
+                }
+                append_year_json(&mut out, &app.server_id, *year, id, images, user_data);
+            }
         } else {
-            sql.push("CAST(facet.name AS INTEGER)");
-            if contains(&query.sort_order, "Descending") {
-                sql.push(" DESC");
+            for (pos, (year, id)) in snap.all_years.iter().skip(start).take(limit).enumerate() {
+                if pos > 0 {
+                    out.push(',');
+                }
+                append_year_json(&mut out, &app.server_id, *year, id, images, user_data);
             }
         }
-        let rows: Vec<(String, String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
-        // NFO years and audio tag years for the same year are one entry.
-        let mut seen = std::collections::HashSet::new();
-        rows.into_iter()
-            .filter_map(|(_, _, name)| name.parse::<i32>().ok())
-            .filter(|year| seen.insert(*year))
-            .collect()
-    };
+        let _ = write!(
+            out,
+            "],\"StartIndex\":{},\"TotalRecordCount\":{total}}}",
+            query.start_index
+        );
+        return Ok(([(header::CONTENT_TYPE, "application/json")], out).into_response());
+    }
+    let mut sql = filtered(&query, &Page::Library, &user, Projection::FilterOptions);
+    sql.push(" AND facet.kind='Year' ORDER BY ");
+    if query.sort_by.eq_ignore_ascii_case("Random") {
+        sql.push("random()");
+    } else {
+        sql.push("CAST(facet.name AS INTEGER)");
+        if contains(&query.sort_order, "Descending") {
+            sql.push(" DESC");
+        }
+    }
+    let rows: Vec<(String, String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
+    // NFO years and audio tag years for the same year are one entry.
+    let mut seen = std::collections::HashSet::new();
+    let years: Vec<i32> = rows
+        .into_iter()
+        .filter_map(|(_, _, name)| name.parse::<i32>().ok())
+        .filter(|year| seen.insert(*year))
+        .collect();
     let total = years.len();
     let items: Vec<_> = years
         .into_iter()
-        .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|year| {
-            dto(
-                &app,
-                year,
-                options.enable_images.unwrap_or(true),
-                query.enable_user_data.unwrap_or(query.user_id.is_some()),
-            )
-        })
+        .skip(start)
+        .take(limit)
+        .map(|year| dto(&app, year, images, user_data))
         .collect();
-    Ok(Json(
-        json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
-    ))
+    Ok(
+        Json(json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}))
+            .into_response(),
+    )
 }
 
 async fn detail(

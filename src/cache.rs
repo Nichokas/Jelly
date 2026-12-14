@@ -234,8 +234,8 @@ pub struct CatalogSnapshot {
     pub facet_by_id: HashMap<(&'static str, String), Vec<usize>>,
     /// Distinct facet entities per kind (`Genre`, `Studio`, `Person`), sorted by `(name NOCASE, entity_id)`.
     pub distinct_facets: HashMap<&'static str, Vec<(String, String)>>,
-    /// Distinct production years across all non-extra entries, sorted ascending.
-    pub all_years: Vec<i32>,
+    /// Distinct production years across all non-extra entries with precomputed Year IDs, sorted ascending.
+    pub all_years: Vec<(i32, String)>,
     pub has_tv: bool,
     pub has_collections: bool,
     pub counts: LibraryCounts,
@@ -1397,7 +1397,18 @@ async fn build_snapshot(db: &SqlitePool, server_id: &str) -> ApiResult<CatalogSn
             }
         }
     }
-    let all_years: Vec<i32> = years_set.into_iter().collect();
+    let all_years: Vec<(i32, String)> = years_set
+        .into_iter()
+        .map(|y| {
+            let id = uuid::Uuid::new_v5(
+                &uuid::Uuid::NAMESPACE_URL,
+                format!("jelly:Year:{y}").as_bytes(),
+            )
+            .simple()
+            .to_string();
+            (y, id)
+        })
+        .collect();
     let mut distinct_facets = HashMap::new();
     for (kind, map) in distinct_sets {
         let mut items: Vec<(String, String)> = map.into_iter().collect();
