@@ -4,6 +4,8 @@
 //! observable API data: its plugin identity, configuration schema and defaults, package metadata,
 //! scheduled-task identity, and documented detection behavior.
 
+pub(crate) mod fingerprints;
+
 use crate::{ApiError, ApiResult, App};
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
