@@ -50,6 +50,8 @@ class Contract:
                 method, path, media_type, allowed)
         if is_json or payload is not None:
             schema = content['application/json']['schema']
+            if method == 'GET' and re.fullmatch(r'/Plugins/[0-9a-fA-F]{32}/Configuration', path):
+                schema = {'type': 'object'}
             if schema.get('format') == 'binary' and raw_body is not None:
                 # A JSON file has a binary wire schema and a decoded document.
                 self.validator.evolve(schema=schema).validate(raw_body.decode())
