@@ -118,6 +118,12 @@ impl Blob {
             return Err(BAD_REQUEST);
         }
         let body = to_bytes(body, MAX_BODY).await.map_err(|_| TOO_LARGE)?;
+        // Each decode may use up to `max_alloc`; queue uploads so memory stays bounded.
+        static DECODES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let _slot = DECODES
+            .acquire()
+            .await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         task::spawn_blocking(move || Self::parse(&body))
             .await
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?

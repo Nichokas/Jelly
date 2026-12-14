@@ -643,6 +643,11 @@ fn ffmpeg(file: std::fs::File, directory: &Path, seek: Option<f64>) -> Command {
             DEMUXERS,
             "-max_streams",
             "128",
+            // Room for 8K DCI frames (8192x4320) while refusing larger declared sizes.
+            "-max_pixels",
+            "35651584",
+            "-max_alloc",
+            "268435456",
         ]);
     if let Some(seconds) = seek.filter(|s| *s > 0.0) {
         command.arg("-ss").arg(format!("{seconds:.6}"));

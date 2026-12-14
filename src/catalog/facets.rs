@@ -31,17 +31,23 @@ pub(super) fn routes() -> Router<App> {
         .route("/Shows/{id}/Similar", get(similar))
 }
 
+/// Binds the whole list as one JSON array, so its length is not bounded by SQLite's
+/// variable limit.
 pub(super) fn in_list(sql: &mut Sql, values: &str, delimiter: char, ids: bool) {
-    let mut params = sql.separated(",");
-    for value in values.split(|c| c == delimiter || (ids && c == '|')) {
-        let value = value.trim();
-        if ids {
-            params.push_bind(value.replace('-', "").to_ascii_lowercase());
-        } else {
-            params.push_bind(value.to_owned());
-        }
-    }
-    sql.push(")");
+    let values: Vec<String> = values
+        .split(|c| c == delimiter || (ids && c == '|'))
+        .map(|value| {
+            let value = value.trim();
+            if ids {
+                value.replace('-', "").to_ascii_lowercase()
+            } else {
+                value.to_owned()
+            }
+        })
+        .collect();
+    sql.push("SELECT value FROM json_each(")
+        .push_bind(serde_json::Value::from(values).to_string())
+        .push("))");
 }
 
 fn person_types(sql: &mut Sql, query: &Browse) {

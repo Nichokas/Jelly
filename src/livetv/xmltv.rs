@@ -164,10 +164,9 @@ pub fn time(value: &str) -> Option<DateTime<Utc>> {
     let offset = match zone {
         "" | "Z" | "UTC" | "GMT" => 0,
         _ => {
-            let (sign, rest) = zone.split_at(1);
-            let sign = match sign {
-                "+" => 1,
-                "-" => -1,
+            let (sign, rest) = match zone.as_bytes()[0] {
+                b'+' => (1, &zone[1..]),
+                b'-' => (-1, &zone[1..]),
                 _ => return None,
             };
             if rest.len() != 4 || !rest.bytes().all(|b| b.is_ascii_digit()) {

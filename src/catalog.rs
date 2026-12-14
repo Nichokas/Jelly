@@ -1040,11 +1040,7 @@ fn filtered(
             continue;
         }
         sql.push(predicate);
-        let mut ids = sql.separated(",");
-        for id in values.split(',') {
-            ids.push_bind(id.trim().replace('-', "").to_ascii_lowercase());
-        }
-        sql.push(")");
+        facets::in_list(&mut sql, values, ',', true);
     }
     sql
 }

@@ -129,7 +129,7 @@ def write_fixture(base):
     run([*ffmpeg, 'testsrc2=size=160x90:rate=12', '-t', '4', '-c:v', 'libx264',
          '-pix_fmt', 'yuv420p', str(movie)])
     run([*ffmpeg, 'sine=frequency=440', '-t', '2', str(audio)])
-    run([*ffmpeg, 'color=black:s=5000x5000:r=1', '-frames:v', '1', '-c:v', 'libx264',
+    run([*ffmpeg, 'color=black:s=8192x8192:r=1', '-frames:v', '1', '-c:v', 'libx264',
          '-preset', 'ultrafast', '-threads', '1', '-x264-params', 'threads=1',
          '-pix_fmt', 'yuv420p', str(huge)])
     episode.hardlink_to(movie)
@@ -1457,11 +1457,11 @@ def targeted_tests(server):
         amplification = peak - baseline
         if reply.status == 200 and amplification >= 64 * 1024:
             findings.append({'severity': 'medium', 'category': 'video decompression bomb',
-                             'reproduction': 'add a one-frame 5000x5000 H.264 MP4 and GET /Videos/{id}/stream.ts?static=false&videoCodec=h264&audioCodec=aac',
+                             'reproduction': 'add a one-frame 8192x8192 H.264 MP4, larger than 8K DCI, and GET /Videos/{id}/stream.ts?static=false&videoCodec=h264&audioCodec=aac',
                              'observed': f'transcoding a {huge_size}-byte input raised process-tree RSS by {amplification} KiB (baseline {baseline} KiB, peak {peak} KiB)',
                              'location': 'src/transcode.rs encode() lacks input pixel and FFmpeg allocation limits'})
         else:
-            expect_no_failure(server, findings, 'video decompression bomb', '5000x5000 one-frame transcode',
+            expect_no_failure(server, findings, 'video decompression bomb', '8192x8192 one-frame transcode',
                               reply, before, severity='medium', location='src/transcode.rs encode()')
         observations.append(f'video bomb input={huge_size}B baseline={baseline}KiB peak={peak}KiB delta={amplification}KiB status={reply.status}')
 

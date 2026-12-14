@@ -29,3 +29,6 @@ tokio-util = { version = "0.7", features = ["io"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5"] }
 walkdir = "2"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "server", "service", "http1"] }
+tower-service = "0.3"

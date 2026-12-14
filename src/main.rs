@@ -321,17 +321,13 @@ async fn main() -> anyhow::Result<()> {
         .merge(web)
         .layer(middleware::from_fn_with_state(app, configuration::access));
     println!("{address}");
-    axum::serve(
-        listener,
-        routes.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
+    serve(listener, routes, async move {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => (),
             _ = signal.changed() => (),
         }
     })
-    .await?;
+    .await;
     if let Some(encodings) = &encoder {
         encodings.shutdown().await;
     }
@@ -344,4 +340,58 @@ async fn main() -> anyhow::Result<()> {
         return Err(error.into());
     }
     Ok(())
+}
+
+/// Serves HTTP/1.1 like `axum::serve`, but closes a connection that has not sent its request
+/// headers within 30 seconds, as Kestrel does. Without a timer hyper never applies that limit.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    routes: Router,
+    shutdown: impl std::future::Future<Output = ()>,
+) {
+    use hyper_util::{
+        rt::{TokioIo, TokioTimer},
+        service::TowerToHyperService,
+    };
+    use std::time::Duration;
+    use tower_service::Service;
+    let mut make = routes.into_make_service_with_connect_info::<SocketAddr>();
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(30));
+    // Each connection holds a receiver, so `closed` resolves once every connection has ended.
+    let (stopping, stop) = tokio::sync::watch::channel(false);
+    tokio::pin!(shutdown);
+    loop {
+        let (stream, peer) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(pair) => pair,
+                // Usually descriptor exhaustion; retrying at once would spin.
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            () = &mut shutdown => break,
+        };
+        let _ = stream.set_nodelay(true);
+        let Ok(service) = make.call(peer).await;
+        let connection = builder
+            .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
+            .with_upgrades();
+        let mut stop = stop.clone();
+        tokio::spawn(async move {
+            tokio::pin!(connection);
+            tokio::select! {
+                _ = connection.as_mut() => return,
+                _ = stop.wait_for(|stopping| *stopping) => {}
+            }
+            connection.as_mut().graceful_shutdown();
+            let _ = connection.await;
+        });
+    }
+    drop(stop);
+    let _ = stopping.send(true);
+    stopping.closed().await;
 }

@@ -15,6 +15,18 @@ Branch scope: authorized local-only fuzzing of the Rust Jellyfin Server 12.4 rei
 
 The final run generated and executed 67,899 schema-derived cases across the 311 input-bearing OpenAPI operations, covering 7,068 named input fields and adding whole-body mutations for 81 body-bearing operations, plus the targeted cases below. Every query and path field received the wrong-type, empty, huge-integer, negative, NaN, long-string, unknown-enum, invalid UTF-8, invalid percent-encoding, and NUL mutations. Query fields also received duplicated-parameter cases, and path fields received traversal and absolute-path cases. Every JSON body leaf received the scalar mutation battery plus null and deep nesting. Bodies also received raw invalid-UTF-8, truncated-JSON, and deeply nested JSON cases. Case order was shuffled with seed 20261214. Schema-case statuses were 9,419x200, 7,304x204, 37,639x400, 27x401, 536x403, 11,062x404, 20x406, 3x413, 11x415, and 1,878x422. There were no schema-run transport errors, no schema-run responses over 499, no server death, and exactly one server-side panic (the XMLTV regression below). The final health check returned 200.
 
+## Resolution
+
+All five findings are fixed on `t3/jellyfin-spec-fuzzing-swarm`. The seeded run reports no targeted findings.
+
+| Finding | Fix |
+| --- | --- |
+| 1. Incomplete requests never time out | `serve` in `src/main.rs` installs a hyper timer with Kestrel's 30-second request header limit. All 64 held connections close. |
+| 2. Large video frames | FFmpeg conversion passes `-max_pixels` for 8K DCI (8192x4320) and a 256 MiB `-max_alloc`. Decoding a legitimate frame needs memory proportional to its size, as in Jellyfin. The regression now uses an 8192x8192 frame, which returns 422. |
+| 3. Concurrent image decodes | Uploads queue for two decode slots. Peak growth for four uploads fell from 118 MiB to 57 MiB. |
+| 4. Long ID lists | Every catalog `IN` list binds one JSON array through `json_each`, so its length no longer depends on SQLite's variable limit. |
+| 5. XMLTV timezone panic | The timezone sign is read as a byte before slicing. |
+
 ## Confirmed findings
 
 ### 1. Medium — incomplete HTTP requests are never timed out
