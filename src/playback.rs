@@ -89,6 +89,8 @@ struct Device {
     container_profiles: Vec<profiles::Rule>,
     direct_play_profiles: Option<Vec<Profile>>,
     transcoding_profiles: Option<Vec<Profile>>,
+    #[serde(default)]
+    subtitle_profiles: Vec<profiles::SubtitleProfile>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +102,30 @@ struct Profile {
     video_codec: Option<String>,
     audio_codec: Option<String>,
     protocol: Option<String>,
+    max_audio_channels: Option<String>,
+    min_segments: Option<Value>,
+}
+
+impl Profile {
+    /// Whether Jelly can produce this video transcoding target with FFmpeg in software.
+    fn producible(&self) -> bool {
+        let container = self.container.as_deref().unwrap_or_default();
+        let fits = match self
+            .protocol
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("hls") => crate::transcode::Output::segments(Some(container)).is_ok(),
+            Some("http") | None => crate::transcode::Output::progressive(container).is_some(),
+            _ => false,
+        };
+        self.kind == "Video"
+            && fits
+            && accepts(self.video_codec.as_deref(), "h264")
+            && (accepts(self.audio_codec.as_deref(), "aac")
+                || accepts(self.audio_codec.as_deref(), "mp3"))
+    }
 }
 
 fn accepts(allowed: Option<&str>, value: &str) -> bool {
@@ -111,14 +137,28 @@ fn accepts(allowed: Option<&str>, value: &str) -> bool {
     })
 }
 
+/// Request context a conversion URL carries back to the server.
+struct Client {
+    session: String,
+    device: Option<String>,
+    token: Option<String>,
+}
+
 async fn info(
     State(app): State<App>,
     Extension(user): Extension<User>,
+    token: Option<Extension<crate::auth::AccessToken>>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
     Query(query): Query<Options>,
     body: Option<Json<Options>>,
 ) -> ApiResult<Json<Value>> {
     let options = body.unwrap_or_default().0;
+    let client = Client {
+        session: Uuid::new_v4().simple().to_string(),
+        device: crate::auth::parameter(&headers, "DeviceId").map(str::to_owned),
+        token: token.map(|Extension(token)| token.0),
+    };
     let selected = query
         .media_source_id
         .as_deref()
@@ -133,7 +173,7 @@ async fn info(
             if query.enable_direct_play.or(options.enable_direct_play) == Some(false) {
                 sources.clear();
             }
-            return Ok(playback_response(sources));
+            return Ok(playback_response(sources, client.session));
         }
         result => result?,
     };
@@ -145,7 +185,8 @@ async fn info(
     let config = user.configuration(&app).await?;
     let mut sources = Vec::new();
     if selected.as_ref().is_none_or(|id| id == &item.id)
-        && let Some(source) = negotiate(&app, &user, &item, &query, &options, &config).await?
+        && let Some(source) =
+            negotiate(&app, &user, &item, &query, &options, &config, &client).await?
     {
         sources.push(source);
     }
@@ -156,20 +197,20 @@ async fn info(
             }
             let alternate = catalog::find(&app, &user, &id).await?;
             if let Some(source) =
-                negotiate(&app, &user, &alternate, &query, &options, &config).await?
+                negotiate(&app, &user, &alternate, &query, &options, &config, &client).await?
             {
                 sources.push(source);
             }
         }
     }
-    Ok(playback_response(sources))
+    Ok(playback_response(sources, client.session))
 }
 
-fn playback_response(sources: Vec<Value>) -> Json<Value> {
+fn playback_response(sources: Vec<Value>, session: String) -> Json<Value> {
     if sources.is_empty() {
         return Json(json!({"MediaSources":[],"ErrorCode":"NoCompatibleStream"}));
     }
-    Json(json!({"MediaSources":sources,"PlaySessionId":Uuid::new_v4().simple().to_string()}))
+    Json(json!({"MediaSources":sources,"PlaySessionId":session}))
 }
 
 async fn negotiate(
@@ -179,6 +220,7 @@ async fn negotiate(
     query: &Options,
     options: &Options,
     config: &Value,
+    client: &Client,
 ) -> ApiResult<Option<Value>> {
     let mut source = item.source()?;
     let streams = source["MediaStreams"]
@@ -197,22 +239,23 @@ async fn negotiate(
     let valid = streams
         .iter()
         .any(|track| track["Type"] == item.media_type());
+    let device = options.device_profile.as_ref();
+    // Without a device profile, conversion falls back to progressive MPEG-TS.
+    let target = match device {
+        None => Some(None),
+        Some(device) => device
+            .transcoding_profiles
+            .iter()
+            .flatten()
+            .find(|profile| profile.producible())
+            .map(Some),
+    };
     let convert = app.encoder.is_some()
         && user.video_transcoding
         && item.media_type() == "Video"
         && query.enable_transcoding.or(options.enable_transcoding) != Some(false)
-        && limit.is_none_or(|max| max >= 228_000)
-        && options.device_profile.as_ref().is_none_or(|device| {
-            device.transcoding_profiles.as_ref().is_some_and(|list| {
-                list.iter().any(|profile| {
-                    profile.kind == "Video"
-                        && profile.protocol.as_deref() == Some("http")
-                        && accepts(profile.container.as_deref(), "ts")
-                        && accepts(profile.video_codec.as_deref(), "h264")
-                        && accepts(profile.audio_codec.as_deref(), "aac")
-                })
-            })
-        });
+        && limit.is_none_or(|max| max >= 192_000)
+        && target.is_some();
     if !valid {
         return Ok(None);
     }
@@ -248,25 +291,49 @@ async fn negotiate(
     if requested.is_none() && subtitle == Some(-1) {
         source["DefaultSubtitleStreamIndex"] = json!(-1);
     }
-    let direct = fits
-        && query.enable_direct_play.or(options.enable_direct_play) != Some(false)
-        && options
-            .device_profile
-            .as_ref()
-            .is_none_or(|device| device.direct_play(item, &source));
+    // Like Jellyfin, an embedded subtitle travels inside a directly played file, so only an
+    // external one the device cannot show prevents direct play. A conversion burns either in.
+    let (burn, external) = device
+        .and_then(|device| {
+            let index = &source["DefaultSubtitleStreamIndex"];
+            source["MediaStreams"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|track| track["Type"] == "Subtitle" && track["Index"] == *index)
+                .map(|track| (device.burns(track), track["IsExternal"] == true))
+        })
+        .unwrap_or_default();
+    let allowed = query.enable_direct_play.or(options.enable_direct_play) != Some(false);
+    let playable = device.is_none_or(|device| device.direct_play(item, &source));
+    let direct = fits && allowed && playable && !(burn && external);
     if !direct && !convert {
         return Ok(None);
     }
     source["SupportsDirectPlay"] = json!(direct);
     source["SupportsTranscoding"] = json!(convert);
-    if convert && !direct {
+    if direct && burn {
+        let selected = source["DefaultSubtitleStreamIndex"].clone();
+        if let Some(track) = source["MediaStreams"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .find(|track| track["Type"] == "Subtitle" && track["Index"] == selected)
+        {
+            track["DeliveryMethod"] = json!("Embed");
+        }
+    }
+    if !convert || direct {
+        return Ok(Some(source));
+    }
+    let ticks = query
+        .start_time_ticks
+        .or(options.start_time_ticks)
+        .unwrap_or(0);
+    let audio_index = source["DefaultAudioStreamIndex"].as_u64();
+    let Some(Some(profile)) = target else {
         let bitrate = (limit.unwrap_or(2_128_000) - 128_000).min(12_000_000);
-        let ticks = query
-            .start_time_ticks
-            .or(options.start_time_ticks)
-            .unwrap_or(0);
-        let audio = source["DefaultAudioStreamIndex"]
-            .as_u64()
+        let audio = audio_index
             .map(|index| format!("&audioStreamIndex={index}"))
             .unwrap_or_default();
         source["TranscodingUrl"] = json!(format!(
@@ -275,7 +342,112 @@ async fn negotiate(
         ));
         source["TranscodingContainer"] = json!("ts");
         source["TranscodingSubProtocol"] = json!("http");
+        return Ok(Some(source));
+    };
+    let reasons = if !fits {
+        "ContainerBitrateExceedsLimit".to_owned()
+    } else if burn && external {
+        "SubtitleCodecNotSupported".to_owned()
+    } else if !allowed {
+        "DirectPlayError".to_owned()
+    } else {
+        device
+            .map(|device| device.reasons(item, &source))
+            .unwrap_or_default()
+    };
+    let hls = profile
+        .protocol
+        .as_deref()
+        .is_some_and(|protocol| protocol.eq_ignore_ascii_case("hls"));
+    let container = profile
+        .container
+        .as_deref()
+        .unwrap_or("ts")
+        .to_ascii_lowercase();
+    let audio_bitrate: u64 = if limit.is_some_and(|max| max <= 640_000) {
+        128_000
+    } else {
+        192_000
+    };
+    let mut url: Vec<(&str, String)> = Vec::new();
+    let mut add = |key: &'static str, value: &str| url.push((key, value.to_owned()));
+    if let Some(device) = &client.device {
+        add("DeviceId", device);
     }
+    add("MediaSourceId", &item.id);
+    add(
+        "VideoCodec",
+        profile.video_codec.as_deref().unwrap_or("h264"),
+    );
+    add(
+        "AudioCodec",
+        profile.audio_codec.as_deref().unwrap_or("aac"),
+    );
+    if let Some(index) = audio_index {
+        add("AudioStreamIndex", &index.to_string());
+    }
+    if burn {
+        let selected = source["DefaultSubtitleStreamIndex"].clone();
+        let index = selected.to_string();
+        add("SubtitleStreamIndex", &index);
+        add("SubtitleMethod", "Encode");
+        if let Some(track) = source["MediaStreams"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .find(|track| track["Type"] == "Subtitle" && track["Index"] == selected)
+        {
+            track["DeliveryMethod"] = json!("Encode");
+        }
+    }
+    let total = limit.unwrap_or(8_000_000);
+    add(
+        "VideoBitrate",
+        &total.saturating_sub(audio_bitrate).to_string(),
+    );
+    add("AudioBitrate", &audio_bitrate.to_string());
+    let (width, height) = device.map(Device::size_limits).unwrap_or_default();
+    if let Some(width) = width {
+        add("MaxWidth", &width.to_string());
+    }
+    if let Some(height) = height {
+        add("MaxHeight", &height.to_string());
+    }
+    if ticks > 0 {
+        add("StartTimeTicks", &ticks.to_string());
+    }
+    if hls {
+        add("SegmentContainer", &container);
+        let segments = profile.min_segments.as_ref().map_or("1".to_owned(), |v| {
+            v.as_str().map_or(v.to_string(), str::to_owned)
+        });
+        add("MinSegments", &segments);
+    }
+    add("PlaySessionId", &client.session);
+    if let Some(token) = &client.token {
+        add("ApiKey", token);
+    }
+    if let Some(channels) = &profile.max_audio_channels {
+        add("TranscodingMaxAudioChannels", channels);
+    }
+    add("RequireAvc", "false");
+    if !reasons.is_empty() {
+        add("TranscodeReasons", &reasons);
+    }
+    let resource = if hls {
+        "master.m3u8".to_owned()
+    } else {
+        format!("stream.{container}")
+    };
+    source["TranscodingUrl"] = json!(format!(
+        "/Videos/{}/{resource}?{}",
+        item.id,
+        serde_urlencoded::to_string(&url)
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+    ));
+    source["TranscodingContainer"] = json!(container);
+    source["TranscodingSubProtocol"] = json!(if hls { "hls" } else { "http" });
+    source["SupportsDirectStream"] = json!(false);
     Ok(Some(source))
 }
 
@@ -347,6 +519,11 @@ async fn progress(
             .execute(&app.db)
             .await?;
         }
+    }
+    if let (Report::Stop, Some(encodings), Some(session)) =
+        (kind, &app.encoder, event.play_session_id.as_deref())
+    {
+        encodings.end_session(&user.id, session).await;
     }
     sessions::report(&app, &user, kind, event).await?;
     Ok(StatusCode::NO_CONTENT)

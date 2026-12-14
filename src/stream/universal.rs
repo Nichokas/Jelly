@@ -110,7 +110,7 @@ pub(super) async fn stream(
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
     if convert {
-        let encoder = app.encoder.ok_or(UNSUPPORTED)?;
+        let encoder = app.encoder.clone().ok_or(UNSUPPORTED)?;
         let plan = Plan::new(&limits, &parameters, audio, track.duration_ticks)?;
         return encode(encoder, file, method, plan).await;
     }
@@ -321,7 +321,7 @@ impl Plan {
 }
 
 async fn encode(
-    encoder: std::sync::Arc<tokio::sync::Semaphore>,
+    encoder: std::sync::Arc<crate::transcode::Encodings>,
     file: tokio::fs::File,
     method: Method,
     plan: Plan,
@@ -339,9 +339,7 @@ async fn encode(
     if method == Method::HEAD {
         return response.body(Body::empty()).map_err(|_| failure);
     }
-    let slot = encoder
-        .try_acquire_owned()
-        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+    let slot = encoder.audio_slot()?;
     let mut command = Command::new("ffmpeg");
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {

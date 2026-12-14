@@ -381,7 +381,7 @@ async fn save_preferences(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Option<&'header str> {
+pub(crate) fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Option<&'header str> {
     ["authorization", "x-emby-authorization"]
         .into_iter()
         .find_map(|header| {
@@ -454,6 +454,10 @@ async fn login(
     Ok(authentication(&app, grant, &client))
 }
 
+/// The access token that authenticated a request, for URLs that must carry it.
+#[derive(Clone)]
+pub struct AccessToken(pub String);
+
 enum Credential {
     Token(String),
     Asset(String),
@@ -482,6 +486,8 @@ fn stream_key(request: &Request) -> Option<Credential> {
         ("Videos", "Trickplay") => segments.count() == 2,
         ("Videos", _) if segments.clone().next() == Some("Attachments") => segments.count() == 2,
         ("Videos", _) if subtitle => matches!(segments.count(), 3 | 4),
+        ("Videos", "master.m3u8" | "main.m3u8") => segments.next().is_none(),
+        ("Videos", "hls1") => segments.count() == 2,
         ("Videos" | "Audio", resource) => {
             segments.next().is_none() && (resource == "stream" || resource.starts_with("stream."))
         }
@@ -535,6 +541,10 @@ pub async fn require(
         .map(|key| Credential::Token(key.to_owned()))
         .or_else(|| stream_key(&request))
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    let token = match &credential {
+        Credential::Token(key) => Some(AccessToken(key.clone())),
+        Credential::Asset(_) => None,
+    };
     let (query, key) = match credential {
         Credential::Token(key) => (
             "FROM sessions JOIN users ON users.id = sessions.user_id
@@ -582,6 +592,9 @@ pub async fn require(
             .await?;
     }
     request.extensions_mut().insert(user);
+    if let Some(token) = token {
+        request.extensions_mut().insert(token);
+    }
     Ok(next.run(request).await)
 }
 

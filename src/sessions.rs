@@ -915,6 +915,7 @@ pub struct PlaybackInfo {
     repeat_mode: Option<RepeatMode>,
     playback_order: Option<PlaybackOrder>,
     live_stream_id: Option<String>,
+    pub play_session_id: Option<String>,
     now_playing_queue: Option<Vec<QueueItem>>,
     playlist_item_id: Option<String>,
 }

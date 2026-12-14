@@ -130,3 +130,121 @@ impl Device {
                 })
     }
 }
+
+/// How a device can show a subtitle format: `External`, `Hls`, `Embed` or `Encode`.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(super) struct SubtitleProfile {
+    format: Option<String>,
+    method: Option<String>,
+}
+
+const TEXT_FORMATS: [&str; 7] = ["vtt", "webvtt", "srt", "subrip", "ass", "ssa", "ttml"];
+
+impl Device {
+    /// Whether the selected subtitle must be drawn into the video. Text tracks convert to any
+    /// text format the device reads separately; image tracks need their own format listed.
+    pub(super) fn burns(&self, track: &Value) -> bool {
+        if self.subtitle_profiles.is_empty() {
+            return false;
+        }
+        let codec = track["Codec"]
+            .as_str()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let text = track["IsTextSubtitleStream"] == true;
+        !self.subtitle_profiles.iter().any(|profile| {
+            let format = profile.format.as_deref().unwrap_or_default();
+            let separate = profile.method.as_deref().is_some_and(|method| {
+                ["External", "Hls", "Embed"]
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(method))
+            });
+            separate
+                && if text {
+                    TEXT_FORMATS.iter().any(|f| f.eq_ignore_ascii_case(format))
+                } else {
+                    format.eq_ignore_ascii_case(&codec)
+                        || (format.eq_ignore_ascii_case("pgs") && codec == "hdmv_pgs_subtitle")
+                        || (format.eq_ignore_ascii_case("pgssub") && codec == "hdmv_pgs_subtitle")
+                        || (format.eq_ignore_ascii_case("dvdsub") && codec == "dvd_subtitle")
+                }
+        })
+    }
+
+    /// Jellyfin's `TranscodeReasons` for a source the direct play profiles reject.
+    pub(super) fn reasons(&self, item: &Item, source: &Value) -> String {
+        let streams = source["MediaStreams"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let codec = |kind: &str| {
+            streams
+                .iter()
+                .find(|t| {
+                    t["Type"] == kind
+                        && (kind != "Audio" || t["Index"] == source["DefaultAudioStreamIndex"])
+                })
+                .and_then(|t| t["Codec"].as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let (video, audio) = (codec("Video"), codec("Audio"));
+        let profiles: Vec<&super::Profile> = self
+            .direct_play_profiles
+            .iter()
+            .flatten()
+            .filter(|p| p.kind == "Video")
+            .collect();
+        let mut reasons = Vec::new();
+        if !profiles
+            .iter()
+            .any(|p| accepts(p.container.as_deref(), &item.container))
+        {
+            reasons.push("ContainerNotSupported");
+        }
+        if !profiles
+            .iter()
+            .any(|p| accepts(p.video_codec.as_deref(), &video))
+        {
+            reasons.push("VideoCodecNotSupported");
+        }
+        if !audio.is_empty()
+            && !profiles
+                .iter()
+                .any(|p| accepts(p.audio_codec.as_deref(), &audio))
+        {
+            reasons.push("AudioCodecNotSupported");
+        }
+        if reasons.is_empty() {
+            reasons.push("DirectPlayError");
+        }
+        reasons.join(",")
+    }
+
+    /// The largest H.264 picture the device's codec conditions allow.
+    pub(super) fn size_limits(&self) -> (Option<u32>, Option<u32>) {
+        let mut limits = (None, None);
+        for rule in &self.codec_profiles {
+            if rule.kind != "Video" || !accepts(rule.codec.as_deref(), "h264") {
+                continue;
+            }
+            for condition in &rule.conditions {
+                let value = condition
+                    .value
+                    .as_deref()
+                    .and_then(|v| v.parse::<u32>().ok());
+                let (Some(value), true) = (value, condition.condition == "LessThanEqual") else {
+                    continue;
+                };
+                let slot = match condition.property.as_str() {
+                    "Width" => &mut limits.0,
+                    "Height" => &mut limits.1,
+                    _ => continue,
+                };
+                *slot = Some(slot.map_or(value, |current: u32| current.min(value)));
+            }
+        }
+        limits
+    }
+}

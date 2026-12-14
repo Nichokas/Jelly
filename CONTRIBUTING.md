@@ -52,9 +52,10 @@ export JFRS_UPSTREAM=/path/to/jellyfin
 python3 scripts/check_profiles.py
 python3 scripts/check_track_preferences.py
 python3 scripts/check_library_access.py
+python3 scripts/check_hls.py
 ```
 
-The parental rating table comes from the same release. Regenerate it with `python3 -I scripts/extract_ratings.py /path/to/jellyfin > src/access/ratings.json`.
+The parental rating table comes from the same release. Regenerate it with `python3 -I scripts/extract_ratings.py /path/to/jellyfin > src/access/ratings.json`. The HLS check prints each difference in playback decisions, conversion URLs, playlists and segment streams.
 
 To test the unmodified Jellyfin Web 12.4 application, install Python Playwright and Chromium. Point `JFRS_WEB` at the directory containing `index.html`. Jelly serves the assets and the API from one isolated process.
 
