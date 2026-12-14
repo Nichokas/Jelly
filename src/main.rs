@@ -80,9 +80,54 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
+fn problem_type(status: StatusCode) -> String {
+    let section = match status.as_u16() {
+        400 => "15.5.1",
+        401 => "15.5.2",
+        403 => "15.5.4",
+        404 => "15.5.5",
+        405 => "15.5.6",
+        406 => "15.5.7",
+        409 => "15.5.10",
+        413 => "15.5.14",
+        415 => "15.5.16",
+        422 => "15.5.21",
+        429 => "15.5.30",
+        500 => "15.6.1",
+        501 => "15.6.2",
+        502 => "15.6.3",
+        503 => "15.6.4",
+        504 => "15.6.5",
+        _ => "15.6.1",
+    };
+    format!("https://tools.ietf.org/html/rfc9110#section-{section}")
+}
+
+fn trace_id() -> String {
+    let a = Uuid::new_v4().simple().to_string();
+    let b = Uuid::new_v4().simple().to_string();
+    format!("00-{a}-{}-00", &b[..16])
+}
+
+pub fn problem_details(status: StatusCode) -> Value {
+    json!({
+        "type": problem_type(status),
+        "title": status.canonical_reason().unwrap_or("Error"),
+        "status": status.as_u16(),
+        "traceId": trace_id(),
+    })
+}
+
+pub fn validation_error(field: &str, value: &str) -> Response {
+    let mut body = problem_details(StatusCode::BAD_REQUEST);
+    body["title"] = json!("One or more validation errors occurred.");
+    body["errors"] = json!({field: [format!("The value '{value}' is not valid.")]});
+    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(serde_json::json!({"StatusCode":self.0.as_u16(), "Message":self.0.canonical_reason()}))).into_response()
+        (self.0, Json(problem_details(self.0))).into_response()
     }
 }
 
