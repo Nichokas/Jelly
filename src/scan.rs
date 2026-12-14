@@ -220,7 +220,25 @@ struct MusicTags {
     track: Option<i32>,
     disc: Option<i32>,
     year: Option<i32>,
+    /// MusicBrainz ids by Jellyfin provider key.
+    ids: serde_json::Map<String, Value>,
 }
+
+/// Tag names, lowercased, that hold MusicBrainz ids, as Jellyfin's audio prober reads them.
+const MUSICBRAINZ_TAGS: [(&str, &str); 12] = [
+    ("musicbrainz_artistid", "MusicBrainzArtist"),
+    ("musicbrainz artist id", "MusicBrainzArtist"),
+    ("musicbrainz_albumartistid", "MusicBrainzAlbumArtist"),
+    ("musicbrainz album artist id", "MusicBrainzAlbumArtist"),
+    ("musicbrainz_albumid", "MusicBrainzAlbum"),
+    ("musicbrainz album id", "MusicBrainzAlbum"),
+    ("musicbrainz_releasegroupid", "MusicBrainzReleaseGroup"),
+    ("musicbrainz release group id", "MusicBrainzReleaseGroup"),
+    ("musicbrainz_releasetrackid", "MusicBrainzTrack"),
+    ("musicbrainz release track id", "MusicBrainzTrack"),
+    ("musicbrainz_trackid", "MusicBrainzRecording"),
+    ("musicbrainz track id", "MusicBrainzRecording"),
+];
 
 impl MusicTags {
     fn parse(tags: &Value) -> Self {
@@ -230,7 +248,20 @@ impl MusicTags {
             let Some(value) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
                 continue;
             };
-            match key.to_ascii_lowercase().as_str() {
+            let key = key.to_ascii_lowercase();
+            if let Some((_, provider)) = MUSICBRAINZ_TAGS.iter().find(|(tag, _)| *tag == key) {
+                // A multi-artist tag lists several ids. Jellyfin keeps the first.
+                if let Some(id) = value
+                    .split([';', '/', '\0'])
+                    .find_map(|part| Uuid::try_parse(part.trim()).ok())
+                {
+                    music
+                        .ids
+                        .insert((*provider).into(), json!(id.hyphenated().to_string()));
+                }
+                continue;
+            }
+            match key.as_str() {
                 "title" => music.title = Some(value.into()),
                 "artist" => music.artist = Some(value.into()),
                 "album_artist" | "albumartist" | "album artist" => {
@@ -369,7 +400,7 @@ pub async fn scan_with_reset(
     let mut snapshot = Snapshot::default();
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
         "SELECT path,size,mtime_ns,CASE
-            WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id)
+            WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND provider_ids IS NOT NULL)
             ELSE NOT ? END FROM items",
     )
     .bind(upgrade_video)
@@ -463,7 +494,7 @@ pub async fn scan_with_reset(
         let mut music = QueryBuilder::new(
             "INSERT INTO scanned_music(
             item_id,title,artist,album_artist,album,genre,track,disc,year,
-            artist_id,album_artist_id,album_id,genre_id,name,search_name,joined_name) ",
+            artist_id,album_artist_id,album_id,genre_id,provider_ids,name,search_name,joined_name) ",
         );
         music.push_values(audio, |mut row, (file, result)| {
             let tags = result.as_ref().map_or(&empty, |probe| &probe.music);
@@ -491,6 +522,7 @@ pub async fn scan_with_reset(
                         .as_deref()
                         .map(|name| music_id("MusicGenre", name)),
                 )
+                .push_bind(Value::Object(tags.ids.clone()).to_string())
                 .push_bind(name)
                 .push_bind(key)
                 .push_bind(joined);
@@ -535,7 +567,7 @@ pub async fn scan_with_reset(
     sqlx::query(
         "INSERT OR REPLACE INTO music_tracks
             SELECT item_id,title,artist,album_artist,album,genre,track,disc,year,
-                   artist_id,album_artist_id,album_id,genre_id FROM scanned_music",
+                   artist_id,album_artist_id,album_id,genre_id,provider_ids FROM scanned_music",
     )
     .execute(&mut *tx)
     .await?;
@@ -581,5 +613,6 @@ pub async fn scan_with_reset(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    crate::providers::notify(app);
     Ok(stats)
 }

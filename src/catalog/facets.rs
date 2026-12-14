@@ -203,7 +203,8 @@ async fn list(
             .await?
     };
     transaction.commit().await?;
-    let items: Vec<_> = rows.into_iter().map(|row| dto(&app, row)).collect();
+    let mut items: Vec<_> = rows.into_iter().map(|row| dto(&app, row)).collect();
+    crate::artwork::attach(&app, &mut items).await?;
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
     ))
@@ -234,6 +235,7 @@ pub(super) async fn by_id(app: &App, id: &str) -> ApiResult<Json<Value>> {
 async fn with_images(app: &App, row: (String, String, String)) -> ApiResult<Json<Value>> {
     let mut item = [dto(app, row)];
     crate::artwork::attach(app, &mut item).await?;
+    crate::providers::attach(app, &mut item).await?;
     let [item] = item;
     Ok(Json(item))
 }

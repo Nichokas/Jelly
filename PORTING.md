@@ -34,8 +34,9 @@ The local HTTP suite observed an expected success for **364 of 364 operations** 
 | Metadata | [Local NFO files](docs/guide.md#add-local-metadata) for movies, series, seasons, and episodes. Editing or removing an NFO updates title search and preserves watch history. |
 | [Music](docs/guide.md#organize-music) | Artists, album artists, albums, and music genres from audio tags. Similar albums and artists, and instant mixes from a song, album, artist, or genre. |
 | Browse by metadata | List genres, studios, people, and production years. Filter titles by name or ID, year, tag, or parental rating. Similar titles of the same type rank by shared genres, tags, studios, and people. Ranking can differ from Jellyfin. |
-| Metadata editor | An [administrator](docs/guide.md#edit-a-catalog-entry) can edit catalog fields and restore local metadata and artwork. |
-| TMDb | [Optional lookup](docs/guide.md#identify-movies-and-series-with-tmdb) for movies, series, people, and collections. Apply results to movies, series, seasons and episodes. HTTP tests use a simulated provider. Live provider behavior remains unverified. |
+| Metadata editor | An [administrator](docs/guide.md#edit-a-catalog-entry) can edit catalog fields, critic ratings, provider IDs, `LockData` and `LockedFields`, and restore local metadata and artwork. Editor options and external IDs per item type match Jellyfin 12.4. |
+| TMDb | [Optional lookup](docs/guide.md#identify-movies-and-series-with-tmdb) for movies, series, people, and collections. Apply results to movies, series, seasons and episodes. Person portraits for cast and crew. HTTP tests use a simulated provider. Live provider behavior remains unverified. |
+| [Other providers](docs/guide.md#add-ratings-studio-artwork-and-music-details) | The other remote providers in Jellyfin 12.4 core: OMDb critic ratings and posters, studio thumbnails from the Artwork Repository, MusicBrainz IDs from tags and exact-name search, and TheAudioDB biographies and artist and album artwork. [Tests](scripts/check_metadata_providers.py) use one loopback fixture. Live services remain untested. |
 | Artwork | [Editable artwork and profile pictures](docs/guide.md#edit-artwork-and-avatars). Local and downloaded images, JPEG, PNG and WebP conversion, sizing, bounded cache, `HEAD`, ETags, and conditional requests. [Local images](docs/guide.md#add-artwork-for-people-genres-studios-and-artists) for people, genres, music genres, studios, and artists. |
 | Playlists | Ordered video and audio entries, duplicate tracks, reordering, owner permissions, sharing, and a basic audio mix. |
 | Collections | Administrators create and manage shared BoxSets. Users browse collections from the home screen or a member's detail page. Deleting a group leaves media untouched. |
@@ -52,7 +53,7 @@ The local comparison with Jellyfin 12.4 matched trailer and special feature coun
 
 ## Work remaining
 
-1. **Metadata and images.** Portraits, studio images, additional providers, and full editor options. Season and episode enrichment requires a TMDb series ID and local numbering.
+1. **Metadata and images.** Remote search and apply through MusicBrainz, TheAudioDB and OMDb, ListenBrainz similar artists, OMDb cast lists, and renaming people or studios. Season and episode enrichment requires a TMDb series ID and local numbering.
 2. **Playback and browsing.** More device profiles, hardware encoding, HDR tone mapping, multi-bitrate HLS variants, live TV conversion and image-based subtitle conversion to text.
 3. **Accounts and administration.** Device, channel and access schedule limits. Self-service password reset, jobs beyond library scans and activity cleanup, and migration.
 4. **Other Jellyfin features.** Network discovery, hardware TV tuners, automatic recording, executable plugins, and hardware acceleration.

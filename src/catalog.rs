@@ -369,7 +369,11 @@ impl Item {
                 if fields == "*"
                     || matches!(
                         key.as_str(),
-                        "ProductionYear" | "PremiereDate" | "OfficialRating" | "CommunityRating"
+                        "ProductionYear"
+                            | "PremiereDate"
+                            | "OfficialRating"
+                            | "CommunityRating"
+                            | "CriticRating"
                     )
                     || contains(fields, &key)
                     || (key == "GenreItems" && contains(fields, "Genres"))

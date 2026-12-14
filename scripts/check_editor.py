@@ -19,9 +19,24 @@ def run(check, directory):
         assert check.request(address, '/Users/Me', token)['Policy']['IsAdministrator']
         check.request(address, route + '/Refresh', reader, method='POST', status=403)
         info = check.request(address, route + '/MetadataEditor', token)
-        assert info['ContentType'] == 'movies'
+        # Jellyfin 12.4 offers no content type choice for items inside a typed library.
+        assert 'ContentType' not in info and info['ContentTypeOptions'] == []
+        assert len(info['Countries']) == 140 and len(info['Cultures']) == 494
+        assert info['ParentalRatingOptions'][0] == {'Name': 'Unrated'}
         assert info['ExternalIdInfos'] == check.request(address, route + '/ExternalIdInfos', token)
-        assert {provider['Key'] for provider in info['ExternalIdInfos']} == {'Tmdb', 'Imdb'}
+        assert info['ExternalIdInfos'] == [
+            {'Name': 'IMDb', 'Key': 'Imdb'}, {'Name': 'TheMovieDb', 'Key': 'Tmdb', 'Type': 'Movie'},
+            {'Name': 'TheMovieDb', 'Key': 'TmdbCollection', 'Type': 'BoxSet'}]
+        check.request(address, route, token, data={'LockedFields': ['Bogus']}, status=400)
+        check.request(address, route, token, data={'CriticRating': 101}, status=400)
+        check.request(address, route, token, status=204, data={
+            'LockData': True, 'LockedFields': ['Overview', 'Cast'], 'CriticRating': 87,
+            'ProviderIds': {'Imdb': 'tt0000001', 'Tmdb': '', 'TmdbCollection': None}})
+        locked = check.request(address, route, token)
+        assert locked['LockData'] is True and locked['LockedFields'] == ['Overview', 'Cast']
+        assert locked['CriticRating'] == 87 and locked['ProviderIds'] == {'Imdb': 'tt0000001'}
+        check.request(address, route, token, status=204, data={'LockData': False, 'LockedFields': [],
+                                                               'CriticRating': None, 'ProviderIds': {}})
         check.request(address, route, token, status=204, data={
             'Name': 'Edited title', 'Overview': None, 'Genres': ['Adventure'], 'People': [],
             'ProductionYear': 2025, 'Id': 'wrong', 'Type': 'Episode', 'Path': '/outside'})

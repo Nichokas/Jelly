@@ -129,6 +129,7 @@ pub async fn store(
         "PremiereDate",
         "OfficialRating",
         "CommunityRating",
+        "CriticRating",
     ] {
         if let Some(value) = details.get(key) {
             summary[key] = value.clone();
@@ -172,6 +173,68 @@ async fn rename(db: &mut SqliteConnection, id: &str, name: &str) -> sqlx::Result
     sqlx::query("UPDATE entries SET name=?,search_name=?,joined_name=? WHERE id=? AND name<>? COLLATE BINARY")
         .bind(name).bind(key).bind(joined).bind(id).bind(name).execute(db).await?;
     Ok(())
+}
+
+/// The detail keys that each Jellyfin `MetadataField` in `LockedFields` protects.
+const LOCKABLE: [(&str, &[&str]); 9] = [
+    ("Cast", &["People"]),
+    ("Genres", &["Genres"]),
+    ("ProductionLocations", &["ProductionLocations"]),
+    ("Studios", &["Studios"]),
+    ("Tags", &["Tags"]),
+    ("Name", &["Name", "SortName"]),
+    ("Overview", &["Overview"]),
+    ("Runtime", &["RunTimeTicks"]),
+    ("OfficialRating", &["OfficialRating", "CustomRating"]),
+];
+
+pub const LOCKABLE_FIELDS: [&str; 9] = [
+    "Cast",
+    "Genres",
+    "ProductionLocations",
+    "Studios",
+    "Tags",
+    "Name",
+    "Overview",
+    "Runtime",
+    "OfficialRating",
+];
+
+/// Whether the `LockedFields` of `details` protect the detail `key` from providers.
+pub fn locked(details: &Value, key: &str) -> bool {
+    details["LockedFields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|field| {
+            LOCKABLE
+                .iter()
+                .any(|(name, keys)| *name == field && keys.contains(&key))
+        })
+}
+
+/// Carries the locks and every locked field of `current` over to provider data `fresh`.
+pub fn keep_locked(current: &Value, fresh: &mut Value) {
+    let Some(fields) = fresh.as_object_mut() else {
+        return;
+    };
+    for key in ["LockData", "LockedFields"] {
+        if let Some(value) = current.get(key) {
+            fields.insert(key.into(), value.clone());
+        }
+    }
+    for (_, keys) in LOCKABLE {
+        for key in keys {
+            if !locked(current, key) {
+                continue;
+            }
+            match current.get(*key) {
+                Some(value) => fields.insert((*key).into(), value.clone()),
+                None => fields.remove(*key),
+            };
+        }
+    }
 }
 
 /// The id of a genre, tag, studio, person, year or rating, the same for any letter case.
