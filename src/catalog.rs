@@ -1115,6 +1115,34 @@ fn can_use_fast_catalog(snap: &CatalogSnapshot, query: &Browse, page: &Page) -> 
     true
 }
 
+#[inline]
+fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
+    let n = needle.len();
+    if n == 0 {
+        return true;
+    }
+    if haystack.len() < n {
+        return false;
+    }
+    let first = needle[0];
+    if n == 1 {
+        return haystack.contains(&first);
+    }
+    let last = needle[n - 1];
+    let end = haystack.len() - n;
+    let mut i = 0;
+    while i <= end {
+        if haystack[i] == first
+            && haystack[i + n - 1] == last
+            && (n <= 2 || haystack[i + 1..i + n - 1] == needle[1..n - 1])
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn collect_fast_candidates(
     snap: &CatalogSnapshot,
     query: &Browse,
@@ -1147,6 +1175,11 @@ fn collect_fast_candidates(
     };
 
     // Choose narrowest pre-indexed candidate slice!
+    let mut already_searched = false;
+    let mut already_genre = false;
+    let mut already_studio = false;
+    let mut already_person = false;
+    let mut already_year = false;
     let search_hits: Vec<usize>;
     let base: &[usize] = if !query.search_term.is_empty()
         && series_id.is_empty()
@@ -1155,20 +1188,21 @@ fn collect_fast_candidates(
         && query.studio_ids.is_empty()
         && query.genre_ids.is_empty()
     {
-        let term = query.search_term.as_str();
-        let blob = snap.search_blob.as_str();
+        already_searched = true;
+        let term = query.search_term.as_bytes();
+        let blob = snap.search_blob.as_bytes();
         search_hits = snap
             .search_spans
             .iter()
             .filter_map(|sp| {
                 let s = &blob[sp.start as usize..(sp.start + sp.len) as usize];
-                if s.contains(term) {
+                if bytes_contains(s, term) {
                     return Some(sp.entry_idx as usize);
                 }
                 if sp.joined_len > 0 {
                     let j =
                         &blob[sp.joined_start as usize..(sp.joined_start + sp.joined_len) as usize];
-                    if j.contains(term) {
+                    if bytes_contains(j, term) {
                         return Some(sp.entry_idx as usize);
                     }
                 }
@@ -1181,6 +1215,7 @@ fn collect_fast_candidates(
     } else if !season_id.is_empty() {
         snap.by_parent.get(&season_id).map_or(&[], Vec::as_slice)
     } else if !query.person_ids.is_empty() && !query.person_ids.contains([',', '|']) {
+        already_person = query.person.is_empty();
         snap.facet_by_id
             .get(&(
                 "Person",
@@ -1192,6 +1227,7 @@ fn collect_fast_candidates(
             ))
             .map_or(&[], Vec::as_slice)
     } else if !query.studio_ids.is_empty() && !query.studio_ids.contains([',', '|']) {
+        already_studio = query.studios.is_empty();
         snap.facet_by_id
             .get(&(
                 "Studio",
@@ -1203,6 +1239,7 @@ fn collect_fast_candidates(
             ))
             .map_or(&[], Vec::as_slice)
     } else if !query.genre_ids.is_empty() && !query.genre_ids.contains([',', '|']) {
+        already_genre = query.genres.is_empty();
         snap.facet_by_id
             .get(&(
                 "Genre",
@@ -1210,10 +1247,12 @@ fn collect_fast_candidates(
             ))
             .map_or(&[], Vec::as_slice)
     } else if !query.genres.is_empty() && !query.genres.contains('|') {
+        already_genre = query.genre_ids.is_empty();
         snap.facet_by_name
             .get(&("Genre", query.genres.trim().to_ascii_lowercase()))
             .map_or(&[], Vec::as_slice)
     } else if !query.years.is_empty() && !query.years.contains(',') {
+        already_year = true;
         snap.facet_by_name
             .get(&("Year", query.years.trim().to_ascii_lowercase()))
             .map_or(&[], Vec::as_slice)
@@ -1303,17 +1342,20 @@ fn collect_fast_candidates(
             continue;
         }
         // Facet filters
-        if (!query.genres.is_empty() || !query.genre_ids.is_empty())
+        if !already_genre
+            && (!query.genres.is_empty() || !query.genre_ids.is_empty())
             && !has_any_facet(e, "Genre", &query.genres, &query.genre_ids, '|')
         {
             continue;
         }
-        if (!query.studios.is_empty() || !query.studio_ids.is_empty())
+        if !already_studio
+            && (!query.studios.is_empty() || !query.studio_ids.is_empty())
             && !has_any_facet(e, "Studio", &query.studios, &query.studio_ids, '|')
         {
             continue;
         }
-        if (!query.person.is_empty() || !query.person_ids.is_empty())
+        if !already_person
+            && (!query.person.is_empty() || !query.person_ids.is_empty())
             && !has_any_facet(e, "Person", &query.person, &query.person_ids, '|')
         {
             continue;
@@ -1326,7 +1368,10 @@ fn collect_fast_candidates(
         {
             continue;
         }
-        if !query.years.is_empty() && !has_any_facet(e, "Year", &query.years, "", ',') {
+        if !already_year
+            && !query.years.is_empty()
+            && !has_any_facet(e, "Year", &query.years, "", ',')
+        {
             continue;
         }
         // Subtitle / language filters
@@ -1399,11 +1444,12 @@ fn collect_fast_candidates(
         {
             continue;
         }
-        if !query.search_term.is_empty() {
-            let matched = e.search_name.contains(&query.search_term)
+        if !already_searched && !query.search_term.is_empty() {
+            let term = query.search_term.as_bytes();
+            let matched = bytes_contains(e.search_name.as_bytes(), term)
                 || e.joined_name
                     .as_deref()
-                    .is_some_and(|j| j.contains(&query.search_term));
+                    .is_some_and(|j| bytes_contains(j.as_bytes(), term));
             if !matched {
                 continue;
             }
@@ -1599,8 +1645,7 @@ async fn browse_fast(
     };
 
     // Ultra-fast O(1) slice path when browsing an unfiltered pre-sorted index!
-    let is_simple_unfiltered = query.search_term.is_empty()
-        && query.genres.is_empty()
+    let no_extra_filters = query.genres.is_empty()
         && query.genre_ids.is_empty()
         && query.studios.is_empty()
         && query.studio_ids.is_empty()
@@ -1625,14 +1670,19 @@ async fn browse_fast(
         && query.season_id.is_empty()
         && query.season.is_none()
         && query.is_special_season.is_none();
+    let is_simple_unfiltered = no_extra_filters && query.search_term.is_empty();
+    let parent_norm = if no_extra_filters && !query.parent_id.is_empty() {
+        query.parent_id.replace('-', "").to_ascii_lowercase()
+    } else {
+        String::new()
+    };
 
     let presorted_slice: Option<&[usize]> = if is_simple_unfiltered {
-        let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
         match (
             page,
             sort_key,
             desc,
-            parent.as_str(),
+            parent_norm.as_str(),
             query.include_item_types.as_str(),
         ) {
             (Page::Library, "sortname", false, MOVIES, "" | "Movie" | "movie") => {
@@ -1650,6 +1700,16 @@ async fn browse_fast(
     } else {
         None
     };
+
+    // Single-pass zero-sort top-K search when scanning search_spans in sortname ASC order.
+    let is_fast_pure_search = no_extra_filters
+        && !query.search_term.is_empty()
+        && matches!(page, Page::Library | Page::Hints)
+        && sort_key == "sortname"
+        && !desc
+        && (parent_norm.is_empty() || parent_norm == MOVIES)
+        && (query.include_item_types.is_empty()
+            || query.include_item_types.eq_ignore_ascii_case("Movie"));
 
     let wants_people = contains(&query.fields, "People");
     let enable_images = query.enable_images != Some(false);
@@ -1756,6 +1816,72 @@ async fn browse_fast(
                 return render_page(page_slice, total, prog);
             }
 
+            if is_fast_pure_search {
+                let need = start.saturating_add(limit);
+                let mut prefix_hits = Vec::with_capacity(need.min(128));
+                let mut other_hits = Vec::with_capacity(need.min(128));
+                let mut prefix_total = 0usize;
+                let mut other_total = 0usize;
+                let term_bytes = query.search_term.as_bytes();
+                let blob = snap.search_blob.as_bytes();
+                let check_parent_movies = parent_norm == MOVIES;
+                let check_kind_movie = query.include_item_types.eq_ignore_ascii_case("Movie");
+                for sp in &snap.search_spans {
+                    let s = &blob[sp.start as usize..(sp.start + sp.len) as usize];
+                    let mut matched = bytes_contains(s, term_bytes);
+                    let mut is_prefix = matched && s.starts_with(term_bytes);
+                    if !is_prefix && sp.joined_len > 0 {
+                        let j = &blob
+                            [sp.joined_start as usize..(sp.joined_start + sp.joined_len) as usize];
+                        if j.starts_with(term_bytes) {
+                            matched = true;
+                            is_prefix = true;
+                        } else if !matched && bytes_contains(j, term_bytes) {
+                            matched = true;
+                        }
+                    }
+                    if !matched {
+                        continue;
+                    }
+                    let idx = sp.entry_idx as usize;
+                    if check_kind_movie && snap.entries[idx].kind != "Movie" {
+                        continue;
+                    }
+                    if check_parent_movies && snap.entries[idx].raw_parent_id != MOVIES {
+                        continue;
+                    }
+                    if is_prefix {
+                        prefix_total += 1;
+                        if prefix_hits.len() < need {
+                            prefix_hits.push(idx);
+                        }
+                    } else {
+                        other_total += 1;
+                        if other_hits.len() < need {
+                            other_hits.push(idx);
+                        }
+                    }
+                }
+                let total = prefix_total + other_total;
+                let mut page_vec = Vec::with_capacity(limit.min(total));
+                if start < prefix_total {
+                    let p_end = need.min(prefix_hits.len());
+                    page_vec.extend_from_slice(&prefix_hits[start..p_end]);
+                    let rem = limit.saturating_sub(page_vec.len());
+                    if rem > 0 {
+                        let o_end = rem.min(other_hits.len());
+                        page_vec.extend_from_slice(&other_hits[..o_end]);
+                    }
+                } else {
+                    let o_start = start - prefix_total;
+                    if o_start < other_hits.len() {
+                        let o_end = (o_start + limit).min(other_hits.len());
+                        page_vec.extend_from_slice(&other_hits[o_start..o_end]);
+                    }
+                }
+                return render_page(&page_vec, total, prog);
+            }
+
             let mut matched = collect_fast_candidates(&snap, query, page, Some(prog));
             let has_search =
                 matches!(page, Page::Library | Page::Hints) && !query.search_term.is_empty();
@@ -1767,7 +1893,26 @@ async fn browse_fast(
                         && sort_key == "datecreated"
                         && query.parent_id.is_empty()));
 
-            if !already_sorted {
+            if has_search && !desc && sort_key == "sortname" && query.series_id.is_empty() {
+                // `matched` is already in sortname ASC order; stable O(N) partition puts prefix hits first!
+                let term = query.search_term.as_str();
+                let mut prefix = Vec::new();
+                let mut other = Vec::with_capacity(matched.len());
+                for idx in matched {
+                    let e = &snap.entries[idx];
+                    if e.search_name.starts_with(term)
+                        || e.joined_name
+                            .as_deref()
+                            .is_some_and(|j| j.starts_with(term))
+                    {
+                        prefix.push(idx);
+                    } else {
+                        other.push(idx);
+                    }
+                }
+                prefix.extend(other);
+                matched = prefix;
+            } else if !already_sorted {
                 let term = query.search_term.as_str();
                 let cmp = |&a_idx: &usize, &b_idx: &usize| {
                     let a = &snap.entries[a_idx];

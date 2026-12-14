@@ -323,10 +323,14 @@ async fn serve(
                     .try_into_std()
                     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
                 if read_all {
-                    let mut buf = vec![0u8; length as usize];
-                    std_file
-                        .read_exact(&mut buf)
+                    let mut buf = Vec::with_capacity(length as usize);
+                    (&mut std_file)
+                        .take(length)
+                        .read_to_end(&mut buf)
                         .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+                    if buf.len() as u64 != length {
+                        return Err(ApiError(StatusCode::NOT_FOUND));
+                    }
                     let source =
                         image_format(&local_path, &buf).ok_or(ApiError(StatusCode::NOT_FOUND))?;
                     Ok((source, None, Some(buf)))
@@ -386,12 +390,16 @@ async fn serve(
         let input = async {
             if let Some(bytes) = inline_bytes {
                 Ok(bytes)
-            } else if let Some(mut reader) = local {
-                let mut bytes = vec![0; length as usize];
+            } else if let Some(reader) = local {
+                let mut bytes = Vec::with_capacity(length as usize);
                 reader
-                    .read_exact(&mut bytes)
+                    .take(length)
+                    .read_to_end(&mut bytes)
                     .await
                     .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+                if bytes.len() as u64 != length {
+                    return Err(ApiError(StatusCode::NOT_FOUND));
+                }
                 Ok(bytes)
             } else {
                 stored.await

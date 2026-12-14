@@ -171,8 +171,9 @@ fn mime(container: &str) -> &'static str {
 
 /// Answers GET or HEAD for a media file path under `root`, honoring one byte range.
 /// Small reads (<= 512 KiB, including 256 KiB random ranges and suffix ranges) complete in
-/// a single blocking I/O call with zero streaming overhead; larger streams transfer in
-/// 512 KiB chunks directly from `std::fs::File` to avoid double buffering.
+/// a single blocking I/O call with zero streaming overhead; larger streams run a single
+/// dedicated blocking producer feeding a bounded channel in 112 KiB chunks (below glibc's
+/// `M_MMAP_THRESHOLD`) to eliminate per-chunk `spawn_blocking` and `mmap`/`munmap` overhead.
 pub(crate) async fn send_media_path(
     root: Arc<Dir>,
     path: String,
@@ -322,26 +323,31 @@ pub(crate) async fn send_media_path(
                     .status(StatusCode::PARTIAL_CONTENT)
                     .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
             }
-            let body_stream =
-                stream::try_unfold((file, length), |(mut file, remaining)| async move {
-                    if remaining == 0 {
-                        return Ok::<_, io::Error>(None);
-                    }
+            let (tx, rx) = tokio::sync::mpsc::channel::<io::Result<Bytes>>(4);
+            task::spawn_blocking(move || {
+                let mut file = file;
+                let mut remaining = length;
+                while remaining > 0 {
                     let to_read = remaining.min(STREAM_CHUNK as u64) as usize;
-                    let (file, chunk) =
-                        task::spawn_blocking(move || -> io::Result<(std::fs::File, Bytes)> {
-                            let mut buf = Vec::with_capacity(to_read);
-                            (&mut file).take(to_read as u64).read_to_end(&mut buf)?;
-                            Ok((file, Bytes::from(buf)))
-                        })
-                        .await
-                        .map_err(io::Error::other)??;
-                    if chunk.is_empty() {
-                        return Ok(None);
+                    let mut buf = Vec::with_capacity(to_read);
+                    match (&mut file).take(to_read as u64).read_to_end(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            remaining -= n as u64;
+                            if tx.blocking_send(Ok(Bytes::from(buf))).is_err() {
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            let _ = tx.blocking_send(Err(err));
+                            break;
+                        }
                     }
-                    let next_remaining = remaining - chunk.len() as u64;
-                    Ok(Some((chunk, (file, next_remaining))))
-                });
+                }
+            });
+            let body_stream = stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|item| (item, rx))
+            });
             (length, Body::from_stream(body_stream))
         }
     };

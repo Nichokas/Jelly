@@ -5,8 +5,12 @@ use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder,
     imageops::FilterType,
 };
-use std::{collections::VecDeque, io::Cursor, sync::Arc};
-use tokio::{sync::Mutex, task};
+use std::{
+    collections::{HashMap, VecDeque},
+    io::Cursor,
+    sync::{Arc, RwLock},
+};
+use tokio::task;
 
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
 const MAX_EDGE: u32 = 8192;
@@ -14,7 +18,7 @@ const MAX_PIXELS: u64 = 12_000_000;
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 128;
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct Variant {
     tag: String,
     pub format: ImageFormat,
@@ -114,8 +118,15 @@ impl Variant {
     }
 }
 
+#[derive(Default)]
+struct CacheInner {
+    map: HashMap<Variant, Bytes>,
+    order: VecDeque<Variant>,
+    total_bytes: usize,
+}
+
 #[derive(Clone, Default)]
-pub(super) struct Cache(Arc<Mutex<VecDeque<(Variant, Bytes)>>>);
+pub(super) struct Cache(Arc<RwLock<CacheInner>>);
 
 impl Cache {
     pub async fn render(
@@ -128,23 +139,39 @@ impl Cache {
         if length > MAX_INPUT {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
-        let mut entries = self.0.lock_owned().await;
-        if let Some((_, bytes)) = entries.iter().find(|(key, _)| *key == variant) {
-            return Ok(bytes.clone());
+        if let Some(bytes) = self
+            .0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .map
+            .get(&variant)
+            .cloned()
+        {
+            return Ok(bytes);
         }
         let input = input.await?;
-        task::spawn_blocking(move || {
-            let bytes = variant.encode(source, input)?;
-            if bytes.len() <= CACHE_BYTES {
-                let mut total = entries.iter().map(|(_, b)| b.len()).sum::<usize>() + bytes.len();
-                while entries.len() >= CACHE_ENTRIES || total > CACHE_BYTES {
-                    total -= entries.pop_front().unwrap().1.len();
+        let key = variant.clone();
+        let bytes = task::spawn_blocking(move || variant.encode(source, input))
+            .await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+        if bytes.len() <= CACHE_BYTES {
+            let mut inner = self.0.write().unwrap_or_else(|e| e.into_inner());
+            if !inner.map.contains_key(&key) {
+                while inner.map.len() >= CACHE_ENTRIES
+                    || inner.total_bytes + bytes.len() > CACHE_BYTES
+                {
+                    let Some(evicted) = inner.order.pop_front() else {
+                        break;
+                    };
+                    if let Some(old) = inner.map.remove(&evicted) {
+                        inner.total_bytes = inner.total_bytes.saturating_sub(old.len());
+                    }
                 }
-                entries.push_back((variant, bytes.clone()));
+                inner.total_bytes += bytes.len();
+                inner.order.push_back(key.clone());
+                inner.map.insert(key, bytes.clone());
             }
-            Ok(bytes)
-        })
-        .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+        }
+        Ok(bytes)
     }
 }

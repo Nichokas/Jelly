@@ -49,7 +49,7 @@ pub struct App {
     pub server_id: String,
     pub media_dir: Arc<cap_std::fs::Dir>,
     pub scan_lock: Arc<tokio::sync::Mutex<Option<scan::ScanCache>>>,
-    pub progress_write_lock: Arc<tokio::sync::Mutex<()>>,
+    pub progress_writer: playback::ProgressWriter,
     pub login_slots: Arc<tokio::sync::Semaphore>,
     pub encoder: Option<Arc<tokio::sync::Semaphore>>,
     pub admin: Option<String>,
@@ -215,6 +215,8 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     auth::init(&db, &username, &password).await?;
     drop(password);
+    let catalog = cache::CatalogCache::default();
+    let progress_writer = playback::ProgressWriter::spawn(db.clone(), catalog.clone());
     let app = App {
         tmdb: tmdb::Provider::configured()?,
         admin: (env::var("JFRS_ADMIN").as_deref() == Ok("1")).then_some(username),
@@ -223,11 +225,11 @@ async fn main() -> anyhow::Result<()> {
         root: Arc::new(root),
         media_dir: Arc::new(media_dir),
         scan_lock: Arc::default(),
-        progress_write_lock: Arc::default(),
+        progress_writer,
         sessions: sessions::Hub::default(),
         syncplay: syncplay::Hub::default(),
         auth_cache: auth::Cache::default(),
-        catalog: cache::CatalogCache::default(),
+        catalog,
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         encoder: (cfg!(target_os = "linux") && env::var("JFRS_TRANSCODE").as_deref() == Ok("1"))
             .then(|| Arc::new(tokio::sync::Semaphore::new(1))),

@@ -246,11 +246,13 @@ pub struct CatalogCache {
     inner: Arc<CatalogCacheInner>,
 }
 
+type UserProgressMap = Arc<RwLock<HashMap<String, ProgressEntry>>>;
+
 #[derive(Default)]
 struct CatalogCacheInner {
     snapshot: RwLock<Option<Arc<CatalogSnapshot>>>,
     build_lock: AsyncMutex<()>,
-    progress: RwLock<HashMap<String, Arc<HashMap<String, ProgressEntry>>>>,
+    progress: RwLock<HashMap<String, UserProgressMap>>,
     playlists_visible: RwLock<HashMap<String, bool>>,
 }
 
@@ -345,7 +347,7 @@ impl CatalogCache {
         &self,
         db: &SqlitePool,
         user_id: &str,
-    ) -> ApiResult<Arc<HashMap<String, ProgressEntry>>> {
+    ) -> ApiResult<UserProgressMap> {
         if let Some(map) = self
             .inner
             .progress
@@ -385,11 +387,11 @@ impl CatalogCache {
             .unwrap_or_else(|e| e.into_inner());
         let map = guard
             .entry(user_id.to_owned())
-            .or_insert_with(|| Arc::new(loaded));
+            .or_insert_with(|| Arc::new(RwLock::new(loaded)));
         Ok(map.clone())
     }
 
-    /// Ensures `user_id`'s progress map is loaded in memory, then invokes `f` lock-free.
+    /// Ensures `user_id`'s progress map is loaded in memory, then invokes `f` under a shared read lock.
     pub async fn with_user_progress<R>(
         &self,
         db: &SqlitePool,
@@ -397,24 +399,27 @@ impl CatalogCache {
         f: impl FnOnce(&HashMap<String, ProgressEntry>) -> R,
     ) -> ApiResult<R> {
         let map = self.user_progress(db, user_id).await?;
-        Ok(f(&map))
+        let guard = map.read().unwrap_or_else(|e| e.into_inner());
+        Ok(f(&guard))
     }
 
-    /// Updates a single cached progress row if that user's progress map is loaded.
+    /// Updates a single cached progress row in-place if that user's progress map is loaded.
     pub fn update_progress(
         &self,
         user_id: &str,
         item_id: &str,
         mutate: impl FnOnce(&mut ProgressEntry),
     ) {
-        let mut guard = self
+        let user_map = self
             .inner
             .progress
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(arc_map) = guard.get_mut(user_id) {
-            let map = Arc::make_mut(arc_map);
-            mutate(map.entry(item_id.to_owned()).or_default());
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(user_id)
+            .cloned();
+        if let Some(map) = user_map {
+            let mut guard = map.write().unwrap_or_else(|e| e.into_inner());
+            mutate(guard.entry(item_id.to_owned()).or_default());
         }
     }
 

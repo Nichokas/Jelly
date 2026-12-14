@@ -1,7 +1,7 @@
 use crate::{
     ApiError, ApiResult, App,
     auth::User,
-    cache::{CachedEntry, StreamTrack, TrackKind, write_media_source_json},
+    cache::{CachedEntry, CatalogCache, StreamTrack, TrackKind, write_media_source_json},
     catalog,
     sessions::{self, PlaybackInfo, Report},
 };
@@ -16,6 +16,165 @@ use axum::{
 use rand::Rng;
 use serde::Deserialize;
 use serde_json::Value;
+use sqlx::SqlitePool;
+use tokio::sync::{mpsc, oneshot};
+
+const PROGRESS_UPSERT_SQL: &str =
+    "INSERT INTO progress(user_id,item_id,position,played,play_count,last_played)
+     VALUES (?1,?2,?3,?4,?4,?5)
+     ON CONFLICT(user_id,item_id) DO UPDATE SET
+         position=excluded.position,
+         played=excluded.played,
+         last_played=excluded.last_played,
+         play_count=progress.play_count+(excluded.played AND NOT progress.played)";
+
+struct ProgressWrite {
+    user_id: String,
+    item_id: String,
+    position: i64,
+    finished: bool,
+    now: String,
+    reply: oneshot::Sender<Result<(), sqlx::Error>>,
+}
+
+/// Durable SQLite group-commit writer for `/Sessions/Playing*` progress reports.
+/// Coalesces concurrent in-flight writes into a single `BEGIN IMMEDIATE ... COMMIT`
+/// transaction and notifies callers only after the commit succeeds and the in-memory
+/// cache is updated in exact FIFO order.
+#[derive(Clone)]
+pub struct ProgressWriter {
+    tx: mpsc::UnboundedSender<ProgressWrite>,
+}
+
+impl ProgressWriter {
+    pub fn spawn(db: SqlitePool, catalog: CatalogCache) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<ProgressWrite>();
+        tokio::spawn(async move {
+            let mut batch: Vec<ProgressWrite> = Vec::with_capacity(64);
+            while let Some(first) = rx.recv().await {
+                batch.clear();
+                batch.push(first);
+                while batch.len() < 256 {
+                    match rx.try_recv() {
+                        Ok(w) => batch.push(w),
+                        Err(_) => break,
+                    }
+                }
+                if batch.len() == 1 {
+                    let w = batch.pop().unwrap();
+                    let res = sqlx::query(PROGRESS_UPSERT_SQL)
+                        .bind(&w.user_id)
+                        .bind(&w.item_id)
+                        .bind(w.position)
+                        .bind(w.finished)
+                        .bind(&w.now)
+                        .execute(&db)
+                        .await;
+                    match res {
+                        Ok(_) => {
+                            apply_cached_progress(&catalog, &w);
+                            let _ = w.reply.send(Ok(()));
+                        }
+                        Err(err) => {
+                            let _ = w.reply.send(Err(err));
+                        }
+                    }
+                    continue;
+                }
+
+                let committed = async {
+                    let mut conn = db.acquire().await?;
+                    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+                    for w in &batch {
+                        if let Err(err) = sqlx::query(PROGRESS_UPSERT_SQL)
+                            .bind(&w.user_id)
+                            .bind(&w.item_id)
+                            .bind(w.position)
+                            .bind(w.finished)
+                            .bind(&w.now)
+                            .execute(&mut *conn)
+                            .await
+                        {
+                            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                            return Err(err);
+                        }
+                    }
+                    if let Err(err) = sqlx::query("COMMIT").execute(&mut *conn).await {
+                        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                        return Err(err);
+                    }
+                    Ok(())
+                }
+                .await;
+
+                if committed.is_ok() {
+                    for w in batch.drain(..) {
+                        apply_cached_progress(&catalog, &w);
+                        let _ = w.reply.send(Ok(()));
+                    }
+                } else {
+                    // Fallback: run individually so one failing row never poisons the rest.
+                    for w in batch.drain(..) {
+                        let res = sqlx::query(PROGRESS_UPSERT_SQL)
+                            .bind(&w.user_id)
+                            .bind(&w.item_id)
+                            .bind(w.position)
+                            .bind(w.finished)
+                            .bind(&w.now)
+                            .execute(&db)
+                            .await;
+                        match res {
+                            Ok(_) => {
+                                apply_cached_progress(&catalog, &w);
+                                let _ = w.reply.send(Ok(()));
+                            }
+                            Err(err) => {
+                                let _ = w.reply.send(Err(err));
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Self { tx }
+    }
+
+    pub async fn write(
+        &self,
+        user_id: String,
+        item_id: String,
+        position: i64,
+        finished: bool,
+        now: String,
+    ) -> ApiResult<()> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ProgressWrite {
+                user_id,
+                item_id,
+                position,
+                finished,
+                now,
+                reply,
+            })
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        rx.await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+            .map_err(ApiError::from)
+    }
+}
+
+fn apply_cached_progress(catalog: &CatalogCache, w: &ProgressWrite) {
+    catalog.update_progress(&w.user_id, &w.item_id, |entry| {
+        let was_played = entry.played;
+        entry.position = w.position;
+        entry.played = w.finished;
+        entry.last_played = Some(w.now.clone());
+        if w.finished && !was_played {
+            entry.play_count += 1;
+        }
+    });
+}
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -252,34 +411,9 @@ async fn progress(
             .is_some_and(|duration| duration > 0 && (position as f64) >= duration as f64 * 0.95);
         let stored_pos = if finished { 0 } else { position };
         let now = chrono::Utc::now().to_rfc3339();
-        {
-            let _write_guard = app.progress_write_lock.lock().await;
-            sqlx::query(
-                "INSERT INTO progress(user_id,item_id,position,played,play_count,last_played)
-                 VALUES (?1,?2,?3,?4,?4,?5)
-                 ON CONFLICT(user_id,item_id) DO UPDATE SET
-                     position=excluded.position,
-                     played=excluded.played,
-                     last_played=excluded.last_played,
-                     play_count=progress.play_count+(excluded.played AND NOT progress.played)",
-            )
-            .bind(&user.id)
-            .bind(&item.id)
-            .bind(stored_pos)
-            .bind(finished)
-            .bind(&now)
-            .execute(&app.db)
+        app.progress_writer
+            .write(user.id.clone(), item.id.clone(), stored_pos, finished, now)
             .await?;
-        }
-        app.catalog.update_progress(&user.id, &item.id, |entry| {
-            let was_played = entry.played;
-            entry.position = stored_pos;
-            entry.played = finished;
-            entry.last_played = Some(now);
-            if finished && !was_played {
-                entry.play_count += 1;
-            }
-        });
     }
     sessions::report(&app, &user, kind, event, item_exists).await?;
     Ok(StatusCode::NO_CONTENT)
