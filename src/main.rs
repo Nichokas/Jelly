@@ -93,6 +93,7 @@ async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
     })?;
     eprintln!("Scan: {stats:?}");
     diagnostics::scan_completed(&app, &stats).await?;
+    plugins::intro_skipper::detect::queue_after_scan(&app);
     tmdb::notify(&app);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -255,6 +256,7 @@ async fn main() -> anyhow::Result<()> {
         .execute(&mut *schema)
         .await?;
     artwork::migrate(&mut schema).await?;
+    plugins::migrate(&mut schema).await?;
     let has_rating: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('progress') WHERE name='rating')",
     )
@@ -313,6 +315,7 @@ async fn main() -> anyhow::Result<()> {
     eprintln!("Scan: {stats:?}");
     diagnostics::startup(&app, &stats).await?;
     tasks::init(&app).await?;
+    plugins::intro_skipper::detect::queue_after_scan(&app);
     tmdb::start(&app);
     let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);
     let result = signal.clone();

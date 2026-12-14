@@ -20,6 +20,7 @@ use tokio::{
 enum Job {
     Scan,
     CleanActivityLog,
+    DetectMediaSegments,
 }
 
 struct Definition {
@@ -32,7 +33,7 @@ struct Definition {
     triggers_key: &'static str,
 }
 
-const JOBS: [Job; 2] = [Job::Scan, Job::CleanActivityLog];
+const JOBS: [Job; 3] = [Job::Scan, Job::CleanActivityLog, Job::DetectMediaSegments];
 
 impl Job {
     fn definition(self) -> &'static Definition {
@@ -56,6 +57,15 @@ impl Job {
                 result_key: "activity_cleanup_result",
                 triggers_key: "activity_cleanup_triggers",
             },
+            Self::DetectMediaSegments => &Definition {
+                id: crate::plugins::intro_skipper::TASK_ID,
+                key: crate::plugins::intro_skipper::TASK_KEY,
+                name: crate::plugins::intro_skipper::TASK_NAME,
+                description: "Analyzes media to determine the timestamp and length of intros and credits.",
+                category: "Intro Skipper",
+                result_key: "intro_skipper_detect_result",
+                triggers_key: "intro_skipper_detect_triggers",
+            },
         }
     }
 
@@ -63,6 +73,15 @@ impl Job {
         JOBS.into_iter()
             .find(|job| job.definition().id.eq_ignore_ascii_case(id))
             .ok_or(ApiError(StatusCode::NOT_FOUND))
+    }
+
+    async fn available(self, app: &App) -> bool {
+        match self {
+            Self::DetectMediaSegments => crate::plugins::intro_skipper::active(app)
+                .await
+                .unwrap_or(false),
+            _ => true,
+        }
     }
 
     async fn run(self, app: &App) -> ApiResult<()> {
@@ -92,6 +111,9 @@ impl Job {
                     .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;
+            }
+            Self::DetectMediaSegments => {
+                crate::plugins::intro_skipper::detect::run(app).await?;
             }
         }
         Ok(())
@@ -155,6 +177,16 @@ fn duration(ticks: i64) -> Duration {
 }
 
 impl Trigger {
+    fn daily_midnight() -> Self {
+        Self {
+            kind: "DailyTrigger".into(),
+            time_of_day_ticks: Some(0),
+            interval_ticks: None,
+            day_of_week: None,
+            max_runtime_ticks: None,
+        }
+    }
+
     fn valid(&self) -> bool {
         if self.max_runtime_ticks.is_some_and(|t| t <= 0)
             || self
@@ -299,6 +331,8 @@ pub async fn init(app: &App) -> anyhow::Result<()> {
                 def.key
             );
             task.configure(app, job, triggers, true);
+        } else if matches!(job, Job::DetectMediaSegments) {
+            task.configure(app, job, vec![Trigger::daily_midnight()], true);
         }
     }
     Ok(())
@@ -327,7 +361,9 @@ async fn list(_: Admin, State(app): State<App>, Query(filter): Query<Filter>) ->
     }
     let mut tasks = Vec::with_capacity(JOBS.len());
     for job in JOBS {
-        tasks.push(app.tasks.task(job).await.info(job));
+        if job.available(&app).await {
+            tasks.push(app.tasks.task(job).await.info(job));
+        }
     }
     Json(tasks)
 }
@@ -338,17 +374,26 @@ async fn detail(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let job = Job::find(&id)?;
+    if !job.available(&app).await {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
     Ok(Json(app.tasks.task(job).await.info(job)))
 }
 
 async fn start(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let job = Job::find(&id)?;
+    if !job.available(&app).await {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
     app.tasks.task(job).await.start(&app, job, None);
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn stop(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let job = Job::find(&id)?;
+    if !job.available(&app).await {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
     let mut task = app.tasks.task(job).await;
     task.execution = match std::mem::take(&mut task.execution) {
         Execution::Running(cancel) => {
@@ -367,6 +412,9 @@ async fn update(
     Json(triggers): Json<Vec<Trigger>>,
 ) -> ApiResult<StatusCode> {
     let job = Job::find(&id)?;
+    if !job.available(&app).await {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
     if triggers.len() > 64 || !triggers.iter().all(Trigger::valid) {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }

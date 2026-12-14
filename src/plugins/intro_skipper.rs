@@ -4,6 +4,7 @@
 //! observable API data: its plugin identity, configuration schema and defaults, package metadata,
 //! scheduled-task identity, and documented detection behavior.
 
+pub(crate) mod detect;
 pub(crate) mod fingerprints;
 
 use crate::{ApiError, ApiResult, App};
