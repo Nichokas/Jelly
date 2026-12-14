@@ -1,0 +1,67 @@
+[
+  {
+    "case": "GetAudioStream:baseline:valid",
+    "bucket": "content-negotiation",
+    "reason": "Jelly intentionally serves the original audio stream directly instead of Jellyfin's default AAC remux; scripts/check.py asserts the original bytes. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:baseline:valid",
+    "bucket": "content-negotiation",
+    "reason": "Jelly intentionally serves the original video stream directly instead of Jellyfin's default remuxing behavior; docs and scripts/check.py require original direct-play bytes. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetTrailers:*",
+    "bucket": "upstream-trailers-controller-error",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 raises a NullReferenceException for valid /Trailers requests in this fixture, while Jelly implements the endpoint."
+  },
+  {
+    "case": "GetUniversalAudioStream:*",
+    "bucket": "upstream-universal-audio-transcode-error",
+    "reason": "Accepted upstream runtime failure: Jellyfin 12.4.0's default universal-audio ffmpeg invocation writes AAC to an .mp3 path and exits with code 234 in this environment. Depending on timing it returns 500 or fails after success headers, so valid default/MP3-output universal-audio comparisons are unreliable. Explicit MP4 transcode-output and invalid-ID rows are not allowlisted."
+  },
+  {
+    "case": "GetAuthProviders:baseline:valid",
+    "bucket": "default-list-scope",
+    "reason": "Jelly deliberately exposes the local provider as Name=Local password, Id=Local; scripts/check_devices.py asserts that contract."
+  },
+  {
+    "case": "GetPasswordResetProviders:baseline:valid",
+    "bucket": "default-list-scope",
+    "reason": "Jelly has no password-reset provider by design; scripts/check_devices.py and scripts/check_users.py assert an empty provider list."
+  },
+  {
+    "case": "ForgotPassword:post:valid",
+    "bucket": "response-field-shape",
+    "reason": "Without a password-reset provider Jelly intentionally returns ContactAdmin with null PIN fields; scripts/check_users.py asserts that behavior."
+  },
+  {
+    "case": "ForgotPasswordPin:post:invalid-pin",
+    "bucket": "endpoint-status",
+    "reason": "Without a password-reset provider Jelly intentionally returns 200 with Success=false rather than a PIN lookup failure; scripts/check_users.py asserts that behavior."
+  },
+  {
+    "case": "GetBrandingCss*",
+    "bucket": "endpoint-status",
+    "reason": "Jelly intentionally returns 204 when no custom CSS is configured; scripts/check_branding.py asserts that behavior."
+  },
+  {
+    "case": "InitiateQuickConnect:post:valid",
+    "bucket": "endpoint-status",
+    "reason": "Quick Connect is disabled in the default Jelly test configuration, so initiation is intentionally unauthorized; scripts/check_quickconnect.py asserts 401."
+  },
+  {
+    "case": "GetDrives:baseline:valid",
+    "bucket": "default-list-scope",
+    "reason": "Jelly intentionally exposes the configured media root rather than host mount points; scripts/check_environment.py asserts that contract."
+  },
+  {
+    "case": "GetSplashscreen:*",
+    "bucket": "endpoint-status",
+    "reason": "Jelly intentionally serves its built-in default splashscreen when no custom image is configured; scripts/check_branding.py asserts a nonempty default."
+  },
+  {
+    "case": "GetQuickConnectState:*",
+    "bucket": "endpoint-status",
+    "reason": "With Quick Connect disabled Jelly intentionally returns 401 for Connect probes; scripts/check_quickconnect.py asserts that disabled-mode contract."
+  }
+]
