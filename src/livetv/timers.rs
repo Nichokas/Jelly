@@ -194,8 +194,9 @@ fn not_found() -> ApiError {
     ApiError(StatusCode::NOT_FOUND)
 }
 
-fn require_admin(app: &App, user: &User) -> ApiResult<()> {
-    if user.is_admin(app) {
+/// `EnableLiveTvManagement`, which administrators always hold.
+fn require_manager(app: &App, user: &User) -> ApiResult<()> {
+    if user.manages_live_tv(app) {
         Ok(())
     } else {
         Err(ApiError(StatusCode::FORBIDDEN))
@@ -720,7 +721,7 @@ async fn create_timer(
     Extension(user): Extension<User>,
     Json(body): Json<Value>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&app, &user)?;
+    require_manager(&app, &user)?;
     let body = Body::parse(body)?;
     let guide = xmltv::load(&app).await;
     sync(&app, &guide).await?;
@@ -804,7 +805,7 @@ async fn update_timer(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&app, &user)?;
+    require_manager(&app, &user)?;
     let body = Body::parse(body)?;
     schema(&app).await?;
     let row = load_timer(&app, &id).await?;
@@ -831,7 +832,7 @@ async fn cancel_timer(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&app, &user)?;
+    require_manager(&app, &user)?;
     schema(&app).await?;
     let row = load_timer(&app, &id).await?;
     // A series timer's airing keeps a hidden row so the guide refresh does not restore it.
@@ -1033,7 +1034,7 @@ async fn create_series(
     Extension(user): Extension<User>,
     Json(body): Json<Value>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&app, &user)?;
+    require_manager(&app, &user)?;
     let body = Body::parse(body)?;
     schema(&app).await?;
     let guide = xmltv::load(&app).await;
@@ -1056,7 +1057,7 @@ async fn update_series(
     Path(id): Path<String>,
     Json(body): Json<Value>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&app, &user)?;
+    require_manager(&app, &user)?;
     let body = Body::parse(body)?;
     schema(&app).await?;
     let guide = xmltv::load(&app).await;
@@ -1114,7 +1115,7 @@ async fn cancel_series(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&app, &user)?;
+    require_manager(&app, &user)?;
     schema(&app).await?;
     let row = load_series(&app, &id).await?;
     // Its timers go with it through the foreign key.

@@ -20,7 +20,7 @@ The server prints its listening address after scanning. `JFRS_BIND` defaults to 
 
 Existing installations can keep their `JFRS_*` settings. Without `JFRS_DB`, Jelly reuses `jellyfin-rs.db` in the working directory if present. Otherwise it creates `jelly.db`. Back up the database before upgrading.
 
-Each start provisions the `JFRS_USER` account. Changing its password revokes its sessions. Changing the username adds another account and leaves existing accounts active. A disabled account is enabled again when it becomes `JFRS_USER`. All users can read all media and trigger a refresh. To add more accounts, see [Manage accounts](#manage-accounts). Each user has separate favorites and playback history. Sessions expire after 30 days. Prefer the `Authorization` header over streaming URL tokens because proxies can log URLs.
+Each start provisions the `JFRS_USER` account. Changing its password revokes its sessions. Changing the username adds another account and leaves existing accounts active. A disabled account is enabled again when it becomes `JFRS_USER`. All users can trigger a refresh, and each account reads the media its [library limits](#limit-library-access) allow. To add more accounts, see [Manage accounts](#manage-accounts). Each user has separate favorites and playback history. Sessions expire after 30 days. Prefer the `Authorization` header over streaming URL tokens because proxies can log URLs.
 
 ## Sign in with Quick Connect
 
@@ -40,19 +40,38 @@ Set `JFRS_ADMIN=1` only for a trusted `JFRS_USER`. That account is then an admin
 | `POST /Users/{id}/Policy` | Administrator | Changes the stored policy flags described below. |
 | `DELETE /Users/{id}` | Administrator | Deletes the account. |
 
-The policy stores `IsAdministrator`, `IsDisabled`, `IsHidden`, `EnableContentDownloading`, `EnableAudioPlaybackTranscoding`, `EnableVideoPlaybackTranscoding` and `MaxActiveSessions` per account. Every other policy field reports what Jelly does for all accounts. A policy update may repeat the reported value or send an empty value, such as `false`, `0`, `-1`, `null`, or an empty list. Any other value returns 400 and changes nothing.
+The policy stores `IsAdministrator`, `IsDisabled`, `IsHidden`, `EnableContentDownloading`, `EnableAudioPlaybackTranscoding`, `EnableVideoPlaybackTranscoding`, `MaxActiveSessions`, the [library limits](#limit-library-access) and the [permissions](#account-permissions) per account. Every other policy field reports what Jelly does for all accounts. A policy update may repeat the reported value or send an empty value, such as `false`, `0`, `-1`, `null`, or an empty list. Any other value returns 400 and changes nothing. Jelly refuses device limits, channel limits, access schedules, remote bitrate limits, `EnableUserPreferenceAccess: false`, and password reset providers.
 
 Both conversion permissions default to true. The server still needs `JFRS_TRANSCODE=1` to run the encoder. The audio permission controls universal audio conversion. The video permission controls the whole video conversion job, including its audio track. Changing either permission takes effect on the next request and leaves direct play available.
 
 A positive `MaxActiveSessions` caps password and Quick Connect sign-ins. Once the account reaches its limit, sign-in returns 403 even on the same device. Sign out or revoke a device to free a slot. Jelly counts unexpired user sessions across restarts and excludes application keys. Lowering the limit leaves existing sessions connected.
-
-**Library access is shared.** Every account can browse, search, and directly play all indexed media. Jelly rejects requests for library or folder limits, parental ratings, blocked or allowed tags, device limits, login lockout, access schedules, remote access limits, content deletion, remuxing toggles, Live TV, SyncPlay, and password reset providers.
 
 Disabling an account revokes its sessions and its unused Quick Connect approvals. The account then cannot sign in, use an existing token, or redeem a Quick Connect code. You cannot disable your own account or the `JFRS_USER` account.
 
 Deleting an account removes its sessions, devices, display preferences, playlists, Quick Connect approvals, profile picture, favorites, ratings, and playback history. Media files stay in place. You cannot delete the `JFRS_USER` account. Without `JFRS_ADMIN=1`, Jelly refuses to demote, disable, or delete the last enabled administrator.
 
 To change your own password, send `CurrentPw` and `NewPw` to `POST /Users/Password`. Jelly keeps the current session and revokes your other sessions. An administrator can add `?userId=<id>` and omit `CurrentPw` to set another account's password. That revokes every session of the account. Both changes revoke unused Quick Connect approvals. `ResetPassword` returns 400 because every account needs a password. The `JFRS_USER` password comes only from the environment, so this endpoint returns 403 for that account. `POST /Users/ForgotPassword` always tells the user to contact an administrator.
+
+### Limit library access
+
+Library limits hide items from an account with the Jellyfin 12.4 rules. They apply to administrators too. A hidden item is missing from listings, searches, counts, Next Up, Resume, recommendations, similar items, instant mixes, playlists, collections, SyncPlay queues and remote play commands. A request for it by ID returns 404. That includes streams, downloads, images, subtitles, trickplay, lyrics and user data.
+
+- `EnableAllFolders: false` shows only the library views in `EnabledFolders`. Movies, Music and TV Shows have fixed IDs. Extra libraries and the Collections folder can be listed too. Jelly stores the IDs in lowercase without dashes.
+- `MaxParentalRating` hides rated items with a higher score. At the same score, `MaxParentalSubRating` decides, and a missing value counts as 0. Jelly scores `OfficialRating` with the US table first and then with each country table from Jellyfin 12.4, so `PG-13`, `Rated R`, `US-PG-13`, `FSK-16` and `15` all have a score. An item without a rating uses its season's rating, then its series' rating. Extras use their owner's rating. Unknown names, such as `NR`, count as unrated.
+- `BlockUnratedItems` hides unrated items of the listed kinds: `Movie`, `Series` for shows, seasons and episodes, `Music`, `Trailer`, and `Other` for other extras. `Book` is accepted and has no effect. Live TV and channel kinds return 400.
+- `BlockedTags` hides items with any listed tag. A non-empty `AllowedTags` shows only items with a listed tag. Seasons and episodes inherit their series' tags. Matching ignores case.
+
+Artists, albums and genres appear only through songs the account can see. Unlike Jellyfin, Jelly also returns 404 for the stream of a hidden item. Listing a hidden library view returns no items, where Jellyfin returns 401.
+
+### Account permissions
+
+- `EnableMediaPlayback: false` reports `PlayAccess: None` on items. Jelly also answers playback info with `ErrorCode: NotAllowed` and no sources, and returns 403 from stream routes. Jellyfin 12.4 still streams.
+- `EnableLiveTvAccess: false` returns 403 from every `/LiveTv` route and hides channel playback info. `EnableLiveTvManagement` lets the account create and cancel timers.
+- `EnableCollectionManagement`, `EnableSubtitleManagement` and `EnableLyricManagement` let the account curate collections, upload and fetch subtitles, and change lyrics. Administrators hold these whatever their policy reports. Only administrators delete collections and subtitles.
+- `SyncPlayAccess` defaults to `CreateAndJoinGroups`. `JoinGroups` refuses `POST /SyncPlay/New`, and `None` refuses every SyncPlay route. Administrators are not limited.
+- `EnableRemoteAccess: false` refuses sign-in and requests from peers outside loopback, private and link-local networks. Behind a reverse proxy, every peer is the proxy.
+- `LoginAttemptsBeforeLockout` disables the account after that many wrong passwords in a row. `0` stores the default of 3, or 5 for an administrator, and `-1` never locks. `InvalidLoginAttemptCount` reports the count, and a correct password resets it. Set `IsDisabled: false` to unlock the account. The `JFRS_USER` account is never locked.
+- `EnableContentDeletion`, `EnableContentDeletionFromFolders` and `EnablePlaybackRemuxing` are stored and reported. Jelly never deletes media files or remuxes, so they change nothing.
 
 ## Use Jellyfin Web
 
@@ -153,7 +172,7 @@ An administrator can discover the playlist at `GET /LiveTv/Tuners/Discover` and 
 
 `GET /LiveTv/Info` lists registered tuner IDs. Hosts persist across restarts. Open streams live in memory and require authentication. They serve the original bytes without seeking, transcoding or track selection. Radio playback and `HEAD` are extensions to the video stream route. Resetting, editing or deleting a host ends its active transfers.
 
-Administrators can schedule individual programs and recurring series. All accounts share the timers. Series matching uses program titles. Jelly has no recorder, so a timer moves from `New` to `Error` when recording should start. It expires a day after the program ends.
+Administrators and accounts with `EnableLiveTvManagement` can schedule individual programs and recurring series. All accounts share the timers. Series matching uses program titles. Jelly has no recorder, so a timer moves from `New` to `Error` when recording should start. It expires a day after the program ends.
 
 Place completed MP4, MKV, TS, M2TS or WebM files directly in `.jelly/LiveTv/Recordings`. Jelly lists and streams these files separately from the main library. When an administrator deletes a recording, Jelly moves it to a hidden `.archive-<uuid>` subdirectory. Move it back to restore it.
 
@@ -259,7 +278,7 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Organize collections and playlists
 
-An administrator can create collections and manage their membership. All users can browse them. A playlist belongs to its creator and may contain duplicate items. **Playlists default to public within the server.** Send `"IsPublic": false` when creating a private playlist. Its owner can grant read or edit access to other accounts.
+Administrators and accounts with `EnableCollectionManagement` can create collections and manage their membership. Only administrators delete them. All users can browse them within their library limits. A playlist belongs to its creator and may contain duplicate items. **Playlists default to public within the server.** Send `"IsPublic": false` when creating a private playlist. Its owner can grant read or edit access to other accounts.
 
 Jellyfin Web shows Collections and Playlists when at least one group of that type is visible to the current account. Removing a member or deleting a group leaves the original files in place. The item deletion endpoint only deletes groups.
 
@@ -267,7 +286,7 @@ Jellyfin Web shows Collections and Playlists when at least one group of that typ
 
 Place UTF-8 SRT or WebVTT files next to a movie or episode. Use the same filename stem, optionally followed by a language code and flags. For example, `A film.spa.forced.srt` and `A film.eng.vtt` belong to `A film.mp4`. Refresh the library after adding, removing, or renaming files.
 
-Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../scripts/check_remote_subtitles.py). FFmpeg extracts embedded text subtitles from Matroska and WebM and `mov_text` tracks from MP4, M4V and MOV. Outside Linux the embedded extractor needs FFmpeg with the `fd:` protocol. Conversion to SRT or WebVTT may lose font and positioning information. Image-based subtitles require client support.
+Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators and accounts with `EnableSubtitleManagement` can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../scripts/check_remote_subtitles.py). FFmpeg extracts embedded text subtitles from Matroska and WebM and `mov_text` tracks from MP4, M4V and MOV. Outside Linux the embedded extractor needs FFmpeg with the `fd:` protocol. Conversion to SRT or WebVTT may lose font and positioning information. Image-based subtitles require client support.
 
 ### Add fallback fonts
 

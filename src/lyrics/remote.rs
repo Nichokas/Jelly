@@ -1,6 +1,10 @@
 //! Explicit administrator lookups only. Scanning a track never contacts LRCLIB.
 use super::{Lyrics, MAX_BYTES, MISSING, parse, store};
-use crate::{ApiError, ApiResult, App, diagnostics::Admin, tmdb::Http};
+use crate::{
+    ApiError, ApiResult, App,
+    auth::{LyricManagement, Requires},
+    tmdb::Http,
+};
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
@@ -120,7 +124,7 @@ impl Record {
 }
 
 async fn search(
-    _: Admin,
+    _: Requires<LyricManagement>,
     State(app): State<App>,
     Extension(source): Extension<Source>,
     Path(id): Path<String>,
@@ -151,7 +155,7 @@ async fn search(
 }
 
 async fn preview(
-    _: Admin,
+    _: Requires<LyricManagement>,
     Extension(source): Extension<Source>,
     Path(key): Path<String>,
 ) -> ApiResult<Json<Lyrics>> {
@@ -159,7 +163,7 @@ async fn preview(
 }
 
 async fn download(
-    _: Admin,
+    _: Requires<LyricManagement>,
     State(app): State<App>,
     Extension(source): Extension<Source>,
     Path((id, key)): Path<(String, String)>,

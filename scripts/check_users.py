@@ -119,7 +119,7 @@ def run(check, directory):
 
         # Policy: enforced flags change, anything else must repeat what is reported.
         policy(address, admin, alice_id, {})
-        policy(address, admin, alice_id, {'EnableContentDeletion': True}, status=400)
+        policy(address, admin, alice_id, {'EnableAllDevices': False}, status=400)
         policy(address, admin, alice_id, {'MaxActiveSessions': 2})
         assert me(address, alice)['Policy']['MaxActiveSessions'] == 2
         sign_in(address, 'alice', alice_password, 'tablet', status=403)

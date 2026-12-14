@@ -126,6 +126,9 @@ async fn info(
         .filter(|id| !id.is_empty());
     let item = match catalog::find(&app, &user, &id).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
+            if !user.watches_live_tv(&app) {
+                return Err(ApiError(StatusCode::NOT_FOUND));
+            }
             let mut sources = crate::livetv::channel_sources(&app, &id, selected).await?;
             if query.enable_direct_play.or(options.enable_direct_play) == Some(false) {
                 sources.clear();
@@ -134,6 +137,10 @@ async fn info(
         }
         result => result?,
     };
+    // Jellyfin reports `PlayAccess: None` for this account; Jelly also withholds the sources.
+    if !user.can_play() {
+        return Ok(Json(json!({"MediaSources":[],"ErrorCode":"NotAllowed"})));
+    }
     let selected = selected.map(|id| id.replace('-', ""));
     let config = user.configuration(&app).await?;
     let mut sources = Vec::new();
@@ -280,6 +287,7 @@ async fn progress(
 ) -> ApiResult<StatusCode> {
     let event = PlaybackInfo::parse(&body)?;
     let id = event.item_id.replace('-', "");
+    crate::access::check(&app.db, user.hidden(), &id).await?;
     if event.position_ticks.is_some_and(|ticks| ticks < 0) {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }

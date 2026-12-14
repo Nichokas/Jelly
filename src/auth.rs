@@ -10,7 +10,7 @@ use argon2::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
+use std::net::SocketAddr;
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
@@ -34,6 +35,13 @@ pub struct User {
     downloads: bool,
     pub(crate) audio_transcoding: bool,
     pub(crate) video_transcoding: bool,
+    #[sqlx(flatten)]
+    limits: crate::access::Limits,
+    #[sqlx(flatten)]
+    grants: users::Grants,
+    /// The library visibility document for `access`, `None` when the account sees everything.
+    #[sqlx(skip)]
+    hidden: Option<std::sync::Arc<str>>,
 }
 
 /// Client identity from the `MediaBrowser` authorization header, capped for storage.
@@ -399,6 +407,7 @@ fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Option<&'header
 
 async fn login(
     State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
 ) -> ApiResult<Response> {
@@ -407,27 +416,40 @@ async fn login(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
-    let account: Option<(String, String)> =
-        sqlx::query_as("SELECT id, password_hash FROM users WHERE name = ?")
+    let account: Option<(String, String, bool)> =
+        sqlx::query_as("SELECT id, password_hash, remote_access FROM users WHERE name = ?")
             .bind(credentials.username)
             .fetch_optional(&app.db)
             .await?;
-    let (id, hash) = spawn_blocking(move || {
+    let stored = account.as_ref().map(|(_, hash, _)| hash.clone());
+    let matched = spawn_blocking(move || {
         let _permit = permit;
-        match &account {
-            Some((_, hash)) if password_matches(&credentials.pw, hash)? => Ok(account),
-            Some(_) => Ok(None),
-            None => hash_password(&credentials.pw).map(|_| None),
+        match stored {
+            Some(hash) => password_matches(&credentials.pw, &hash),
+            None => hash_password(&credentials.pw).map(|_| false),
         }
     })
     .await
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
-    .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let Some((id, hash, remote_access)) = account else {
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    };
+    if !matched {
+        users::failed_login(&app.db, &id).await?;
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    }
+    if !remote_access && !crate::in_network(peer.ip().to_canonical()) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     let client = ClientInfo::from_headers(&headers);
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     check_session_limit(&mut tx, &id).await?;
     let grant = grant(&mut tx, &id, &client, Some(&hash)).await?;
+    sqlx::query("UPDATE users SET failed_logins = 0 WHERE id = ? AND failed_logins <> 0")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(authentication(&app, grant, &client))
 }
@@ -481,8 +503,19 @@ fn stream_key(request: &Request) -> Option<Credential> {
         .map(|key| Credential::Asset(key.to_owned()))
 }
 
+/// The `Limits` and `Grants` columns of `users`, qualified for the session query.
+static USER_COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    crate::access::COLUMNS
+        .iter()
+        .chain(&users::COLUMNS)
+        .map(|(column, _)| format!("users.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+});
+
 pub async fn require(
     State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
     next: Next,
 ) -> ApiResult<Response> {
@@ -514,17 +547,34 @@ pub async fn require(
             key,
         ),
     };
-    let user = sqlx::query_as::<_, User>(&format!(
+    let mut user = sqlx::query_as::<_, User>(&format!(
         "SELECT users.id, users.name, sessions.id AS session_id,
             COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
             users.is_admin AS admin, users.allow_downloads AS downloads,
-            users.audio_transcoding, users.video_transcoding
-         {query} AND expires_at > unixepoch() AND NOT users.is_disabled"
+            users.audio_transcoding, users.video_transcoding, {}
+         {query} AND expires_at > unixepoch() AND NOT users.is_disabled",
+        *USER_COLUMNS
     ))
     .bind(Sha256::digest(key).to_vec())
     .fetch_optional(&app.db)
     .await?
     .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    if !user.grants.remote_access && !crate::in_network(peer.ip().to_canonical()) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    user.hidden = user.limits.document(&app.db).await?;
+    let path = request.uri().path();
+    if let Some(item) = crate::access::path_item(path) {
+        crate::access::check(&app.db, user.hidden(), &item).await?;
+    }
+    // `EnableLiveTvAccess` covers every Live TV route, as in Jellyfin.
+    if path
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/LiveTv/"))
+        && !user.watches_live_tv(&app)
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     if user.stale {
         sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
             .bind(&user.session_id)
@@ -556,6 +606,66 @@ impl User {
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
+
+    /// The visibility document `access::restrict` and `access::check` take.
+    pub fn hidden(&self) -> Option<&std::sync::Arc<str>> {
+        self.hidden.as_ref()
+    }
+
+    /// `AND column NOT IN (hidden entries)` for a query written as text, or nothing when the
+    /// account sees everything. Bind `visibility()` at `parameter`, such as `?3`.
+    pub fn visible(&self, column: &str, parameter: &str) -> String {
+        self.hidden
+            .as_ref()
+            .map_or(String::new(), |_| crate::access::clause(column, parameter))
+    }
+
+    /// The document `visible` reads.
+    pub fn visibility(&self) -> Option<&str> {
+        self.hidden.as_deref()
+    }
+
+    /// Whether the library view or the Collections folder `id` is open to the account.
+    pub fn sees_folder(&self, id: &str) -> bool {
+        self.limits.folder(id)
+    }
+
+    /// `EnableMediaPlayback`, which binds administrators too.
+    pub fn can_play(&self) -> bool {
+        self.grants.playback
+    }
+
+    pub fn manages_collections(&self, app: &App) -> bool {
+        self.grants.collection_management || self.is_admin(app)
+    }
+
+    pub fn manages_subtitles(&self, app: &App) -> bool {
+        self.grants.subtitle_management || self.is_admin(app)
+    }
+
+    pub fn manages_lyrics(&self, app: &App) -> bool {
+        self.grants.lyric_management || self.is_admin(app)
+    }
+
+    pub fn manages_live_tv(&self, app: &App) -> bool {
+        self.grants.live_tv_management || self.is_admin(app)
+    }
+
+    pub fn watches_live_tv(&self, app: &App) -> bool {
+        self.grants.live_tv || self.is_admin(app)
+    }
+
+    /// `SyncPlayAccess`: whether the account may join groups, and whether it may create them.
+    pub fn sync_play(&self, app: &App) -> (bool, bool) {
+        if self.is_admin(app) {
+            return (true, true);
+        }
+        match self.grants.sync_play.as_str() {
+            "CreateAndJoinGroups" => (true, true),
+            "JoinGroups" => (true, false),
+            _ => (false, false),
+        }
+    }
 }
 
 async fn logout(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<StatusCode> {
@@ -566,4 +676,47 @@ async fn logout(State(app): State<App>, Extension(user): Extension<User>) -> Api
     app.sessions.revoke(&user.session_id);
     crate::syncplay::session_ended(&app, &user.session_id).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A `UserPolicy` permission a route requires. `Requires<P>` rejects the request with 403 without it.
+pub trait Permission {
+    fn granted(user: &User, app: &App) -> bool;
+}
+
+pub struct Requires<P>(std::marker::PhantomData<P>);
+
+impl<P: Permission> axum::extract::FromRequestParts<App> for Requires<P> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        app: &App,
+    ) -> ApiResult<Self> {
+        if parts
+            .extensions
+            .get::<User>()
+            .is_some_and(|user| P::granted(user, app))
+        {
+            Ok(Self(std::marker::PhantomData))
+        } else {
+            Err(ApiError(StatusCode::FORBIDDEN))
+        }
+    }
+}
+
+/// `EnableSubtitleManagement`.
+pub struct SubtitleManagement;
+/// `EnableLyricManagement`.
+pub struct LyricManagement;
+
+impl Permission for SubtitleManagement {
+    fn granted(user: &User, app: &App) -> bool {
+        user.manages_subtitles(app)
+    }
+}
+
+impl Permission for LyricManagement {
+    fn granted(user: &User, app: &App) -> bool {
+        user.manages_lyrics(app)
+    }
 }

@@ -160,7 +160,7 @@ async fn upload(
     headers: HeaderMap,
     body: String,
 ) -> ApiResult<Json<Lyrics>> {
-    if !user.is_admin(&app) {
+    if !user.manages_lyrics(&app) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     let mime = headers
@@ -205,7 +205,7 @@ async fn remove(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    if !user.is_admin(&app) {
+    if !user.manages_lyrics(&app) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     let result = sqlx::query("DELETE FROM lyrics WHERE owner=?")

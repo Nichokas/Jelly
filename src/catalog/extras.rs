@@ -205,20 +205,22 @@ async fn related(
         Group::Intros => "kind='Intro'",
         Group::Parts => "kind='Part'",
     };
+    let hidden = user.visible("entry.id", "?3");
     let sql = format!("{COLUMNS}link.kind extra_kind,link.owner extra_owner,metadata.details metadata,{STREAMS}
         FROM (SELECT child,owner,kind,position part_order FROM extras WHERE owner IN (SELECT value FROM json_each(?1)) AND {condition}) link
         JOIN entries entry ON entry.id=link.child JOIN items ON items.id=entry.id
         LEFT JOIN metadata ON metadata.owner=entry.id
         LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?2
-        ORDER BY link.part_order,{order},entry.id");
+        WHERE 1{hidden} ORDER BY link.part_order,{order},entry.id");
     let rows: Vec<Item> = sqlx::query_as(&sql)
         .bind(json!(owners).to_string())
         .bind(&user.id)
+        .bind(user.visibility())
         .fetch_all(&app.db)
         .await?;
     let mut items = rows
         .iter()
-        .map(|item| item.dto(&app, "*"))
+        .map(|item| item.dto(&app, &user, "*"))
         .collect::<ApiResult<Vec<_>>>()?;
     artwork::attach(&app, &mut items).await?;
     let theme = |kind: &str| {

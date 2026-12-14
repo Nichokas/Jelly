@@ -1,5 +1,9 @@
 use super::{Timing, convert};
-use crate::{ApiError, ApiResult, App, diagnostics::Admin};
+use crate::{
+    ApiError, ApiResult, App,
+    auth::{Requires, SubtitleManagement},
+    diagnostics::Admin,
+};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -71,7 +75,7 @@ pub(super) struct Upload {
 }
 
 async fn upload(
-    _: Admin,
+    _: Requires<SubtitleManagement>,
     State(app): State<App>,
     Path(item): Path<String>,
     Json(upload): Json<Upload>,

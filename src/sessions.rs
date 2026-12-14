@@ -653,6 +653,7 @@ async fn report_viewing(
     let params = Params::parse(query)?;
     own_session(&user, params.get("sessionId"))?;
     let item = item_key(params.required("itemId")?)?;
+    crate::access::check(&app.db, user.hidden(), &item).await?;
     if item_summary(&app, &item).await?.is_none() {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
@@ -788,10 +789,12 @@ async fn play(
     if items.is_empty() || items.len() > PLAY_ITEMS {
         return Err(bad());
     }
-    let found: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM entries WHERE id IN (SELECT value FROM json_each(?))",
-    )
+    let hidden = user.visible("id", "?2");
+    let found: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM entries WHERE id IN (SELECT value FROM json_each(?1)){hidden}"
+    ))
     .bind(serde_json::to_string(&items).map_err(|_| bad())?)
+    .bind(user.visibility())
     .fetch_one(&app.db)
     .await?;
     let mut distinct = items.clone();

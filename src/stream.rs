@@ -133,6 +133,9 @@ async fn stream(
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    if !user.can_play() {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     let id = crate::versions::resolve(&app, &id, options.media_source_id.as_deref()).await?;
     let (path, container): (String, String) =
         sqlx::query_as("SELECT path, container FROM items WHERE id = ? AND kind = ?")

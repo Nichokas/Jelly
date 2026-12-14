@@ -1,3 +1,4 @@
+mod access;
 mod artwork;
 mod attachments;
 mod auth;

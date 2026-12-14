@@ -305,7 +305,8 @@ def timers(check, directory, password, path, now):
     admin = {'JFRS_ADMIN': '1'}
     with check.server(directory, password, settings=admin) as (address, _):
         token = check.login(address, password)
-        assert check.request(address, '/Users/Me', token)['Policy']['EnableLiveTvManagement']
+        # Administrators manage Live TV whatever EnableLiveTvManagement reports, as in Jellyfin.
+        assert check.request(address, '/Users/Me', token)['Policy']['IsAdministrator']
 
         def get(route, status=200):
             return check.request(address, route, token, status=status)

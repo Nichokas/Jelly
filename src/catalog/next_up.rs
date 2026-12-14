@@ -213,13 +213,15 @@ async fn watched_series(
 ) -> ApiResult<Vec<String>> {
     // Jellyfin keys a series on its latest LastPlayedDate. Older databases may contain
     // undated played or resumed episodes. These still count and rank last.
-    let history: Vec<(String, String, Option<f64>)> = sqlx::query_as(
+    let history: Vec<(String, String, Option<f64>)> = sqlx::query_as(&format!(
         "SELECT episode.id, episode.series_id, julianday(progress.last_played)
         FROM progress JOIN entries episode ON episode.id=progress.item_id
-        WHERE progress.user_id=? AND episode.kind='Episode' AND episode.series_id IS NOT NULL
-            AND (progress.last_played IS NOT NULL OR progress.played OR progress.position>0)",
-    )
+        WHERE progress.user_id=?1 AND episode.kind='Episode' AND episode.series_id IS NOT NULL
+            AND (progress.last_played IS NOT NULL OR progress.played OR progress.position>0){}",
+        user.visible("episode.id", "?2")
+    ))
     .bind(&user.id)
+    .bind(user.visibility())
     .fetch_all(&mut **tx)
     .await?;
     // Jellyfin scopes Next Up to whole libraries; any other parent matches nothing.
@@ -267,19 +269,21 @@ async fn load(
     if series.is_empty() {
         return Ok(grouped);
     }
-    let rows: Vec<Episode> = sqlx::query_as(
+    let rows: Vec<Episode> = sqlx::query_as(&format!(
         "SELECT entry.id, entry.series_id series, entry.season_number season,
             entry.episode_number number, coalesce(progress.played,0) played,
             coalesce(progress.position,0) position, julianday(progress.last_played) last_played
         FROM entries entry
-        LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?
-        WHERE entry.kind='Episode' AND entry.series_id IN (SELECT value FROM json_each(?))
+        LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?1
+        WHERE entry.kind='Episode' AND entry.series_id IN (SELECT value FROM json_each(?2))
             AND entry.season_number IS NOT 0
             AND entry.id NOT IN (SELECT alternate FROM video_versions)
-            AND entry.id NOT IN (SELECT child FROM extras)",
-    )
+            AND entry.id NOT IN (SELECT child FROM extras){}",
+        user.visible("entry.id", "?3")
+    ))
     .bind(&user.id)
     .bind(serde_json::to_string(series).expect("ids serialize"))
+    .bind(user.visibility())
     .fetch_all(&mut **tx)
     .await?;
     for episode in rows {
@@ -319,7 +323,7 @@ async fn render(
     let mut items: Vec<Value> = ids
         .iter()
         .filter_map(|id| by_id.remove(*id))
-        .map(|item| item.dto(app, &request.fields))
+        .map(|item| item.dto(app, user, &request.fields))
         .collect::<ApiResult<_>>()?;
     crate::versions::attach(app, user, &mut items).await?;
     if request.enable_images != Some(false) {

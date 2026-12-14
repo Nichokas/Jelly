@@ -2,7 +2,11 @@
 //! itemId, title, language and returns RemoteSubtitleInfo rows. GET /subtitles/{id}
 //! returns one such row plus ItemId and Data (UTF-8 SRT or WebVTT text).
 use super::edits::{Upload, store};
-use crate::{ApiError, ApiResult, App, diagnostics::Admin, tmdb::Http};
+use crate::{
+    ApiError, ApiResult, App,
+    auth::{Requires, SubtitleManagement},
+    tmdb::Http,
+};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -80,7 +84,7 @@ struct Filter {
 }
 
 async fn search(
-    _: Admin,
+    _: Requires<SubtitleManagement>,
     State(app): State<App>,
     Extension(source): Extension<Source>,
     Path((item, language)): Path<(String, String)>,
@@ -141,7 +145,7 @@ async fn fetch(source: Source, id: &str) -> ApiResult<Document> {
 }
 
 async fn preview(
-    _: Admin,
+    _: Requires<SubtitleManagement>,
     Extension(source): Extension<Source>,
     Path(id): Path<String>,
 ) -> ApiResult<([(header::HeaderName, &'static str); 1], String)> {
@@ -155,7 +159,7 @@ async fn preview(
 }
 
 async fn download(
-    _: Admin,
+    _: Requires<SubtitleManagement>,
     State(app): State<App>,
     Extension(source): Extension<Source>,
     Path((item, id)): Path<(String, String)>,

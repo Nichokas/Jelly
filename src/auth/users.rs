@@ -20,11 +20,12 @@ use axum::{
 use policy::{Context, Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{SqliteConnection, SqliteExecutor};
+use sqlx::{SqliteConnection, SqliteExecutor, types::Json as DbJson};
+use std::sync::LazyLock;
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
-pub(super) use policy::AUTHENTICATION_PROVIDER;
+pub(super) use policy::{AUTHENTICATION_PROVIDER, COLUMNS, Grants};
 
 const MAX_NAME: usize = 128;
 const MAX_PASSWORD: usize = 1024;
@@ -41,11 +42,31 @@ pub(super) struct Account {
     image_tag: Option<String>,
 }
 
-const ACCOUNT: &str = "SELECT id, name, environment, is_admin, is_disabled, is_hidden,
-    allow_downloads, audio_transcoding, video_transcoding, max_active_sessions, configuration,
-    (SELECT MAX(last_activity) FROM sessions WHERE user_id = users.id) AS last_activity,
-    (SELECT tag FROM user_images WHERE user_id = users.id) AS image_tag
-    FROM users";
+/// Every stored policy column, for `SELECT` and `UPDATE`.
+fn policy_columns() -> impl Iterator<Item = &'static str> {
+    [
+        "is_admin",
+        "is_disabled",
+        "is_hidden",
+        "allow_downloads",
+        "audio_transcoding",
+        "video_transcoding",
+        "max_active_sessions",
+    ]
+    .into_iter()
+    .chain(crate::access::COLUMNS.map(|(column, _)| column))
+    .chain(policy::COLUMNS.map(|(column, _)| column))
+}
+
+static ACCOUNT: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT id, name, environment, {}, configuration,
+        (SELECT MAX(last_activity) FROM sessions WHERE user_id = users.id) AS last_activity,
+        (SELECT tag FROM user_images WHERE user_id = users.id) AS image_tag
+        FROM users",
+        policy_columns().collect::<Vec<_>>().join(", ")
+    )
+});
 
 pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
     for (column, definition) in [
@@ -58,7 +79,11 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
         ("max_active_sessions", "INTEGER NOT NULL DEFAULT 0"),
         ("environment", "INTEGER NOT NULL DEFAULT 0"),
         ("configuration", "TEXT NOT NULL DEFAULT '{}'"),
-    ] {
+    ]
+    .into_iter()
+    .chain(crate::access::COLUMNS)
+    .chain(policy::COLUMNS)
+    {
         let present: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name = ?)",
         )
@@ -76,6 +101,21 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// Counts a wrong password and disables the account once it reaches `LoginAttemptsBeforeLockout`.
+/// The environment account is never locked out, as no policy may disable it.
+pub(super) async fn failed_login(db: &sqlx::SqlitePool, id: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE users SET failed_logins = failed_logins + 1,
+            is_disabled = is_disabled OR (NOT environment AND login_attempts > 0
+                AND failed_logins + 1 >= login_attempts)
+         WHERE id = ?",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Marks `name` as the environment account and keeps it able to sign in.
 pub(super) async fn claim_environment(db: &mut SqliteConnection, name: &str) -> sqlx::Result<()> {
     sqlx::query(
@@ -88,7 +128,7 @@ pub(super) async fn claim_environment(db: &mut SqliteConnection, name: &str) -> 
 }
 
 pub(super) async fn load(db: impl SqliteExecutor<'_>, id: &str) -> sqlx::Result<Option<Account>> {
-    sqlx::query_as(&format!("{ACCOUNT} WHERE id = ?"))
+    sqlx::query_as(&format!("{} WHERE id = ?", *ACCOUNT))
         .bind(id)
         .fetch_optional(db)
         .await
@@ -214,7 +254,8 @@ async fn hash(password: String) -> ApiResult<String> {
 
 async fn public(State(app): State<App>) -> ApiResult<Json<Value>> {
     let accounts: Vec<Account> = sqlx::query_as(&format!(
-        "{ACCOUNT} WHERE NOT is_hidden AND NOT is_disabled ORDER BY name"
+        "{} WHERE NOT is_hidden AND NOT is_disabled ORDER BY name",
+        *ACCOUNT
     ))
     .fetch_all(&app.db)
     .await?;
@@ -274,7 +315,7 @@ async fn list(
     Query(filter): Query<Filter>,
 ) -> ApiResult<Json<Value>> {
     let accounts: Vec<Account> =
-        sqlx::query_as(&format!("{ACCOUNT} WHERE ?1 OR id = ?2 ORDER BY name"))
+        sqlx::query_as(&format!("{} WHERE ?1 OR id = ?2 ORDER BY name", *ACCOUNT))
             .bind(user.is_admin(&app))
             .bind(&user.id)
             .fetch_all(&app.db)
@@ -533,11 +574,15 @@ async fn update_policy(
         },
         ..requested
     };
-    sqlx::query(
-        "UPDATE users SET is_admin = ?, is_disabled = ?, is_hidden = ?, allow_downloads = ?,
-         audio_transcoding = ?, video_transcoding = ?, max_active_sessions = ?
-         WHERE id = ?",
-    )
+    let assignments: Vec<String> = policy_columns()
+        .filter(|column| *column != "failed_logins")
+        .map(|column| format!("{column} = ?"))
+        .collect();
+    let (limits, grants) = (&stored.limits, &stored.grants);
+    sqlx::query(&format!(
+        "UPDATE users SET {} WHERE id = ?",
+        assignments.join(", ")
+    ))
     .bind(stored.administrator)
     .bind(stored.disabled)
     .bind(stored.hidden)
@@ -545,6 +590,25 @@ async fn update_policy(
     .bind(stored.audio_transcoding)
     .bind(stored.video_transcoding)
     .bind(stored.max_active_sessions)
+    .bind(limits.all_folders)
+    .bind(DbJson(&limits.enabled_folders))
+    .bind(limits.max_parental_rating)
+    .bind(limits.max_parental_sub_rating)
+    .bind(DbJson(&limits.block_unrated_items))
+    .bind(DbJson(&limits.blocked_tags))
+    .bind(DbJson(&limits.allowed_tags))
+    .bind(grants.playback)
+    .bind(grants.remuxing)
+    .bind(grants.remote_access)
+    .bind(grants.deletion)
+    .bind(DbJson(&grants.deletion_folders))
+    .bind(grants.live_tv)
+    .bind(grants.live_tv_management)
+    .bind(grants.collection_management)
+    .bind(grants.subtitle_management)
+    .bind(grants.lyric_management)
+    .bind(&grants.sync_play)
+    .bind(stored.login_attempts)
     .bind(&id)
     .execute(&mut *tx)
     .await?;
@@ -655,7 +719,7 @@ async fn startup_user(
     if inserted.rows_affected() == 0 {
         return Err(status(StatusCode::CONFLICT));
     }
-    let write=sqlx::query("INSERT INTO users(id,name,password_hash,is_admin) VALUES (?,?,?,1) ON CONFLICT(name) DO NOTHING")
+    let write=sqlx::query("INSERT INTO users(id,name,password_hash,is_admin,deletion) VALUES (?,?,?,1,1) ON CONFLICT(name) DO NOTHING")
         .bind(&id).bind(dto.name).bind(hash).execute(&mut *tx).await?;
     if write.rows_affected() == 0 {
         return Err(status(StatusCode::CONFLICT));

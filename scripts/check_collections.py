@@ -85,10 +85,11 @@ def run(check, directory):
             assert ids(f'/Items/{virtual}/Similar', viewer) == []
         request(address, f'/Items/{missing}/Similar', viewer, status=404)
 
-        # Ordinary users browse but never curate.
+        # Ordinary users browse but never curate. Jellyfin answers a delete without
+        # EnableContentDeletion with 401.
         request(address, members + '?ids=' + film, viewer, method='POST', status=403)
         request(address, members + '?ids=' + film, viewer, method='DELETE', status=403)
-        request(address, detail, viewer, method='DELETE', status=403)
+        request(address, detail, viewer, method='DELETE', status=401)
         request(address, members + '?ids=' + film, method='POST', status=401)
         assert browse() == sorted([film, track])
 
@@ -128,7 +129,7 @@ def run(check, directory):
         batch = [request(address, '/Collections?name=Batch' + str(i), editor, method='POST')['Id']
                  for i in range(2)]
         path = '/Items?ids=' + '&ids='.join(batch)
-        request(address, path, viewer, method='DELETE', status=403)
+        request(address, path, viewer, method='DELETE', status=401)
         request(address, path + ',' + film, editor, method='DELETE', status=404)
         assert set(batch).issubset(ids(catalog))
         request(address, path + ',' + batch[0], editor, method='DELETE', status=204)
@@ -152,7 +153,7 @@ def run(check, directory):
     with check.server(directory, password) as (address, _):
         assert ids(catalog, viewer) == [box] and browse(token=viewer) == [film]
         request(address, '/Items/' + empty, viewer, status=404)
-        request(address, detail, viewer, method='DELETE', status=403)
+        request(address, detail, viewer, method='DELETE', status=401)
         request(address, members + '?ids=' + track, viewer, method='POST', status=403)
         assert request(address, '/Items?includeItemTypes=Movie', viewer)['TotalRecordCount'] == 1
         assert request(address, '/Items?includeItemTypes=Audio', viewer)['TotalRecordCount'] == 1

@@ -610,7 +610,7 @@ async fn tracks(
 ) -> ApiResult<Json<Value>> {
     let mut tx = app.db.begin().await?;
     let playlist = Playlist::load(&mut tx, user, id, Access::Read).await?;
-    let (entry_id, order) = if mix {
+    let (entry_id, filter, order) = if mix {
         (
             "NULL",
             "WHERE entry.kind='Audio' AND entry.id NOT IN (SELECT child FROM extras) AND entry.id IN (
@@ -624,21 +624,24 @@ async fn tracks(
             JOIN entries audio ON audio.id=seed.item_id AND audio.kind='Audio'
             JOIN facets f ON f.owner=audio.id AND f.kind IN ('Genre','Tag')
             JOIN facets related ON related.entity_id=f.entity_id AND related.kind=f.kind
-            WHERE seed.playlist_id=?2) ORDER BY random()",
+            WHERE seed.playlist_id=?2)",
+            "ORDER BY random()",
         )
     } else {
         (
             "pe.entry_id",
-            "JOIN playlist_entries pe ON pe.item_id=entry.id WHERE pe.playlist_id=?2 ORDER BY pe.ordinal",
+            "JOIN playlist_entries pe ON pe.item_id=entry.id WHERE pe.playlist_id=?2",
+            "ORDER BY pe.ordinal",
         )
     };
+    let hidden = user.visible("entry.id", "?5");
     let (metadata, streams) = item_columns(&query.fields);
     let sql = format!(
         "{COLUMNS}{extra_columns}{metadata}{streams},{entry_id} AS entry_id
         FROM entries entry JOIN items ON items.id=entry.id
         LEFT JOIN metadata ON metadata.owner=entry.id
         LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?1
-        {order} LIMIT ?3 OFFSET ?4",
+        {filter}{hidden} {order} LIMIT ?3 OFFSET ?4",
         extra_columns = super::EXTRA_COLUMNS
     );
     let limit = query
@@ -650,21 +653,26 @@ async fn tracks(
         .bind(&playlist.id)
         .bind(limit)
         .bind(query.start)
+        .bind(user.visibility())
         .fetch_all(&mut *tx)
         .await?;
-    super::music::attach(&mut tx, rows.iter_mut().map(|row| &mut row.item)).await?;
+    super::music::attach(&mut tx, user, rows.iter_mut().map(|row| &mut row.item)).await?;
     let total = if mix {
         rows.len() as i64
     } else {
-        sqlx::query_scalar("SELECT count(*) FROM playlist_entries WHERE playlist_id=?")
-            .bind(&playlist.id)
-            .fetch_one(&mut *tx)
-            .await?
+        let hidden = user.visible("item_id", "?2");
+        sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM playlist_entries WHERE playlist_id=?1{hidden}"
+        ))
+        .bind(&playlist.id)
+        .bind(user.visibility())
+        .fetch_one(&mut *tx)
+        .await?
     };
     tx.commit().await?;
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
-        let mut dto = row.item.dto(app, &query.fields)?;
+        let mut dto = row.item.dto(app, user, &query.fields)?;
         if let Some(id) = row.entry_id {
             dto["PlaylistItemId"] = json!(id);
         }

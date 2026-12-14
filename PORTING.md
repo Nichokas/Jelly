@@ -22,7 +22,8 @@ The local HTTP suite observed an expected success for **364 of 364 operations** 
 | --- | --- |
 | Connect | Public server info, ping, login by name, current user, request endpoint and logout. `Version` indicates the targeted API, not full compatibility. |
 | [Quick Connect](docs/guide.md#sign-in-with-quick-connect) | Opt-in code approval from a signed-in account. Codes expire after 10 minutes and work once. |
-| [Accounts](docs/guide.md#manage-accounts) | Administrators create, rename, promote, hide, disable, and delete accounts and set passwords. Users read their own account, save their configuration, and change their password with the current one. Policy stores administrator, disabled, hidden, download, audio conversion and video conversion flags plus a session limit. Requests for any other restriction return 400. |
+| [Accounts](docs/guide.md#manage-accounts) | Administrators create, rename, promote, hide, disable, and delete accounts and set passwords. Users read their own account, save their configuration, and change their password with the current one. Policy stores administrator, disabled, hidden, download, conversion, playback, remote access, Live TV, collection, subtitle, lyric and SyncPlay permissions, a session limit and a login lockout. Requests for device, channel or schedule limits return 400. |
+| [Library access](docs/guide.md#limit-library-access) | Per-account library folders, parental rating ceilings, unrated item types, and blocked or allowed tags, with Jellyfin 12.4 rating tables and inheritance. Hidden items leave every listing and return 404 by ID, for administrators too. |
 | [Sessions and SyncPlay](docs/guide.md#sessions-and-syncplay) | Session capabilities, remote control over authenticated WebSockets, shared playback queues, readiness, and timing commands. The three-client test checks messages and group state. Playback drift between devices remains unmeasured. |
 | Scan | Startup and synchronous `POST /Library/Refresh`. Local files only. Size and modification time determine whether to run `ffprobe` again. A rename creates a new item. Removing an item removes its history. |
 | Browse | Movies, Music, and TV Shows, item details, ancestors, latest, counts, title search, hints, played and favorite filters, sorting, and pagination. `/Items` defaults to 100 results and caps pages at 500. Unsupported query options can be ignored. |
@@ -52,7 +53,7 @@ The local comparison with Jellyfin 12.4 matched trailer and special feature coun
 
 1. **Metadata and images.** Portraits, studio images, additional providers, and full editor options. Season and episode enrichment requires a TMDb series ID and local numbering.
 2. **Playback and browsing.** More device profiles, adaptive HLS video and image-based subtitle conversion.
-3. **Accounts and administration.** Library access, parental controls, and the other policy restrictions Jelly rejects. Self-service password reset, jobs beyond library scans and activity cleanup, and migration. All Alpha accounts can read and directly play all indexed media.
+3. **Accounts and administration.** Device, channel and access schedule limits. Self-service password reset, jobs beyond library scans and activity cleanup, and migration.
 4. **Other Jellyfin features.** Network discovery, hardware TV tuners, automatic recording, executable plugins, and hardware acceleration.
 
 The order reflects client needs. A missing feature stays open until a test demonstrates the expected behavior. The [guide](docs/guide.md) lists known differences in search, scanning, playback, and resume behavior.

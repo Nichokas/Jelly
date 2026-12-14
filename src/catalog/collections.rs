@@ -29,8 +29,9 @@ fn uuid(value: &str) -> ApiResult<String> {
         .map_err(|_| BAD_REQUEST)
 }
 
-fn admin(app: &App, user: &User) -> ApiResult<()> {
-    if user.is_admin(app) {
+/// `EnableCollectionManagement`, which administrators always hold.
+fn manager(app: &App, user: &User) -> ApiResult<()> {
+    if user.manages_collections(app) {
         Ok(())
     } else {
         Err(FORBIDDEN)
@@ -81,14 +82,22 @@ async fn exists(db: &mut SqliteConnection, id: &str) -> ApiResult<bool> {
     )
 }
 
-async fn insert(db: &mut SqliteConnection, collection: &str, ids: &[String]) -> ApiResult<()> {
+/// Adds entries the caller can see; an unknown or hidden id fails the whole request.
+async fn insert(
+    db: &mut SqliteConnection,
+    user: &User,
+    collection: &str,
+    ids: &[String],
+) -> ApiResult<()> {
     let wanted = ids.len() as i64;
     let ids =
         serde_json::to_string(ids).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    let found: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM json_each(?1) JOIN entries ON entries.id=json_each.value",
-    )
+    let hidden = user.visible("entries.id", "?2");
+    let found: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM json_each(?1) JOIN entries ON entries.id=json_each.value WHERE 1{hidden}"
+    ))
     .bind(&ids)
+    .bind(user.visibility())
     .fetch_one(&mut *db)
     .await?;
     if found != wanted {
@@ -109,7 +118,7 @@ async fn create(
     Extension(user): Extension<User>,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> ApiResult<Json<Value>> {
-    admin(&app, &user)?;
+    manager(&app, &user)?;
     let params = Params::parse(pairs)?;
     let name = params
         .name
@@ -125,7 +134,7 @@ async fn create(
         .bind(params.is_locked)
         .execute(&mut *tx)
         .await?;
-    insert(&mut tx, &id, &params.ids).await?;
+    insert(&mut tx, &user, &id, &params.ids).await?;
     tx.commit().await?;
     Ok(Json(json!({"Id":id})))
 }
@@ -137,7 +146,7 @@ async fn edit(
     pairs: Vec<(String, String)>,
     adding: bool,
 ) -> ApiResult<StatusCode> {
-    admin(&app, &user)?;
+    manager(&app, &user)?;
     let id = uuid(&id)?;
     let params = Params::parse(pairs)?;
     if params.ids.is_empty() {
@@ -148,7 +157,7 @@ async fn edit(
         return Err(NOT_FOUND);
     }
     if adding {
-        insert(&mut tx, &id, &params.ids).await?;
+        insert(&mut tx, &user, &id, &params.ids).await?;
     } else {
         let ids = serde_json::to_string(&params.ids)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -218,6 +227,11 @@ async fn containing(
         return Err(FORBIDDEN);
     }
     let id = uuid(&id).map_err(|_| NOT_FOUND)?;
+    if !user.sees_folder(FOLDER) {
+        return Ok(Json(
+            json!({"Items":[],"TotalRecordCount":0,"StartIndex":params.start}),
+        ));
+    }
     let mut tx = app.db.begin().await?;
     let total: Option<i64> = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM collection_items WHERE entry_id=?1) FROM entries WHERE id=?1",
@@ -255,6 +269,9 @@ async fn containing(
 
 pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Json<Value>>> {
     let Ok(id) = uuid(id) else { return Ok(None) };
+    if !user.sees_folder(FOLDER) {
+        return Ok(None);
+    }
     let row: Option<Summary> = sqlx::query_as(&format!("{SUMMARY} WHERE c.id=?"))
         .bind(id)
         .fetch_optional(&app.db)
@@ -271,6 +288,9 @@ pub(super) async fn similar(
     query: &Browse,
 ) -> ApiResult<Option<Json<Value>>> {
     let Ok(id) = uuid(id) else { return Ok(None) };
+    if !user.sees_folder(FOLDER) {
+        return Ok(None);
+    }
     let mut tx = app.db.begin().await?;
     if !exists(&mut tx, &id).await? {
         return Ok(None);
@@ -315,7 +335,8 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
     let term = search_key(&query.search_term);
     let ids = query.ids.replace('-', "").to_ascii_lowercase();
     rows.retain(|row| {
-        (term.is_empty() || search_key(&row.name).contains(&term))
+        user.sees_folder(FOLDER)
+            && (term.is_empty() || search_key(&row.name).contains(&term))
             && (ids.is_empty() || contains(&ids, &row.id))
             && !contains(&query.exclude_item_types, "BoxSet")
     });
@@ -339,7 +360,11 @@ pub(super) async fn delete(
     if !exists(db, id).await? {
         return Ok(false);
     }
-    admin(app, user)?;
+    // Only administrators delete collections, whatever `EnableContentDeletion` says, and Jellyfin
+    // answers anyone else with 401.
+    if !user.is_admin(app) {
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    }
     sqlx::query("DELETE FROM collections WHERE id=?")
         .bind(id)
         .execute(db)

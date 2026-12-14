@@ -41,10 +41,17 @@ pub(super) fn routes() -> Router<App> {
         .route("/MusicGenres/InstantMix", get(genre_mix_id))
 }
 
-// One membership per track and entity, even when both artist tags are identical.
-const MEMBERS: &str = "WITH songs AS (
-    SELECT * FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras)
-), members(item_id,id,name,kind) AS (
+// One membership per track and entity, even when both artist tags are identical. Artists,
+// albums and genres exist through the songs the account may see.
+fn members(sql: &mut Sql, user: &User) {
+    sql.push(
+        "WITH songs AS (SELECT * FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras)",
+    );
+    crate::access::restrict(sql, user.hidden(), "item_id");
+    sql.push(MEMBERS);
+}
+
+const MEMBERS: &str = "), members(item_id,id,name,kind) AS (
     SELECT item_id,item_id,title,'Audio' FROM songs
     UNION ALL SELECT item_id,album_id,album,'MusicAlbum' FROM songs WHERE album_id IS NOT NULL
     UNION ALL SELECT item_id,artist_id,artist,'MusicArtist' FROM songs WHERE artist_id IS NOT NULL
@@ -53,13 +60,14 @@ const MEMBERS: &str = "WITH songs AS (
     UNION ALL SELECT item_id,genre_id,genre,'MusicGenre' FROM songs WHERE genre_id IS NOT NULL
 ) ";
 
-pub(super) async fn counts(app: &App) -> ApiResult<(i64, i64)> {
-    Ok(sqlx::query_as(&format!(
-        "{MEMBERS} SELECT count(DISTINCT id) FILTER(WHERE kind='MusicArtist'),
-         count(DISTINCT id) FILTER(WHERE kind='MusicAlbum') FROM members"
-    ))
-    .fetch_one(&app.db)
-    .await?)
+pub(super) async fn counts(app: &App, user: &User) -> ApiResult<(i64, i64)> {
+    let mut sql = QueryBuilder::new("");
+    members(&mut sql, user);
+    sql.push(
+        " SELECT count(DISTINCT id) FILTER(WHERE kind='MusicArtist'),
+         count(DISTINCT id) FILTER(WHERE kind='MusicAlbum') FROM members",
+    );
+    Ok(sql.build_query_as().fetch_one(&app.db).await?)
 }
 
 pub(super) fn groups(q: &Browse, page: &Page) -> bool {
@@ -74,8 +82,9 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
     !q.ids.is_empty() || !q.search_term.is_empty() || matches!(page, Page::Hints)
 }
 
-pub(super) fn catalog(sql: &mut Sql, q: &Browse) {
-    sql.push(MEMBERS).push(", catalog AS (
+pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
+    members(sql, user);
+    sql.push(", catalog AS (
         SELECT rowid,id,name,search_name,joined_name,sort_name,kind,parent_id,series_id,season_number,episode_number FROM entries
         UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,lower(min(name)),kind,")
         .push_bind(MUSIC).push(",NULL,NULL,NULL FROM members WHERE kind IN (");
@@ -273,6 +282,7 @@ struct Tags {
 
 pub(super) async fn attach<'a>(
     db: &mut SqliteConnection,
+    user: &User,
     rows: impl Iterator<Item = &'a mut Item>,
 ) -> ApiResult<()> {
     let mut items: Vec<_> = rows
@@ -284,26 +294,26 @@ pub(super) async fn attach<'a>(
         return Ok(());
     }
     let groups = items.iter().any(|i| i.kind != "Audio");
-    let ids: Vec<_> = items.iter().map(|i| &i.id).collect();
-    let (prefix, source) = if groups {
-        (
-            MEMBERS,
-            "members member JOIN music_tracks m ON m.item_id=member.item_id",
-        )
-    } else {
-        (
-            "",
-            "(SELECT DISTINCT value id,value item_id FROM json_each(?1)) member JOIN music_tracks m ON m.item_id=member.item_id",
-        )
-    };
-    let sql=format!("{prefix} SELECT member.id,m.artist,m.artist_id,m.album_artist,m.album_artist_id,m.album,m.album_id,
+    let ids = json!(items.iter().map(|i| &i.id).collect::<Vec<_>>()).to_string();
+    let mut sql = QueryBuilder::new("");
+    if groups {
+        members(&mut sql, user);
+    }
+    sql.push(" SELECT member.id,m.artist,m.artist_id,m.album_artist,m.album_artist_id,m.album,m.album_id,
         m.track,m.disc,min(m.year) year,count(*) songs,count(DISTINCT m.album_id) albums,sum(i.duration_ticks) ticks,
         json_group_array(DISTINCT json_object('Name',m.genre,'Id',m.genre_id)) FILTER(WHERE m.genre_id IS NOT NULL) genres
-        FROM {source} JOIN items i ON i.id=m.item_id WHERE member.id IN (SELECT value FROM json_each(?1)) GROUP BY member.id");
-    let tags = sqlx::query_as::<_, Tags>(&sql)
-        .bind(json!(ids).to_string())
-        .fetch_all(db)
-        .await?;
+        FROM ");
+    if groups {
+        sql.push("members member");
+    } else {
+        sql.push("(SELECT DISTINCT value id,value item_id FROM json_each(")
+            .push_bind(ids.clone())
+            .push(")) member");
+    }
+    sql.push(" JOIN music_tracks m ON m.item_id=member.item_id JOIN items i ON i.id=m.item_id WHERE member.id IN (SELECT value FROM json_each(")
+        .push_bind(ids)
+        .push(")) GROUP BY member.id");
+    let tags: Vec<Tags> = sql.build_query_as().fetch_all(db).await?;
     let by_id: std::collections::HashMap<_, _> = tags.iter().map(|t| (t.id.as_str(), t)).collect();
     for item in &mut items {
         let Some(t) = by_id.get(item.id.as_str()) else {
@@ -369,25 +379,30 @@ async fn list(
     browse(&app, &user, q, Page::Library).await
 }
 
-async fn lookup(app: &App, key: &str, kind: &str, by_name: bool) -> ApiResult<(String, String)> {
-    let condition = if by_name {
-        "name=? COLLATE NOCASE"
+async fn lookup(
+    app: &App,
+    user: &User,
+    key: &str,
+    kind: &str,
+    by_name: bool,
+) -> ApiResult<(String, String)> {
+    let mut sql = QueryBuilder::new("");
+    members(&mut sql, user);
+    if by_name {
+        sql.push(" SELECT id,kind FROM members WHERE name COLLATE NOCASE=")
+            .push_bind(key.to_owned());
     } else {
-        "id=?"
-    };
-    let key = if by_name {
-        key.to_owned()
-    } else {
-        key.replace('-', "").to_ascii_lowercase()
-    };
-    sqlx::query_as(&format!(
-        "{MEMBERS} SELECT id,kind FROM members WHERE {condition} AND (?2='' OR kind=?2) LIMIT 1"
-    ))
-    .bind(key)
-    .bind(kind)
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or(NOT_FOUND)
+        sql.push(" SELECT id,kind FROM members WHERE id=")
+            .push_bind(key.replace('-', "").to_ascii_lowercase());
+    }
+    if !kind.is_empty() {
+        sql.push(" AND kind=").push_bind(kind.to_owned());
+    }
+    sql.push(" LIMIT 1")
+        .build_query_as()
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(NOT_FOUND)
 }
 
 async fn named(
@@ -396,7 +411,7 @@ async fn named(
     Extension(kind): Extension<&'static str>,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let (id, _) = lookup(&app, &name, kind, true).await?;
+    let (id, _) = lookup(&app, &user, &name, kind, true).await?;
     detail(&app, &user, &id).await?.ok_or(NOT_FOUND)
 }
 
@@ -427,7 +442,7 @@ pub(super) async fn related(
     kind: &str,
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
-    let (id, kind) = lookup(app, id, kind, false).await?;
+    let (id, kind) = lookup(app, user, id, kind, false).await?;
     q.include_item_types = kind;
     q.exclude_item_ids = id.clone();
     q.related = id;
@@ -441,7 +456,7 @@ async fn mix(
     Path(id): Path<String>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
-    match lookup(&app, &id, kind, false).await {
+    match lookup(&app, &user, &id, kind, false).await {
         Ok(seed) => instant(&app, &user, seed, q).await,
         Err(ApiError(StatusCode::NOT_FOUND)) if kind.is_empty() => {
             playlists::mix_from_item(&app, &user, &id, q).await
@@ -456,7 +471,7 @@ async fn genre_mix(
     Path(name): Path<String>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
-    let seed = lookup(&app, &name, GENRE, true).await?;
+    let seed = lookup(&app, &user, &name, GENRE, true).await?;
     instant(&app, &user, seed, q).await
 }
 
@@ -465,7 +480,7 @@ async fn genre_mix_id(
     Extension(user): Extension<User>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
-    let seed = lookup(&app, &q.id, GENRE, false).await?;
+    let seed = lookup(&app, &user, &q.id, GENRE, false).await?;
     instant(&app, &user, seed, q).await
 }
 

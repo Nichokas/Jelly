@@ -174,6 +174,14 @@ async fn rename(db: &mut SqliteConnection, id: &str, name: &str) -> sqlx::Result
     Ok(())
 }
 
+/// The id of a genre, tag, studio, person, year or rating, the same for any letter case.
+pub fn facet_id(kind: &str, name: &str) -> String {
+    let key = format!("jelly:{kind}:{}", name.to_lowercase());
+    Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
+        .simple()
+        .to_string()
+}
+
 struct Facet {
     kind: &'static str,
     name: String,
@@ -183,14 +191,10 @@ struct Facet {
 
 impl Facet {
     fn new(kind: &'static str, name: &str) -> Self {
-        let key = format!("jelly:{kind}:{}", name.to_lowercase());
-        let id = Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
-            .simple()
-            .to_string();
         Self {
             kind,
             name: name.to_owned(),
-            id,
+            id: facet_id(kind, name),
             person_type: String::new(),
         }
     }

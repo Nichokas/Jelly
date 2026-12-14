@@ -120,12 +120,14 @@ fn configured_ids(config: &Value, key: &str) -> Vec<String> {
 
 async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     let mut views = libraries(app).await?;
+    views.retain(|(id, _, _)| user.sees_folder(id));
     if playlists::has_visible(app, user).await? {
         views.push((playlists::FOLDER, "Playlists", "playlists"));
     }
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM collections)")
-        .fetch_one(&app.db)
-        .await?
+    if user.sees_folder(collections::FOLDER)
+        && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM collections)")
+            .fetch_one(&app.db)
+            .await?
     {
         views.push((collections::FOLDER, "Collections", "boxsets"));
     }
@@ -139,7 +141,12 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
             })
         })
         .collect();
-    items.extend(crate::environment::views(app).await?);
+    items.extend(
+        crate::environment::views(app)
+            .await?
+            .into_iter()
+            .filter(|view| view["Id"].as_str().is_some_and(|id| user.sees_folder(id))),
+    );
     let config = user.configuration(app).await?;
     let order = configured_ids(&config, "OrderedViews");
     items.sort_by_cached_key(|item| item["Name"].as_str().unwrap_or_default().to_lowercase());
@@ -240,12 +247,17 @@ async fn filters(
     Ok(Json(options))
 }
 
-async fn counts(State(app): State<App>) -> ApiResult<Json<Value>> {
-    let (artists, albums) = music::counts(&app).await?;
-    let (total, movies, songs, series, episodes): (i64, i64,i64,i64,i64) =
-        sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries WHERE id NOT IN (SELECT child FROM extras) AND id NOT IN (SELECT alternate FROM video_versions)")
-            .fetch_one(&app.db)
-            .await?;
+async fn counts(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+) -> ApiResult<Json<Value>> {
+    let (artists, albums) = music::counts(&app, &user).await?;
+    let mut sql = QueryBuilder::new(
+        "SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries WHERE id NOT IN (SELECT child FROM extras) AND id NOT IN (SELECT alternate FROM video_versions)",
+    );
+    crate::access::restrict(&mut sql, user.hidden(), "id");
+    let (total, movies, songs, series, episodes): (i64, i64, i64, i64, i64) =
+        sql.build_query_as().fetch_one(&app.db).await?;
     Ok(Json(
         json!({"ItemCount":total+artists+albums,"ArtistCount":artists,"AlbumCount":albums,"MovieCount":movies,"SongCount":songs,"SeriesCount":series,"EpisodeCount":episodes}),
     ))
@@ -335,12 +347,12 @@ impl Item {
         Ok(source)
     }
 
-    fn dto(&self, app: &App, fields: &str) -> ApiResult<Value> {
+    fn dto(&self, app: &App, user: &User, fields: &str) -> ApiResult<Value> {
         let mut dto = json!({"Id":self.id,"Name":self.name,"ServerId":app.server_id,"Type":self.kind,
             "IsFolder":self.child_count.is_some(), "MediaType":self.media_type(), "LocationType":"FileSystem",
             "ParentId":self.parent_id,
             "RunTimeTicks":self.duration_ticks,"UserData":self.user_data(),"ImageTags":{},
-            "BackdropImageTags":[],"PlayAccess":"Full"});
+            "BackdropImageTags":[],"PlayAccess":if user.can_play() {"Full"} else {"None"}});
         if let Some(metadata) = &self.metadata {
             let values: serde_json::Map<String, Value> = serde_json::from_str(metadata)
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -776,7 +788,7 @@ fn filtered(
     let groups = music::groups(query, page);
     let mut sql = QueryBuilder::new("");
     if groups {
-        music::catalog(&mut sql, query);
+        music::catalog(&mut sql, query, user);
     }
     sql.push(match projection {
         Projection::Items => COLUMNS,
@@ -848,6 +860,7 @@ fn filtered(
         );
     }
     sql.push(" WHERE entry.id NOT IN (SELECT alternate FROM video_versions)");
+    crate::access::restrict(&mut sql, user.hidden(), "entry.id");
     extras::restrict(&mut sql, query);
     facets::restrict(&mut sql, query);
     music::restrict(&mut sql, query, groups);
@@ -1157,7 +1170,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             .push_bind(query.start_index);
     }
     let mut rows = sql.build_query_as::<Item>().fetch_all(&mut *tx).await?;
-    music::attach(&mut tx, rows.iter_mut()).await?;
+    music::attach(&mut tx, user, rows.iter_mut()).await?;
     let total: i64 = if query.enable_total_record_count == Some(false) {
         0
     } else if let Some(total) = anchored_total {
@@ -1176,7 +1189,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     tx.commit().await?;
     let mut items: Vec<Value> = rows
         .iter()
-        .map(|item| item.dto(app, &query.fields))
+        .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
     crate::versions::attach(app, user, &mut items).await?;
     if query.enable_images != Some(false) {
@@ -1318,6 +1331,7 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         .push_bind(&user.id)
         .push(" WHERE entry.id=")
         .push_bind(id.replace('-', ""));
+    crate::access::restrict(&mut sql, user.hidden(), "entry.id");
     let mut db = app.db.acquire().await?;
     let mut item: Item = sql
         .build_query_as()
@@ -1325,7 +1339,7 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     if item.kind == "Audio" {
-        music::attach(&mut db, std::iter::once(&mut item)).await?;
+        music::attach(&mut db, user, std::iter::once(&mut item)).await?;
     }
     Ok(item)
 }
@@ -1391,7 +1405,7 @@ async fn ancestors(
             break;
         }
         let folder = find(&app, &user, &parent).await?;
-        ancestors.push(folder.dto(&app, "")?);
+        ancestors.push(folder.dto(&app, &user, "")?);
         parent = folder.parent_id;
     }
     artwork::attach(&app, &mut ancestors).await?;
@@ -1423,9 +1437,11 @@ async fn detail(
         return Ok(Json(folder));
     }
     let mut item = match find(&app, &user, &id).await {
-        Ok(item) => item.dto(&app, "*")?,
+        Ok(item) => item.dto(&app, &user, "*")?,
         Err(ApiError(StatusCode::NOT_FOUND)) => {
-            if let Some(folder) = crate::environment::detail(&app, &id).await? {
+            if let Some(folder) = crate::environment::detail(&app, &id).await?
+                && folder["Id"].as_str().is_some_and(|id| user.sees_folder(id))
+            {
                 return Ok(Json(folder));
             }
             if let Some(playlist) = playlists::detail(&app, &user, &id).await? {
@@ -1515,6 +1531,7 @@ async fn save_data(
     {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
+    crate::access::check(&app.db, user.hidden(), &id).await?;
     let rating = update
         .rating
         .or_else(|| update.likes.map(|liked| if liked { 10.0 } else { 1.0 }));

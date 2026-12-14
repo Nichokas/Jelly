@@ -56,6 +56,9 @@ pub(super) async fn stream(
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    if !user.can_play() {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     let id = id.replace('-', "");
     if limits
         .media_source_id
