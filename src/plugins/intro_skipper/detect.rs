@@ -538,9 +538,10 @@ fn valid_duration(
     kind: &str,
     start: f64,
     end: f64,
-    duration: f64,
+    media: &Media,
     settings: &AnalysisSettings,
 ) -> bool {
+    let duration = media.duration();
     let length = end - start;
     let (minimum, maximum) = if kind == "Intro" {
         (
@@ -550,7 +551,11 @@ fn valid_duration(
     } else {
         (
             settings.minimum_credits_duration,
-            settings.maximum_credits_duration,
+            if media.movie() {
+                settings.maximum_movie_credits_duration
+            } else {
+                settings.maximum_credits_duration
+            },
         )
     };
     start >= 0.0 && end <= duration + 0.5 && length >= minimum && length <= maximum + 0.5
@@ -663,7 +668,7 @@ fn repeated_segments(
                     .map(|other| &other.media)
                     .unwrap_or(&reference.media)
             };
-            valid_duration(kind, segment.start, segment.end, media.duration(), settings)
+            valid_duration(kind, segment.start, segment.end, media, settings)
         })
         .collect()
 }
@@ -715,13 +720,7 @@ fn direct_chapters(
                 settings.scan_credits
             };
             if enabled
-                && valid_duration(
-                    kind,
-                    chapter.start,
-                    chapter.end,
-                    evidence.media.duration(),
-                    settings,
-                )
+                && valid_duration(kind, chapter.start, chapter.end, &evidence.media, settings)
             {
                 Some((kind, chapter.start, chapter.end))
             } else {
@@ -814,7 +813,7 @@ fn refine_segments(
             segment.kind,
             segment.start,
             segment.end,
-            item.media.duration(),
+            &item.media,
             settings,
         ) {
             by_item.insert((segment.item_id.clone(), segment.kind), segment);
@@ -835,7 +834,7 @@ fn refine_segments(
         if settings.scan_credits
             && !by_item.contains_key(&(item.media.id.clone(), "Outro"))
             && let Some((start, end)) = blackframe_candidate(item, settings)
-            && valid_duration("Outro", start, end, item.media.duration(), settings)
+            && valid_duration("Outro", start, end, &item.media, settings)
         {
             by_item.insert(
                 (item.media.id.clone(), "Outro"),
