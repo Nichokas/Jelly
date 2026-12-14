@@ -4,6 +4,17 @@ Date: 2026-12-14. Branch base: `ae3eed8`. Binary: `/scratch/cache/swe-stress/tar
 
 The tests used loopback ports 18141 through 18145. No file under `src/` was changed.
 
+
+## Resolution
+
+| Finding | Status |
+| --- | --- |
+| 1. Zombie FFmpeg after an interrupted audio transcode | Fixed. `child::Reaped` kills and waits for the process when the stream is dropped. The reproduction recorded 0 zombie samples, and FFmpeg exited 0.38 s after the client closed. |
+| 2. One concurrent transcode | Fixed before this report landed. The default is two slots, set with `JFRS_TRANSCODE_LIMIT`. |
+| 3. Cold scan time | Probing now uses one worker per core, Jellyfin's default. On this 8-core machine, a 6,000-file cold scan (`stress_scale.py --movies 2000 --series 100 --episodes-per-series 10 --tracks 3000`) took 101.7 s with two workers and 27.7 s with eight. Peak RSS rose from 19.5 MiB to 25.1 MiB. The 110,000-file run was not repeated. |
+| 4. Full-table work in large-library browse endpoints | Open. |
+| 5. Non-idempotent operations | Intentional, matches Jellyfin. |
+
 ## Measurement limits
 
 The scale fixture has 20,000 movies, 2,000 series with 40,000 episodes, and 50,000 audio tracks. The media files are hard links to one tiny video file and one tiny audio file. This shape stresses path discovery, ffprobe process creation, SQLite writes, and catalog queries. It does not measure probing large real media files, embedded metadata, artwork, or network I/O outside loopback.

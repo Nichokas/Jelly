@@ -5,6 +5,7 @@ mod auth;
 mod backup;
 mod branding;
 mod catalog;
+mod child;
 mod configuration;
 mod diagnostics;
 mod editor;

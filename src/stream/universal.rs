@@ -372,9 +372,11 @@ async fn encode(
     }
     command.args(["-i", "/proc/self/fd/0"]);
     plan.output(&mut command);
-    let mut process = command
-        .spawn()
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    let mut process = crate::child::Reaped::new(
+        command
+            .spawn()
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?,
+    );
     let output = process
         .stdout
         .take()

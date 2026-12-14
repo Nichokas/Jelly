@@ -450,7 +450,8 @@ pub async fn scan_with_reset(
     {
         return Ok(stats);
     }
-    let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get().min(2));
+    // One probe per core, as Jellyfin's default `LibraryScanFanoutConcurrency` does.
+    let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get());
     let mut files = stream::iter(changed)
         .map(|file| probe(app, file))
         .buffer_unordered(workers)
