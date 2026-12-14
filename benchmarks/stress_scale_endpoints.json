@@ -1,0 +1,1621 @@
+{
+  "concurrent_browse": {
+    "count": 96,
+    "errors": 0,
+    "max_ms": 544.423103000554,
+    "mean_ms": 190.26392326037467,
+    "min_ms": 6.057623999367934,
+    "p50_ms": 216.93481300007988,
+    "p95_ms": 433.8650699992286,
+    "p99_ms": 538.6991790001048,
+    "requests": 96,
+    "requests_per_second": 20.675557303046162,
+    "samples": [
+      {
+        "bytes": 62951,
+        "elapsed_ms": 24.406362999798148,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 287.65773000031913,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 34.69746700011456,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 302.4225440003647,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 362.81047700049385,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 282.4722089999341,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 29.92749300028663,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 361.97355300009804,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 9.24960500015004,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 231.47034799967514,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 34.2579050002314,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 241.12961000082578,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 330.18789299967466,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 241.69121200066002,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 36.48049300045386,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 348.94676100066135,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 10.335316999771749,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 296.19726900000387,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 33.792444999562576,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 244.5839040001374,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 358.62713400001667,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 300.9453629993004,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 26.259950999701687,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 211.711472999923,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 317.65505299972574,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 30.815092999546323,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 307.51880899970274,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 355.15751900038595,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 283.3945840002343,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 28.913184999510122,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 355.6587570001284,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 11.832768000203941,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 237.78549399958138,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 35.40156500002922,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 237.94342999917717,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 329.0054709996184,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 242.79666999973415,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 44.76039499968465,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 356.69796299953305,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 9.871758999906888,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 277.3966159993506,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 33.57799300010811,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 242.9601960002401,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 361.1638200000016,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 288.43116000007285,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 27.319153000462393,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 216.10688600048888,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 6.057623999367934,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 50.262407999980496,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 324.4254910005111,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 508.1826089999595,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 210.49553500051843,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 28.388644000187924,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 238.78979200071626,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 8.119772000100056,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 199.43772599981457,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 33.40521900008753,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 216.93481300007988,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 470.56330899977183,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 230.1037909992374,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 22.725677999915206,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 233.1983929998387,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 10.356955999668571,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 292.3055689998364,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 29.1973670000516,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 253.68046299990965,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 433.8650699992286,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 290.48201800014795,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 28.708410999570333,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 294.70840500016493,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 7.271474999470229,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 138.7522489994808,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 214.40650099975755,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 544.423103000554,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 256.4448839993929,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 29.17468400028156,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 276.92290599952685,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 9.685601999990467,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 199.67676400028722,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 30.885925999427855,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 204.48140400003467,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 475.97541300001467,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 252.39840399990499,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 27.35255599964148,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 186.5604849999727,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 9.139308000158053,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 216.35510899977817,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 43.498664000253484,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      },
+      {
+        "bytes": 60651,
+        "elapsed_ms": 180.35505499938154,
+        "error": null,
+        "name": "audio_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 538.6991790001048,
+        "error": null,
+        "name": "search_one_character",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 277.0163040004263,
+        "error": null,
+        "name": "search_fts",
+        "status": 200
+      },
+      {
+        "bytes": 48,
+        "elapsed_ms": 33.93733500070084,
+        "error": null,
+        "name": "search_no_hit",
+        "status": 200
+      },
+      {
+        "bytes": 6722,
+        "elapsed_ms": 247.09581399929448,
+        "error": null,
+        "name": "search_hints",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 7.896643999629305,
+        "error": null,
+        "name": "movies_default",
+        "status": 200
+      },
+      {
+        "bytes": 62951,
+        "elapsed_ms": 134.67935700009548,
+        "error": null,
+        "name": "movies_production_year_sort",
+        "status": 200
+      },
+      {
+        "bytes": 80851,
+        "elapsed_ms": 33.45758700015722,
+        "error": null,
+        "name": "episodes_default",
+        "status": 200
+      }
+    ],
+    "seconds": 4.643163837999964,
+    "statuses": {
+      "200": 96
+    },
+    "successful": 96,
+    "workers": 4
+  },
+  "database": {
+    "db_bytes": 168390656,
+    "entries": 114000,
+    "items": 110000,
+    "music_tracks": 50000,
+    "progress": 0,
+    "wal_bytes": 2480272
+  },
+  "endpoints": [
+    {
+      "bytes_read": 314755,
+      "count": 5,
+      "errors": [],
+      "max_ms": 6.506032000288542,
+      "mean_ms": 5.137812400062103,
+      "min_ms": 4.563827999845671,
+      "name": "movies_default",
+      "p50_ms": 4.854572000112967,
+      "p95_ms": 6.506032000288542,
+      "p99_ms": 6.506032000288542,
+      "path": "/Items?parentId=7a0c5a42c34541b1b27f3dc265cad5f5&recursive=true&limit=100",
+      "samples_ms": [
+        4.949080000187678,
+        4.854572000112967,
+        6.506032000288542,
+        4.815549999875657,
+        4.563827999845671
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 314755,
+      "count": 5,
+      "errors": [],
+      "max_ms": 58.32658300005278,
+      "mean_ms": 57.12979300005827,
+      "min_ms": 56.21323000013945,
+      "name": "movies_production_year_sort",
+      "p50_ms": 56.678621000173735,
+      "p95_ms": 58.32658300005278,
+      "p99_ms": 58.32658300005278,
+      "path": "/Items?parentId=7a0c5a42c34541b1b27f3dc265cad5f5&recursive=true&limit=100&sortBy=ProductionYear",
+      "samples_ms": [
+        56.678621000173735,
+        58.32658300005278,
+        56.21323000013945,
+        56.31764600002498,
+        58.112884999900416
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 404255,
+      "count": 5,
+      "errors": [],
+      "max_ms": 22.237604999645555,
+      "mean_ms": 21.596244999818737,
+      "min_ms": 20.512115999736125,
+      "name": "episodes_default",
+      "p50_ms": 21.670725000149105,
+      "p95_ms": 22.237604999645555,
+      "p99_ms": 22.237604999645555,
+      "path": "/Items?includeItemTypes=Episode&recursive=true&limit=100",
+      "samples_ms": [
+        21.59020299950498,
+        21.970576000057918,
+        21.670725000149105,
+        22.237604999645555,
+        20.512115999736125
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 303255,
+      "count": 5,
+      "errors": [],
+      "max_ms": 130.32359499993618,
+      "mean_ms": 104.46713180008373,
+      "min_ms": 68.84070599971892,
+      "name": "audio_default",
+      "p50_ms": 125.79123500017886,
+      "p95_ms": 130.32359499993618,
+      "p99_ms": 130.32359499993618,
+      "path": "/Items?includeItemTypes=Audio&recursive=true&limit=100",
+      "samples_ms": [
+        125.79123500017886,
+        68.84070599971892,
+        130.32359499993618,
+        71.32229800026835,
+        126.05782500031637
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 314755,
+      "count": 5,
+      "errors": [],
+      "max_ms": 179.77668900039134,
+      "mean_ms": 167.48666120001872,
+      "min_ms": 157.59920699929353,
+      "name": "search_one_character",
+      "p50_ms": 164.16004199982126,
+      "p95_ms": 179.77668900039134,
+      "p99_ms": 179.77668900039134,
+      "path": "/Items?searchTerm=a&recursive=true&limit=100",
+      "samples_ms": [
+        174.88452500037965,
+        179.77668900039134,
+        164.16004199982126,
+        161.0128430002078,
+        157.59920699929353
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 314755,
+      "count": 5,
+      "errors": [],
+      "max_ms": 129.0598420000606,
+      "mean_ms": 118.46904520007229,
+      "min_ms": 109.32739399959246,
+      "name": "search_fts",
+      "p50_ms": 116.44045100001676,
+      "p95_ms": 129.0598420000606,
+      "p99_ms": 129.0598420000606,
+      "path": "/Items?searchTerm=Scale%20Movie&recursive=true&limit=100",
+      "samples_ms": [
+        111.36757100030081,
+        109.32739399959246,
+        116.44045100001676,
+        129.0598420000606,
+        126.1499680003908
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 240,
+      "count": 5,
+      "errors": [],
+      "max_ms": 19.813650000287453,
+      "mean_ms": 18.910602599862614,
+      "min_ms": 18.26018399970053,
+      "name": "search_no_hit",
+      "p50_ms": 18.723530999523064,
+      "p95_ms": 19.813650000287453,
+      "p99_ms": 19.813650000287453,
+      "path": "/Items?searchTerm=zzzz-no-hit&recursive=true&limit=100",
+      "samples_ms": [
+        18.723530999523064,
+        18.26018399970053,
+        19.813650000287453,
+        18.424660999698972,
+        19.33098700010305
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 33610,
+      "count": 5,
+      "errors": [],
+      "max_ms": 117.40339400057564,
+      "mean_ms": 113.16040360034094,
+      "min_ms": 105.89541300032579,
+      "name": "search_hints",
+      "p50_ms": 113.50563100040745,
+      "p95_ms": 117.40339400057564,
+      "p99_ms": 117.40339400057564,
+      "path": "/Search/Hints?searchTerm=Scale%20Movie&limit=20",
+      "samples_ms": [
+        105.89541300032579,
+        113.50563100040745,
+        112.2834050001984,
+        116.71417500019743,
+        117.40339400057564
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 69300,
+      "count": 5,
+      "errors": [],
+      "max_ms": 167.6924309995229,
+      "mean_ms": 144.95755199986888,
+      "min_ms": 128.5987199998999,
+      "name": "latest",
+      "p50_ms": 137.23609000044235,
+      "p95_ms": 167.6924309995229,
+      "p99_ms": 167.6924309995229,
+      "path": "/Items/Latest?limit=20",
+      "samples_ms": [
+        158.24523699939164,
+        137.23609000044235,
+        167.6924309995229,
+        128.5987199998999,
+        133.0152820000876
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 240,
+      "count": 5,
+      "errors": [],
+      "max_ms": 0.4998759995942237,
+      "mean_ms": 0.3823315997578902,
+      "min_ms": 0.27188900003238814,
+      "name": "resume_empty",
+      "p50_ms": 0.3682790002130787,
+      "p95_ms": 0.4998759995942237,
+      "p99_ms": 0.4998759995942237,
+      "path": "/UserItems/Resume?limit=20",
+      "samples_ms": [
+        0.3682790002130787,
+        0.4998759995942237,
+        0.44113599960837746,
+        0.3304779993413831,
+        0.27188900003238814
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 640,
+      "count": 5,
+      "errors": [],
+      "max_ms": 37.024360000032175,
+      "mean_ms": 35.14210440025636,
+      "min_ms": 32.31160300038027,
+      "name": "counts",
+      "p50_ms": 35.96058000039193,
+      "p95_ms": 37.024360000032175,
+      "p99_ms": 37.024360000032175,
+      "path": "/Items/Counts",
+      "samples_ms": [
+        33.49370300020382,
+        32.31160300038027,
+        36.92027600027359,
+        37.024360000032175,
+        35.96058000039193
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 330,
+      "count": 5,
+      "errors": [],
+      "max_ms": 213.16360600030748,
+      "mean_ms": 203.0055084002015,
+      "min_ms": 197.05537800018647,
+      "name": "filters",
+      "p50_ms": 202.12852900021971,
+      "p95_ms": 213.16360600030748,
+      "p99_ms": 213.16360600030748,
+      "path": "/Items/Filters2",
+      "samples_ms": [
+        202.12852900021971,
+        197.05537800018647,
+        197.33467100013513,
+        205.34535800015874,
+        213.16360600030748
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 4590,
+      "count": 5,
+      "errors": [],
+      "max_ms": 0.6052930002624635,
+      "mean_ms": 0.5153804000656237,
+      "min_ms": 0.46337700041476637,
+      "name": "user_views",
+      "p50_ms": 0.4952869994667708,
+      "p95_ms": 0.6052930002624635,
+      "p99_ms": 0.6052930002624635,
+      "path": "/UserViews",
+      "samples_ms": [
+        0.6052930002624635,
+        0.5191310001464444,
+        0.4938140000376734,
+        0.4952869994667708,
+        0.46337700041476637
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 81150,
+      "count": 5,
+      "errors": [],
+      "max_ms": 1.7390030006936286,
+      "mean_ms": 1.2306724003792624,
+      "min_ms": 0.8525050006937818,
+      "name": "series_episodes",
+      "p50_ms": 1.281988000300771,
+      "p95_ms": 1.7390030006936286,
+      "p99_ms": 1.7390030006936286,
+      "path": "/Shows/11d225e3a028557f85fd8b63d782bdc0/Episodes?limit=100",
+      "samples_ms": [
+        1.7390030006936286,
+        1.3389750001806533,
+        1.281988000300771,
+        0.8525050006937818,
+        0.9408910000274773
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    },
+    {
+      "bytes_read": 3410,
+      "count": 5,
+      "errors": [],
+      "max_ms": 0.32951600041997153,
+      "mean_ms": 0.28038039981765905,
+      "min_ms": 0.2365219997955137,
+      "name": "series_detail",
+      "p50_ms": 0.2761469995675725,
+      "p95_ms": 0.32951600041997153,
+      "p99_ms": 0.32951600041997153,
+      "path": "/Items/11d225e3a028557f85fd8b63d782bdc0",
+      "samples_ms": [
+        0.32951600041997153,
+        0.3187159991284716,
+        0.2761469995675725,
+        0.2365219997955137,
+        0.24100100017676596
+      ],
+      "statuses": [
+        200,
+        200,
+        200,
+        200,
+        200
+      ],
+      "warmup_status": 200
+    }
+  ],
+  "errors": [],
+  "finished_at": "2026-12-14T14:58:23.169585+00:00",
+  "fixture": {
+    "actual_media_files": 110000,
+    "audio_template_bytes": 9284,
+    "complete": true,
+    "episodes": 40000,
+    "episodes_per_series": 20,
+    "expected_media_files": 110000,
+    "generation_seconds": 1.247855659000379,
+    "movies": 20000,
+    "series": 2000,
+    "tracks": 50000,
+    "video_template_bytes": 2930
+  },
+  "initial_scan": {
+    "cpu_seconds": 0.67,
+    "final_rss_kib": 48192,
+    "peak_fd_count": 19,
+    "peak_rss_kib": 48192,
+    "peak_threads": 12,
+    "samples": 2,
+    "seconds": 0.7420718650000708,
+    "server_reported_ready_seconds": 0.7415168360003008
+  },
+  "log_contains_sqlite_busy": false,
+  "machine": {
+    "load_average": [
+      0.0869140625,
+      0.71435546875,
+      1.30908203125
+    ],
+    "logical_cpus": 8
+  },
+  "machine_at_finish": {
+    "load_average": [
+      0.59130859375,
+      0.79443359375,
+      1.326171875
+    ],
+    "logical_cpus": 8
+  },
+  "monitor_samples": [
+    {
+      "cpu_ticks": 0,
+      "fd_count": 16,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 16448,
+      "threads": 12,
+      "time": 1797260290.8873866
+    },
+    {
+      "cpu_ticks": 67,
+      "fd_count": 19,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 48192,
+      "threads": 12,
+      "time": 1797260291.3885221
+    },
+    {
+      "cpu_ticks": 132,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 63404,
+      "threads": 12,
+      "time": 1797260291.8896449
+    },
+    {
+      "cpu_ticks": 190,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 65432,
+      "threads": 12,
+      "time": 1797260292.3909512
+    },
+    {
+      "cpu_ticks": 232,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 68348,
+      "threads": 12,
+      "time": 1797260292.8921187
+    },
+    {
+      "cpu_ticks": 284,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 68444,
+      "threads": 12,
+      "time": 1797260293.3935587
+    },
+    {
+      "cpu_ticks": 335,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 70148,
+      "threads": 12,
+      "time": 1797260293.8948889
+    },
+    {
+      "cpu_ticks": 384,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 70148,
+      "threads": 12,
+      "time": 1797260294.3959992
+    },
+    {
+      "cpu_ticks": 435,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 70264,
+      "threads": 12,
+      "time": 1797260294.8971803
+    },
+    {
+      "cpu_ticks": 485,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 70264,
+      "threads": 12,
+      "time": 1797260295.39844
+    },
+    {
+      "cpu_ticks": 535,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 70264,
+      "threads": 12,
+      "time": 1797260295.8998036
+    },
+    {
+      "cpu_ticks": 586,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 71004,
+      "threads": 12,
+      "time": 1797260296.401289
+    },
+    {
+      "cpu_ticks": 635,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 71832,
+      "threads": 12,
+      "time": 1797260296.9028404
+    },
+    {
+      "cpu_ticks": 685,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 72228,
+      "threads": 12,
+      "time": 1797260297.4039829
+    },
+    {
+      "cpu_ticks": 735,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 72228,
+      "threads": 12,
+      "time": 1797260297.9054224
+    },
+    {
+      "cpu_ticks": 785,
+      "fd_count": 17,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 72228,
+      "threads": 12,
+      "time": 1797260298.4068997
+    },
+    {
+      "cpu_ticks": 926,
+      "fd_count": 24,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 85912,
+      "threads": 14,
+      "time": 1797260298.9081948
+    },
+    {
+      "cpu_ticks": 1097,
+      "fd_count": 24,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 93432,
+      "threads": 14,
+      "time": 1797260299.409573
+    },
+    {
+      "cpu_ticks": 1276,
+      "fd_count": 24,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 96696,
+      "threads": 14,
+      "time": 1797260299.9109418
+    },
+    {
+      "cpu_ticks": 1450,
+      "fd_count": 24,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 104192,
+      "threads": 14,
+      "time": 1797260300.4127526
+    },
+    {
+      "cpu_ticks": 1627,
+      "fd_count": 24,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 104192,
+      "threads": 14,
+      "time": 1797260300.9141858
+    },
+    {
+      "cpu_ticks": 1808,
+      "fd_count": 24,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 105208,
+      "threads": 14,
+      "time": 1797260301.4158897
+    },
+    {
+      "cpu_ticks": 1979,
+      "fd_count": 24,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 105364,
+      "threads": 14,
+      "time": 1797260301.917476
+    },
+    {
+      "cpu_ticks": 2156,
+      "fd_count": 24,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 106164,
+      "threads": 13,
+      "time": 1797260302.4186962
+    },
+    {
+      "cpu_ticks": 2335,
+      "fd_count": 24,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 108560,
+      "threads": 13,
+      "time": 1797260302.9200878
+    }
+  ],
+  "parameters": {
+    "binary": "/scratch/cache/swe-stress/target/release/jelly",
+    "concurrency": 4,
+    "concurrent_requests": 96,
+    "episodes_per_series": 20,
+    "media_root": "/scratch/cache/swe-stress/media/scale",
+    "monitor_interval": 0.5,
+    "movies": 20000,
+    "output": "benchmarks/stress_scale_endpoints.json",
+    "port": 18143,
+    "repetitions": 5,
+    "run_dir": "/scratch/cache/swe-stress/run/scale",
+    "series": 2000,
+    "skip_endpoints": false,
+    "skip_incremental": true,
+    "templates": "/scratch/cache/swe-stress/media/templates",
+    "tracks": 50000
+  },
+  "process": {
+    "final_fd_count": 24,
+    "final_rss_kib": 108560,
+    "final_threads": 13,
+    "peak_fd_count": 24,
+    "peak_ffmpeg_children": 0,
+    "peak_rss_kib": 108560,
+    "peak_threads": 14,
+    "samples": 25,
+    "samples_with_zombie_ffmpeg": 0
+  },
+  "query_plans": {
+    "counts": [
+      [
+        3,
+        0,
+        216,
+        "SCAN entries"
+      ],
+      [
+        6,
+        0,
+        0,
+        "USING INDEX sqlite_autoindex_extras_1 FOR IN-OPERATOR"
+      ]
+    ],
+    "episode_page": [
+      [
+        4,
+        0,
+        216,
+        "SCAN entries"
+      ],
+      [
+        19,
+        0,
+        0,
+        "USE TEMP B-TREE FOR ORDER BY"
+      ]
+    ],
+    "fts_search": [
+      [
+        3,
+        0,
+        156,
+        "SCAN titles VIRTUAL TABLE INDEX 0:M2"
+      ]
+    ],
+    "music_artist_lookup": [
+      [
+        3,
+        0,
+        61,
+        "SEARCH music_tracks USING INDEX music_artist (artist_id=?)"
+      ]
+    ],
+    "one_character_search": [
+      [
+        6,
+        0,
+        216,
+        "SCAN entries"
+      ]
+    ],
+    "production_year_sort": [
+      [
+        4,
+        0,
+        210,
+        "SCAN entries USING COVERING INDEX sqlite_autoindex_entries_1"
+      ],
+      [
+        7,
+        0,
+        0,
+        "CORRELATED SCALAR SUBQUERY 1"
+      ],
+      [
+        12,
+        7,
+        39,
+        "SEARCH music_tracks USING INDEX sqlite_autoindex_music_tracks_1 (item_id=?)"
+      ],
+      [
+        23,
+        0,
+        0,
+        "CORRELATED SCALAR SUBQUERY 2"
+      ],
+      [
+        29,
+        23,
+        61,
+        "SEARCH music_tracks USING INDEX music_album (album_id=?)"
+      ],
+      [
+        52,
+        0,
+        0,
+        "USE TEMP B-TREE FOR ORDER BY"
+      ]
+    ]
+  },
+  "scan_log_entries": [
+    {
+      "added": 110000,
+      "probe_failures": 0,
+      "removed": 0,
+      "unchanged": 0,
+      "updated": 0
+    },
+    {
+      "added": 0,
+      "probe_failures": 0,
+      "removed": 0,
+      "unchanged": 110000,
+      "updated": 0
+    },
+    {
+      "added": 100,
+      "probe_failures": 0,
+      "removed": 0,
+      "unchanged": 110000,
+      "updated": 0
+    },
+    {
+      "added": 0,
+      "probe_failures": 0,
+      "removed": 100,
+      "unchanged": 110000,
+      "updated": 0
+    },
+    {
+      "added": 0,
+      "probe_failures": 0,
+      "removed": 0,
+      "unchanged": 110000,
+      "updated": 0
+    },
+    {
+      "added": 0,
+      "probe_failures": 0,
+      "removed": 0,
+      "unchanged": 110000,
+      "updated": 0
+    }
+  ],
+  "scenario": "scale",
+  "started_at": "2026-12-14T14:58:10.875768+00:00",
+  "unchanged_rescan": {
+    "cpu_seconds": 0.58,
+    "error": null,
+    "final_rss_kib": 65432,
+    "peak_fd_count": 20,
+    "peak_rss_kib": 65432,
+    "peak_threads": 12,
+    "samples": 2,
+    "seconds": 0.7712576200001422,
+    "status": 204
+  }
+}
