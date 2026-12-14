@@ -2,7 +2,7 @@
 //!
 //! The recorder in `recorder.rs` fires each timer and moves its `status` from `New` to
 //! `InProgress` and then `Completed` or `Error`, or to `ConflictedNotOk` while every tuner
-//! is busy. Completed timers are hidden, as in Jellyfin. A timer that ended more than a
+//! is busy. Clients see that state as `New`, as in Jellyfin 12.4. Completed timers are hidden, as in Jellyfin. A timer that ended more than a
 //! day ago is deleted.
 //!
 //! A series timer has a timer for each upcoming guide program with the same title that
@@ -439,7 +439,9 @@ fn timer_dto(app: &App, guide: &Guide, marks: &Marks, row: &TimerRow) -> Value {
         "ChannelId": row.channel_id, "Name": row.name,
         "StartDate": iso(start), "EndDate": iso(end),
         "RunTimeTicks": (end - start).num_milliseconds() * 10_000,
-        "Status": row.status,
+        // Jellyfin 12.4 shows a timer waiting for a free tuner as `New`. Jelly keeps the
+        // conflict internally, so a timer that never got a tuner is not reported as missed.
+        "Status": if row.status == "ConflictedNotOk" { "New" } else { row.status.as_str() },
     });
     recording_fields(&mut dto, &row.recording);
     let optional = [

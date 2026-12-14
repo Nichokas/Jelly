@@ -217,9 +217,9 @@ def run(check, directory):
                                                                    - datetime.now(timezone.utc)).total_seconds())
         print('DVR status histories:', json.dumps(histories))
         assert histories[news][:2] == ['InProgress', 'Hidden'], histories
-        assert histories[clash][-1] == 'ConflictedNotOk' and 'InProgress' not in histories[clash], histories
+        assert histories[clash][-1] == 'New' and 'InProgress' not in histories[clash], histories
         assert 'ConflictedNotOk' not in histories[film] and 'InProgress' in histories[film], histories
-        assert timer(clash)['Status'] == 'ConflictedNotOk'
+        assert timer(clash)['Status'] == 'New'  # Jellyfin 12.4 reports a tuner clash as New
         assert recording(clash) is None
         # A completed timer is hidden, as in Jellyfin. Its recording carries the guide data.
         api(f'/LiveTv/Timers/{news}', status=404)

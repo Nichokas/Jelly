@@ -9,7 +9,8 @@
 //!
 //! A timer moves from `New` to `InProgress`, then to `Completed` when the window closes or
 //! the timer is cancelled, or `Error` when the source fails. When every tuner is busy the
-//! timer reports `ConflictedNotOk` and retries each second until its window closes. Padding
+//! timer is stored as `ConflictedNotOk`, shown to clients as `New` like Jellyfin 12.4, and
+//! retries each second until its window closes. Padding
 //! that is not required gives way: a recording in optional post-padding stops for a
 //! conflicting timer, and a timer whose optional pre-padding is blocked stays `New` until
 //! its program starts. A timer in progress when the server stopped is marked `Error` at
