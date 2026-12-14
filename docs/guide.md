@@ -288,7 +288,7 @@ The detector honors `AnalysisPercent`, `AnalysisLengthLimit` and the duration li
 
 Jelly stores detected rows in SQLite with the file size, modification time and duration. Replacing an episode and refreshing the library invalidates and recomputes its rows. `/MediaSegments/{itemId}` returns the results as ordinary `Intro` and `Outro` entries. Clients that already understand Jellyfin media segments need no Intro Skipper-specific API or client plugin. Account library restrictions apply to those responses.
 
-The port does not detect Recap, Preview or Commercial segments. It does not implement silence-based boundary adjustment, keyframe snapping, process priority or non-black-frame credits detection. It also omits the upstream JavaScript and CSS resource pages. The cache-cleanup task removes orphaned fingerprint and analysis rows. Chapter matching uses conservative words rather than the full upstream regular expressions. Movies receive chapter and black-frame credits evidence but not cross-movie fingerprint consensus.
+The cache-cleanup task removes orphaned fingerprint and analysis rows. The port does not detect Recap, Preview or Commercial segments. It does not implement silence-based boundary adjustment, keyframe snapping, process priority or non-black-frame credits detection. It also omits the upstream JavaScript and CSS resource pages. Chapter matching uses conservative words rather than the full upstream regular expressions. Movies receive chapter and black-frame credits evidence but not cross-movie fingerprint consensus.
 
 ## Identify movies and series with TMDb
 
