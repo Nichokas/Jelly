@@ -77,8 +77,14 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         } else {
             sql.push(" AND ");
         }
-        sql.push("entry.id IN (SELECT owner FROM facets WHERE kind=")
-            .push_bind(kind);
+        let family = kind == "OfficialRating";
+        sql.push(if family {
+            super::FAMILY_MATCH
+        } else {
+            "entry.id IN ("
+        })
+        .push("SELECT owner FROM facets WHERE kind=")
+        .push_bind(kind);
         if !names.is_empty() {
             sql.push(" AND name IN (");
             in_list(sql, names, if kind == "Year" { ',' } else { '|' }, false);
@@ -93,7 +99,7 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         if tagged {
             sql.push(")");
         }
-        sql.push(")");
+        sql.push(if family { super::FAMILY_END } else { ")" });
     }
 }
 

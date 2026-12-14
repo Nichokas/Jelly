@@ -1,4 +1,4 @@
-use super::{Browse, Item, Page, browse, facets, playlists};
+use super::{Browse, Item, Page, browse, playlists};
 use crate::{ApiError, ApiResult, App, auth::User, library::MUSIC};
 use axum::{
     Extension, Json, Router,
@@ -91,37 +91,103 @@ pub(super) fn catalog(sql: &mut Sql, q: &Browse) {
     sql.push(") GROUP BY id) ");
 }
 
+// Tracks inside a disc folder such as `Disc 2` sit under the album folder only indirectly, and
+// the reference server leaves them out of album filters. Prefixes follow its naming rules.
+const DISC_TRACKS: &str = "SELECT id FROM (
+    SELECT id,ltrim(substr(leaf,length(prefix)+1))||' ' rest FROM (
+        SELECT id,lower(substr(dir,length(rtrim(dir,replace(dir,'/','')))+1)) leaf FROM (
+            SELECT id,substr(path,1,length(rtrim(path,replace(path,'/','')))-1) dir FROM items WHERE kind='Audio'))
+    JOIN (SELECT 'cd' prefix UNION ALL SELECT 'digital media' UNION ALL SELECT 'disc'
+        UNION ALL SELECT 'disk' UNION ALL SELECT 'part') ON substr(leaf,1,length(prefix))=prefix)
+    WHERE substr(rest,1,instr(rest,' ')-1) GLOB '[0-9]*'
+        AND substr(rest,1,instr(rest,' ')-1) NOT GLOB '*[^0-9]*'";
+
+/// Comma-separated GUIDs. Like the reference model binder, values that are not GUIDs,
+/// including pipe-joined pairs, are dropped, and a list with none left filters nothing.
+fn guids(values: &str) -> Vec<String> {
+    values
+        .split(',')
+        .filter_map(|value| {
+            let value = value.trim().trim_matches(['{', '}']).replace('-', "");
+            (value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| value.to_ascii_lowercase())
+        })
+        .collect()
+}
+
+fn names(values: &str, delimiter: char) -> Vec<String> {
+    values
+        .split(delimiter)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn push_in(sql: &mut Sql, column: &str, values: &[String]) {
+    sql.push(column).push(" COLLATE NOCASE IN (");
+    let mut params = sql.separated(",");
+    for value in values {
+        params.push_bind(value.clone());
+    }
+    sql.push(")");
+}
+
 pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     let parent = q.parent_id.replace('-', "").to_ascii_lowercase();
     // Artists, albums and genres under any parent but the music library must share a track
     // with that parent. Tracks are scoped by the parent clause in `filtered`.
     let scoped = groups && !parent.is_empty() && parent != MUSIC;
+    let contributors = guids(&q.contributing_artist_ids);
+    let excluded = guids(&q.exclude_artist_ids);
+    // Each filter is one track condition: any of its columns holds any of its values.
     let artist_filters = [
-        ("artist", "album_artist", &q.artists, false),
-        ("artist_id", "album_artist_id", &q.artist_ids, true),
-        ("artist_id", "", &q.contributing_artist_ids, true),
-        ("album_artist_id", "", &q.album_artist_ids, true),
-        ("album", "", &q.albums, false),
-        ("album_id", "", &q.album_ids, true),
+        (&["m.artist", "m.album_artist"][..], names(&q.artists, '|')),
+        (
+            &["m.artist_id", "m.album_artist_id"][..],
+            guids(&q.artist_ids),
+        ),
+        (&["m.artist_id"][..], contributors.clone()),
+        (&["m.album_artist_id"][..], guids(&q.album_artist_ids)),
+        (&["m.album"][..], names(&q.albums, '|')),
+        (&["m.album_id"][..], guids(&q.album_ids)),
     ];
     let shared_filters = [
-        ("genre", "", &q.genres, false),
-        ("genre_id", "", &q.genre_ids, true),
-        ("year", "", &q.years, false),
+        (&["m.genre"][..], names(&q.genres, '|')),
+        (&["m.genre_id"][..], guids(&q.genre_ids)),
     ];
-    if !q.exclude_artist_ids.is_empty() {
-        sql.push(" AND entry.id NOT IN (");
-        facets::in_list(sql, &q.exclude_artist_ids, ',', true);
-        sql.push(" AND entry.id NOT IN (SELECT item_id FROM music_tracks WHERE artist_id IN (");
-        facets::in_list(sql, &q.exclude_artist_ids, ',', true);
-        sql.push(" OR album_artist_id IN (");
-        facets::in_list(sql, &q.exclude_artist_ids, ',', true);
+    let years: Vec<i64> = q
+        .years
+        .split(',')
+        .filter_map(|year| year.trim().parse().ok())
+        .collect();
+    // Songs belong to themselves; artists, albums and genres hold every track they appear on.
+    let tracks = if groups {
+        "SELECT member.id FROM members member JOIN songs m ON member.item_id=m.item_id WHERE "
+    } else {
+        "SELECT m.item_id FROM music_tracks m WHERE m.item_id NOT IN (SELECT child FROM extras) AND "
+    };
+    if !excluded.is_empty() {
+        push_in(sql.push(" AND NOT "), "entry.id", &excluded);
+        sql.push(" AND entry.id NOT IN (").push(tracks).push("(");
+        push_in(sql, "m.artist_id", &excluded);
+        push_in(sql.push(" OR "), "m.album_artist_id", &excluded);
+        sql.push("))");
+    }
+    if !contributors.is_empty() {
+        // A contributor is credited on a track without being its album artist.
+        sql.push(" AND entry.id NOT IN (").push(tracks);
+        push_in(sql, "m.album_artist_id", &contributors);
         sql.push(")");
     }
-    let music_only = artist_filters.iter().any(|(_, _, v, _)| !v.is_empty())
+    let music_only = artist_filters.iter().any(|(_, v)| !v.is_empty())
         || q.album_artists_only
         || !q.related.is_empty();
-    if !music_only && !scoped && shared_filters.iter().all(|(_, _, v, _)| v.is_empty()) {
+    if !music_only
+        && !scoped
+        && years.is_empty()
+        && shared_filters.iter().all(|(_, v)| v.is_empty())
+    {
         return;
     }
     sql.push(" AND (");
@@ -143,25 +209,34 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     } else {
         sql.push("entry.id IN (SELECT m.item_id FROM music_tracks m WHERE m.item_id NOT IN (SELECT child FROM extras)");
     }
-    for (column, other, values, ids) in artist_filters.into_iter().chain(shared_filters) {
+    for (columns, values) in artist_filters.iter().chain(&shared_filters) {
         if values.is_empty() {
             continue;
         }
         sql.push(" AND (");
-        for key in [column, other] {
-            if key.is_empty() {
-                continue;
-            }
-            if key != column {
+        for (index, column) in columns.iter().enumerate() {
+            if index > 0 {
                 sql.push(" OR ");
             }
-            sql.push("m.").push(key).push(" COLLATE NOCASE IN (");
-            facets::in_list(
-                sql,
-                values,
-                if ids || column == "year" { ',' } else { '|' },
-                ids,
-            );
+            push_in(sql, column, values);
+        }
+        sql.push(")");
+        if columns[0].starts_with("m.album") && !columns[0].starts_with("m.album_artist") {
+            sql.push(" AND m.item_id NOT IN (")
+                .push(DISC_TRACKS)
+                .push(")");
+        }
+    }
+    if !years.is_empty() {
+        // An album's year is its earliest track's year, as `attach` reports it.
+        sql.push(if groups {
+            " AND CASE WHEN member.kind='MusicAlbum' THEN (SELECT min(year) FROM songs WHERE album_id=member.id) ELSE m.year END IN ("
+        } else {
+            " AND m.year IN ("
+        });
+        let mut params = sql.separated(",");
+        for year in years {
+            params.push_bind(year);
         }
         sql.push(")");
     }

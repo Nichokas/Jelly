@@ -355,26 +355,53 @@ enum Flag {
     Played,
 }
 
+#[derive(Deserialize)]
+struct MarkOptions {
+    #[serde(rename = "datePlayed", alias = "DatePlayed")]
+    date_played: Option<String>,
+    #[serde(rename = "userId", alias = "UserId")]
+    user_id: Option<String>,
+}
+
 async fn mark(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     Extension(flag): Extension<Flag>,
+    Query(options): Query<MarkOptions>,
     method: axum::http::Method,
 ) -> ApiResult<Json<Value>> {
+    if options
+        .user_id
+        .is_some_and(|id| !Uuid::parse_str(&id).is_ok_and(|i| i.simple().to_string() == user.id))
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
     let set = method == axum::http::Method::POST;
     let statement = match flag {
         Flag::Favorite => "INSERT INTO progress(user_id,item_id,favorite) SELECT ?,id,? FROM items WHERE id=?
             ON CONFLICT(user_id,item_id) DO UPDATE SET favorite=excluded.favorite",
-        Flag::Played => "INSERT INTO progress(user_id,item_id,played,play_count) SELECT ?1,id,?2,?2 FROM items WHERE id=?3
+        Flag::Played => "INSERT INTO progress(user_id,item_id,played,play_count,last_played)
+            SELECT ?1,id,?2,?2,?4 FROM items WHERE id=?3
             ON CONFLICT(user_id,item_id) DO UPDATE SET position=0, played=excluded.played,
+            last_played=CASE WHEN excluded.played AND progress.played
+                THEN coalesce(progress.last_played,excluded.last_played) ELSE excluded.last_played END,
             play_count=CASE WHEN excluded.played THEN max(1,progress.play_count) ELSE 0 END",
     };
-    sqlx::query(statement)
+    let mut update = sqlx::query(statement)
         .bind(&user.id)
         .bind(set)
-        .bind(id.replace('-', ""))
-        .execute(&app.db)
-        .await?;
+        .bind(id.replace('-', ""));
+    if matches!(flag, Flag::Played) {
+        let requested = options
+            .date_played
+            .as_deref()
+            .map(str::parse::<chrono::DateTime<chrono::Utc>>)
+            .transpose()
+            .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+        let date = set.then(|| requested.unwrap_or_else(chrono::Utc::now).to_rfc3339());
+        update = update.bind(date);
+    }
+    update.execute(&app.db).await?;
     catalog::user_data(State(app), Extension(user), Path(id)).await
 }
