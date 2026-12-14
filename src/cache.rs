@@ -190,6 +190,15 @@ pub struct CachedEntry {
     pub facets: Vec<FacetEntry>,
 }
 
+#[derive(Clone, Copy)]
+pub struct SearchSpan {
+    pub entry_idx: u32,
+    pub start: u32,
+    pub len: u32,
+    pub joined_start: u32,
+    pub joined_len: u32,
+}
+
 pub struct CatalogSnapshot {
     pub entries: Vec<CachedEntry>,
     pub by_id: HashMap<String, usize>,
@@ -197,6 +206,16 @@ pub struct CatalogSnapshot {
     pub non_extra_by_sort: Vec<usize>,
     /// Non-extra movies sorted by `(sort_name, name NOCASE, id)`.
     pub movies_by_sort: Vec<usize>,
+    /// Non-extra movies sorted by `(production_year DESC, id ASC)`.
+    pub movies_by_year_desc: Vec<usize>,
+    /// Contiguous flat search buffer for L2-cache-friendly substring search.
+    pub search_blob: String,
+    pub search_spans: Vec<SearchSpan>,
+    /// Pre-serialized `/Items/Filters2` and `/Items/Filters` JSON for common scopes.
+    pub filters2_all_json: String,
+    pub filters2_movie_json: String,
+    pub filters_legacy_all_json: String,
+    pub filters_legacy_movie_json: String,
     /// Non-extra entries grouped by `raw_parent_id` (entries.parent_id), sorted by `(sort_name, name NOCASE, id)`.
     pub by_parent: HashMap<String, Vec<usize>>,
     /// Non-extra entries grouped by `kind`, sorted by `(sort_name, name NOCASE, id)`.
@@ -231,7 +250,7 @@ pub struct CatalogCache {
 struct CatalogCacheInner {
     snapshot: RwLock<Option<Arc<CatalogSnapshot>>>,
     build_lock: AsyncMutex<()>,
-    progress: RwLock<HashMap<String, HashMap<String, ProgressEntry>>>,
+    progress: RwLock<HashMap<String, Arc<HashMap<String, ProgressEntry>>>>,
     playlists_visible: RwLock<HashMap<String, bool>>,
 }
 
@@ -321,22 +340,21 @@ impl CatalogCache {
         Ok(visible)
     }
 
-    /// Ensures `user_id`'s progress map is loaded in memory, then invokes `f` under a read lock.
-    pub async fn with_user_progress<R>(
+    /// Returns a cheap `Arc` handle to `user_id`'s progress map, loading from DB on miss.
+    pub async fn user_progress(
         &self,
         db: &SqlitePool,
         user_id: &str,
-        f: impl FnOnce(&HashMap<String, ProgressEntry>) -> R,
-    ) -> ApiResult<R> {
+    ) -> ApiResult<Arc<HashMap<String, ProgressEntry>>> {
+        if let Some(map) = self
+            .inner
+            .progress
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(user_id)
+            .cloned()
         {
-            let guard = self
-                .inner
-                .progress
-                .read()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(map) = guard.get(user_id) {
-                return Ok(f(map));
-            }
+            return Ok(map);
         }
         type ProgressRow = (String, i64, bool, bool, i64, Option<String>, Option<f64>);
         let rows: Vec<ProgressRow> = sqlx::query_as(
@@ -365,8 +383,21 @@ impl CatalogCache {
             .progress
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        let map = guard.entry(user_id.to_owned()).or_insert(loaded);
-        Ok(f(map))
+        let map = guard
+            .entry(user_id.to_owned())
+            .or_insert_with(|| Arc::new(loaded));
+        Ok(map.clone())
+    }
+
+    /// Ensures `user_id`'s progress map is loaded in memory, then invokes `f` lock-free.
+    pub async fn with_user_progress<R>(
+        &self,
+        db: &SqlitePool,
+        user_id: &str,
+        f: impl FnOnce(&HashMap<String, ProgressEntry>) -> R,
+    ) -> ApiResult<R> {
+        let map = self.user_progress(db, user_id).await?;
+        Ok(f(&map))
     }
 
     /// Updates a single cached progress row if that user's progress map is loaded.
@@ -381,7 +412,8 @@ impl CatalogCache {
             .progress
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(map) = guard.get_mut(user_id) {
+        if let Some(arc_map) = guard.get_mut(user_id) {
+            let map = Arc::make_mut(arc_map);
             mutate(map.entry(item_id.to_owned()).or_default());
         }
     }
@@ -1207,6 +1239,13 @@ async fn build_snapshot(db: &SqlitePool, server_id: &str) -> ApiResult<CatalogSn
             .cmp(&entries[a].added)
             .then_with(|| entries[a].id.cmp(&entries[b].id))
     });
+    let mut movies_by_year_desc = movies_by_sort.clone();
+    movies_by_year_desc.sort_by(|&a, &b| {
+        entries[b]
+            .production_year
+            .cmp(&entries[a].production_year)
+            .then_with(|| entries[a].id.cmp(&entries[b].id))
+    });
     for list in by_series.values_mut() {
         list.sort_by(|&a, &b| {
             entries[a]
@@ -1216,6 +1255,105 @@ async fn build_snapshot(db: &SqlitePool, server_id: &str) -> ApiResult<CatalogSn
                 .then_with(|| entries[a].id.cmp(&entries[b].id))
         });
     }
+
+    // Build contiguous L2-cache-friendly search table for non-extra entries
+    let mut search_blob = String::with_capacity(non_extra_by_sort.len() * 24);
+    let mut search_spans = Vec::with_capacity(non_extra_by_sort.len());
+    for &idx in &non_extra_by_sort {
+        let e = &entries[idx];
+        let start = search_blob.len() as u32;
+        search_blob.push_str(&e.search_name);
+        let len = (search_blob.len() as u32) - start;
+        let (joined_start, joined_len) = if let Some(joined) = &e.joined_name {
+            let js = search_blob.len() as u32;
+            search_blob.push_str(joined);
+            (js, (search_blob.len() as u32) - js)
+        } else {
+            (0, 0)
+        };
+        search_spans.push(SearchSpan {
+            entry_idx: idx as u32,
+            start,
+            len,
+            joined_start,
+            joined_len,
+        });
+    }
+
+    // Precompute `/Items/Filters` and `/Items/Filters2` JSON for unfiltered & Movie scopes
+    let build_filters_json = |indices: &[usize], legacy: bool| -> String {
+        let mut genres: Vec<(&str, &str)> = Vec::new();
+        let mut seen_genres = HashSet::<(&str, &str)>::new();
+        let mut tags: Vec<&str> = Vec::new();
+        let mut seen_tags = HashSet::<&str>::new();
+        let mut ratings: Vec<&str> = Vec::new();
+        let mut seen_ratings = HashSet::<&str>::new();
+        let mut years = BTreeSet::<i32>::new();
+        let mut audio_langs = BTreeSet::<&str>::new();
+        let mut sub_langs = BTreeSet::<&str>::new();
+        for &idx in indices {
+            let e = &entries[idx];
+            for f in &e.facets {
+                match f.kind {
+                    "Genre" => {
+                        if seen_genres.insert((f.entity_id.as_str(), f.name.as_str())) {
+                            genres.push((f.entity_id.as_str(), f.name.as_str()));
+                        }
+                    }
+                    "Tag" => {
+                        if seen_tags.insert(f.name.as_str()) {
+                            tags.push(f.name.as_str());
+                        }
+                    }
+                    "OfficialRating" if legacy => {
+                        if seen_ratings.insert(f.name.as_str()) {
+                            ratings.push(f.name.as_str());
+                        }
+                    }
+                    "Year" if legacy => {
+                        if let Ok(y) = f.name.parse::<i32>() {
+                            years.insert(y);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !legacy && let Some(pb) = &e.playback {
+                for l in &pb.audio_languages {
+                    audio_langs.insert(l.as_str());
+                }
+                for l in &pb.subtitle_languages {
+                    sub_langs.insert(l.as_str());
+                }
+            }
+        }
+        genres.sort_by(|a, b| cmp_nocase(a.1, b.1).then_with(|| a.0.cmp(b.0)));
+        tags.sort_by(|a, b| cmp_nocase(a, b));
+        if legacy {
+            ratings.sort_by(|a, b| cmp_nocase(a, b));
+            let years_vec: Vec<i32> = years.into_iter().rev().collect();
+            let genre_names: Vec<&str> = genres.iter().map(|(_, n)| *n).collect();
+            json!({"Genres": genre_names, "Tags": tags, "Years": years_vec, "OfficialRatings": ratings}).to_string()
+        } else {
+            let genre_objs: Vec<Value> = genres
+                .iter()
+                .map(|(id, name)| json!({"Id": id, "Name": name}))
+                .collect();
+            let audio: Vec<Value> = audio_langs
+                .into_iter()
+                .map(|l| json!({"Name": l, "Value": l}))
+                .collect();
+            let subs: Vec<Value> = sub_langs
+                .into_iter()
+                .map(|l| json!({"Name": l, "Value": l}))
+                .collect();
+            json!({"Genres": genre_objs, "Tags": tags, "AudioLanguages": audio, "SubtitleLanguages": subs}).to_string()
+        }
+    };
+    let filters2_all_json = build_filters_json(&non_extra_by_sort, false);
+    let filters2_movie_json = build_filters_json(&movies_by_sort, false);
+    let filters_legacy_all_json = build_filters_json(&non_extra_by_sort, true);
+    let filters_legacy_movie_json = build_filters_json(&movies_by_sort, true);
 
     // Build facet inverted indices (indices are already in sort order since we iterate 0..entries.len())
     let mut facet_by_name: HashMap<(&'static str, String), Vec<usize>> = HashMap::new();
@@ -1267,6 +1405,13 @@ async fn build_snapshot(db: &SqlitePool, server_id: &str) -> ApiResult<CatalogSn
         by_id,
         non_extra_by_sort,
         movies_by_sort,
+        movies_by_year_desc,
+        search_blob,
+        search_spans,
+        filters2_all_json,
+        filters2_movie_json,
+        filters_legacy_all_json,
+        filters_legacy_movie_json,
         by_parent,
         by_kind,
         by_series,

@@ -13,9 +13,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use rand::Rng;
 use serde::Deserialize;
 use serde_json::Value;
-use uuid::Uuid;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -223,10 +223,9 @@ async fn info(
         transcode_url.as_deref(),
     );
     out.push_str("],\"PlaySessionId\":\"");
-    let session = Uuid::new_v4();
-    let mut hex = [0u8; 32];
-    out.push_str(session.simple().encode_lower(&mut hex));
-    out.push_str("\"}");
+    let session_id: u128 = rand::thread_rng().r#gen();
+    use std::fmt::Write as _;
+    let _ = write!(out, "{session_id:032x}\"}}");
     Ok(([(header::CONTENT_TYPE, "application/json")], out).into_response())
 }
 

@@ -182,11 +182,15 @@ pub(crate) async fn send_media_path(
     response: axum::http::response::Builder,
 ) -> ApiResult<Response> {
     let has_range = headers.contains_key(header::RANGE);
-    let range_header = headers
-        .get_all(header::RANGE)
-        .iter()
-        .map(|v| v.to_str().ok().map(str::to_owned))
-        .collect::<Vec<_>>();
+    let range_header = if has_range {
+        headers
+            .get_all(header::RANGE)
+            .iter()
+            .map(|v| v.to_str().ok().map(str::to_owned))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let is_head = *method == Method::HEAD;
 
     enum Prepared {
@@ -245,21 +249,17 @@ pub(crate) async fn send_media_path(
             });
         }
         if length <= INLINE_LIMIT {
-            let mut buf = vec![0u8; length as usize];
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::FileExt;
-                file.read_exact_at(&mut buf, start)
+            if start != 0 {
+                file.seek(SeekFrom::Start(start))
                     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
             }
-            #[cfg(not(unix))]
-            {
-                if start != 0 {
-                    file.seek(SeekFrom::Start(start))
-                        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-                }
-                file.read_exact(&mut buf)
-                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+            let mut buf = Vec::with_capacity(length as usize);
+            (&mut file)
+                .take(length)
+                .read_to_end(&mut buf)
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+            if buf.len() as u64 != length {
+                return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
             }
             return Ok(Prepared::Inline {
                 size,
@@ -330,9 +330,8 @@ pub(crate) async fn send_media_path(
                     let to_read = remaining.min(STREAM_CHUNK as u64) as usize;
                     let (file, chunk) =
                         task::spawn_blocking(move || -> io::Result<(std::fs::File, Bytes)> {
-                            let mut buf = vec![0u8; to_read];
-                            let n = file.read(&mut buf)?;
-                            buf.truncate(n);
+                            let mut buf = Vec::with_capacity(to_read);
+                            (&mut file).take(to_read as u64).read_to_end(&mut buf)?;
                             Ok((file, Bytes::from(buf)))
                         })
                         .await

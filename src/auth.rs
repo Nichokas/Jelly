@@ -31,7 +31,8 @@ use std::{
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
-const AUTH_CACHE_LIMIT: usize = 4096;
+const AUTH_CACHE_SHARDS: usize = 16;
+const AUTH_SHARD_LIMIT: usize = 256;
 
 #[derive(Clone)]
 struct CachedAuth {
@@ -46,18 +47,33 @@ struct CacheInner {
     assets: HashMap<[u8; 32], CachedAuth>,
 }
 
-/// In-memory session and image-access token cache, invalidated on every auth mutation.
-#[derive(Clone, Default)]
-pub struct Cache(Arc<RwLock<CacheInner>>);
+#[repr(align(64))]
+#[derive(Default)]
+struct CacheShard(RwLock<CacheInner>);
+
+/// Sharded in-memory session and image-access token cache, invalidated on every auth mutation.
+#[derive(Clone)]
+pub struct Cache(Arc<[CacheShard; AUTH_CACHE_SHARDS]>);
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self(Arc::new(std::array::from_fn(|_| CacheShard::default())))
+    }
+}
 
 impl Cache {
+    #[inline]
+    fn shard(&self, hash: &[u8; 32]) -> &RwLock<CacheInner> {
+        &self.0[(hash[0] as usize) & (AUTH_CACHE_SHARDS - 1)].0
+    }
+
     fn get(
         &self,
         is_token: bool,
         hash: &[u8; 32],
         now: i64,
     ) -> Option<(User, bool, Arc<AtomicI64>)> {
-        let guard = self.0.read().unwrap_or_else(|e| e.into_inner());
+        let guard = self.shard(hash).read().unwrap_or_else(|e| e.into_inner());
         let map = if is_token {
             &guard.tokens
         } else {
@@ -72,32 +88,36 @@ impl Cache {
     }
 
     fn insert(&self, is_token: bool, hash: [u8; 32], entry: CachedAuth) {
-        let mut guard = self.0.write().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.shard(&hash).write().unwrap_or_else(|e| e.into_inner());
         let map = if is_token {
             &mut guard.tokens
         } else {
             &mut guard.assets
         };
-        if map.len() >= AUTH_CACHE_LIMIT {
+        if map.len() >= AUTH_SHARD_LIMIT {
             map.clear();
         }
         map.insert(hash, entry);
     }
 
     pub fn invalidate_session(&self, session_id: &str) {
-        let mut guard = self.0.write().unwrap_or_else(|e| e.into_inner());
-        guard
-            .tokens
-            .retain(|_, entry| entry.user.session_id != session_id);
-        guard
-            .assets
-            .retain(|_, entry| entry.user.session_id != session_id);
+        for shard in self.0.iter() {
+            let mut guard = shard.0.write().unwrap_or_else(|e| e.into_inner());
+            guard
+                .tokens
+                .retain(|_, entry| entry.user.session_id != session_id);
+            guard
+                .assets
+                .retain(|_, entry| entry.user.session_id != session_id);
+        }
     }
 
     pub fn invalidate_user(&self, user_id: &str) {
-        let mut guard = self.0.write().unwrap_or_else(|e| e.into_inner());
-        guard.tokens.retain(|_, entry| entry.user.id != user_id);
-        guard.assets.retain(|_, entry| entry.user.id != user_id);
+        for shard in self.0.iter() {
+            let mut guard = shard.0.write().unwrap_or_else(|e| e.into_inner());
+            guard.tokens.retain(|_, entry| entry.user.id != user_id);
+            guard.assets.retain(|_, entry| entry.user.id != user_id);
+        }
     }
 }
 

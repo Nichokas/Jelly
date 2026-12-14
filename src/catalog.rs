@@ -366,127 +366,66 @@ fn contains(values: &str, value: &str) -> bool {
         .any(|part| part.trim().eq_ignore_ascii_case(value))
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default, rename_all = "camelCase")]
+#[derive(Default)]
 struct Browse {
-    #[serde(skip)]
     album_artists_only: bool,
-    #[serde(skip)]
     related: String,
-    #[serde(alias = "Id")]
     id: String,
-    #[serde(alias = "EnableImages")]
     enable_images: Option<bool>,
-    #[serde(alias = "IncludeArtists")]
     include_artists: Option<bool>,
-    #[serde(alias = "IncludeGenres")]
     include_genres: Option<bool>,
-    #[serde(alias = "NameStartsWithOrGreater")]
     name_starts_with_or_greater: String,
-    #[serde(alias = "NameLessThan")]
     name_less_than: String,
-    #[serde(alias = "Artists")]
     artists: String,
-    #[serde(alias = "ArtistIds")]
     artist_ids: String,
-    #[serde(alias = "ExcludeArtistIds")]
     exclude_artist_ids: String,
-    #[serde(alias = "AlbumArtistIds")]
     album_artist_ids: String,
-    #[serde(alias = "ContributingArtistIds")]
     contributing_artist_ids: String,
-    #[serde(alias = "Albums")]
     albums: String,
-    #[serde(alias = "AlbumIds")]
     album_ids: String,
-
-    #[serde(alias = "ExcludeItemIds")]
     exclude_item_ids: String,
-    #[serde(alias = "EnableUserData")]
     enable_user_data: Option<bool>,
-    #[serde(alias = "EnableTotalRecordCount")]
     enable_total_record_count: Option<bool>,
-    #[serde(alias = "UserId")]
     user_id: Option<String>,
-    #[serde(alias = "InheritFromParent")]
     inherit_from_parent: bool,
-    #[serde(alias = "HasTrailer")]
     has_trailer: Option<bool>,
-    #[serde(alias = "HasThemeSong")]
     has_theme_song: Option<bool>,
-    #[serde(alias = "HasThemeVideo")]
     has_theme_video: Option<bool>,
-    #[serde(alias = "HasSpecialFeature")]
     has_special_feature: Option<bool>,
-    #[serde(alias = "StartIndex")]
     start_index: u32,
-    #[serde(alias = "Limit")]
     limit: Option<u32>,
-    #[serde(alias = "SearchTerm")]
     search_term: String,
-    #[serde(alias = "ParentId")]
     parent_id: String,
-    #[serde(alias = "IncludeItemTypes")]
     include_item_types: String,
-    #[serde(alias = "ExcludeItemTypes")]
     exclude_item_types: String,
-    #[serde(alias = "Recursive")]
     recursive: bool,
-    #[serde(alias = "SeriesId")]
     series_id: String,
-    #[serde(alias = "SeasonId")]
     season_id: String,
-    #[serde(alias = "Season")]
     season: Option<u32>,
-    #[serde(alias = "IsSpecialSeason")]
     is_special_season: Option<bool>,
-    #[serde(alias = "MediaTypes")]
     media_types: String,
-    #[serde(alias = "HasSubtitles")]
     has_subtitles: Option<bool>,
-    #[serde(alias = "SubtitleLanguages")]
     subtitle_languages: String,
-    #[serde(alias = "AudioLanguages")]
     audio_languages: String,
-    #[serde(alias = "Fields")]
     fields: String,
-    #[serde(alias = "IsPlayed")]
     is_played: Option<bool>,
-    #[serde(alias = "IsFavorite")]
     is_favorite: Option<bool>,
-    #[serde(alias = "Filters")]
     filters: String,
-    #[serde(alias = "SortBy")]
     sort_by: String,
-    #[serde(alias = "SortOrder")]
     sort_order: String,
-    #[serde(alias = "Ids")]
     ids: String,
-    #[serde(alias = "Genres")]
     genres: String,
-    #[serde(alias = "GenreIds")]
     genre_ids: String,
-    #[serde(alias = "Studios")]
     studios: String,
-    #[serde(alias = "StudioIds")]
     studio_ids: String,
-    #[serde(alias = "Tags")]
     tags: String,
-    #[serde(alias = "Years")]
     years: String,
-    #[serde(alias = "OfficialRatings")]
     official_ratings: String,
-    #[serde(alias = "PersonIds")]
     person_ids: String,
-    #[serde(alias = "PersonTypes")]
     person_types: String,
-    #[serde(alias = "ExcludePersonTypes")]
     exclude_person_types: String,
-    #[serde(alias = "Person")]
     person: String,
-    #[serde(alias = "AppearsInItemId")]
     appears_in_item_id: String,
-    #[serde(alias = "NameStartsWith")]
     name_starts_with: String,
 }
 
@@ -528,6 +467,55 @@ impl Browse {
     }
 }
 
+fn decode_query_part(input: &str) -> Result<std::borrow::Cow<'_, str>, ApiError> {
+    if !input.as_bytes().iter().any(|&b| b == b'%' || b == b'+') {
+        return Ok(std::borrow::Cow::Borrowed(input));
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                let (Some(hi), Some(lo)) = (hi, lo) else {
+                    return Err(ApiError(StatusCode::BAD_REQUEST));
+                };
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+            }
+            b'%' => return Err(ApiError(StatusCode::BAD_REQUEST)),
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out)
+        .map(std::borrow::Cow::Owned)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
+}
+
+fn push_multi(dst: &mut String, val: &str, sep: char) {
+    if !dst.is_empty() {
+        dst.push(sep);
+    }
+    dst.push_str(val);
+}
+
+fn parse_bool_param(val: &str) -> Result<bool, ApiError> {
+    match val {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(ApiError(StatusCode::BAD_REQUEST)),
+    }
+}
+
 impl FromRequestParts<App> for Browse {
     type Rejection = ApiError;
 
@@ -535,67 +523,199 @@ impl FromRequestParts<App> for Browse {
         parts: &mut axum::http::request::Parts,
         _: &App,
     ) -> ApiResult<Self> {
-        if let Ok(Query(query)) = Query::try_from_uri(&parts.uri) {
-            return Ok(query);
+        let Some(raw) = parts.uri.query() else {
+            return Ok(Self::default());
+        };
+        if raw.is_empty() {
+            return Ok(Self::default());
         }
-        let bad_query = |_| ApiError(StatusCode::BAD_REQUEST);
-        let Query(pairs) =
-            Query::<Vec<(String, String)>>::try_from_uri(&parts.uri).map_err(bad_query)?;
-        let mut merged = std::collections::BTreeMap::<String, String>::new();
-        for (key, value) in pairs {
-            if let Some(existing) = merged.get_mut(&key) {
-                if !matches!(
-                    key.to_ascii_lowercase().as_str(),
-                    "fields"
-                        | "includeitemtypes"
-                        | "excludeitemtypes"
-                        | "mediatypes"
-                        | "subtitlelanguages"
-                        | "audiolanguages"
-                        | "filters"
-                        | "sortby"
-                        | "sortorder"
-                        | "ids"
-                        | "excludeitemids"
-                        | "genres"
-                        | "genreids"
-                        | "artists"
-                        | "artistids"
-                        | "excludeartistids"
-                        | "albumartistids"
-                        | "contributingartistids"
-                        | "albums"
-                        | "albumids"
-                        | "studios"
-                        | "studioids"
-                        | "tags"
-                        | "years"
-                        | "officialratings"
-                        | "personids"
-                        | "persontypes"
-                        | "excludepersontypes"
-                        | "enableimagetypes"
-                ) {
-                    return Err(ApiError(StatusCode::BAD_REQUEST));
+        let mut q = Self::default();
+        let mut seen_single: u64 = 0;
+        let bad = || ApiError(StatusCode::BAD_REQUEST);
+        for pair in raw.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+            let k = decode_query_part(raw_k)?;
+            let v = decode_query_part(raw_v)?;
+            let val = v.as_ref();
+            macro_rules! single {
+                ($bit:expr) => {{
+                    let mask = 1u64 << $bit;
+                    if (seen_single & mask) != 0 {
+                        return Err(bad());
+                    }
+                    seen_single |= mask;
+                }};
+            }
+            match k.as_ref() {
+                "id" | "Id" => {
+                    single!(0);
+                    q.id = val.to_owned();
                 }
-                existing.push(
-                    if matches!(
-                        key.to_ascii_lowercase().as_str(),
-                        "genres" | "artists" | "albums" | "studios" | "tags" | "officialratings"
-                    ) {
-                        '|'
-                    } else {
-                        ','
-                    },
-                );
-                existing.push_str(&value);
-            } else {
-                merged.insert(key, value);
+                "enableImages" | "EnableImages" => {
+                    single!(1);
+                    q.enable_images = Some(parse_bool_param(val)?);
+                }
+                "includeArtists" | "IncludeArtists" => {
+                    single!(2);
+                    q.include_artists = Some(parse_bool_param(val)?);
+                }
+                "includeGenres" | "IncludeGenres" => {
+                    single!(3);
+                    q.include_genres = Some(parse_bool_param(val)?);
+                }
+                "nameStartsWithOrGreater" | "NameStartsWithOrGreater" => {
+                    single!(4);
+                    q.name_starts_with_or_greater = val.to_owned();
+                }
+                "nameLessThan" | "NameLessThan" => {
+                    single!(5);
+                    q.name_less_than = val.to_owned();
+                }
+                "artists" | "Artists" => push_multi(&mut q.artists, val, '|'),
+                "artistIds" | "ArtistIds" => push_multi(&mut q.artist_ids, val, ','),
+                "excludeArtistIds" | "ExcludeArtistIds" => {
+                    push_multi(&mut q.exclude_artist_ids, val, ',')
+                }
+                "albumArtistIds" | "AlbumArtistIds" => {
+                    push_multi(&mut q.album_artist_ids, val, ',')
+                }
+                "contributingArtistIds" | "ContributingArtistIds" => {
+                    push_multi(&mut q.contributing_artist_ids, val, ',')
+                }
+                "albums" | "Albums" => push_multi(&mut q.albums, val, '|'),
+                "albumIds" | "AlbumIds" => push_multi(&mut q.album_ids, val, ','),
+                "excludeItemIds" | "ExcludeItemIds" => {
+                    push_multi(&mut q.exclude_item_ids, val, ',')
+                }
+                "enableUserData" | "EnableUserData" => {
+                    single!(6);
+                    q.enable_user_data = Some(parse_bool_param(val)?);
+                }
+                "enableTotalRecordCount" | "EnableTotalRecordCount" => {
+                    single!(7);
+                    q.enable_total_record_count = Some(parse_bool_param(val)?);
+                }
+                "userId" | "UserId" => {
+                    single!(8);
+                    q.user_id = Some(val.to_owned());
+                }
+                "inheritFromParent" | "InheritFromParent" => {
+                    single!(9);
+                    q.inherit_from_parent = parse_bool_param(val)?;
+                }
+                "hasTrailer" | "HasTrailer" => {
+                    single!(10);
+                    q.has_trailer = Some(parse_bool_param(val)?);
+                }
+                "hasThemeSong" | "HasThemeSong" => {
+                    single!(11);
+                    q.has_theme_song = Some(parse_bool_param(val)?);
+                }
+                "hasThemeVideo" | "HasThemeVideo" => {
+                    single!(12);
+                    q.has_theme_video = Some(parse_bool_param(val)?);
+                }
+                "hasSpecialFeature" | "HasSpecialFeature" => {
+                    single!(13);
+                    q.has_special_feature = Some(parse_bool_param(val)?);
+                }
+                "startIndex" | "StartIndex" => {
+                    single!(14);
+                    q.start_index = val.parse().map_err(|_| bad())?;
+                }
+                "limit" | "Limit" => {
+                    single!(15);
+                    q.limit = Some(val.parse().map_err(|_| bad())?);
+                }
+                "searchTerm" | "SearchTerm" => {
+                    single!(16);
+                    q.search_term = val.to_owned();
+                }
+                "parentId" | "ParentId" => {
+                    single!(17);
+                    q.parent_id = val.to_owned();
+                }
+                "includeItemTypes" | "IncludeItemTypes" => {
+                    push_multi(&mut q.include_item_types, val, ',')
+                }
+                "excludeItemTypes" | "ExcludeItemTypes" => {
+                    push_multi(&mut q.exclude_item_types, val, ',')
+                }
+                "recursive" | "Recursive" => {
+                    single!(18);
+                    q.recursive = parse_bool_param(val)?;
+                }
+                "seriesId" | "SeriesId" => {
+                    single!(19);
+                    q.series_id = val.to_owned();
+                }
+                "seasonId" | "SeasonId" => {
+                    single!(20);
+                    q.season_id = val.to_owned();
+                }
+                "season" | "Season" => {
+                    single!(21);
+                    q.season = Some(val.parse().map_err(|_| bad())?);
+                }
+                "isSpecialSeason" | "IsSpecialSeason" => {
+                    single!(22);
+                    q.is_special_season = Some(parse_bool_param(val)?);
+                }
+                "mediaTypes" | "MediaTypes" => push_multi(&mut q.media_types, val, ','),
+                "hasSubtitles" | "HasSubtitles" => {
+                    single!(23);
+                    q.has_subtitles = Some(parse_bool_param(val)?);
+                }
+                "subtitleLanguages" | "SubtitleLanguages" => {
+                    push_multi(&mut q.subtitle_languages, val, ',')
+                }
+                "audioLanguages" | "AudioLanguages" => push_multi(&mut q.audio_languages, val, ','),
+                "fields" | "Fields" => push_multi(&mut q.fields, val, ','),
+                "isPlayed" | "IsPlayed" => {
+                    single!(24);
+                    q.is_played = Some(parse_bool_param(val)?);
+                }
+                "isFavorite" | "IsFavorite" => {
+                    single!(25);
+                    q.is_favorite = Some(parse_bool_param(val)?);
+                }
+                "filters" | "Filters" => push_multi(&mut q.filters, val, ','),
+                "sortBy" | "SortBy" => push_multi(&mut q.sort_by, val, ','),
+                "sortOrder" | "SortOrder" => push_multi(&mut q.sort_order, val, ','),
+                "ids" | "Ids" => push_multi(&mut q.ids, val, ','),
+                "genres" | "Genres" => push_multi(&mut q.genres, val, '|'),
+                "genreIds" | "GenreIds" => push_multi(&mut q.genre_ids, val, ','),
+                "studios" | "Studios" => push_multi(&mut q.studios, val, '|'),
+                "studioIds" | "StudioIds" => push_multi(&mut q.studio_ids, val, ','),
+                "tags" | "Tags" => push_multi(&mut q.tags, val, '|'),
+                "years" | "Years" => push_multi(&mut q.years, val, ','),
+                "officialRatings" | "OfficialRatings" => {
+                    push_multi(&mut q.official_ratings, val, '|')
+                }
+                "personIds" | "PersonIds" => push_multi(&mut q.person_ids, val, ','),
+                "personTypes" | "PersonTypes" => push_multi(&mut q.person_types, val, ','),
+                "excludePersonTypes" | "ExcludePersonTypes" => {
+                    push_multi(&mut q.exclude_person_types, val, ',')
+                }
+                "person" | "Person" => {
+                    single!(26);
+                    q.person = val.to_owned();
+                }
+                "appearsInItemId" | "AppearsInItemId" => {
+                    single!(27);
+                    q.appears_in_item_id = val.to_owned();
+                }
+                "nameStartsWith" | "NameStartsWith" => {
+                    single!(28);
+                    q.name_starts_with = val.to_owned();
+                }
+                _ => {}
             }
         }
-        let encoded =
-            serde_urlencoded::to_string(merged).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
-        serde_urlencoded::from_str(&encoded).map_err(|_| ApiError(StatusCode::BAD_REQUEST))
+        Ok(q)
     }
 }
 
@@ -1027,7 +1147,36 @@ fn collect_fast_candidates(
     };
 
     // Choose narrowest pre-indexed candidate slice!
-    let base: &[usize] = if !series_id.is_empty() {
+    let search_hits: Vec<usize>;
+    let base: &[usize] = if !query.search_term.is_empty()
+        && series_id.is_empty()
+        && season_id.is_empty()
+        && query.person_ids.is_empty()
+        && query.studio_ids.is_empty()
+        && query.genre_ids.is_empty()
+    {
+        let term = query.search_term.as_str();
+        let blob = snap.search_blob.as_str();
+        search_hits = snap
+            .search_spans
+            .iter()
+            .filter_map(|sp| {
+                let s = &blob[sp.start as usize..(sp.start + sp.len) as usize];
+                if s.contains(term) {
+                    return Some(sp.entry_idx as usize);
+                }
+                if sp.joined_len > 0 {
+                    let j =
+                        &blob[sp.joined_start as usize..(sp.joined_start + sp.joined_len) as usize];
+                    if j.contains(term) {
+                        return Some(sp.entry_idx as usize);
+                    }
+                }
+                None
+            })
+            .collect();
+        &search_hits
+    } else if !series_id.is_empty() {
         snap.by_series.get(&series_id).map_or(&[], Vec::as_slice)
     } else if !season_id.is_empty() {
         snap.by_parent.get(&season_id).map_or(&[], Vec::as_slice)
@@ -1283,7 +1432,7 @@ async fn filters_fast(
         || query.is_played.is_some()
         || contains(&query.filters, "IsPlayed")
         || contains(&query.filters, "IsUnplayed");
-    let simple_slice: Option<&[usize]> = if !needs_progress
+    if !needs_progress
         && query.parent_id.is_empty()
         && query.exclude_item_types.is_empty()
         && query.media_types.is_empty()
@@ -1309,30 +1458,34 @@ async fn filters_fast(
         && query.is_special_season.is_none()
     {
         if query.include_item_types.is_empty() {
-            Some(&snap.non_extra_by_sort)
+            let body = if legacy {
+                snap.filters_legacy_all_json.clone()
+            } else {
+                snap.filters2_all_json.clone()
+            };
+            return Ok(Some(
+                ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+            ));
         } else if query.include_item_types.eq_ignore_ascii_case("Movie") {
-            Some(&snap.movies_by_sort)
-        } else {
-            None
+            let body = if legacy {
+                snap.filters_legacy_movie_json.clone()
+            } else {
+                snap.filters2_movie_json.clone()
+            };
+            return Ok(Some(
+                ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+            ));
         }
-    } else {
-        None
-    };
+    }
 
-    let owned_matched: Vec<usize>;
-    let indices: &[usize] = if let Some(slice) = simple_slice {
-        slice
+    let indices: Vec<usize> = if needs_progress {
+        app.catalog
+            .with_user_progress(&app.db, &user.id, |prog| {
+                collect_fast_candidates(&snap, query, &Page::Library, Some(prog))
+            })
+            .await?
     } else {
-        owned_matched = if needs_progress {
-            app.catalog
-                .with_user_progress(&app.db, &user.id, |prog| {
-                    collect_fast_candidates(&snap, query, &Page::Library, Some(prog))
-                })
-                .await?
-        } else {
-            collect_fast_candidates(&snap, query, &Page::Library, None)
-        };
-        &owned_matched
+        collect_fast_candidates(&snap, query, &Page::Library, None)
     };
 
     let mut genres: Vec<(&str, &str)> = Vec::new();
@@ -1345,7 +1498,7 @@ async fn filters_fast(
     let mut audio_langs = BTreeSet::<&str>::new();
     let mut sub_langs = BTreeSet::<&str>::new();
 
-    for &idx in indices {
+    for idx in indices {
         let e = &snap.entries[idx];
         for f in &e.facets {
             match f.kind {
@@ -1473,20 +1626,25 @@ async fn browse_fast(
         && query.season.is_none()
         && query.is_special_season.is_none();
 
-    let presorted_slice: Option<&[usize]> = if is_simple_unfiltered && !desc {
+    let presorted_slice: Option<&[usize]> = if is_simple_unfiltered {
         let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
         match (
             page,
             sort_key,
+            desc,
             parent.as_str(),
             query.include_item_types.as_str(),
         ) {
-            (Page::Library, "sortname", MOVIES, "" | "Movie" | "movie") => {
+            (Page::Library, "sortname", false, MOVIES, "" | "Movie" | "movie") => {
                 Some(&snap.movies_by_sort)
             }
-            (Page::Library, "sortname", "", "Movie" | "movie") => Some(&snap.movies_by_sort),
-            (Page::Library, "sortname", "", "") => Some(&snap.non_extra_by_sort),
-            (Page::Latest, "datecreated", "", "") => Some(&snap.by_added_desc),
+            (Page::Library, "sortname", false, "", "Movie" | "movie") => Some(&snap.movies_by_sort),
+            (Page::Library, "productionyear", true, MOVIES | "", "Movie" | "movie")
+            | (Page::Library, "productionyear", true, MOVIES, "") => {
+                Some(&snap.movies_by_year_desc)
+            }
+            (Page::Library, "sortname", false, "", "") => Some(&snap.non_extra_by_sort),
+            (Page::Latest, "datecreated", false, "", "") => Some(&snap.by_added_desc),
             _ => None,
         }
     } else {
