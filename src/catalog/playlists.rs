@@ -681,35 +681,15 @@ async fn tracks(
         }
         items.push(dto);
     }
-    if query.enable_images != Some(false) && query.image_type_limit != Some(0) {
-        for chunk in items.chunks_mut(500) {
-            artwork::attach(app, chunk).await?;
-        }
-        if !query.image_types.is_empty() {
-            let enabled = |kind: &str| {
-                query
-                    .image_types
-                    .iter()
-                    .any(|t| t.eq_ignore_ascii_case(kind))
-            };
-            for dto in &mut items {
-                dto["ImageTags"]
-                    .as_object_mut()
-                    .unwrap()
-                    .retain(|kind, _| enabled(kind));
-                if !enabled("Backdrop") {
-                    dto["BackdropImageTags"] = json!([]);
-                    dto.as_object_mut()
-                        .unwrap()
-                        .remove("ParentBackdropImageTags");
-                    dto.as_object_mut().unwrap().remove("ParentBackdropItemId");
-                }
-                if !enabled("Primary") {
-                    dto.as_object_mut().unwrap().remove("SeriesPrimaryImageTag");
-                }
-            }
-        }
+    for chunk in items.chunks_mut(500) {
+        artwork::attach(app, chunk).await?;
     }
+    let enable_images = if query.image_type_limit == Some(0) {
+        Some(false)
+    } else {
+        query.enable_images
+    };
+    artwork::apply_image_options(&mut items, enable_images, &query.image_types.join(","));
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start,"TotalRecordCount":total}),
     ))

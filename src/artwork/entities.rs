@@ -127,20 +127,64 @@ async fn image(
         return Err(not_found);
     }
     let media = app.media_dir.clone();
+    let lookup = name.clone();
     let found = task::spawn_blocking(move || {
-        images(&media, kind, &name)?
+        images(&media, kind, &lookup)?
             .into_iter()
             .find(|found| found.image == image && found.index == index)
     })
     .await
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
-    .ok_or(not_found)?;
-    let picture = Picture {
-        origin: Origin::Local(found.path),
-        tag: found.tag,
-        size: found.size,
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let picture = if let Some(found) = found {
+        Picture {
+            origin: Origin::Local(found.path),
+            tag: found.tag,
+            size: found.size,
+        }
+    } else {
+        inherited(&app, kind, &name, image, index)
+            .await?
+            .ok_or(not_found)?
     };
     serve(&app, cache, picture, query, &method, &headers).await
+}
+
+async fn inherited(
+    app: &App,
+    kind: Kind,
+    name: &str,
+    image: &'static str,
+    index: u32,
+) -> ApiResult<Option<Picture>> {
+    if kind != Kind::Genre || image != "Primary" || index != 0 {
+        return Ok(None);
+    }
+    let row: Option<(String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT owner,path,tag,size,origin FROM item_images WHERE image_type=?1 AND image_index=0
+         AND owner=(SELECT min(owner) FROM facets WHERE kind='Genre' AND entity_id=?2
+             AND owner IN (SELECT owner FROM item_images WHERE image_type=?1)) LIMIT 1",
+    )
+    .bind(image)
+    .bind(entity_id(kind, name))
+    .fetch_optional(&app.db)
+    .await?;
+    let Some((owner, path, tag, size, origin)) = row else {
+        return Ok(None);
+    };
+    let origin = match origin {
+        0 => Origin::Local(path),
+        1 => Origin::Downloaded {
+            owner,
+            kind: image,
+            path,
+        },
+        _ => Origin::Uploaded(path),
+    };
+    Ok(Some(Picture {
+        origin,
+        tag,
+        size: size as u64,
+    }))
 }
 
 /// Matches the IDs the scanner and metadata reader give entities.
@@ -335,6 +379,11 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     if found.is_empty() {
         return Ok(());
     }
+    for images in found.values() {
+        for image in images {
+            super::analyze_local(&app.media_dir, &image.path, &image.tag).await;
+        }
+    }
     let tag = |wanted: &(Kind, String), image: &str| {
         found
             .get(wanted)?
@@ -354,6 +403,7 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
                     item["ImageTags"][image] = json!(tag);
                 }
             }
+            super::refresh_blur_hashes(item, None);
         }
         for person in item["People"].as_array_mut().into_iter().flatten() {
             let wanted = (

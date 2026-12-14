@@ -326,17 +326,16 @@ async fn render(
         .map(|item| item.dto(app, user, &request.fields))
         .collect::<ApiResult<_>>()?;
     crate::versions::attach(app, user, &mut items).await?;
-    if request.enable_images != Some(false) {
-        artwork::attach(app, &mut items).await?;
-    }
+    artwork::attach(app, &mut items).await?;
+    artwork::apply_image_options(
+        &mut items,
+        request.enable_images,
+        &request.enable_image_types,
+    );
     for item in &mut items {
         let Some(fields) = item.as_object_mut() else {
             continue;
         };
-        if request.enable_images == Some(false) {
-            fields.remove("ImageTags");
-            fields.remove("BackdropImageTags");
-        }
         if request.enable_user_data == Some(false) {
             fields.remove("UserData");
         }

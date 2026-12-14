@@ -203,7 +203,7 @@ def browse_metadata(address, token, movie, info, show):
     page = get('/Genres?limit=1&startIndex=1')
     assert page['TotalRecordCount'] == 2 and page['Items'][0]['Name'] == 'Mystery'
     assert get('/Genres?limit=0')['TotalRecordCount'] == 2
-    assert get('/Studios?parentId=' + show['ParentId'])['Items'] == []
+    assert get('/Studios?parentId=' + get('/Items/' + show['Id'])['ParentId'])['Items'] == []
     assert get('/Items/Filters?includeItemTypes=Movie') == {
         'Genres': ['Drama', 'Mystery'], 'Years': [2024], 'Tags': ['Rain'], 'OfficialRatings': ['PG']}
     assert get('/Items/Filters2?includeItemTypes=Series')['Genres'] == [{'Id': genre['Id'], 'Name': 'Drama'}]
@@ -353,7 +353,8 @@ def television(directory):
         tv = next(view['Id'] for view in views if view['CollectionType'] == 'tvshows')
         show, = get(f'/Items?parentId={tv}&fields=Path&fields=MediaSourceCount')['Items']
         show_id = show['Id']
-        assert show['Type'] == 'Series' and show['ChildCount'] == 2
+        assert show['Type'] == 'Series'
+        assert get('/Items/' + show_id)['ChildCount'] == 2
         assert get('/Items/Counts')['EpisodeCount'] == 4
         assert get('/Items/Counts')['MovieCount'] == 2
         assert get('/Search/Hints?searchTerm=Pilot&includeItemTypes=Series')['SearchHints'][0]['ItemId'] == show_id

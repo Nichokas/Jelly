@@ -342,6 +342,7 @@ pub(super) async fn attach<'a>(
         if matches!(item.kind.as_str(), "Audio" | ALBUM) {
             if let Some(year) = t.year {
                 data["ProductionYear"] = json!(year);
+                data["PremiereDate"] = json!(format!("{year:04}-01-01T00:00:00Z"));
             }
             let (name, id) = if item.kind == ALBUM {
                 (&t.album_artist, &t.album_artist_id)
