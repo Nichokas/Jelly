@@ -985,6 +985,28 @@ pub async fn report(app: &App, user: &User, kind: Report, info: PlaybackInfo) ->
 }
 
 /// Records that the caller's session is still playing.
+/// Closes the WebSockets and SyncPlay membership of every live session whose row is gone.
+/// Call after a change commits that deletes sessions, so revoked clients disconnect at once.
+pub async fn reconcile(app: &App) {
+    let live = app.sessions.live();
+    if live.is_empty() {
+        return;
+    }
+    let Ok(kept) = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM sessions WHERE id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(Value::from(live.clone()).to_string())
+    .fetch_all(&app.db)
+    .await
+    else {
+        return;
+    };
+    for session in live.into_iter().filter(|id| !kept.contains(id)) {
+        app.sessions.revoke(&session);
+        crate::syncplay::session_ended(app, &session).await;
+    }
+}
+
 pub fn ping(app: &App, user: &User) {
     let now = chrono::Utc::now().timestamp();
     app.sessions.update(user.session_id(), |activity| {

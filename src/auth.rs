@@ -32,6 +32,8 @@ pub struct User {
     pub(crate) session_id: String,
     stale: bool,
     admin: bool,
+    /// The `JFRS_USER` account of whoever runs the server.
+    operator: bool,
     downloads: bool,
     pub(crate) audio_transcoding: bool,
     pub(crate) video_transcoding: bool,
@@ -560,7 +562,7 @@ pub async fn require(
     let mut user = sqlx::query_as::<_, User>(&format!(
         "SELECT users.id, users.name, sessions.id AS session_id,
             COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
-            users.is_admin AS admin, users.allow_downloads AS downloads,
+            users.is_admin AS admin, users.environment AS operator, users.allow_downloads AS downloads,
             users.audio_transcoding, users.video_transcoding, {}
          {query} AND expires_at > unixepoch() AND NOT users.is_disabled",
         *USER_COLUMNS
@@ -605,6 +607,12 @@ impl User {
             .fetch_one(&app.db)
             .await?;
         Ok(users::configuration::dto(&stored))
+    }
+
+    /// Administrators, plus the `JFRS_USER` operator even without `JFRS_ADMIN=1`. Jellyfin's
+    /// first account is always an administrator; Jelly's operator may at least rescan.
+    pub fn can_scan(&self, app: &App) -> bool {
+        self.operator || self.is_admin(app)
     }
 
     pub fn is_admin(&self, app: &App) -> bool {

@@ -25,6 +25,16 @@ ADMIN_AUTH="Authorization: MediaBrowser Client=\"repro\", Device=\"repro\", Devi
 
 `ALICE_TOKEN` is a default non-administrator token. `ADMIN_TOKEN` is an administrator token. The examples show Jelly. Repeat them against `$UPSTREAM` with a token minted by the upstream server to reproduce the oracle behavior.
 
+## Resolution
+
+| Finding | Status |
+| --- | --- |
+| AUTH-1 | Fixed. `POST /Library/Refresh` and the webhooks need an administrator or the `JFRS_USER` operator, who is not always an administrator in Jelly. An empty `Updates` list is a no-op. |
+| AUTH-2 | Fixed. `sessions::reconcile` closes live sockets after password changes, disabling, device removal and account deletion. |
+| AUTH-3 | Fixed. `/Library/MediaFolders` requires an administrator. |
+| AUTH-4 | Fixed. Default metadata options require an administrator. |
+| AUTH-5 | Open. Waiting on the client flow comparison before rejecting legacy credential headers that clients may still send. |
+
 ## AUTH-1. Medium. Any authenticated user can start full library scans
 
 `POST /Library/Refresh` requires administrator access in Jellyfin 12.4. Jelly requires only a valid user token. The five media-update webhook aliases route to the same full scan. Even an empty update scans and indexes new files in Jelly.

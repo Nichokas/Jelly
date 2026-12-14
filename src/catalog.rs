@@ -36,7 +36,7 @@ pub fn routes() -> Router<App> {
         .merge(years::routes())
         .route("/UserViews", get(views))
         .route("/UserViews/GroupingOptions", get(grouping_options))
-        .route("/Library/MediaFolders", get(views))
+        .route("/Library/MediaFolders", get(media_folders))
         .route("/Items", get(list).delete(delete_groups))
         .route("/Items/Root", get(root))
         .route("/Items/Suggestions", get(suggestions))
@@ -194,6 +194,15 @@ async fn suggestions(
         query.include_item_types = "Movie,Episode,Audio".into();
     }
     browse(&app, &user, query, Page::Library).await
+}
+
+/// Jellyfin 12.4 restricts the media folder list to administrators.
+async fn media_folders(
+    _: crate::diagnostics::Admin,
+    state: State<App>,
+    user: Extension<User>,
+) -> ApiResult<Json<Value>> {
+    views(state, user).await
 }
 
 async fn views(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<Json<Value>> {

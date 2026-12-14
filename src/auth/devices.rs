@@ -217,6 +217,7 @@ async fn remove(
     .bind(query.required()?)
     .fetch_all(&app.db)
     .await?;
+    crate::sessions::reconcile(&app).await;
     if !live.contains(&true) {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }

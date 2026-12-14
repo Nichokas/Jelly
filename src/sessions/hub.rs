@@ -212,6 +212,11 @@ impl Hub {
         delivered
     }
 
+    /// Sessions with live WebSockets or activity.
+    pub fn live(&self) -> Vec<String> {
+        self.state().sessions.keys().cloned().collect()
+    }
+
     /// Forgets `session` and closes its WebSockets. Call after its database row is deleted.
     pub fn revoke(&self, session: &str) {
         let state = &mut *self.state();

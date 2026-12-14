@@ -559,7 +559,7 @@ def check(directory):
         suggested = request(address, '/Items/Suggestions?type=Movie&type=Audio&mediaType=Video&enableTotalRecordCount=true', token)
         assert suggested['TotalRecordCount'] == 1 and suggested['Items'][0]['Type'] == 'Movie'
         assert not request(address, '/Items/Suggestions?type=Movie&startIndex=1', token)['Items']
-        assert request(address, '/Library/MediaFolders', token)['Items'] == views
+        request(address, '/Library/MediaFolders', token, status=403)  # administrators only, as in Jellyfin 12.4
         assert request(address, '/UserViews/GroupingOptions', token) == [
             {'Name': view['Name'], 'Id': view['Id']} for view in views]
         folder = next(view['Id'] for view in views if view['CollectionType'] == 'movies')
@@ -644,7 +644,8 @@ def check(directory):
         state = request(address, f'/UserItems/{item}/UserData', token)
         assert state['Played'] and state['PlayCount'] == 1 and state['PlaybackPositionTicks'] == 0
         audio.unlink()
-        request(address, '/Library/Refresh', token, method='POST', status=204)
+        request(address, '/Library/Refresh', token, method='POST', status=403)
+        request(address, '/Library/Refresh', other, method='POST', status=204)
         assert request(address, '/Items', token)['TotalRecordCount'] == 1
         saved = movie.rename(directory / 'outside.mp4')
         movie.symlink_to(saved)

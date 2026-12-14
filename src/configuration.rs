@@ -112,7 +112,7 @@ async fn first_user(_: Admin, State(app): State<App>) -> ApiResult<Json<Value>> 
     Ok(Json(json!({"Name":name})))
 }
 
-async fn metadata(State(app): State<App>) -> Json<Value> {
+async fn metadata(_: Admin, State(app): State<App>) -> Json<Value> {
     let providers: Vec<_> = app
         .tmdb
         .is_some()

@@ -86,6 +86,17 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// `POST /Library/Refresh`, which Jellyfin 12.4 restricts to administrators.
+async fn refresh_library(
+    State(app): State<App>,
+    axum::Extension(user): axum::Extension<auth::User>,
+) -> ApiResult<StatusCode> {
+    if !user.can_scan(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    refresh(State(app)).await
+}
+
 async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
     let stats = scan::scan(&app).await.map_err(|error| {
         eprintln!("Scan failed: {error:#}");
@@ -95,6 +106,27 @@ async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
     diagnostics::scan_completed(&app, &stats).await?;
     tmdb::notify(&app);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Media update webhooks (Sonarr, Radarr). Jelly only scans whole libraries. A report whose
+/// `Updates` list is empty changes nothing, as in Jellyfin 12.4.
+async fn media_updated(
+    State(app): State<App>,
+    axum::Extension(user): axum::Extension<auth::User>,
+    body: axum::body::Bytes,
+) -> ApiResult<StatusCode> {
+    let report: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let empty = ["Updates", "updates"]
+        .iter()
+        .find_map(|key| report.get(*key)?.as_array())
+        .is_some_and(Vec::is_empty);
+    if empty {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if !user.can_scan(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    refresh(State(app)).await
 }
 
 async fn utc_time() -> Json<Value> {
@@ -155,12 +187,12 @@ fn router(
         .merge(versions::routes())
         .route("/System/Info", get(configuration::info))
         .route("/System/Endpoint", get(endpoint))
-        .route("/Library/Refresh", post(refresh))
-        .route("/Library/Media/Updated", post(refresh))
-        .route("/Library/Movies/Added", post(refresh))
-        .route("/Library/Movies/Updated", post(refresh))
-        .route("/Library/Series/Added", post(refresh))
-        .route("/Library/Series/Updated", post(refresh))
+        .route("/Library/Refresh", post(refresh_library))
+        .route("/Library/Media/Updated", post(media_updated))
+        .route("/Library/Movies/Added", post(media_updated))
+        .route("/Library/Movies/Updated", post(media_updated))
+        .route("/Library/Series/Added", post(media_updated))
+        .route("/Library/Series/Updated", post(media_updated))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
     Router::new()
         .merge(auth::public_routes())

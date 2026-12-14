@@ -421,6 +421,7 @@ async fn remove(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    crate::sessions::reconcile(&app).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -616,6 +617,7 @@ async fn update_policy(
         revoke(&mut tx, &id, None).await?;
     }
     tx.commit().await?;
+    crate::sessions::reconcile(&app).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -688,6 +690,7 @@ async fn password(
     }
     revoke(&mut tx, &id, own.then_some(user.session_id.as_str())).await?;
     tx.commit().await?;
+    crate::sessions::reconcile(&app).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
