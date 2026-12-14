@@ -965,6 +965,18 @@ async fn analyze(app: &App) -> ApiResult<RunStats> {
     Ok(stats)
 }
 
+/// Removes cache rows left behind by catalog or file changes.
+pub async fn clean_cache(app: &App) -> ApiResult<()> {
+    for table in ["intro_skipper_fingerprints", "intro_skipper_evidence"] {
+        sqlx::query(&format!(
+            "DELETE FROM {table} WHERE NOT EXISTS(SELECT 1 FROM items WHERE items.id={table}.item_id)"
+        ))
+        .execute(&app.db)
+        .await?;
+    }
+    invalidate_changed_files(app).await
+}
+
 /// Runs one analysis pass. Concurrent scheduled and automatic invocations coalesce.
 pub async fn run(app: &App) -> ApiResult<()> {
     let Ok(_running) = RUNNING.try_lock() else {

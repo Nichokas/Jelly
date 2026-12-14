@@ -22,6 +22,9 @@ pub const CONFIGURATION_FILE: &str = "IntroSkipper.xml";
 pub const TASK_ID: &str = "eed9a58097ab2f196265820308ec2e1c";
 pub const TASK_KEY: &str = "IntroSkipperDetectSegmentsTask";
 pub const TASK_NAME: &str = "Detect and Analyze Media Segments";
+pub const CACHE_TASK_ID: &str = "b7cabb1a9d27d0f0177c6e370ad35384";
+pub const CACHE_TASK_KEY: &str = "CPBIntroSkipperCleanCache";
+pub const CACHE_TASK_NAME: &str = "Clean Intro Skipper Cache";
 pub const IMAGE: &[u8] = include_bytes!("intro_skipper.png");
 
 const BAD_REQUEST: ApiError = ApiError(StatusCode::BAD_REQUEST);

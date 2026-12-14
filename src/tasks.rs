@@ -21,6 +21,7 @@ enum Job {
     Scan,
     CleanActivityLog,
     DetectMediaSegments,
+    CleanIntroSkipperCache,
 }
 
 struct Definition {
@@ -33,7 +34,12 @@ struct Definition {
     triggers_key: &'static str,
 }
 
-const JOBS: [Job; 3] = [Job::Scan, Job::CleanActivityLog, Job::DetectMediaSegments];
+const JOBS: [Job; 4] = [
+    Job::Scan,
+    Job::CleanActivityLog,
+    Job::DetectMediaSegments,
+    Job::CleanIntroSkipperCache,
+];
 
 impl Job {
     fn definition(self) -> &'static Definition {
@@ -66,6 +72,15 @@ impl Job {
                 result_key: "intro_skipper_detect_result",
                 triggers_key: "intro_skipper_detect_triggers",
             },
+            Self::CleanIntroSkipperCache => &Definition {
+                id: crate::plugins::intro_skipper::CACHE_TASK_ID,
+                key: crate::plugins::intro_skipper::CACHE_TASK_KEY,
+                name: crate::plugins::intro_skipper::CACHE_TASK_NAME,
+                description: "Clear Intro Skipper cache of unused rows.",
+                category: "Intro Skipper",
+                result_key: "intro_skipper_clean_cache_result",
+                triggers_key: "intro_skipper_clean_cache_triggers",
+            },
         }
     }
 
@@ -77,9 +92,11 @@ impl Job {
 
     async fn available(self, app: &App) -> bool {
         match self {
-            Self::DetectMediaSegments => crate::plugins::intro_skipper::active(app)
-                .await
-                .unwrap_or(false),
+            Self::DetectMediaSegments | Self::CleanIntroSkipperCache => {
+                crate::plugins::intro_skipper::active(app)
+                    .await
+                    .unwrap_or(false)
+            }
             _ => true,
         }
     }
@@ -114,6 +131,9 @@ impl Job {
             }
             Self::DetectMediaSegments => {
                 crate::plugins::intro_skipper::detect::run(app).await?;
+            }
+            Self::CleanIntroSkipperCache => {
+                crate::plugins::intro_skipper::detect::clean_cache(app).await?;
             }
         }
         Ok(())

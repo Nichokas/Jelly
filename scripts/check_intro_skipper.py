@@ -14,6 +14,7 @@ from pathlib import Path
 ID = 'c83d86bba1e04c35a113e2101cf4ee6b'
 VERSION = '12.0.8.0'
 TASK = 'eed9a58097ab2f196265820308ec2e1c'
+CACHE_TASK = 'b7cabb1a9d27d0f0177c6e370ad35384'
 RATE = 44100
 INTRO_SECONDS = 18.0
 CREDITS_SECONDS = 20.0
@@ -208,6 +209,19 @@ def run(check, directory):
         assert task['Name'] == 'Detect and Analyze Media Segments'
         assert task['Category'] == 'Intro Skipper' and not task['IsHidden']
         assert task['Triggers'] == [{'Type': 'DailyTrigger', 'TimeOfDayTicks': 0}]
+        cache_task, = [task for task in request('/ScheduledTasks') if task['Id'] == CACHE_TASK]
+        assert cache_task['Key'] == 'CPBIntroSkipperCleanCache'
+        assert cache_task['Name'] == 'Clean Intro Skipper Cache'
+        assert cache_task['Category'] == 'Intro Skipper' and cache_task['Triggers'] == []
+        assert cache_task['Description'] == 'Clear Intro Skipper cache of unused rows.'
+        request('/ScheduledTasks/Running/' + CACHE_TASK, method='POST', status=204)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            cache_task = request('/ScheduledTasks/' + CACHE_TASK)
+            if cache_task['State'] == 'Idle' and cache_task.get('LastExecutionResult', {}).get('Status') == 'Completed':
+                break
+            time.sleep(.2)
+        assert cache_task['State'] == 'Idle'
         request('/ScheduledTasks/Running/' + TASK, method='POST', status=204)
         task = wait_for_task(request)
         assert task['LastExecutionResult']['Key'] == 'IntroSkipperDetectSegmentsTask'
@@ -279,12 +293,13 @@ def run(check, directory):
         request(plugin_path + '/' + VERSION + '/Disable', method='POST', status=204)
         plugin, = [plugin for plugin in request('/Plugins') if plugin['Id'] == ID]
         assert plugin['Status'] == 'Disabled'
-        assert not [task for task in request('/ScheduledTasks') if task['Id'] == TASK]
+        assert not [task for task in request('/ScheduledTasks') if task['Id'] in (TASK, CACHE_TASK)]
         request(plugin_path + '/' + VERSION + '/Enable', method='POST', status=204)
         assert [task for task in request('/ScheduledTasks') if task['Id'] == TASK]
+        assert [task for task in request('/ScheduledTasks') if task['Id'] == CACHE_TASK]
         request(plugin_path, method='DELETE', status=204)
         assert not [plugin for plugin in request('/Plugins') if plugin['Id'] == ID]
-        assert not [task for task in request('/ScheduledTasks') if task['Id'] == TASK]
+        assert not [task for task in request('/ScheduledTasks') if task['Id'] in (TASK, CACHE_TASK)]
         print('PASS: Intro Skipper package, configuration, detection accuracy, persistence, access filtering and lifecycle; worst boundary error %.3fs' % worst)
 
     # Results remain visible from SQLite after a restart, before any manual task invocation.
