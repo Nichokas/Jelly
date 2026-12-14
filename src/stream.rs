@@ -129,11 +129,13 @@ async fn stream(
     Extension(user): Extension<crate::auth::User>,
     Extension(kind): Extension<&'static str>,
     Path((id, resource)): Path<(String, String)>,
-    Query(options): Query<crate::transcode::StreamOptions>,
+    Query(params): Query<Vec<(String, String)>>,
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let id = crate::versions::resolve(&app, &id, options.media_source_id.as_deref()).await?;
+    use crate::transcode::{Media, Output, Params, progressive};
+    let params = Params(params);
+    let id = crate::versions::resolve(&app, &id, params.get("MediaSourceId")).await?;
     let (path, container): (String, String) =
         sqlx::query_as("SELECT path, container FROM items WHERE id = ? AND kind = ?")
             .bind(id.replace('-', ""))
@@ -141,38 +143,36 @@ async fn stream(
             .fetch_optional(&app.db)
             .await?
             .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let convert = resource == "stream.ts" && kind == "Movie" && options.convert();
-    if convert && !user.video_transcoding {
-        return Err(ApiError(StatusCode::FORBIDDEN));
-    }
-    if convert && let Some(index) = options.audio_stream_index {
-        let valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM items, json_each(items.streams) AS track
-             WHERE items.id=? AND track.value->>'Type'='Audio' AND track.value->>'Index'=?)",
-        )
-        .bind(id.replace('-', ""))
-        .bind(index)
-        .fetch_one(&app.db)
-        .await?;
-        if !valid {
-            return Err(ApiError(StatusCode::BAD_REQUEST));
+    let extension = resource.strip_prefix("stream.");
+    // Like Jellyfin, a request that is not `static` converts when it names another container
+    // or codecs. Plain requests for the original container still serve the file.
+    let convert = kind == "Movie"
+        && match params.get("static") {
+            Some(value) => !value.eq_ignore_ascii_case("true"),
+            None => {
+                extension.is_some_and(|ext| !ext.eq_ignore_ascii_case(&container))
+                    || params.get("VideoCodec").is_some()
+                    || params.get("AudioCodec").is_some()
+            }
+        };
+    if let (true, Some(output)) = (convert, extension.and_then(Output::progressive)) {
+        if !user.video_transcoding {
+            return Err(ApiError(StatusCode::FORBIDDEN));
         }
+        let media = Media::load(&app, &id, None).await?;
+        let owner = params.owner(&user, crate::auth::parameter(&headers, "DeviceId"));
+        return progressive(&app, owner, media, &params, output, method).await;
     }
-    if !convert
-        && resource != "stream"
+    if resource != "stream"
         && !resource
             .strip_prefix("stream.")
             .is_some_and(|ext| ext.eq_ignore_ascii_case(&container))
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-
     let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-    if convert {
-        return crate::transcode::encode(app.encoder, file, options, method).await;
-    }
     send_file(
         file,
         size,

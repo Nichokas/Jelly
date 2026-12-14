@@ -1,72 +1,627 @@
-use crate::{ApiError, ApiResult, scan::DEMUXERS};
+//! FFmpeg video conversion. One [`Plan`] drives both progressive streams and HLS segments.
+mod jobs;
+
+use crate::{ApiError, ApiResult, App, auth::User, scan::DEMUXERS, stream::open_media_file};
 use axum::{
     body::Body,
     http::{Method, StatusCode, header},
     response::Response,
 };
 use futures_util::{StreamExt, stream};
-use serde::Deserialize;
-use std::{io, process::Stdio, sync::Arc, time::Duration};
-use tokio::{fs::File, process::Command, sync::Semaphore, time::timeout};
+pub use jobs::{Encodings, Owner};
+use serde_json::Value;
+use std::{path::Path, process::Stdio, str::FromStr, time::Duration};
+use tokio::{
+    process::{Child, Command},
+    sync::{OwnedSemaphorePermit, oneshot, watch},
+    task,
+    time::timeout,
+};
 use tokio_util::io::ReaderStream;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StreamOptions {
-    #[serde(alias = "MediaSourceId")]
-    pub media_source_id: Option<String>,
-    #[serde(rename = "static", alias = "Static")]
-    direct: Option<bool>,
-    #[serde(alias = "VideoCodec")]
-    video_codec: Option<String>,
-    #[serde(alias = "AudioCodec")]
-    audio_codec: Option<String>,
-    #[serde(alias = "AudioStreamIndex")]
-    pub(crate) audio_stream_index: Option<u32>,
-    #[serde(alias = "VideoBitRate")]
-    video_bit_rate: Option<u32>,
-    #[serde(alias = "MaxHeight")]
-    max_height: Option<u32>,
-    #[serde(alias = "StartTimeTicks")]
-    start_time_ticks: Option<u64>,
+const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST);
+
+/// Query parameters matched without regard to case, as ASP.NET binds them.
+pub struct Params(pub Vec<(String, String)>);
+
+impl Params {
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .filter(|value| !value.is_empty())
+    }
+
+    pub fn number<T: FromStr>(&self, name: &str) -> ApiResult<Option<T>> {
+        self.get(name)
+            .map(|value| value.parse().map_err(|_| BAD))
+            .transpose()
+    }
+
+    fn flag(&self, name: &str) -> Option<bool> {
+        self.get(name)
+            .map(|value| value.eq_ignore_ascii_case("true"))
+    }
+
+    fn list(&self, name: &str) -> Vec<String> {
+        self.get(name)
+            .map(|value| {
+                value
+                    .split(',')
+                    .map(|codec| codec.trim().to_ascii_lowercase())
+                    .filter(|codec| !codec.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The client's play session, which owns at most one conversion.
+    pub fn owner(&self, user: &User, device: Option<&str>) -> Owner {
+        Owner {
+            user: user.id.clone(),
+            session: self.get("PlaySessionId").unwrap_or_default().to_owned(),
+            device: self
+                .get("DeviceId")
+                .or(device)
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
 }
 
-impl StreamOptions {
-    pub fn convert(&self) -> bool {
-        self.direct == Some(false)
+/// An indexed video file and its probed tracks, including external subtitles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Media {
+    pub id: String,
+    path: String,
+    size: i64,
+    pub duration_ticks: Option<i64>,
+    streams: Vec<Value>,
+}
+
+impl Media {
+    pub async fn load(app: &App, id: &str, source: Option<&str>) -> ApiResult<Self> {
+        let id = crate::versions::resolve(app, id, source).await?;
+        let row: (String, i64, Option<i64>, String, String) = sqlx::query_as(
+            "SELECT path,size,duration_ticks,streams,(SELECT json_group_array(json(stream)
+                ORDER BY stream_index) FROM subtitles WHERE owner=items.id)
+             FROM items WHERE id=? AND kind='Movie'",
+        )
+        .bind(&id)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        let (path, size, duration_ticks, streams, external) = row;
+        let parse = |text: &str| {
+            serde_json::from_str::<Vec<Value>>(text)
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+        };
+        let mut streams = parse(&streams)?;
+        streams.extend(parse(&external)?);
+        Ok(Self {
+            id,
+            path,
+            size,
+            duration_ticks,
+            streams,
+        })
+    }
+
+    fn video(&self) -> Option<&Value> {
+        self.streams
+            .iter()
+            .find(|track| track["Type"] == "Video" && track["IsExternal"] != true)
+    }
+
+    fn track(&self, kind: &str, index: u32) -> Option<&Value> {
+        self.streams
+            .iter()
+            .find(|track| track["Type"] == kind && track["Index"] == index)
+    }
+
+    pub fn seconds(&self) -> Option<f64> {
+        self.duration_ticks
+            .filter(|ticks| *ticks > 0)
+            .map(|ticks| ticks as f64 / 1e7)
+    }
+
+    /// Opens the file through the media root so a swapped symlink cannot escape it.
+    async fn open(&self, app: &App) -> ApiResult<std::fs::File> {
+        let (root, path) = (app.media_dir.clone(), self.path.clone());
+        task::spawn_blocking(move || open_media_file(&root, &path))
+            .await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+            .map(|(file, _)| file)
+    }
+
+    pub fn bitrate(&self) -> Option<u64> {
+        let seconds = self.seconds()?;
+        Some((self.size as f64 * 8.0 / seconds) as u64)
     }
 }
 
-pub async fn encode(
-    encoder: Option<Arc<Semaphore>>,
-    file: File,
-    options: StreamOptions,
-    method: Method,
-) -> ApiResult<Response> {
-    let encoder = encoder.ok_or(ApiError(StatusCode::FORBIDDEN))?;
-    let height = options.max_height.unwrap_or(720);
-    let bitrate = options.video_bit_rate.unwrap_or(2_000_000);
-    if !(64..=1080).contains(&height)
-        || !(100_000..=12_000_000).contains(&bitrate)
-        || options
-            .video_codec
-            .is_some_and(|codec| !codec.eq_ignore_ascii_case("h264"))
-        || options
-            .audio_codec
-            .is_some_and(|codec| !codec.eq_ignore_ascii_case("aac"))
-    {
-        return Err(ApiError(StatusCode::BAD_REQUEST));
+/// The containers a conversion can write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    Ts,
+    Fmp4,
+    Mp4,
+    Mkv,
+}
+
+impl Output {
+    pub fn progressive(container: &str) -> Option<Self> {
+        match container.to_ascii_lowercase().as_str() {
+            "ts" | "mpegts" => Some(Self::Ts),
+            "mp4" => Some(Self::Mp4),
+            "mkv" => Some(Self::Mkv),
+            _ => None,
+        }
     }
-    let response = Response::builder()
-        .header(header::CONTENT_TYPE, "video/mp2t")
-        .header(header::CACHE_CONTROL, "no-store");
-    let failure = ApiError(StatusCode::INTERNAL_SERVER_ERROR);
-    if method == Method::HEAD {
-        return response.body(Body::empty()).map_err(|_| failure);
+
+    pub fn segments(container: Option<&str>) -> ApiResult<Self> {
+        match container.map(str::to_ascii_lowercase).as_deref() {
+            None | Some("ts") => Ok(Self::Ts),
+            Some("mp4" | "fmp4" | "m4s") => Ok(Self::Fmp4),
+            _ => Err(BAD),
+        }
     }
-    let slot = encoder
-        .try_acquire_owned()
-        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Ts => "ts",
+            Self::Fmp4 | Self::Mp4 => "mp4",
+            Self::Mkv => "mkv",
+        }
+    }
+
+    fn mime(self) -> &'static str {
+        match self {
+            Self::Ts => "video/mp2t",
+            Self::Fmp4 | Self::Mp4 => "video/mp4",
+            Self::Mkv => "video/x-matroska",
+        }
+    }
+
+    fn carries_video(self, codec: &str) -> bool {
+        match self {
+            Self::Ts => matches!(codec, "h264" | "hevc" | "mpeg2video"),
+            Self::Fmp4 | Self::Mp4 => matches!(codec, "h264" | "hevc" | "av1"),
+            Self::Mkv => true,
+        }
+    }
+
+    fn carries_audio(self, codec: &str) -> bool {
+        match self {
+            Self::Ts => matches!(codec, "aac" | "mp3" | "ac3" | "eac3"),
+            Self::Fmp4 | Self::Mp4 => {
+                matches!(
+                    codec,
+                    "aac" | "mp3" | "ac3" | "eac3" | "flac" | "opus" | "alac"
+                )
+            }
+            Self::Mkv => true,
+        }
+    }
+}
+
+/// Video output settings. `copy` remuxes the original track and ignores the rest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Video {
+    pub index: u32,
+    pub copy: bool,
+    pub codec: String,
+    pub bitrate: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: Option<f64>,
+    pub frame_rate: f64,
+    pub profile: String,
+    pub level: u32,
+    pub range: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Audio {
+    pub index: u32,
+    pub copy: bool,
+    pub codec: String,
+    pub bitrate: u32,
+    pub channels: u32,
+}
+
+/// A subtitle drawn into the picture, by its media stream index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Burn {
+    Text(u32),
+    Image(u32),
+}
+
+/// One conversion: equal plans for the same media produce interchangeable segments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub video: Video,
+    pub audio: Option<Audio>,
+    pub burn: Option<Burn>,
+    pub output: Output,
+}
+
+fn even(value: f64) -> u32 {
+    ((value / 2.0).round() as u32 * 2).max(2)
+}
+
+/// Fits `width`×`height` inside the limits, keeping the aspect ratio and even dimensions.
+fn fit(width: u32, height: u32, max_width: Option<u32>, max_height: Option<u32>) -> (u32, u32) {
+    let scale = [
+        max_width.map(|max| f64::from(max) / f64::from(width)),
+        max_height.map(|max| f64::from(max) / f64::from(height)),
+    ]
+    .into_iter()
+    .flatten()
+    .fold(1.0f64, f64::min);
+    (
+        even(f64::from(width) * scale),
+        even(f64::from(height) * scale),
+    )
+}
+
+/// The H.264 level a software encode of this size and rate declares.
+fn level(width: u32, height: u32, fps: f64) -> u32 {
+    let rate = f64::from(width.div_ceil(16) * height.div_ceil(16)) * fps;
+    match rate {
+        r if r <= 108_000.0 => 31,
+        r if r <= 245_760.0 => 40,
+        r if r <= 522_240.0 => 42,
+        r if r <= 983_040.0 => 51,
+        _ => 52,
+    }
+}
+
+impl Plan {
+    /// Builds the conversion a request asks for, remuxing tracks that already fit.
+    pub fn new(media: &Media, params: &Params, output: Output) -> ApiResult<Self> {
+        let track = media.video().ok_or(BAD)?;
+        let source = track["Codec"].as_str().unwrap_or_default().to_owned();
+        let codecs = params.list("VideoCodec");
+        if !codecs.is_empty()
+            && !codecs
+                .iter()
+                .any(|codec| codec == "h264" || codec == "copy" || *codec == source)
+        {
+            return Err(BAD);
+        }
+        let limit = params.number::<u64>("MaxStreamingBitrate")?;
+        let audio_bitrate = params
+            .number::<u32>("AudioBitRate")?
+            .unwrap_or(if limit.is_some_and(|max| max <= 640_000) {
+                128_000
+            } else {
+                192_000
+            })
+            .clamp(32_000, 640_000);
+        let requested = params.number::<u64>("VideoBitRate")?;
+        let cap = requested.or(limit.map(|max| max.saturating_sub(u64::from(audio_bitrate))));
+        let bitrate = cap.unwrap_or(7_808_000).clamp(64_000, 200_000_000) as u32;
+        let dimension = |name| {
+            params
+                .number::<u32>(name)
+                .map(|value| value.filter(|v| *v > 0).map(|v| v.clamp(16, 7680)))
+        };
+        let (max_width, max_height) = (dimension("MaxWidth")?, dimension("MaxHeight")?);
+        let (exact_width, exact_height) = (dimension("Width")?, dimension("Height")?);
+        let width = track["Width"].as_u64().unwrap_or(1280) as u32;
+        let height = track["Height"].as_u64().unwrap_or(720) as u32;
+        let source_fps = track["AverageFrameRate"]
+            .as_f64()
+            .or(track["RealFrameRate"].as_f64())
+            .unwrap_or(24.0);
+        let fps = params
+            .number::<f64>("MaxFramerate")?
+            .or(params.number::<f64>("Framerate")?)
+            .filter(|max| *max > 0.0 && *max < source_fps - 0.01);
+        let burn = match params.number::<i32>("SubtitleStreamIndex")? {
+            Some(index) if index >= 0 && burns(params) => {
+                let index = index as u32;
+                let subtitle = media.track("Subtitle", index).ok_or(BAD)?;
+                Some(if subtitle["IsTextSubtitleStream"] == true {
+                    Burn::Text(index)
+                } else if subtitle["IsExternal"] != true {
+                    Burn::Image(index)
+                } else {
+                    return Err(BAD);
+                })
+            }
+            _ => None,
+        };
+        let allow = |name| params.flag(name) != Some(false);
+        let auto_copy = allow("EnableAutoStreamCopy");
+        let fits = |max: Option<u32>, actual: u32| max.is_none_or(|max| actual <= max);
+        let copy = auto_copy
+            && allow("AllowVideoStreamCopy")
+            && burn.is_none()
+            && fps.is_none()
+            && codecs
+                .iter()
+                .any(|codec| *codec == source || codec == "copy")
+            && output.carries_video(&source)
+            && fits(max_width.or(exact_width), width)
+            && fits(max_height.or(exact_height), height)
+            && cap.is_none_or(|cap| {
+                track["BitRate"]
+                    .as_u64()
+                    .or(media.bitrate())
+                    .is_some_and(|actual| actual <= cap)
+            });
+        let (out_width, out_height) = match (exact_width, exact_height) {
+            _ if copy => (width, height),
+            (Some(w), Some(h)) => (even(f64::from(w)), even(f64::from(h))),
+            (Some(w), None) => fit(width, height, Some(w), None),
+            (None, Some(h)) => fit(width, height, None, Some(h)),
+            (None, None) => fit(
+                width,
+                height,
+                Some(max_width.unwrap_or(1920).min(1920)),
+                max_height,
+            ),
+        };
+        let video = Video {
+            index: track["Index"].as_u64().ok_or(BAD)? as u32,
+            codec: if copy { source } else { "h264".into() },
+            copy,
+            bitrate,
+            width: out_width,
+            height: out_height,
+            fps,
+            frame_rate: fps.unwrap_or(source_fps),
+            profile: if copy {
+                track["Profile"].as_str().unwrap_or("High").to_owned()
+            } else {
+                "High".into()
+            },
+            level: if copy {
+                track["Level"].as_u64().unwrap_or(40) as u32
+            } else {
+                level(out_width, out_height, fps.unwrap_or(source_fps))
+            },
+            range: if copy {
+                match track["VideoRange"].as_str() {
+                    Some("HDR") if track["VideoRangeType"] == "HLG" => "HLG",
+                    Some("HDR") => "PQ",
+                    _ => "SDR",
+                }
+            } else {
+                "SDR"
+            },
+        };
+        let audio = audio(media, params, output, audio_bitrate, auto_copy)?;
+        Ok(Self {
+            video,
+            audio,
+            burn,
+            output,
+        })
+    }
+
+    /// Re-encodes the video track; used when the original keyframes cannot form segments.
+    pub fn encode_video(&mut self, media: &Media) {
+        if !self.video.copy {
+            return;
+        }
+        let track = media.video().cloned().unwrap_or_default();
+        let fps = track["AverageFrameRate"].as_f64().unwrap_or(24.0);
+        let (width, height) = fit(self.video.width, self.video.height, Some(1920), None);
+        self.video = Video {
+            copy: false,
+            codec: "h264".into(),
+            width,
+            height,
+            profile: "High".into(),
+            level: level(width, height, fps),
+            range: "SDR",
+            ..self.video.clone()
+        };
+    }
+
+    /// The `CODECS` attribute of an HLS variant.
+    pub fn codecs(&self) -> String {
+        let video = match self.video.codec.as_str() {
+            "hevc" => format!("hvc1.1.4.L{}.B0", self.video.level),
+            "av1" => "av01.0.08M.08".to_owned(),
+            _ => {
+                let profile = match self.video.profile.to_ascii_lowercase().as_str() {
+                    "baseline" | "constrained baseline" => "42E0",
+                    "main" => "4D40",
+                    "high 10" => "6E00",
+                    _ => "6400",
+                };
+                format!("avc1.{profile}{:02X}", self.video.level)
+            }
+        };
+        let audio = self.audio.as_ref().map(|audio| match audio.codec.as_str() {
+            "mp3" => "mp4a.40.34",
+            "ac3" => "ac-3",
+            "eac3" => "ec-3",
+            "flac" => "fLaC",
+            "opus" => "Opus",
+            _ => "mp4a.40.2",
+        });
+        audio.map_or(video.clone(), |audio| format!("{video},{audio}"))
+    }
+
+    /// Arguments after the input: track maps, codecs and filters.
+    fn encoding(&self, keyframes: Option<f64>) -> Vec<String> {
+        let mut args: Vec<String> = Vec::new();
+        let mut push = |values: &[&str]| args.extend(values.iter().map(|v| (*v).to_owned()));
+        let video = &self.video;
+        let mut chain = Vec::new();
+        if let Some(fps) = video.fps {
+            chain.push(format!("fps={fps}"));
+        }
+        if !video.copy {
+            chain.push(format!(
+                "scale={}:{}:flags=bicubic,setsar=1",
+                video.width, video.height
+            ));
+        }
+        if let Some(Burn::Text(_)) = self.burn {
+            chain.push("subtitles=burn.srt".to_owned());
+        }
+        chain.push("format=yuv420p".to_owned());
+        match self.burn {
+            Some(Burn::Image(index)) => {
+                let graph = format!(
+                    "[0:{}][0:{index}]overlay=eof_action=pass,{}[v]",
+                    video.index,
+                    chain.join(",")
+                );
+                push(&["-filter_complex", &graph, "-map", "[v]"]);
+            }
+            _ => {
+                push(&["-map", &format!("0:{}", video.index)]);
+                if !video.copy {
+                    push(&["-vf", &chain.join(",")]);
+                }
+            }
+        }
+        if let Some(audio) = &self.audio {
+            push(&["-map", &format!("0:{}", audio.index)]);
+        }
+        push(&["-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"]);
+        if video.copy {
+            push(&["-c:v", "copy", "-copypriorss", "0"]);
+        } else {
+            let rate = video.bitrate.to_string();
+            let buffer = (u64::from(video.bitrate) * 2).to_string();
+            push(&[
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-maxrate",
+                &rate,
+                "-bufsize",
+                &buffer,
+                "-profile:v",
+                "high",
+                "-level:v",
+                &format!("{}.{}", video.level / 10, video.level % 10),
+                "-threads",
+                "4",
+            ]);
+            if let Some(length) = keyframes {
+                push(&[
+                    "-x264-params",
+                    "keyint=infinite:scenecut=0:open_gop=0",
+                    "-force_key_frames",
+                    &format!("expr:gte(t,n_forced*{length})"),
+                ]);
+            }
+        }
+        if let Some(audio) = &self.audio {
+            if audio.copy {
+                push(&["-c:a", "copy", "-copypriorss", "0"]);
+            } else {
+                let encoder = if audio.codec == "mp3" {
+                    "libmp3lame"
+                } else {
+                    "aac"
+                };
+                push(&[
+                    "-c:a",
+                    encoder,
+                    "-ac",
+                    &audio.channels.to_string(),
+                    "-b:a",
+                    &audio.bitrate.to_string(),
+                ]);
+            }
+        }
+        args
+    }
+}
+
+fn burns(params: &Params) -> bool {
+    params
+        .get("SubtitleMethod")
+        .is_none_or(|method| method.eq_ignore_ascii_case("Encode"))
+}
+
+fn audio(
+    media: &Media,
+    params: &Params,
+    output: Output,
+    bitrate: u32,
+    auto_copy: bool,
+) -> ApiResult<Option<Audio>> {
+    let track = match params.number::<u32>("AudioStreamIndex")? {
+        Some(index) => media.track("Audio", index).ok_or(BAD)?,
+        None => match media
+            .streams
+            .iter()
+            .find(|track| track["Type"] == "Audio" && track["IsExternal"] != true)
+        {
+            Some(track) => track,
+            None => return Ok(None),
+        },
+    };
+    let source = track["Codec"].as_str().unwrap_or_default().to_owned();
+    let channels = track["Channels"].as_u64().unwrap_or(2).clamp(1, 8) as u32;
+    let limit = [
+        "TranscodingMaxAudioChannels",
+        "MaxAudioChannels",
+        "AudioChannels",
+    ]
+    .into_iter()
+    .map(|name| params.number::<u32>(name))
+    .collect::<ApiResult<Vec<_>>>()?
+    .into_iter()
+    .flatten()
+    .filter(|max| *max > 0)
+    .min();
+    let mut codecs = params.list("AudioCodec");
+    if codecs.is_empty() {
+        codecs.push("aac".into());
+    }
+    let copy = auto_copy
+        && params.flag("AllowAudioStreamCopy") != Some(false)
+        && codecs
+            .iter()
+            .any(|codec| *codec == source || codec == "copy")
+        && output.carries_audio(&source)
+        && limit.is_none_or(|max| channels <= max)
+        && params.number::<u32>("AudioBitRate")?.is_none_or(|max| {
+            track["BitRate"]
+                .as_u64()
+                .is_none_or(|b| b <= u64::from(max))
+        });
+    let codec = if copy {
+        source
+    } else {
+        codecs
+            .iter()
+            .find(|codec| matches!(codec.as_str(), "aac" | "mp3"))
+            .cloned()
+            .ok_or(BAD)?
+    };
+    let most = if codec == "mp3" { 2 } else { 6 };
+    Ok(Some(Audio {
+        index: track["Index"].as_u64().ok_or(BAD)? as u32,
+        channels: channels.min(limit.unwrap_or(channels)).min(most),
+        bitrate: if copy {
+            track["BitRate"].as_u64().unwrap_or(128_000) as u32
+        } else {
+            bitrate
+        },
+        copy,
+        codec,
+    }))
+}
+
+/// An FFmpeg process reading the media file from standard input.
+fn ffmpeg(file: std::fs::File, directory: &Path, seek: Option<f64>) -> Command {
     let mut command = Command::new("ffmpeg");
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
@@ -74,8 +629,9 @@ pub async fn encode(
     }
     command
         .kill_on_drop(true)
-        .stdin(file.into_std().await)
-        .stdout(Stdio::piped())
+        .current_dir(directory)
+        .stdin(file)
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .args([
             "-nostdin",
@@ -87,50 +643,196 @@ pub async fn encode(
             DEMUXERS,
             "-max_streams",
             "128",
-            "-threads",
-            "1",
-            "-filter_threads",
-            "1",
         ]);
-    if let Some(ticks) = options.start_time_ticks {
-        command
-            .arg("-ss")
-            .arg(format!("{:.7}", ticks as f64 / 10_000_000.0));
+    if let Some(seconds) = seek.filter(|s| *s > 0.0) {
+        command.arg("-ss").arg(format!("{seconds:.6}"));
     }
-    let audio = options
-        .audio_stream_index
-        .map(|index| format!("0:{index}"))
-        .unwrap_or_else(|| "0:a:0?".to_owned());
-    command.args(["-i","/proc/self/fd/0","-map","0:V:0","-map",&audio,"-vf"])
-        .arg(format!("scale=w='min(iw,1920)':h='min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2"))
-        .args(["-c:v","libx264","-preset","veryfast","-threads","2","-pix_fmt","yuv420p","-b:v"])
-        .arg(bitrate.to_string())
-        .args(["-c:a","aac","-ac","2","-b:a","128k","-muxdelay","0","-f","mpegts","pipe:1"]);
-    let mut process = command
+    command.args(["-i", "/proc/self/fd/0"]);
+    command
+}
+
+/// A running FFmpeg process. Dropping it or calling [`Run::stop`] kills and reaps the process.
+pub struct Run {
+    stop: Option<oneshot::Sender<()>>,
+    done: watch::Receiver<Option<bool>>,
+}
+
+impl Run {
+    fn spawn(mut child: Child, slot: OwnedSemaphorePermit) -> Self {
+        let (stop, stopped) = oneshot::channel();
+        let (report, done) = watch::channel(None);
+        tokio::spawn(async move {
+            let success = tokio::select! {
+                status = child.wait() => status.is_ok_and(|status| status.success()),
+                _ = stopped => {
+                    let _ = child.kill().await;
+                    false
+                }
+            };
+            drop(slot);
+            let _ = report.send(Some(success));
+        });
+        Self {
+            stop: Some(stop),
+            done,
+        }
+    }
+
+    /// `Some(success)` once the process has exited.
+    pub fn exited(&self) -> Option<bool> {
+        *self.done.borrow()
+    }
+
+    pub async fn stop(mut self) {
+        self.stop.take();
+        let _ = self.done.wait_for(Option::is_some).await;
+    }
+}
+
+/// Text burned into the picture, written beside the FFmpeg process.
+pub async fn burn_text(
+    app: &App,
+    media: &Media,
+    plan: &Plan,
+    start_ticks: u64,
+) -> ApiResult<Option<String>> {
+    match plan.burn {
+        Some(Burn::Text(index)) => crate::subtitles::srt(app, &media.id, index, start_ticks)
+            .await
+            .map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// A conversion written to the response as FFmpeg produces it.
+pub async fn progressive(
+    app: &App,
+    owner: Owner,
+    media: Media,
+    params: &Params,
+    output: Output,
+    method: Method,
+) -> ApiResult<Response> {
+    let encodings = app.encoder.clone().ok_or(ApiError(StatusCode::FORBIDDEN))?;
+    let plan = Plan::new(&media, params, output)?;
+    let response = Response::builder()
+        .header(header::CONTENT_TYPE, output.mime())
+        .header(header::CACHE_CONTROL, "no-store");
+    let failure = ApiError(StatusCode::INTERNAL_SERVER_ERROR);
+    if method == Method::HEAD {
+        return response.body(Body::empty()).map_err(|_| failure);
+    }
+    let ticks = params.number::<u64>("StartTimeTicks")?.unwrap_or(0);
+    let text = burn_text(app, &media, &plan, ticks).await?;
+    let file = media.open(app).await?;
+    let slot = encodings.slot(&owner).await?;
+    let directory = encodings.scratch()?;
+    if let Some(text) = text {
+        tokio::fs::write(directory.path().join("burn.srt"), text)
+            .await
+            .map_err(|_| failure)?;
+    }
+    let mut command = ffmpeg(file, directory.path(), Some(ticks as f64 / 1e7));
+    command.args(plan.encoding(None)).stdout(Stdio::piped());
+    match output {
+        Output::Ts => command.args(["-muxdelay", "0", "-f", "mpegts"]),
+        Output::Mkv => command.args(["-f", "matroska"]),
+        _ => command.args([
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+        ]),
+    };
+    command.arg("pipe:1");
+    let mut child = command
         .spawn()
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-    let output = process
-        .stdout
-        .take()
-        .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    let mut reader = ReaderStream::with_capacity(output, 64 * 1024);
-    let first = timeout(Duration::from_secs(30), reader.next())
+    let pipe = child.stdout.take().ok_or(failure)?;
+    let guard = encodings.register(owner, Run::spawn(child, slot));
+    let mut reader = ReaderStream::with_capacity(pipe, 64 * 1024);
+    let first = timeout(Duration::from_secs(60), reader.next())
         .await
         .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT))?
         .and_then(Result::ok)
         .ok_or(ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
-    let rest = stream::try_unfold(
-        (process, reader, slot),
-        |(mut process, mut reader, slot)| async move {
-            if let Some(chunk) = reader.next().await {
-                return Ok(Some((chunk?, (process, reader, slot))));
-            }
-            if !process.wait().await?.success() {
-                return Err(io::Error::other("FFmpeg failed"));
-            }
-            Ok(None)
+    let rest = stream::unfold(
+        (reader, guard, directory),
+        |(mut reader, guard, directory)| async move {
+            let chunk = reader.next().await?;
+            Some((chunk, (reader, guard, directory)))
         },
     );
     let body = Body::from_stream(stream::once(async { Ok(first) }).chain(rest));
     response.body(body).map_err(|_| failure)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn media() -> Media {
+        Media {
+            id: "a".into(),
+            path: "a.mkv".into(),
+            size: 1_000_000,
+            duration_ticks: Some(100_000_000),
+            streams: vec![
+                json!({"Type":"Video","Index":0,"Codec":"h264","Width":1920,"Height":800,
+                    "AverageFrameRate":24.0,"Profile":"High","Level":40}),
+                json!({"Type":"Audio","Index":1,"Codec":"aac","Channels":2}),
+                json!({"Type":"Audio","Index":2,"Codec":"ac3","Channels":6}),
+                json!({"Type":"Subtitle","Index":3,"Codec":"subrip","IsTextSubtitleStream":true}),
+            ],
+        }
+    }
+
+    fn params(query: &str) -> Params {
+        Params(serde_urlencoded::from_str(query).unwrap())
+    }
+
+    #[test]
+    fn remuxes_when_tracks_fit_and_encodes_otherwise() {
+        let plan = Plan::new(
+            &media(),
+            &params("VideoCodec=h264&AudioCodec=aac"),
+            Output::Ts,
+        );
+        let plan = plan.unwrap();
+        assert!(plan.video.copy && plan.audio.as_ref().unwrap().copy);
+        assert_eq!(plan.codecs(), "avc1.640028,mp4a.40.2");
+        let capped = Plan::new(
+            &media(),
+            &params("videoCodec=h264&maxHeight=400"),
+            Output::Ts,
+        );
+        let capped = capped.unwrap();
+        assert!(!capped.video.copy);
+        assert_eq!((capped.video.width, capped.video.height), (960, 400));
+        let burned = Plan::new(&media(), &params("SubtitleStreamIndex=3"), Output::Ts).unwrap();
+        assert!(!burned.video.copy && burned.burn == Some(Burn::Text(3)));
+        let shown = "SubtitleStreamIndex=3&SubtitleMethod=External";
+        assert!(
+            Plan::new(&media(), &params(shown), Output::Ts)
+                .unwrap()
+                .burn
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn selects_and_downmixes_the_requested_audio() {
+        let query =
+            "AudioStreamIndex=2&AudioCodec=aac&TranscodingMaxAudioChannels=2&AudioBitrate=128000";
+        let audio = Plan::new(&media(), &params(query), Output::Fmp4)
+            .unwrap()
+            .audio
+            .unwrap();
+        assert_eq!((audio.index, audio.copy, audio.channels), (2, false, 2));
+        assert_eq!(audio.bitrate, 128_000);
+        assert!(Plan::new(&media(), &params("AudioStreamIndex=0"), Output::Ts).is_err());
+        let split = Plan::new(&media(), &params("MaxStreamingBitrate=500000"), Output::Ts).unwrap();
+        assert_eq!(split.video.bitrate, 372_000);
+    }
 }

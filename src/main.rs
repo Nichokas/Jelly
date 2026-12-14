@@ -10,6 +10,7 @@ mod editor;
 mod environment;
 mod extras;
 mod fonts;
+mod hls;
 mod library;
 mod lifecycle;
 mod livetv;
@@ -59,7 +60,7 @@ pub struct App {
     pub media_dir: Arc<cap_std::fs::Dir>,
     pub scan_lock: Arc<tokio::sync::Mutex<()>>,
     pub login_slots: Arc<tokio::sync::Semaphore>,
-    pub encoder: Option<Arc<tokio::sync::Semaphore>>,
+    pub encoder: Option<Arc<transcode::Encodings>>,
     pub admin: Option<String>,
     pub tmdb: Option<Arc<tmdb::Provider>>,
     pub sessions: sessions::Hub,
@@ -67,7 +68,7 @@ pub struct App {
     pub tasks: tasks::Scheduler,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ApiError(pub StatusCode);
 pub type ApiResult<T> = Result<T, ApiError>;
 
@@ -136,6 +137,7 @@ fn router(
         .merge(environment::routes())
         .merge(lyrics::routes())
         .merge(fonts::routes())
+        .merge(hls::routes())
         .merge(lifecycle::routes(control))
         .merge(livetv::routes())
         .merge(localization::routes())
@@ -172,6 +174,38 @@ fn router(
         .with_state(app)
 }
 
+/// Video and audio conversion, when `JFRS_TRANSCODE=1` on Linux.
+/// Temporary segments live beside the database unless `JFRS_TRANSCODE_DIR` names a directory.
+fn transcode_settings(
+    database: &std::path::Path,
+) -> anyhow::Result<Option<Arc<transcode::Encodings>>> {
+    if !cfg!(target_os = "linux") || env::var("JFRS_TRANSCODE").as_deref() != Ok("1") {
+        return Ok(None);
+    }
+    let number = |name: &str, default: u64| -> anyhow::Result<u64> {
+        env::var(name).map_or(Ok(default), |value| {
+            value
+                .parse()
+                .with_context(|| format!("Set {name} to a whole number"))
+        })
+    };
+    let slots = number("JFRS_TRANSCODE_LIMIT", 2)?;
+    ensure!(
+        (1..=64).contains(&slots),
+        "Set JFRS_TRANSCODE_LIMIT from 1 to 64"
+    );
+    let idle = number("JFRS_TRANSCODE_IDLE_SECONDS", 120)?.max(1);
+    let root = env::var_os("JFRS_TRANSCODE_DIR").map_or_else(
+        || {
+            let mut name = database.as_os_str().to_owned();
+            name.push(".transcodes");
+            PathBuf::from(name)
+        },
+        PathBuf::from,
+    );
+    transcode::Encodings::new(root, slots as usize, std::time::Duration::from_secs(idle)).map(Some)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let root =
@@ -188,7 +222,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind.parse::<SocketAddr>()?).await?;
     let address = listener.local_addr()?;
     let web = web::routes()?;
-    let file = env::var_os("JFRS_DB")
+    let file: PathBuf = env::var_os("JFRS_DB")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             let previous = PathBuf::from("jellyfin-rs.db");
@@ -200,7 +234,7 @@ async fn main() -> anyhow::Result<()> {
         });
     backup::apply_pending(&file, &root).await?;
     let options = SqliteConnectOptions::new()
-        .filename(file)
+        .filename(&file)
         .create_if_missing(true)
         .foreign_keys(true)
         .pragma("temp_store", "FILE")
@@ -272,8 +306,7 @@ async fn main() -> anyhow::Result<()> {
         syncplay: syncplay::Hub::default(),
         tasks: tasks::Scheduler::default(),
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
-        encoder: (cfg!(target_os = "linux") && env::var("JFRS_TRANSCODE").as_deref() == Ok("1"))
-            .then(|| Arc::new(tokio::sync::Semaphore::new(1))),
+        encoder: transcode_settings(&file)?,
     };
     let stats = scan::scan(&app).await?;
     eprintln!("Scan: {stats:?}");
@@ -282,6 +315,7 @@ async fn main() -> anyhow::Result<()> {
     tmdb::start(&app);
     let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);
     let result = signal.clone();
+    let encoder = app.encoder.clone();
     let routes = router(app.clone(), address, control)
         .merge(web)
         .layer(middleware::from_fn_with_state(app, configuration::access));
@@ -297,6 +331,9 @@ async fn main() -> anyhow::Result<()> {
         }
     })
     .await?;
+    if let Some(encodings) = &encoder {
+        encodings.shutdown().await;
+    }
     #[cfg(unix)]
     if *result.borrow() == lifecycle::Action::Restart {
         use std::os::unix::process::CommandExt;

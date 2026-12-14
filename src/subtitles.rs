@@ -287,6 +287,56 @@ async fn playlist(app: &App, id: &str, index: u32, length: Option<u32>) -> ApiRe
     Ok(([(header::CONTENT_TYPE, "application/x-mpegURL")], manifest).into_response())
 }
 
+/// Loads a text subtitle track as its stored codec and contents.
+async fn load(app: &App, id: &str, index: u32) -> ApiResult<(String, String)> {
+    let sidecar: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT s.path,s.stream->>'Codec',u.content FROM subtitles s
+            LEFT JOIN subtitle_uploads u ON s.owner=u.owner AND s.path='/uploads/'||u.id
+            WHERE s.owner=? AND s.stream_index=?",
+    )
+    .bind(id)
+    .bind(index)
+    .fetch_optional(&app.db)
+    .await?;
+    Ok(match sidecar {
+        Some((_, codec, Some(content))) => (codec, content),
+        Some((path, codec, None)) => {
+            let media = app.media_dir.clone();
+            let (file, length) = task::spawn_blocking(move || open_media(&media, &path))
+                .await
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+            if length > 2 * 1024 * 1024 {
+                return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+            }
+            let mut text = String::new();
+            file.take(length)
+                .read_to_string(&mut text)
+                .await
+                .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
+            (codec, text)
+        }
+        None => {
+            let text = embedded::load(app, id, index)
+                .await?
+                .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+            ("srt".to_owned(), text.to_string())
+        }
+    })
+}
+
+/// A text subtitle track as SRT with cue times shifted back by `start_ticks`.
+pub(crate) async fn srt(app: &App, id: &str, index: u32, start_ticks: u64) -> ApiResult<String> {
+    let (_, text) = load(app, id, index).await?;
+    convert(
+        &text,
+        "srt",
+        Timing {
+            start_position_ticks: start_ticks,
+            ..Timing::default()
+        },
+    )
+}
+
 pub async fn stream(
     State(app): State<App>,
     Path(track): Path<Track>,
@@ -306,38 +356,7 @@ pub async fn stream(
         "srt" | "js" => "text/plain; charset=utf-8",
         _ => return Err(ApiError(StatusCode::NOT_FOUND)),
     };
-    let sidecar: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT s.path,s.stream->>'Codec',u.content FROM subtitles s
-            LEFT JOIN subtitle_uploads u ON s.owner=u.owner AND s.path='/uploads/'||u.id
-            WHERE s.owner=? AND s.stream_index=?",
-    )
-    .bind(&id)
-    .bind(track.index)
-    .fetch_optional(&app.db)
-    .await?;
-    let (codec, mut text) = match sidecar {
-        Some((_, codec, Some(content))) => (codec, content),
-        Some((path, codec, None)) => {
-            let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
-                .await
-                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-            if length > 2 * 1024 * 1024 {
-                return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
-            }
-            let mut text = String::new();
-            file.take(length)
-                .read_to_string(&mut text)
-                .await
-                .map_err(|_| ApiError(StatusCode::UNPROCESSABLE_ENTITY))?;
-            (codec, text)
-        }
-        None => {
-            let text = embedded::load(&app, &id, track.index)
-                .await?
-                .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-            ("srt".to_owned(), text.to_string())
-        }
-    };
+    let (codec, mut text) = load(&app, &id, track.index).await?;
     let same_format = codec.eq_ignore_ascii_case(format);
     timing.start_position_ticks = track.start.unwrap_or(timing.start_position_ticks);
     if !same_format

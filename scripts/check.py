@@ -665,7 +665,7 @@ if __name__ == '__main__':
     suites = """
         api_keys attachments backup branding catalog_pages channels collections configuration
         cue_timing devices diagnostics discovery download editor embedded entity_images environment extras
-        filter_combinations fonts guide_providers guide_times image_edits images lifecycle live_playback livetv localization lyrics media_ranges
+        filter_combinations fonts guide_providers guide_times hls image_edits images lifecycle live_playback livetv localization lyrics media_ranges
         music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
         remote_subtitles resume_sequences segments sessions subtitle_edits syncplay tasks tmdb
         track_preferences transcoding_policy trickplay tuners unicode_search users versions view_preferences years

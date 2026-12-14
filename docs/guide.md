@@ -72,11 +72,25 @@ SyncPlay groups share a queue. Players report readiness, buffering, and latency 
 
 ## Playback and scanning
 
-Set `JFRS_TRANSCODE=1` to share one FFmpeg conversion slot between video and universal audio. When an audio client cannot play the original track, `/Audio/{id}/universal` can convert to MP3, AAC in ADTS or fragmented MP4, and Opus in Ogg or WebM. Output is mono or stereo. The server can seek to `startTimeTicks` during conversion.
+Set `JFRS_TRANSCODE=1` to let FFmpeg convert video and universal audio. Conversions share `JFRS_TRANSCODE_LIMIT` slots, 2 by default. When an audio client cannot play the original track, `/Audio/{id}/universal` can convert to MP3, AAC in ADTS or fragmented MP4, and Opus in Ogg or WebM. Output is mono or stereo. The server can seek to `startTimeTicks` during conversion.
 
 Playback info checks the selected audio track and the video against the device’s direct play profiles. Codec and container conditions can restrict resolution, frame rate, codec level, video range, audio channels and sample rate. Jelly identifies HLG and HDR10 from color transfer metadata. It does not distinguish Dolby Vision or HDR10+ enhancements. Some profile properties remain unsupported. The fallback encoder uses its own output settings.
 
-For video, request conversion through playback info. The fallback is progressive MPEG-TS over HTTP with H.264 video and AAC audio. It requires Linux procfs and FFmpeg with `libx264`. Clients can request `POST /Items/{id}/PlaybackInfo` with `EnableDirectPlay` set to `false` and follow `TranscodingUrl` with authentication. The stream accepts `maxHeight` from 64 to 1080, `videoBitRate` from 100000 to 12000000, and `startTimeTicks`. The bitrate is an encoder target, not a strict network cap. A second conversion returns 429. No hardware acceleration, HLS, or adaptive bitrate switching.
+### Convert video
+
+When a device profile rules out direct play, playback info returns a `TranscodingUrl` built from the first video transcoding profile Jelly can produce. Jelly produces H.264 with AAC or MP3 audio. An `hls` profile with a `ts` or `mp4` container yields `/Videos/{id}/master.m3u8` and `TranscodingSubProtocol` `hls`. An `http` profile with `ts`, `mp4` or `mkv` yields a progressive `/Videos/{id}/stream.{container}`. The URL carries the access key, play session, selected audio track, bitrates, size limits from H.264 codec conditions, and `TranscodeReasons`. These values match Jellyfin 12.4. Jelly leaves out the sample rate, frame rate, tag and codec condition parameters Jellyfin adds. Without a device profile, `EnableDirectPlay` set to `false` still returns the earlier progressive MPEG-TS URL.
+
+Conversion needs Linux procfs and FFmpeg with `libx264`. It runs in software. The account policy `EnableVideoPlaybackTranscoding` must allow it.
+
+- **Remux.** When the original video and audio codecs are in the request's codec lists and fit its limits, Jelly copies them into the new container instead of encoding. Remuxed HLS segments start at the source keyframes, so their lengths follow the original group of pictures. Video with a gap of more than 12 seconds between keyframes is encoded instead.
+- **Encode.** Encoded HLS segments last `SegmentLength` seconds, 3 by default. `VideoBitrate` sets the encoder's maximum rate. `MaxStreamingBitrate` without it leaves 128 kbit/s for audio up to 640 kbit/s in total and 192 kbit/s above. `MaxWidth`, `MaxHeight`, `Width`, `Height` and `MaxFramerate` limit the picture, which never exceeds 1920 pixels wide.
+- **Audio.** `AudioStreamIndex` selects the track. `TranscodingMaxAudioChannels`, `MaxAudioChannels` and `AudioChannels` cap channels, and `AudioBitrate` caps the encoded rate.
+- **Subtitles.** A selected subtitle is drawn into the picture when the device lists no way to show its format separately. Text tracks can be drawn from embedded, external or uploaded files. Image tracks must be embedded. An embedded subtitle does not prevent direct play, as in Jellyfin.
+- **Seeking.** Requesting a segment more than 24 seconds past the encoder's progress, or before where it started, restarts FFmpeg at that segment. `StartTimeTicks` seeks a progressive stream.
+
+Each play session owns one FFmpeg process. `DELETE /Videos/ActiveEncodings` with `deviceId` and `playSessionId`, or a `POST /Sessions/Playing/Stopped` report with its `PlaySessionId`, stops it. A job nobody requests for `JFRS_TRANSCODE_IDLE_SECONDS`, 120 by default, ends and its files are deleted. The encoder pauses once it is 90 seconds ahead of the last requested segment, and Jelly deletes segments more than 60 seconds behind it. When all slots are busy, a new conversion takes the slot of a session that has made no request for 5 seconds or that belongs to the same account and device. Otherwise it returns 429. Segments live in `JFRS_TRANSCODE_DIR`, by default the database path followed by `.transcodes`. Jelly removes leftover job directories there at startup.
+
+There is no hardware acceleration, HDR tone mapping or multi-bitrate variant. `BANDWIDTH` in the master playlist is the encoder's maximum rate, or the file's average rate for a remux. Jellyfin 12.4 uses 6-second segments for a remux and offsets MPEG-TS timestamps by 10 seconds. Jelly keeps the source timestamps.
 
 ### Select audio and subtitles
 
