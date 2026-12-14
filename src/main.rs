@@ -32,6 +32,7 @@ mod tasks;
 mod tmdb;
 mod transcode;
 mod trickplay;
+mod validation;
 mod versions;
 mod web;
 
