@@ -3,7 +3,7 @@ mod itunes;
 mod lookup;
 mod television;
 
-use crate::{ApiError, ApiResult, App, editor, editor::Record, metadata};
+use crate::{ApiError, ApiResult, App, editor, editor::Record, metadata, providers};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -13,12 +13,16 @@ use axum::{
 };
 use reqwest::{Client, RequestBuilder, redirect::Policy};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::{Notify, Semaphore};
 
-const PROVIDER: &str = "TheMovieDb";
-const IMAGE_ROOT: &str = "https://image.tmdb.org/t/p/";
+pub(crate) const PROVIDER: &str = "TheMovieDb";
+pub(crate) const IMAGE_ROOT: &str = "https://image.tmdb.org/t/p/";
+/// Jellyfin's default `MaxCastMembers`, the cast members whose portraits a match downloads.
+const PORTRAITS: usize = 15;
+
+pub(crate) use images::{image_types, picture, remote_images};
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
 const UPSTREAM: ApiError = ApiError(StatusCode::BAD_GATEWAY);
 
@@ -132,7 +136,6 @@ pub fn routes(app: &App) -> Router<App> {
             "/Items/RemoteSearch/Person",
             post(lookup::search).layer(Extension("person")),
         )
-        .route("/Items/{id}/RemoteImages/Download", post(images::download))
         .route_layer(middleware::from_fn_with_state(
             app.clone(),
             editor::require_admin,
@@ -151,7 +154,6 @@ pub fn routes(app: &App) -> Router<App> {
         )
         .route("/Items/RemoteSearch/Trailer", post(lookup::trailers))
         .merge(itunes::routes())
-        .merge(images::routes())
 }
 
 fn resource(kind: &str) -> ApiResult<&'static str> {
@@ -214,7 +216,8 @@ async fn identify(app: &App, item: &Record, id: Option<u64>, replace: bool) -> A
     if !target.matches(&data, id) {
         return Err(UPSTREAM);
     }
-    let details = lookup::details(&data)?;
+    let mut details = lookup::details(&data)?;
+    metadata::keep_locked(&item.data()?, &mut details);
     let pictures = images::defaults(app, item, &data, replace).await?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let current = Record::load(&mut tx, &item.id).await?;
@@ -227,6 +230,11 @@ async fn identify(app: &App, item: &Record, id: Option<u64>, replace: bool) -> A
         return Err(ApiError(StatusCode::CONFLICT));
     }
     metadata::store(&mut tx, &item.id, "tmdb", &item.fallback, details).await?;
+    // New TMDb data replaces what other providers added, so they look the item up again.
+    sqlx::query("DELETE FROM provider_checks WHERE owner=?")
+        .bind(&item.id)
+        .execute(&mut *tx)
+        .await?;
     if replace {
         sqlx::query("DELETE FROM downloaded_images WHERE owner=?")
             .bind(&item.id)
@@ -236,8 +244,49 @@ async fn identify(app: &App, item: &Record, id: Option<u64>, replace: bool) -> A
     for picture in pictures {
         picture.save(&mut tx, &item.id).await?;
     }
+    for (name, id, path) in portraits(&data) {
+        let entity = metadata::facet_id("Person", name);
+        let pending = path
+            .and_then(|path| images::url(path, "original"))
+            .map(|url| json!({"Provider":PROVIDER,"Type":"Primary","Url":url}));
+        let update = json!({"ProviderIds":{"Tmdb":id.to_string()}});
+        providers::merge_entity(&mut tx, &entity, &update, pending.as_slice()).await?;
+    }
     tx.commit().await?;
+    providers::notify(app);
     Ok(())
+}
+
+/// The first cast members, then directors and writers, with their TMDb ids and portraits.
+fn portraits(data: &Value) -> impl Iterator<Item = (&str, u64, Option<&str>)> {
+    let credits = &data["credits"];
+    let cast = credits["cast"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(PORTRAITS);
+    let guests = credits["guest_stars"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(PORTRAITS);
+    let crew = credits["crew"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|person| {
+            matches!(
+                person["job"].as_str(),
+                Some("Director" | "Writer" | "Screenplay")
+            )
+        });
+    cast.chain(guests).chain(crew).filter_map(|person| {
+        Some((
+            person["name"].as_str()?,
+            person["id"].as_u64().filter(|id| *id > 0)?,
+            person["profile_path"].as_str(),
+        ))
+    })
 }
 
 pub fn notify(app: &App) {

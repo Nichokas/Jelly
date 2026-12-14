@@ -257,7 +257,7 @@ Use `/Genres`, `/Studios`, `/Persons`, and `/Years` to discover names and IDs. T
 
 ### Edit a catalog entry
 
-An administrator can use `POST /Items/{id}` to update titles, dates, overviews, ratings, credits, genres, tags, studios, and provider IDs. Omitted fields keep their values. Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Other accounts have read-only access to these metadata fields.
+An administrator can use `POST /Items/{id}` to update titles, dates, overviews, community and critic ratings, credits, genres, tags, studios, production locations and provider IDs. Omitted fields keep their values. An empty provider ID removes it. `LockData` stops providers from changing the entry. `LockedFields` protects individual fields, such as `Overview` or `Cast`, when TMDb, OMDb or TheAudioDB data arrives. People, studios, artists and albums accept edits to their overview, provider IDs and locks. Their names come from item metadata and tags. `GET /Items/{id}/MetadataEditor` returns the Jellyfin 12.4 country, culture and rating lists and the external IDs for the item type. Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Other accounts have read-only access to these metadata fields.
 
 ## Administer the server
 
@@ -288,7 +288,24 @@ For automatic matching, also set `JFRS_TMDB_AUTO=1`. After startup and library r
 
 Jelly limits each downloaded image to 8 MiB. For thumbnails, try `/Items/{id}/Images/Primary?maxWidth=320&format=Webp`. Jelly processes one conversion at a time and caches up to 128 results totaling at most 16 MiB in memory. It accepts up to 16 MiB of input for conversion, 8192 pixels per edge and 12 million pixels per image. The disk space for downloaded originals grows with your library.
 
+Applying a result also records the TMDb ID of each person in the cast and crew. A background worker downloads portraits for the first 15 cast members, guest stars, directors and writers. `People` entries then carry `PrimaryImageTag`, and `/Persons/{name}/Images/Primary` serves the portrait. Local images in `.jelly/Persons` take precedence.
+
 This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+## Add ratings, studio artwork and music details
+
+Jellyfin 12.4 includes these providers in addition to TMDb. All are off by default and send names or IDs to an external service once enabled. A background worker runs them after startup, after each library refresh and after edits. It queries each item once per provider ID and stores results and images in SQLite, so they remain available offline.
+
+| Provider | Enable | Adds |
+| --- | --- | --- |
+| OMDb | `JFRS_OMDB_KEY=<key>` | `CriticRating` from Rotten Tomatoes, plus `CommunityRating`, overview and year when other metadata lacks them. Uses the IMDb ID of movies, series and episodes. Posters appear in `/Items/{id}/RemoteImages`. |
+| Artwork Repository | `JFRS_STUDIO_ARTWORK=1` | Studio `Thumb` images from the `jellyfin/emby-artwork` repository. Names match after removing spaces and `.&!,/`, ignoring case. |
+| MusicBrainz | `JFRS_MUSICBRAINZ=1` | Artist and release group IDs for artists and albums without MusicBrainz tags. Only exact name matches count. Requests are spaced at least 1.1 seconds apart. |
+| TheAudioDB | `JFRS_AUDIODB_KEY=<key>` | Artist biographies, album descriptions and years, and artist `Primary`, `Logo`, `Banner` and `Backdrop` or album `Primary` and `Disc` images. Requires MusicBrainz IDs from tags or MusicBrainz. |
+
+Jelly reads MusicBrainz IDs from audio tags during scans, as Jellyfin does. Songs show `MusicBrainzArtist`, `MusicBrainzAlbumArtist`, `MusicBrainzAlbum`, `MusicBrainzReleaseGroup`, `MusicBrainzTrack` and `MusicBrainzRecording`. Artists and albums inherit the matching IDs. Files scanned by an earlier version are probed once more to read them.
+
+OMDb fills only empty fields because Jellyfin runs it after TMDb, so TMDb's community rating stays. TheAudioDB picks the biography in the server's preferred metadata language, then English. For tests, each provider also accepts a loopback `JFRS_<NAME>_GATEWAY` that serves the same paths. The [provider check](../scripts/check_metadata_providers.py) shows the expected requests.
 
 ## Organize collections and playlists
 

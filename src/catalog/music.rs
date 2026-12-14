@@ -278,6 +278,8 @@ struct Tags {
     songs: i64,
     albums: i64,
     ticks: Option<i64>,
+    track_ids: String,
+    group_ids: String,
 }
 
 pub(super) async fn attach<'a>(
@@ -301,7 +303,14 @@ pub(super) async fn attach<'a>(
     }
     sql.push(" SELECT member.id,m.artist,m.artist_id,m.album_artist,m.album_artist_id,m.album,m.album_id,
         m.track,m.disc,min(m.year) year,count(*) songs,count(DISTINCT m.album_id) albums,sum(i.duration_ticks) ticks,
-        json_group_array(DISTINCT json_object('Name',m.genre,'Id',m.genre_id)) FILTER(WHERE m.genre_id IS NOT NULL) genres
+        json_group_array(DISTINCT json_object('Name',m.genre,'Id',m.genre_id)) FILTER(WHERE m.genre_id IS NOT NULL) genres,
+        coalesce(max(m.provider_ids),'{}') track_ids,
+        json_object('MusicBrainzArtist',coalesce(
+                max(iif(m.artist_id=member.id,m.provider_ids->>'MusicBrainzArtist',NULL)),
+                max(iif(m.album_artist_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))),
+            'MusicBrainzAlbum',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbum',NULL)),
+            'MusicBrainzReleaseGroup',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzReleaseGroup',NULL)),
+            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids
         FROM ");
     if groups {
         sql.push("members member");
@@ -313,7 +322,13 @@ pub(super) async fn attach<'a>(
     sql.push(" JOIN music_tracks m ON m.item_id=member.item_id JOIN items i ON i.id=m.item_id WHERE member.id IN (SELECT value FROM json_each(")
         .push_bind(ids)
         .push(")) GROUP BY member.id");
-    let tags: Vec<Tags> = sql.build_query_as().fetch_all(db).await?;
+    let tags: Vec<Tags> = sql.build_query_as().fetch_all(&mut *db).await?;
+    let groups: Vec<&str> = items
+        .iter()
+        .filter(|item| item.kind != "Audio")
+        .map(|item| item.id.as_str())
+        .collect();
+    let stored = crate::providers::entity_details(db, &groups).await?;
     let by_id: std::collections::HashMap<_, _> = tags.iter().map(|t| (t.id.as_str(), t)).collect();
     for item in &mut items {
         let Some(t) = by_id.get(item.id.as_str()) else {
@@ -363,6 +378,25 @@ pub(super) async fn attach<'a>(
             data["Genres"] = genres.iter().map(|g| g["Name"].clone()).collect();
             data["GenreItems"] = Value::Array(genres);
         }
+        let ids = if item.kind == "Audio" {
+            &t.track_ids
+        } else {
+            &t.group_ids
+        };
+        let mut ids: serde_json::Map<String, Value> = serde_json::from_str(ids).unwrap_or_default();
+        ids.retain(|_, id| id.is_string());
+        if let Some(found) = stored.get(item.id.as_str()) {
+            for (key, value) in found.as_object().into_iter().flatten() {
+                if key == "ProviderIds" {
+                    for (name, id) in value.as_object().into_iter().flatten() {
+                        ids.entry(name.clone()).or_insert_with(|| id.clone());
+                    }
+                } else if data.get(key).is_none() || key == "Overview" {
+                    data[key] = value.clone();
+                }
+            }
+        }
+        data["ProviderIds"] = Value::Object(ids);
         item.music = Some(data);
     }
     Ok(())

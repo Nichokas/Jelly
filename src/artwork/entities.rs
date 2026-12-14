@@ -5,7 +5,7 @@
 //! Unicode NFC normalization. Request names are only ever used as lookup keys, never joined
 //! into a path, and every file is opened through `open_media`, which refuses symlinks.
 
-use super::{ImageQuery, Origin, Picture, image_type, serve, variants};
+use super::{ImageQuery, Origin, Picture, image_type, serve, stored, variants};
 use crate::{ApiError, ApiResult, App};
 use axum::{
     Extension, Router,
@@ -127,18 +127,21 @@ async fn image(
         return Err(not_found);
     }
     let media = app.media_dir.clone();
+    let id = entity_id(kind, &name);
     let found = task::spawn_blocking(move || {
         images(&media, kind, &name)?
             .into_iter()
             .find(|found| found.image == image && found.index == index)
     })
     .await
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
-    .ok_or(not_found)?;
-    let picture = Picture {
-        origin: Origin::Local(found.path),
-        tag: found.tag,
-        size: found.size,
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let picture = match found {
+        Some(found) => Picture {
+            origin: Origin::Local(found.path),
+            tag: found.tag,
+            size: found.size,
+        },
+        None => stored(&app, id, image, index as i32).await?,
     };
     serve(&app, cache, picture, query, &method, &headers).await
 }
@@ -320,6 +323,24 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     if wanted.is_empty() {
         return Ok(());
     }
+    let people: Vec<String> = items
+        .iter()
+        .flat_map(|item| item["People"].as_array().into_iter().flatten())
+        .filter_map(|person| person["Id"].as_str().map(String::from))
+        .collect();
+    let downloaded: HashMap<String, String> = if people.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as(
+            "SELECT owner,tag FROM item_images WHERE image_type='Primary' AND image_index=0
+             AND owner IN (SELECT value FROM json_each(?))",
+        )
+        .bind(json!(people).to_string())
+        .fetch_all(&app.db)
+        .await?
+        .into_iter()
+        .collect()
+    };
     let media = app.media_dir.clone();
     let found = task::spawn_blocking(move || {
         wanted
@@ -332,7 +353,7 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     })
     .await
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    if found.is_empty() {
+    if found.is_empty() && downloaded.is_empty() {
         return Ok(());
     }
     let tag = |wanted: &(Kind, String), image: &str| {
@@ -360,7 +381,12 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
                 Kind::Person,
                 person["Name"].as_str().unwrap_or_default().to_owned(),
             );
-            if let Some(tag) = tag(&wanted, "Primary") {
+            let tag = tag(&wanted, "Primary").or_else(|| {
+                downloaded
+                    .get(person["Id"].as_str().unwrap_or_default())
+                    .cloned()
+            });
+            if let Some(tag) = tag {
                 person["PrimaryImageTag"] = json!(tag);
             }
         }

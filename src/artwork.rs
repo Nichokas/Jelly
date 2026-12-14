@@ -234,7 +234,12 @@ async fn image(
         format: request.format.or(query.format),
         ..query
     };
-    let owner = owner_id(request.id);
+    let picture = stored(&app, owner_id(request.id), kind, index).await?;
+    serve(&app, cache, picture, query, &method, &headers).await
+}
+
+/// The catalog, downloaded or uploaded image an owner holds at a type and index.
+async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> ApiResult<Picture> {
     let (path, tag, size, origin): (String, String, i64, i64) = sqlx::query_as(
         "SELECT path, tag, size, origin FROM item_images
          WHERE owner = ? AND image_type = ? AND image_index = ?",
@@ -249,10 +254,10 @@ async fn image(
     let origin = match origin {
         0 => Origin::Local(path),
         1 => Origin::Downloaded { owner, kind, path },
+        3 => Origin::Entity { owner, kind, path },
         _ => Origin::Uploaded(path),
     };
-    let picture = Picture { origin, tag, size };
-    serve(&app, cache, picture, query, &method, &headers).await
+    Ok(Picture { origin, tag, size })
 }
 
 fn image_type(name: &str) -> ApiResult<&'static str> {
@@ -268,6 +273,12 @@ enum Origin {
     Local(String),
     /// A downloaded image stored in SQLite. `path` only names its format.
     Downloaded {
+        owner: String,
+        kind: &'static str,
+        path: String,
+    },
+    /// A provider image of a person, studio, artist or album in `entity_images`.
+    Entity {
         owner: String,
         kind: &'static str,
         path: String,
@@ -296,7 +307,7 @@ async fn serve(
         size: length,
     } = picture;
     let (source, local) = match &origin {
-        Origin::Downloaded { path, .. } | Origin::Uploaded(path) => (
+        Origin::Downloaded { path, .. } | Origin::Entity { path, .. } | Origin::Uploaded(path) => (
             ImageFormat::from_path(path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
             None,
         ),
@@ -336,6 +347,11 @@ async fn serve(
             Origin::Local(_) => return Err(ApiError(StatusCode::NOT_FOUND)),
             Origin::Downloaded { owner, kind, .. } => sqlx::query_scalar::<_, Vec<u8>>(
                 "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?",
+            )
+            .bind(owner)
+            .bind(*kind),
+            Origin::Entity { owner, kind, .. } => sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT data FROM entity_images WHERE entity_id=? AND image_type=? AND tag=?",
             )
             .bind(owner)
             .bind(*kind),

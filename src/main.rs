@@ -21,6 +21,7 @@ mod metadata;
 mod nfo;
 mod playback;
 mod plugins;
+mod providers;
 mod recordings;
 mod scan;
 mod segments;
@@ -64,6 +65,7 @@ pub struct App {
     pub encoder: Option<Arc<transcode::Encodings>>,
     pub admin: Option<String>,
     pub tmdb: Option<Arc<tmdb::Provider>>,
+    pub providers: Arc<providers::Providers>,
     pub sessions: sessions::Hub,
     pub syncplay: syncplay::Hub,
     pub tasks: tasks::Scheduler,
@@ -94,6 +96,7 @@ async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
     eprintln!("Scan: {stats:?}");
     diagnostics::scan_completed(&app, &stats).await?;
     tmdb::notify(&app);
+    providers::notify(&app);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -143,6 +146,7 @@ fn router(
         .merge(livetv::routes())
         .merge(localization::routes())
         .merge(tmdb::routes(&app))
+        .merge(providers::routes(&app))
         .merge(playback::routes())
         .merge(plugins::routes())
         .merge(recordings::routes())
@@ -254,6 +258,7 @@ async fn main() -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("collections.sql"))
         .execute(&mut *schema)
         .await?;
+    providers::migrate(&mut schema).await?;
     artwork::migrate(&mut schema).await?;
     let has_rating: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('progress') WHERE name='rating')",
@@ -292,6 +297,7 @@ async fn main() -> anyhow::Result<()> {
     drop(password);
     let app = App {
         tmdb: tmdb::Provider::configured()?,
+        providers: providers::Providers::configured()?,
         admin: (env::var("JFRS_ADMIN").as_deref() == Ok("1")).then_some(username),
         db,
         server_id,
@@ -314,6 +320,7 @@ async fn main() -> anyhow::Result<()> {
     diagnostics::startup(&app, &stats).await?;
     tasks::init(&app).await?;
     tmdb::start(&app);
+    providers::start(&app);
     let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);
     let result = signal.clone();
     let encoder = app.encoder.clone();

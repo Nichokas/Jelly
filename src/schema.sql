@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS music_tracks(
     artist_id TEXT,
     album_artist_id TEXT,
     album_id TEXT,
-    genre_id TEXT
+    genre_id TEXT,
+    provider_ids TEXT
 );
 CREATE INDEX IF NOT EXISTS music_artist ON music_tracks(artist_id);
 CREATE INDEX IF NOT EXISTS music_album_artist ON music_tracks(album_artist_id);
@@ -155,11 +156,6 @@ CREATE TABLE IF NOT EXISTS downloaded_images(
     data BLOB NOT NULL,
     PRIMARY KEY(owner,image_type)
 );
-CREATE VIEW IF NOT EXISTS catalog_images AS
-    SELECT owner,image_type,path,tag,size,1 AS downloaded FROM downloaded_images
-    UNION ALL
-    SELECT owner,image_type,path,tag,size,0 FROM artwork a
-    WHERE NOT EXISTS (SELECT 1 FROM downloaded_images d WHERE d.owner=a.owner AND d.image_type=a.image_type);
 CREATE TABLE IF NOT EXISTS activity_log(
     id INTEGER PRIMARY KEY,
     created_ms INTEGER NOT NULL,
