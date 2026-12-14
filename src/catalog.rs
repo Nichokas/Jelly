@@ -1731,11 +1731,14 @@ async fn browse_fast(
                     out.push(',');
                 }
                 let e = &snap.entries[idx];
-                let idx_num = e.season_number.map(|s| e.episode_number.unwrap_or(s));
+                let idx_num = e
+                    .season_number
+                    .map(|s| e.episode_number.unwrap_or(s))
+                    .or(e.music_track);
                 let parent_idx = if e.season_number.is_some() && e.episode_number.is_some() {
                     e.season_number
                 } else {
-                    None
+                    e.music_disc
                 };
                 let hint = json!({
                     "ItemId": e.id,

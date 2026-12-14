@@ -186,6 +186,8 @@ pub struct CachedEntry {
     pub music_album_id: Option<String>,
     pub music_album_artist: Option<String>,
     pub music_artists_json: Option<String>,
+    pub music_track: Option<i64>,
+    pub music_disc: Option<i64>,
     /// Facets attached to this entry (from `facets` + `music_tracks`).
     pub facets: Vec<FacetEntry>,
 }
@@ -967,6 +969,8 @@ async fn build_snapshot(db: &SqlitePool, server_id: &str) -> ApiResult<CatalogSn
         let mut music_album_id = None;
         let mut music_album_artist = None;
         let mut music_artists_json = None;
+        let mut music_track = None;
+        let mut music_disc = None;
         if let Some(m) = music {
             if let Some(id) = &m.album_id {
                 music_album = m.album.clone();
@@ -978,6 +982,8 @@ async fn build_snapshot(db: &SqlitePool, server_id: &str) -> ApiResult<CatalogSn
             if let Some(aa) = &m.album_artist {
                 music_album_artist = Some(aa.clone());
             }
+            music_track = m.track;
+            music_disc = m.disc;
         }
         let apply_common = |dto: &mut Value| {
             if let Some(m) = music {
@@ -1233,6 +1239,8 @@ async fn build_snapshot(db: &SqlitePool, server_id: &str) -> ApiResult<CatalogSn
             music_album_id,
             music_album_artist,
             music_artists_json,
+            music_track,
+            music_disc,
             facets: entry_facets,
         });
     }
