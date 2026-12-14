@@ -169,7 +169,12 @@ async fn info(
             if !user.watches_live_tv(&app) {
                 return Err(ApiError(StatusCode::NOT_FOUND));
             }
-            let mut sources = crate::livetv::channel_sources(&app, &id, selected).await?;
+            let mut sources = match crate::livetv::channel_sources(&app, &id, selected).await {
+                Err(ApiError(StatusCode::NOT_FOUND)) => {
+                    crate::recordings::playback_sources(&app, &user, &id).await?
+                }
+                result => result?,
+            };
             if query.enable_direct_play.or(options.enable_direct_play) == Some(false) {
                 sources.clear();
             }

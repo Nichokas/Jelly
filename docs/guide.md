@@ -186,9 +186,31 @@ An administrator can discover the playlist at `GET /LiveTv/Tuners/Discover` and 
 
 `GET /LiveTv/Info` lists registered tuner IDs. Hosts persist across restarts. Open streams live in memory and require authentication. They serve the original bytes without seeking, transcoding or track selection. Radio playback and `HEAD` are extensions to the video stream route. Resetting, editing or deleting a host ends its active transfers.
 
-Administrators and accounts with `EnableLiveTvManagement` can schedule individual programs and recurring series. All accounts share the timers. Series matching uses program titles. Jelly has no recorder, so a timer moves from `New` to `Error` when recording should start. It expires a day after the program ends.
+Administrators and accounts with `EnableLiveTvManagement` can schedule individual programs and recurring series. All accounts share the timers. Series matching uses program titles. A timer expires a day after the program ends.
 
-Place completed MP4, MKV, TS, M2TS or WebM files directly in `.jelly/LiveTv/Recordings`. Jelly lists and streams these files separately from the main library. When an administrator deletes a recording, Jelly moves it to a hidden `.archive-<uuid>` subdirectory. Move it back to restore it.
+Place completed MP4, MKV, TS, M2TS or WebM files directly in `.jelly/LiveTv/Recordings`. Jelly lists and streams these files with its own recordings, separately from the main library. Deleting one moves it to a hidden `.archive-<uuid>` subdirectory. Move it back to restore it.
+
+### Record live TV
+
+Jelly records a channel when a timer starts. It reads the channel through a registered M3U tuner and writes MPEG-TS with FFmpeg, copying the streams. If that writes nothing, Jelly converts the audio to AAC and keeps the video. To record an IPTV stream, start Jelly with `JFRS_TUNER_URLS=1`, which lets playlist entries name `http` and `https` URLs. Jelly then contacts those addresses for playback and recording.
+
+```m3u
+#EXTM3U
+#EXTINF:-1 tvg-id="demo",Demo
+http://192.0.2.10/demo.ts
+```
+
+Recording starts `PrePaddingSeconds` before the program and stops `PostPaddingSeconds` after it ends. The timer reports `New`, then `InProgress`. A finished timer disappears from the timer list, as in Jellyfin, and its recording appears in `GET /LiveTv/Recordings`. A failed source or a missing channel reports `Error`. A program that is already airing records from the moment you schedule it.
+
+Recordings and viewers share each tuner host's `TunerCount`. When every tuner is busy, the timer reports `ConflictedNotOk` and retries each second until its window closes. Jellyfin 12.4 instead leaves it `New` and retries a minute later. Padding that is not required gives way to a conflict. A recording in optional post-padding stops so another timer can start, and a timer whose optional pre-padding is blocked waits as `New` until its program begins. Higher `Priority` timers claim tuners first. Cancelling a timer that is recording stops it and keeps what it captured.
+
+Series timers create a timer for each matching upcoming airing. `RecordNewOnly` skips repeats, `SkipEpisodesInLibrary` skips season and episode numbers the library has, and `RecordAnyTime` and `RecordAnyChannel` widen the match. The scheduler rereads the guide each time the file changes and at least every minute, so new airings are scheduled without a client request. With `KeepUpTo` set, starting an episode deletes older finished recordings of that series beyond the limit. `KeepUntil` is stored but not enforced, as in Jellyfin.
+
+Administrators set recording options in `POST /System/Configuration/livetv`. `RecordingPath`, `MovieRecordingPath` and `SeriesRecordingPath` must sit under the media root. A relative path starts at the root. By default Jelly records into `.jelly/LiveTv/Recordings`, which the library scan skips. A separate movie or series folder appears in `/LiveTv/Recordings/Folders` as `Recorded Movies` or `Recorded Shows`, and the library scan also indexes it. Recordings follow Jellyfin's layout, such as `Night Shift/Season 1/Night Shift S01E04 Part 4.ts`. `EnableRecordingSubfolders` adds `Series`, `Movies`, `Kids`, `Sports` and `Other` folders. With `SaveRecordingNFO`, Jelly writes an NFO beside each recording and a `tvshow.nfo` for each series. Guide programs have no images, so `SaveRecordingImages` saves nothing. Jelly refuses a `RecordingPostProcessor`.
+
+Recordings carry the program's title, episode, overview, genres, channel and times. They play at `/LiveTv/LiveRecordings/{id}/stream` with byte ranges, including while still recording, and through `PlaybackInfo`. To delete one, an account needs `EnableLiveTvManagement` and `EnableContentDeletion` or deletion rights for that recording folder. Deleting removes the file and its NFO.
+
+If Jelly stops during a recording, it marks that timer and recording `Error` at the next start and keeps the partial file. It does not record that timer again. Future timers stay scheduled, and a timer whose window began while Jelly was stopped starts as soon as Jelly runs.
 
 ## Organize music
 

@@ -668,6 +668,13 @@ impl User {
         self.grants.lyric_management || self.is_admin(app)
     }
 
+    /// `EnableContentDeletion`, or `EnableContentDeletionFromFolders` naming `folder`.
+    pub fn can_delete(&self, app: &App, folder: &str) -> bool {
+        self.is_admin(app)
+            || self.grants.deletion
+            || self.grants.deletion_folders.iter().any(|id| id == folder)
+    }
+
     pub fn manages_live_tv(&self, app: &App) -> bool {
         self.grants.live_tv_management || self.is_admin(app)
     }

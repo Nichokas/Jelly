@@ -53,7 +53,7 @@ impl Provider {
         .to_string()
     }
 
-    fn dto(&self) -> Value {
+    pub(super) fn dto(&self) -> Value {
         json!({"Id":self.id(),"Path":self.path,"Type":"xmltv","EnableAllTuners":true,"ChannelMappings":self.pairs()})
     }
 
@@ -94,6 +94,19 @@ impl Provider {
             true
         });
         guide.programs.sort_by_key(|p| (p.start, p.channel));
+    }
+
+    /// The provider an administrator added, if any.
+    pub(super) async fn saved(app: &App) -> ApiResult<Option<Self>> {
+        let saved: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key='xmltv'")
+                .fetch_optional(&app.db)
+                .await?;
+        saved
+            .map(|raw| {
+                serde_json::from_str(&raw).map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))
+            })
+            .transpose()
     }
 
     pub(super) async fn current(app: &App) -> ApiResult<Self> {

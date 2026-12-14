@@ -1,9 +1,9 @@
 //! Live TV timers and series timers, stored in SQLite and matched against the XMLTV guide.
 //!
-//! Jelly saves recording requests without automatically capturing the stream.
-//! Each timer reports `New` until its scheduled start and `Error` afterwards.
-//! Files from an external recorder are listed independently.
-//! A timer that ended more than a day ago is deleted.
+//! The recorder in `recorder.rs` fires each timer and moves its `status` from `New` to
+//! `InProgress` and then `Completed` or `Error`, or to `ConflictedNotOk` while every tuner
+//! is busy. Completed timers are hidden, as in Jellyfin. A timer that ended more than a
+//! day ago is deleted.
 //!
 //! A series timer has a timer for each upcoming guide program with the same title that
 //! passes its channel, time, day, new-only and library filters. Those timers are
@@ -12,7 +12,9 @@
 //! accounts. Only administrators can create, change or cancel them.
 
 use super::{
-    bad, boolean, date, iso, program_dto, result, uuid,
+    bad, boolean, date, iso,
+    options::Options,
+    program_dto, recorder, result, uuid,
     xmltv::{self, Guide, Program},
 };
 use crate::{ApiError, ApiResult, App, auth::User};
@@ -60,6 +62,7 @@ CREATE TABLE IF NOT EXISTS livetv_timers(
     start_at INTEGER NOT NULL,
     end_at INTEGER NOT NULL,
     cancelled BOOLEAN NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'New',
     priority INTEGER NOT NULL,
     pre_padding INTEGER NOT NULL,
     post_padding INTEGER NOT NULL,
@@ -68,6 +71,38 @@ CREATE TABLE IF NOT EXISTS livetv_timers(
     keep_until TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS livetv_timers_series ON livetv_timers(series_timer_id);
+CREATE TABLE IF NOT EXISTS livetv_recordings(
+    id TEXT PRIMARY KEY,
+    timer_id TEXT NOT NULL,
+    series_timer_id TEXT,
+    program_id TEXT,
+    channel_id TEXT NOT NULL,
+    channel_name TEXT,
+    path TEXT NOT NULL UNIQUE,
+    folder TEXT NOT NULL,
+    name TEXT NOT NULL,
+    episode_title TEXT,
+    overview TEXT,
+    season INTEGER,
+    episode INTEGER,
+    year INTEGER,
+    rating TEXT,
+    genres TEXT NOT NULL DEFAULT '[]',
+    is_movie BOOLEAN NOT NULL,
+    is_series BOOLEAN NOT NULL,
+    is_news BOOLEAN NOT NULL,
+    is_kids BOOLEAN NOT NULL,
+    is_sports BOOLEAN NOT NULL,
+    is_repeat BOOLEAN NOT NULL,
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    pre_padding INTEGER NOT NULL,
+    post_padding INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    duration_ticks INTEGER
+);
+CREATE INDEX IF NOT EXISTS livetv_recordings_series ON livetv_recordings(series_timer_id);
 ";
 
 const SERVICE: &str = "Jelly";
@@ -118,19 +153,32 @@ pub fn routes() -> Router<App> {
         )
 }
 
-async fn schema(app: &App) -> ApiResult<()> {
+pub(super) async fn schema(app: &App) -> ApiResult<()> {
     static READY: OnceCell<()> = OnceCell::const_new();
     READY
         .get_or_try_init(|| async {
             sqlx::raw_sql(SCHEMA).execute(&app.db).await?;
+            // Databases from before the recorder kept no status.
+            let has_status: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('livetv_timers') WHERE name='status')",
+            )
+            .fetch_one(&app.db)
+            .await?;
+            if !has_status {
+                sqlx::query(
+                    "ALTER TABLE livetv_timers ADD COLUMN status TEXT NOT NULL DEFAULT 'New'",
+                )
+                .execute(&app.db)
+                .await?;
+            }
             Ok::<_, sqlx::Error>(())
         })
         .await?;
     Ok(())
 }
 
-/// Settings every timer and series timer carries. Without a recorder they are only
-/// stored and reported back.
+/// Settings every timer and series timer carries. The recorder reads the padding. Priority
+/// orders timers that fire together, and `KeepUntil` is stored, as in Jellyfin.
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
 struct Recording {
     priority: i64,
@@ -164,6 +212,7 @@ struct TimerRow {
     overview: Option<String>,
     start_at: i64,
     end_at: i64,
+    status: String,
     #[sqlx(flatten)]
     recording: Recording,
 }
@@ -188,7 +237,7 @@ struct SeriesRow {
 }
 
 const TIMER_COLUMNS: &str = "id, program_id, series_timer_id, channel_id, name, overview,
-    start_at, end_at, priority, pre_padding, post_padding, pre_required, post_required, keep_until";
+    start_at, end_at, status, priority, pre_padding, post_padding, pre_required, post_required, keep_until";
 
 fn not_found() -> ApiError {
     ApiError(StatusCode::NOT_FOUND)
@@ -360,15 +409,6 @@ fn body_program<'a>(guide: &'a Guide, body: &Body) -> ApiResult<Option<&'a Progr
     }
 }
 
-fn status(row: &TimerRow, now: DateTime<Utc>) -> &'static str {
-    // No recorder can start, so a timer whose time has come has failed.
-    if timestamp(row.start_at) - Duration::seconds(row.recording.pre_padding) <= now {
-        "Error"
-    } else {
-        "New"
-    }
-}
-
 fn recording_fields(dto: &mut Value, recording: &Recording) {
     dto["Priority"] = json!(recording.priority);
     dto["PrePaddingSeconds"] = json!(recording.pre_padding);
@@ -392,14 +432,14 @@ pub fn mark(dto: &mut Value, marks: &Marks) {
     }
 }
 
-fn timer_dto(app: &App, guide: &Guide, marks: &Marks, row: &TimerRow, now: DateTime<Utc>) -> Value {
+fn timer_dto(app: &App, guide: &Guide, marks: &Marks, row: &TimerRow) -> Value {
     let (start, end) = (timestamp(row.start_at), timestamp(row.end_at));
     let mut dto = json!({
         "Id": row.id, "Type": "Timer", "ServerId": app.server_id, "ServiceName": SERVICE,
         "ChannelId": row.channel_id, "Name": row.name,
         "StartDate": iso(start), "EndDate": iso(end),
         "RunTimeTicks": (end - start).num_milliseconds() * 10_000,
-        "Status": status(row, now),
+        "Status": row.status,
     });
     recording_fields(&mut dto, &row.recording);
     let optional = [
@@ -559,7 +599,7 @@ pub async fn sync(app: &App, guide: &Guide) -> ApiResult<()> {
     }
     let now = Utc::now();
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    sqlx::query("DELETE FROM livetv_timers WHERE end_at < ?")
+    sqlx::query("DELETE FROM livetv_timers WHERE end_at < ? AND status != 'InProgress'")
         .bind((now - KEEP_ENDED).timestamp())
         .execute(&mut *tx)
         .await?;
@@ -577,7 +617,7 @@ pub async fn sync(app: &App, guide: &Guide) -> ApiResult<()> {
         // Timers that have not started yet follow the guide; started ones stay as they are.
         let existing: Vec<(String, Option<String>)> = sqlx::query_as(
             "SELECT id, program_id FROM livetv_timers
-             WHERE series_timer_id = ? AND NOT cancelled AND start_at > ?",
+             WHERE series_timer_id = ? AND NOT cancelled AND status = 'New' AND start_at > ?",
         )
         .bind(&series.id)
         .bind(now.timestamp())
@@ -628,7 +668,8 @@ pub async fn marks(app: &App, guide: &Guide) -> ApiResult<Marks> {
     sync(app, guide).await?;
     let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
         "SELECT program_id, id, series_timer_id FROM livetv_timers
-         WHERE program_id IS NOT NULL AND NOT cancelled",
+         WHERE program_id IS NOT NULL AND NOT cancelled
+           AND status NOT IN ('Completed', 'Error')",
     )
     .fetch_all(&app.db)
     .await?;
@@ -653,7 +694,8 @@ pub async fn series_name(app: &App, id: &str) -> ApiResult<Option<String>> {
 async fn load_timer(app: &App, id: &str) -> ApiResult<TimerRow> {
     let id = uuid(id).map_err(|_| not_found())?;
     sqlx::query_as(&format!(
-        "SELECT {TIMER_COLUMNS} FROM livetv_timers WHERE id = ? AND NOT cancelled"
+        "SELECT {TIMER_COLUMNS} FROM livetv_timers
+         WHERE id = ? AND NOT cancelled AND status != 'Completed'"
     ))
     .bind(id)
     .fetch_optional(&app.db)
@@ -691,20 +733,18 @@ async fn timers(State(app): State<App>, RawQuery(query): RawQuery) -> ApiResult<
     let guide = xmltv::load(&app).await;
     let marks = marks(&app, &guide).await?;
     let rows: Vec<TimerRow> = sqlx::query_as(&format!(
-        "SELECT {TIMER_COLUMNS} FROM livetv_timers WHERE NOT cancelled
+        "SELECT {TIMER_COLUMNS} FROM livetv_timers WHERE NOT cancelled AND status != 'Completed'
          ORDER BY start_at, name COLLATE NOCASE, id"
     ))
     .fetch_all(&app.db)
     .await?;
-    let now = Utc::now();
     let items: Vec<Value> = rows
         .iter()
         .filter(|row| channel.as_ref().is_none_or(|id| *id == row.channel_id))
         .filter(|row| series.is_none() || row.series_timer_id == series)
-        // Nothing ever records, so no timer is active.
-        .filter(|_| active != Some(true))
-        .filter(|row| scheduled.is_none_or(|wanted| wanted == (status(row, now) == "New")))
-        .map(|row| timer_dto(&app, &guide, &marks, row, now))
+        .filter(|row| active.is_none_or(|wanted| wanted == (row.status == "InProgress")))
+        .filter(|row| scheduled.is_none_or(|wanted| wanted == (row.status == "New")))
+        .map(|row| timer_dto(&app, &guide, &marks, row))
         .collect();
     Ok(result(items.len(), 0, items))
 }
@@ -713,7 +753,7 @@ async fn timer(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json
     let guide = xmltv::load(&app).await;
     let marks = marks(&app, &guide).await?;
     let row = load_timer(&app, &id).await?;
-    Ok(Json(timer_dto(&app, &guide, &marks, &row, Utc::now())))
+    Ok(Json(timer_dto(&app, &guide, &marks, &row)))
 }
 
 async fn create_timer(
@@ -726,7 +766,7 @@ async fn create_timer(
     let guide = xmltv::load(&app).await;
     sync(&app, &guide).await?;
     let now = Utc::now();
-    let recording = body.recording(&Recording::default())?;
+    let recording = body.recording(&configured(&app).await?)?;
     let (program, channel, name, overview, start, end) = match body_program(&guide, &body)? {
         Some(p) => (
             Some(p.id.clone()),
@@ -750,8 +790,8 @@ async fn create_timer(
             (None, channel, name, body.text("Overview")?, start, end)
         }
     };
-    // A timer that is due already would only ever report a failed recording.
-    if start - Duration::seconds(recording.pre_padding) <= now {
+    // A program on the air records from now, as in Jellyfin. One that has ended cannot.
+    if end + Duration::seconds(recording.post_padding) <= now {
         return Err(bad());
     }
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -796,6 +836,7 @@ async fn create_timer(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    recorder::check_now(&app).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -824,6 +865,7 @@ async fn update_timer(
     .bind(&row.id)
     .execute(&app.db)
     .await?;
+    recorder::check_now(&app).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -835,6 +877,8 @@ async fn cancel_timer(
     require_manager(&app, &user)?;
     schema(&app).await?;
     let row = load_timer(&app, &id).await?;
+    // Cancelling a recording in progress stops it and keeps what it captured, as in Jellyfin.
+    recorder::stop(&row.id);
     // A series timer's airing keeps a hidden row so the guide refresh does not restore it.
     let sql = if row.series_timer_id.is_some() {
         "UPDATE livetv_timers SET cancelled = 1 WHERE id = ?"
@@ -845,8 +889,18 @@ async fn cancel_timer(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Recording settings with the configured default padding.
+async fn configured(app: &App) -> ApiResult<Recording> {
+    let options = Options::load(app).await?;
+    Ok(Recording {
+        pre_padding: options.pre_padding_seconds,
+        post_padding: options.post_padding_seconds,
+        ..Recording::default()
+    })
+}
+
 /// The series timer a client starts from, filled from a guide program when one is named.
-fn default_series(guide: &Guide, program: Option<&Program>) -> SeriesRow {
+fn default_series(guide: &Guide, program: Option<&Program>, recording: Recording) -> SeriesRow {
     let mut row = SeriesRow {
         id: String::new(),
         name: String::new(),
@@ -860,7 +914,7 @@ fn default_series(guide: &Guide, program: Option<&Program>) -> SeriesRow {
         skip_in_library: true,
         keep_up_to: 0,
         days: ALL_DAYS.into(),
-        recording: Recording::default(),
+        recording,
     };
     if let Some(p) = program {
         row.name = p.title.clone();
@@ -884,7 +938,7 @@ async fn defaults(State(app): State<App>, RawQuery(query): RawQuery) -> ApiResul
         .find(|(key, _)| key.eq_ignore_ascii_case("programId"))
         .and_then(|(_, id)| uuid(id).ok())
         .and_then(|id| find_program(&guide, &id));
-    let row = default_series(&guide, program);
+    let row = default_series(&guide, program, configured(&app).await?);
     let mut dto = series_dto(&app, &guide, &row);
     if let Some(overview) = program.and_then(|p| p.overview.as_ref()) {
         dto["Overview"] = json!(overview);
@@ -1041,13 +1095,14 @@ async fn create_series(
     let base = SeriesRow {
         id: Uuid::new_v4().simple().to_string(),
         program_id: None,
-        ..default_series(&guide, None)
+        ..default_series(&guide, None, configured(&app).await?)
     };
     let row = series_from_body(&guide, &body, base, true)?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     insert_series(&mut tx, &row).await?;
     tx.commit().await?;
     sync(&app, &guide).await?;
+    recorder::check_now(&app).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1067,7 +1122,8 @@ async fn update_series(
     update_series_row(&mut tx, &row).await?;
     // Upcoming timers are rebuilt with the new settings. Cancelled airings stay cancelled.
     sqlx::query(
-        "DELETE FROM livetv_timers WHERE series_timer_id = ? AND NOT cancelled AND start_at > ?",
+        "DELETE FROM livetv_timers
+         WHERE series_timer_id = ? AND NOT cancelled AND status = 'New' AND start_at > ?",
     )
     .bind(&row.id)
     .bind(Utc::now().timestamp())
@@ -1075,6 +1131,7 @@ async fn update_series(
     .await?;
     tx.commit().await?;
     sync(&app, &guide).await?;
+    recorder::check_now(&app).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1118,6 +1175,13 @@ async fn cancel_series(
     require_manager(&app, &user)?;
     schema(&app).await?;
     let row = load_series(&app, &id).await?;
+    let running: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM livetv_timers WHERE series_timer_id = ? AND status = 'InProgress'",
+    )
+    .bind(&row.id)
+    .fetch_all(&app.db)
+    .await?;
+    running.iter().for_each(|id| recorder::stop(id));
     // Its timers go with it through the foreign key.
     sqlx::query("DELETE FROM livetv_series_timers WHERE id = ?")
         .bind(&row.id)

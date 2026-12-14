@@ -28,6 +28,7 @@ The local HTTP suite observed an expected success for **364 of 364 operations** 
 | Scan | Startup and synchronous `POST /Library/Refresh` for administrators and the `JFRS_USER` operator. Media update webhooks with an empty `Updates` list change nothing. Local files only. Size and modification time determine whether to run `ffprobe` again. A rename creates a new item. Removing an item removes its history. |
 | Browse | Movies, Music, and TV Shows, item details, ancestors, latest, counts, title search, hints, played and favorite filters, sorting, and pagination. `/Items` defaults to 100 results and caps pages at 500. Unsupported query options can be ignored. |
 | [TV guide](docs/guide.md#browse-a-local-tv-guide) | Local XMLTV channels, schedules, program details, date and category filters, recommendations, shared timers, local M3U playback and completed recordings from external recorders. |
+| [Recording](docs/guide.md#record-live-tv) | Timers record M3U channels with FFmpeg into MPEG-TS, with padding, tuner limits, conflicts, cancellation, series rules, guide refreshes, `KeepUpTo` retention, NFO files and restart recovery. Recordings list, play with byte ranges and delete. The [loopback test](scripts/check_dvr.py) records a real-time HTTP stream. Recordings are not library items, so they have no user data or detail page. |
 | Discovery | Movie recommendations use personal playback history, favorites, ratings and shared cast or directors. Upcoming episodes include dated regular episodes starting yesterday in UTC. |
 | TV | Series, seasons, specials, and episodes. Basic Next Up returns the first unplayed regular episode of each started series. |
 | [Local extras](docs/guide.md#add-local-extras) | Trailers, special features, intros, theme songs, theme videos, soundtracks, and additional video parts. Episodes can inherit themes from the season or series. |
@@ -56,6 +57,6 @@ The local comparison with Jellyfin 12.4 matched trailer and special feature coun
 1. **Metadata and images.** Remote search and apply through MusicBrainz, TheAudioDB and OMDb, ListenBrainz similar artists, OMDb cast lists, and renaming people or studios. Season and episode enrichment requires a TMDb series ID and local numbering.
 2. **Playback and browsing.** More device profiles, hardware encoding, HDR tone mapping, multi-bitrate HLS variants, live TV conversion and image-based subtitle conversion to text.
 3. **Accounts and administration.** Device, channel and access schedule limits. Self-service password reset, jobs beyond library scans and activity cleanup, and migration.
-4. **Other Jellyfin features.** Network discovery, hardware TV tuners, automatic recording, executable plugins, and hardware acceleration.
+4. **Other Jellyfin features.** Network discovery, hardware TV tuners, recordings as library items with user data, recording post-processors, executable plugins, and hardware acceleration.
 
 The order reflects client needs. A missing feature stays open until a test demonstrates the expected behavior. The [guide](docs/guide.md) lists known differences in search, scanning, playback, and resume behavior.

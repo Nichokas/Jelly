@@ -364,11 +364,16 @@ def timers(check, directory, password, path, now):
         assert program('Second Feature')['TimerId'] == timer['Id']
         assert 'TimerId' not in program('Big Film')
         assert get(f'/LiveTv/Channels/{channels["Movie Max"]}')['CurrentProgram'].get('TimerId') is None
-        # A program records once, and a program that has started or is unknown is refused.
+        # A program records once, and a program that has ended or is unknown is refused.
         post('/LiveTv/Timers', {'ProgramId': feature['Id']}, status=400)
-        post('/LiveTv/Timers', {'ProgramId': film['Id']}, status=400)
+        post('/LiveTv/Timers', {'ProgramId': program('Morning News')['Id']}, status=400)
         post('/LiveTv/Timers', {'ProgramId': uuid.uuid4().hex}, status=400)
-        post('/LiveTv/Timers', {'ProgramId': repeat['Id'], 'PrePaddingSeconds': 3600}, status=400)
+        # A program on the air records from now, as in Jellyfin. With no tuner for its
+        # channel, the recording fails at once.
+        post('/LiveTv/Timers', {'ProgramId': film['Id']})
+        airing = next(t for t in listed() if t['Name'] == 'Big Film')
+        assert airing['Status'] == 'Error' and 'TimerId' not in get(f'/LiveTv/Programs/{film["Id"]}')
+        delete(f'/LiveTv/Timers/{airing["Id"]}')
 
         # A manual timer needs a known channel and a sensible window.
         start, end = now + 10 * HOUR, now + 11 * HOUR
@@ -376,7 +381,8 @@ def timers(check, directory, password, path, now):
                   'Name': 'Manual block', 'KeepUntil': 'UntilWatched'}
         post('/LiveTv/Timers', manual)
         for change in [{'ChannelId': uuid.uuid4().hex}, {'ChannelId': 'nope'}, {'EndDate': iso(start)},
-                       {'EndDate': iso(start + 25 * HOUR)}, {'StartDate': iso(now - HOUR)},
+                       {'EndDate': iso(start + 25 * HOUR)},
+                       {'StartDate': iso(now - 3 * HOUR), 'EndDate': iso(now - 2 * HOUR)},
                        {'StartDate': None}, {'KeepUntil': 'Forever'}, {'PrePaddingSeconds': -5},
                        {'Priority': 'high'}]:
             post('/LiveTv/Timers', {**manual, **change}, status=400)
@@ -390,8 +396,8 @@ def timers(check, directory, password, path, now):
         get('/LiveTv/Timers?isScheduled=maybe', status=400)
         get('/LiveTv/Timers?channelId=nope', status=400)
 
-        # Updates change recording settings. Without a recorder, a timer that is due reports an
-        # error, never a recording in progress.
+        # Updates change recording settings. A timer that becomes due fires at once and, with
+        # no tuner for its channel, reports an error.
         post(f'/LiveTv/Timers/{timer["Id"]}', {'PostPaddingSeconds': 30, 'IsPostPaddingRequired': True})
         updated = get(f'/LiveTv/Timers/{timer["Id"]}')
         assert (updated['PrePaddingSeconds'], updated['PostPaddingSeconds'], updated['IsPostPaddingRequired'],

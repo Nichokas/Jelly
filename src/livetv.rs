@@ -1,11 +1,15 @@
 //! Live TV guide browsing over the local XMLTV file described in `livetv/xmltv.rs`.
 //!
-//! M3U tuners link XMLTV channels to indexed files. PlaybackInfo advertises tokens
-//! for LiveStreams/Open. External recordings and guide timers are independent.
+//! M3U tuners link XMLTV channels to indexed files or opt-in HTTP streams. PlaybackInfo
+//! advertises tokens for LiveStreams/Open. Timers fire the recorder in `recorder.rs`.
 
+mod options;
 mod providers;
+pub(crate) mod recorder;
 mod timers;
 mod tuners;
+pub(crate) use options::Options;
+pub(crate) use recorder::{recover, start};
 pub(crate) use tuners::channel_sources;
 mod xmltv;
 
@@ -34,6 +38,7 @@ pub fn routes() -> Router<App> {
         .route("/LiveTv/Programs/Recommended", get(recommended))
         .route("/LiveTv/Programs/{id}", get(program))
         .merge(timers::routes())
+        .merge(options::routes())
         .merge(providers::routes())
         .merge(tuners::routes())
 }

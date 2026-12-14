@@ -352,6 +352,10 @@ async fn main() -> anyhow::Result<()> {
     eprintln!("Scan: {stats:?}");
     diagnostics::startup(&app, &stats).await?;
     tasks::init(&app).await?;
+    livetv::recover(&app)
+        .await
+        .map_err(|error| anyhow::anyhow!("Live TV recordings: {}", error.0))?;
+    livetv::start(&app);
     tmdb::start(&app);
     providers::start(&app);
     let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);

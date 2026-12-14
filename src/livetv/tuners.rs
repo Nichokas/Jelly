@@ -3,14 +3,16 @@
 //! A tuner host is an M3U playlist in `<media>/.jelly/LiveTv/`. Each entry names a media
 //! file by a path relative to the playlist or an absolute path under the media root. Only
 //! files the library scan has indexed can play. Entries with a URL scheme are skipped, so
-//! no tuner reaches the network. An entry becomes a guide channel through `tvg-id`, which
-//! names an XMLTV channel ID, or else through its display name or `tvg-chno` number.
+//! no tuner reaches the network, unless `JFRS_TUNER_URLS=1` admits `http` and `https`
+//! entries, which Jelly then relays. An entry becomes a guide channel through `tvg-id`,
+//! which names an XMLTV channel ID, or else through its display name or `tvg-chno` number.
 //!
 //! Opening a channel creates an in-memory live stream served from the media file. With
 //! `EnableStreamLooping` the file repeats until the stream closes. `TunerCount` caps open
 //! streams per host, and `AllowStreamSharing` lets viewers of one channel share a stream.
 //! Resetting, editing or deleting a host ends its streams, including responses in flight.
-//! Hosts survive restarts and open streams do not.
+//! Hosts survive restarts and open streams do not. The recorder claims tuners through
+//! [`tune`], so recordings and viewers share each host's `TunerCount`.
 
 use super::{
     uuid,
@@ -147,6 +149,11 @@ pub(super) async fn host_ids(app: &App) -> ApiResult<Vec<String>> {
     )
 }
 
+/// Saved hosts as Jellyfin's `TunerHostInfo`, for the `livetv` configuration.
+pub(super) async fn host_dtos(app: &App) -> ApiResult<Vec<Value>> {
+    Ok(hosts(app).await?.iter().map(Host::dto).collect())
+}
+
 async fn hosts(app: &App) -> ApiResult<Vec<Host>> {
     schema(app).await?;
     let rows: Vec<String> =
@@ -158,12 +165,26 @@ async fn hosts(app: &App) -> ApiResult<Vec<Host>> {
         .collect()
 }
 
-/// One playable playlist entry. `item` is the ID of the indexed file it names.
+/// What a channel plays: an indexed library file by item ID, or an HTTP stream.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Source {
+    Item(String),
+    Url(String),
+}
+
+/// One playable playlist entry.
 struct Entry {
     tvg_id: Option<String>,
     name: String,
     number: Option<String>,
-    item: String,
+    source: Source,
+}
+
+/// Where an entry points before a path is checked against the library index.
+#[derive(Debug, PartialEq)]
+enum Location {
+    Path(String),
+    Url(String),
 }
 
 /// An entry before its path is checked against the library index.
@@ -171,7 +192,20 @@ struct Listed {
     tvg_id: Option<String>,
     name: String,
     number: Option<String>,
-    path: String,
+    location: Location,
+}
+
+/// Whether `JFRS_TUNER_URLS=1` lets playlist entries name `http` and `https` streams.
+fn urls_allowed() -> bool {
+    static ALLOWED: LazyLock<bool> =
+        LazyLock::new(|| std::env::var("JFRS_TUNER_URLS").as_deref() == Ok("1"));
+    *ALLOWED
+}
+
+/// An `http` or `https` URL with a host, as written, for relaying.
+fn stream_url(location: &str) -> Option<String> {
+    let url = reqwest::Url::parse(location).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host().is_some()).then(|| url.to_string())
 }
 
 /// The media-root-relative form of `location`, resolved against the playlist folder.
@@ -200,8 +234,9 @@ fn resolve(root: &FsPath, location: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// Entries of an extended M3U playlist, in file order, without URL or out-of-root paths.
-fn parse(text: &str, root: &FsPath) -> Vec<Listed> {
+/// Entries of an extended M3U playlist, in file order, without out-of-root paths. URLs are
+/// kept only when `urls` is set, and then only `http` and `https` ones.
+fn parse(text: &str, root: &FsPath, urls: bool) -> Vec<Listed> {
     static ATTRIBUTE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"([A-Za-z0-9_-]+)="([^"]*)""#).unwrap());
     let mut entries = Vec::new();
@@ -232,8 +267,16 @@ fn parse(text: &str, root: &FsPath) -> Vec<Listed> {
             continue;
         }
         let (mut attributes, title) = info.take().unwrap_or_default();
-        let Some(path) = resolve(root, line) else {
-            continue;
+        let location = match resolve(root, line) {
+            Some(path) => Location::Path(path),
+            None => match stream_url(line).filter(|_| urls) {
+                Some(url) => Location::Url(url),
+                None => continue,
+            },
+        };
+        let fallback = match &location {
+            Location::Path(path) => path.rsplit('/').next().unwrap_or_default().to_owned(),
+            Location::Url(url) => url.clone(),
         };
         let mut take = |key: &str| attributes.remove(key).filter(|v| !v.is_empty());
         let tvg_id = take("tvg-id");
@@ -241,12 +284,12 @@ fn parse(text: &str, root: &FsPath) -> Vec<Listed> {
         let name = Some(title)
             .filter(|t| !t.is_empty())
             .or_else(|| take("tvg-name"))
-            .unwrap_or_else(|| path.rsplit('/').next().unwrap_or_default().to_owned());
+            .unwrap_or(fallback);
         entries.push(Listed {
             tvg_id,
             name,
             number,
-            path,
+            location,
         });
         if entries.len() == MAX_ENTRIES {
             break;
@@ -275,8 +318,15 @@ async fn playlist(app: &App, path: &str) -> ApiResult<Vec<Entry>> {
         return Err(INVALID);
     }
     let text = String::from_utf8(bytes).map_err(|_| INVALID)?;
-    let listed = parse(&text, &app.root);
-    let paths = json!(listed.iter().map(|e| &e.path).collect::<Vec<_>>()).to_string();
+    let listed = parse(&text, &app.root, urls_allowed());
+    let paths: Vec<&String> = listed
+        .iter()
+        .filter_map(|e| match &e.location {
+            Location::Path(path) => Some(path),
+            Location::Url(_) => None,
+        })
+        .collect();
+    let paths = json!(paths).to_string();
     let indexed: HashMap<String, String> =
         sqlx::query_as("SELECT path, id FROM items WHERE path IN (SELECT value FROM json_each(?))")
             .bind(paths)
@@ -288,7 +338,10 @@ async fn playlist(app: &App, path: &str) -> ApiResult<Vec<Entry>> {
         .into_iter()
         .filter_map(|e| {
             Some(Entry {
-                item: indexed.get(&e.path)?.clone(),
+                source: match e.location {
+                    Location::Path(path) => Source::Item(indexed.get(&path)?.clone()),
+                    Location::Url(url) => Source::Url(url),
+                },
                 tvg_id: e.tvg_id,
                 name: e.name,
                 number: e.number,
@@ -497,7 +550,7 @@ async fn reset(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiR
 struct Live {
     host: String,
     channel: String,
-    item: String,
+    source: Source,
     looping: bool,
     consumers: usize,
     cancel: CancellationToken,
@@ -551,7 +604,7 @@ async fn candidates(
     guide: &Guide,
     index: usize,
     selected: Option<&str>,
-) -> ApiResult<Vec<(Host, String)>> {
+) -> ApiResult<Vec<(Host, Source)>> {
     let mut candidates = Vec::new();
     for host in hosts(app).await? {
         if selected.is_some_and(|id| id != token(&host.id, &guide.channels[index].id)) {
@@ -564,7 +617,7 @@ async fn candidates(
             .into_iter()
             .find(|e| channel_of(guide, e) == Some(index))
         {
-            candidates.push((host, entry.item));
+            candidates.push((host, entry.source));
         }
     }
     Ok(candidates)
@@ -637,41 +690,27 @@ async fn open(
     if candidates.is_empty() {
         return Err(MISSING);
     }
-    let (stream_id, host, item) = {
-        let mut open = streams();
-        let shared = candidates.iter().find_map(|(host, item)| {
-            let (id, live) = open.iter_mut().find(|(_, live)| {
-                host.allow_stream_sharing
-                    && live.host == host.id
-                    && live.channel == channel_id
-                    && live.item == *item
-            })?;
-            live.consumers += 1;
-            Some((id.clone(), host.clone(), item.clone()))
-        });
-        match shared {
-            Some(found) => found,
-            None => {
-                let (host, item) = candidates
-                    .into_iter()
-                    .find(|(host, _)| {
-                        host.admits(open.values().filter(|l| l.host == host.id).count())
-                    })
-                    .ok_or(ApiError(StatusCode::CONFLICT))?;
-                let id = Uuid::new_v4().simple().to_string();
-                open.insert(
-                    id.clone(),
-                    Live {
-                        host: host.id.clone(),
-                        channel: channel_id.clone(),
-                        item: item.clone(),
-                        looping: host.enable_stream_looping,
-                        consumers: 1,
-                        cancel: CancellationToken::new(),
-                    },
-                );
-                (id, host, item)
-            }
+    let (stream_id, host, source) = claim(candidates, &channel_id)?;
+    let looping = host.enable_stream_looping;
+    let token = token(&host.id, &channel_id);
+    let item = match source {
+        Source::Item(item) => item,
+        Source::Url(_) => {
+            // A relayed stream is MPEG-TS of unknown length whose tracks are not probed.
+            return Ok(Json(json!({"MediaSource": {
+                "Id": token, "OpenToken": token, "LiveStreamId": stream_id,
+                "Name": guide.channels[index].name,
+                "Path": format!("/LiveTv/LiveStreamFiles/{stream_id}/stream.ts"),
+                "Protocol": "Http", "Type": "Default", "Container": "ts", "IsRemote": false,
+                "IsInfiniteStream": true, "RequiresOpening": false, "RequiresClosing": true,
+                "SupportsDirectPlay": true, "SupportsDirectStream": false,
+                "SupportsTranscoding": false, "SupportsProbing": false,
+                "ReadAtNativeFramerate": host.read_at_native_framerate,
+                "IgnoreDts": host.ignore_dts,
+                "FallbackMaxStreamingBitrate": host.fallback_max_streaming_bitrate,
+                "MediaStreams": [], "MediaAttachments": [], "Formats": [],
+                "RequiredHttpHeaders": {},
+            }})));
         }
     };
     let media: Option<Media> = sqlx::query_as(
@@ -691,8 +730,6 @@ async fn open(
         .iter()
         .find(|track| track["Type"] == "Audio")
         .map(|track| track["Index"].clone());
-    let looping = host.enable_stream_looping;
-    let token = token(&host.id, &channel_id);
     let mut source = json!({
         "Id": token, "OpenToken": token, "LiveStreamId": stream_id,
         "Name": guide.channels[index].name,
@@ -714,6 +751,101 @@ async fn open(
         source["VideoType"] = json!("VideoFile");
     }
     Ok(Json(json!({"MediaSource": source})))
+}
+
+/// Joins a shared stream of the channel, or opens one on the first host with a free tuner.
+/// Every host at its `TunerCount` is a conflict.
+fn claim(candidates: Vec<(Host, Source)>, channel_id: &str) -> ApiResult<(String, Host, Source)> {
+    let mut open = streams();
+    let shared = candidates.iter().find_map(|(host, source)| {
+        let (id, live) = open.iter_mut().find(|(_, live)| {
+            host.allow_stream_sharing
+                && live.host == host.id
+                && live.channel == channel_id
+                && live.source == *source
+        })?;
+        live.consumers += 1;
+        Some((id.clone(), host.clone(), source.clone()))
+    });
+    if let Some(found) = shared {
+        return Ok(found);
+    }
+    let (host, source) = candidates
+        .into_iter()
+        .find(|(host, _)| host.admits(open.values().filter(|l| l.host == host.id).count()))
+        .ok_or(ApiError(StatusCode::CONFLICT))?;
+    let id = Uuid::new_v4().simple().to_string();
+    open.insert(
+        id.clone(),
+        Live {
+            host: host.id.clone(),
+            channel: channel_id.to_owned(),
+            source: source.clone(),
+            looping: host.enable_stream_looping,
+            consumers: 1,
+            cancel: CancellationToken::new(),
+        },
+    );
+    Ok((id, host, source))
+}
+
+/// What the recorder reads for a tuned channel.
+pub(super) enum Input {
+    /// A media-root-relative file path, repeated when the host loops.
+    File {
+        path: String,
+        looping: bool,
+    },
+    Url(String),
+}
+
+/// A tuner held for a recording. Dropping it frees the tuner. `cancel` fires when the
+/// host is reset, edited or deleted.
+pub(super) struct Tuned {
+    pub stream: String,
+    pub input: Input,
+    pub cancel: CancellationToken,
+}
+
+impl Drop for Tuned {
+    fn drop(&mut self) {
+        release(&self.stream);
+    }
+}
+
+/// Claims a tuner for guide channel `index`, as a viewer opening it would. `NOT_FOUND`
+/// when no host plays the channel, `CONFLICT` when every host that does is busy.
+pub(super) async fn tune(app: &App, guide: &Guide, index: usize) -> ApiResult<Tuned> {
+    let channel = guide.channels[index].id.clone();
+    let candidates = candidates(app, guide, index, None).await?;
+    if candidates.is_empty() {
+        return Err(MISSING);
+    }
+    let (stream, host, source) = claim(candidates, &channel)?;
+    let cancel = streams()
+        .get(&stream)
+        .map(|live| live.cancel.clone())
+        .unwrap_or_default();
+    // Constructed first, so an early return below still frees the tuner.
+    let mut tuned = Tuned {
+        stream,
+        input: Input::Url(String::new()),
+        cancel,
+    };
+    tuned.input = match source {
+        Source::Url(url) => Input::Url(url),
+        Source::Item(item) => {
+            let path: Option<String> = sqlx::query_scalar("SELECT path FROM items WHERE id = ?")
+                .bind(&item)
+                .fetch_optional(&app.db)
+                .await?;
+            Input::File {
+                path: path.ok_or(MISSING)?,
+                looping: host.enable_stream_looping,
+            }
+        }
+    };
+    Ok(tuned)
 }
 
 /// Drops one consumer. The last one ends the stream. `false` if the ID is unknown.
@@ -755,10 +887,19 @@ async fn file(
     Path((id, resource)): Path<(String, String)>,
     method: Method,
 ) -> ApiResult<Response> {
-    let (item, looping, cancel) = {
+    let (source, looping, cancel) = {
         let open = streams();
         let live = open.get(&id).ok_or(MISSING)?;
-        (live.item.clone(), live.looping, live.cancel.clone())
+        (live.source.clone(), live.looping, live.cancel.clone())
+    };
+    let item = match source {
+        Source::Item(item) => item,
+        Source::Url(url) => {
+            if resource != "stream.ts" {
+                return Err(MISSING);
+            }
+            return relay(&url, &method, cancel).await;
+        }
     };
     let (path, container): (String, String) =
         sqlx::query_as("SELECT path, container FROM items WHERE id = ?")
@@ -819,6 +960,48 @@ async fn file(
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
+/// Relays an HTTP stream until it ends or the live stream closes.
+async fn relay(url: &str, method: &Method, cancel: CancellationToken) -> ApiResult<Response> {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .user_agent(concat!("Jelly/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_default()
+    });
+    let upstream = ApiError(StatusCode::BAD_GATEWAY);
+    let response = Response::builder()
+        .header(header::CONTENT_TYPE, crate::stream::mime("ts"))
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::ACCEPT_RANGES, "none");
+    if method == Method::HEAD {
+        return response
+            .body(Body::empty())
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+    }
+    let source = CLIENT.get(url).send().await.map_err(|_| upstream)?;
+    if !source.status().is_success() {
+        return Err(upstream);
+    }
+    let chunks = futures_util::stream::try_unfold(source, move |mut source| {
+        let cancel = cancel.clone();
+        async move {
+            tokio::select! {
+                () = cancel.cancelled() => Err(std::io::Error::other("live stream closed")),
+                chunk = source.chunk() => match chunk.map_err(std::io::Error::other)? {
+                    Some(chunk) => Ok(Some((chunk, source))),
+                    None => Ok(None),
+                },
+            }
+        }
+    });
+    response
+        .body(Body::from_stream(chunks))
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -835,7 +1018,7 @@ mod tests {
             #EXTINF:-1 tvg-name=\"Kids\",\n/media/Kids/a.mkv\n\
             /elsewhere/b.mp4\n\
             Local.mp4\n";
-        let entries = parse(text, root);
+        let entries = parse(text, root, false);
         let shown: Vec<_> = entries
             .iter()
             .map(|e| {
@@ -843,7 +1026,7 @@ mod tests {
                     e.tvg_id.as_deref(),
                     e.name.as_str(),
                     e.number.as_deref(),
-                    e.path.as_str(),
+                    &e.location,
                 )
             })
             .collect();
@@ -854,11 +1037,22 @@ mod tests {
                     Some("news.example"),
                     "News One",
                     Some("101"),
-                    "Movies/news.mp4"
+                    &Location::Path("Movies/news.mp4".into())
                 ),
-                (None, "Kids", None, "Kids/a.mkv"),
-                (None, "Local.mp4", None, ".jelly/LiveTv/Local.mp4"),
+                (None, "Kids", None, &Location::Path("Kids/a.mkv".into())),
+                (
+                    None,
+                    "Local.mp4",
+                    None,
+                    &Location::Path(".jelly/LiveTv/Local.mp4".into())
+                ),
             ]
         );
+        let remote = parse(text, root, true);
+        assert_eq!(
+            remote[1].location,
+            Location::Url("http://192.0.2.1/live.ts".into())
+        );
+        assert_eq!(remote.len(), 4, "file: URLs stay refused");
     }
 }
