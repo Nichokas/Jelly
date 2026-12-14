@@ -14,6 +14,7 @@ mod localization;
 mod metadata;
 mod nfo;
 mod playback;
+mod probe;
 mod scan;
 mod sessions;
 mod stream;

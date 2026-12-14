@@ -83,6 +83,14 @@ impl Sidecars {
         self.0.is_empty()
     }
 
+    pub fn merge(&mut self, other: Self) {
+        for (key, sidecar) in other.0 {
+            if self.0.get(&key).is_none_or(|old| sidecar.path < old.path) {
+                self.0.insert(key, sidecar);
+            }
+        }
+    }
+
     pub fn add(&mut self, path: &str, size: i64, mtime: i64) {
         let tag = Uuid::new_v5(
             &Uuid::NAMESPACE_URL,

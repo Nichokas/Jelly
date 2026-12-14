@@ -1,11 +1,14 @@
 use crate::App;
 use anyhow::{Context, Result, ensure};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, future::try_join_all, stream};
 use serde_json::{Value, json};
 use sqlx::QueryBuilder;
 use std::{
     collections::{BTreeSet, HashMap},
+    io::{Seek, SeekFrom},
+    path::{MAIN_SEPARATOR, Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::{Duration, UNIX_EPOCH},
 };
 use tokio::{process::Command, task::spawn_blocking, time::timeout};
@@ -24,10 +27,12 @@ pub struct Stats {
     pub probe_failures: usize,
 }
 
+type KnownItems = HashMap<String, (i64, i64, bool, usize)>;
+
 #[derive(Clone)]
 pub struct ScanCache {
-    items: HashMap<String, (i64, i64, bool)>,
-    settings: HashMap<String, String>,
+    items: Arc<KnownItems>,
+    settings: Arc<HashMap<String, String>>,
 }
 
 struct MediaFile {
@@ -35,7 +40,7 @@ struct MediaFile {
     path: String,
     name: String,
     kind: &'static str,
-    container: String,
+    container: &'static str,
     size: i64,
     mtime_ns: i64,
 }
@@ -46,93 +51,324 @@ struct Snapshot {
     pictures: crate::library::Sidecars,
     nfos: crate::library::Sidecars,
     subtitles: BTreeSet<String>,
-    missing: HashMap<String, (i64, i64, bool)>,
+    missing: Vec<String>,
     changed: Vec<MediaFile>,
     stats: Stats,
 }
 
-fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
-    let root = app.root.as_path();
-    let metadata = root.symlink_metadata()?;
-    ensure!(metadata.is_dir(), "media root is not a directory");
-    #[cfg(unix)]
-    {
-        use cap_std::fs::MetadataExt as _;
-        use std::os::unix::fs::MetadataExt as _;
-        let opened = app.media_dir.dir_metadata()?;
-        ensure!(
-            (metadata.dev(), metadata.ino()) == (opened.dev(), opened.ino()),
-            "media root changed"
-        );
+fn classify_extension(ext: &str) -> Option<(&'static str, &'static str)> {
+    if ext.len() > 4 {
+        return None;
     }
+    let mut buf = [0u8; 4];
+    for (dst, &src) in buf.iter_mut().zip(ext.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let lower = std::str::from_utf8(&buf[..ext.len()]).ok()?;
+    match lower {
+        "mp4" => Some(("Movie", "mp4")),
+        "m4v" => Some(("Movie", "m4v")),
+        "mkv" => Some(("Movie", "mkv")),
+        "webm" => Some(("Movie", "webm")),
+        "mov" => Some(("Movie", "mov")),
+        "avi" => Some(("Movie", "avi")),
+        "wmv" => Some(("Movie", "wmv")),
+        "mpg" => Some(("Movie", "mpg")),
+        "mpeg" => Some(("Movie", "mpeg")),
+        "ts" => Some(("Movie", "ts")),
+        "m2ts" => Some(("Movie", "m2ts")),
+        "ogv" => Some(("Movie", "ogv")),
+        "flv" => Some(("Movie", "flv")),
+        "3gp" => Some(("Movie", "3gp")),
+        "mp3" => Some(("Audio", "mp3")),
+        "m4a" => Some(("Audio", "m4a")),
+        "m4b" => Some(("Audio", "m4b")),
+        "flac" => Some(("Audio", "flac")),
+        "wav" => Some(("Audio", "wav")),
+        "ogg" => Some(("Audio", "ogg")),
+        "oga" => Some(("Audio", "oga")),
+        "opus" => Some(("Audio", "opus")),
+        "aac" => Some(("Audio", "aac")),
+        "wma" => Some(("Audio", "wma")),
+        "alac" => Some(("Audio", "alac")),
+        "mka" => Some(("Audio", "mka")),
+        "aif" => Some(("Audio", "aif")),
+        "aiff" => Some(("Audio", "aiff")),
+        "ape" => Some(("Audio", "ape")),
+        "ac3" => Some(("Audio", "ac3")),
+        "dts" => Some(("Audio", "dts")),
+        "wv" => Some(("Audio", "wv")),
+        "jpg" => Some(("Image", "jpg")),
+        "jpeg" => Some(("Image", "jpeg")),
+        "png" => Some(("Image", "png")),
+        "webp" => Some(("Image", "webp")),
+        "nfo" => Some(("Nfo", "nfo")),
+        "srt" => Some(("Subtitle", "srt")),
+        "vtt" => Some(("Subtitle", "vtt")),
+        _ => None,
+    }
+}
 
-    for entry in WalkDir::new(root)
-        .follow_root_links(false)
-        .follow_links(false)
-    {
-        let entry = entry?;
-        if !entry.file_type().is_file() {
-            continue;
+fn record_metadata(
+    path: &str,
+    kind: &'static str,
+    container: &'static str,
+    metadata: &std::fs::Metadata,
+    items_map: &KnownItems,
+    seen: &mut [u64],
+    snapshot: &mut Snapshot,
+) -> Result<()> {
+    let size = i64::try_from(metadata.len())?;
+    let mtime_ns = match metadata.modified()?.duration_since(UNIX_EPOCH) {
+        Ok(age) => i64::try_from(age.as_nanos())?,
+        Err(before) => -i64::try_from(before.duration().as_nanos())?,
+    };
+    if kind == "Image" {
+        snapshot.pictures.add(path, size, mtime_ns);
+        return Ok(());
+    }
+    if kind == "Nfo" {
+        snapshot.nfos.add(path, size, mtime_ns);
+        return Ok(());
+    }
+    let rel_path = Path::new(path);
+    snapshot.extras.add(rel_path, kind == "Audio");
+    match items_map.get(path) {
+        Some(&(old_size, old_mtime, complete, idx)) => {
+            seen[idx >> 6] |= 1u64 << (idx & 63);
+            if complete && old_size == size && old_mtime == mtime_ns {
+                snapshot.stats.unchanged += 1;
+                return Ok(());
+            }
+            snapshot.stats.updated += 1;
         }
-        let relative = entry.path().strip_prefix(root)?;
-        let Some(path) = relative.to_str() else {
-            continue;
-        };
-        let Some(extension) = relative.extension().and_then(|value| value.to_str()) else {
-            continue;
-        };
-        let container = extension.to_ascii_lowercase();
-        let kind = match container.as_str() {
-            "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "mpg" | "mpeg" | "ts"
-            | "m2ts" | "ogv" | "flv" | "3gp" => "Movie",
-            "mp3" | "m4a" | "m4b" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "wma"
-            | "alac" | "mka" | "aif" | "aiff" | "ape" | "ac3" | "dts" | "wv" => "Audio",
-            "jpg" | "jpeg" | "png" | "webp" => "Image",
-            "nfo" => "Nfo",
-            "srt" | "vtt" => {
+        None => snapshot.stats.added += 1,
+    }
+    snapshot.changed.push(MediaFile {
+        id: Uuid::new_v5(&Uuid::NAMESPACE_URL, path.as_bytes())
+            .simple()
+            .to_string(),
+        path: path.to_owned(),
+        name: rel_path
+            .file_stem()
+            .context("missing file stem")?
+            .to_string_lossy()
+            .into_owned(),
+        kind,
+        container,
+        size,
+        mtime_ns,
+    });
+    Ok(())
+}
+
+fn record_file(
+    entry: &std::fs::DirEntry,
+    file_name: &str,
+    rel: &mut String,
+    items_map: &KnownItems,
+    seen: &mut [u64],
+    snapshot: &mut Snapshot,
+) -> Result<()> {
+    let Some(extension) = Path::new(file_name)
+        .extension()
+        .and_then(|value| value.to_str())
+    else {
+        return Ok(());
+    };
+    let Some((kind, container)) = classify_extension(extension) else {
+        return Ok(());
+    };
+    let saved_len = rel.len();
+    if !rel.is_empty() {
+        rel.push(MAIN_SEPARATOR);
+    }
+    rel.push_str(file_name);
+
+    let result = if kind == "Subtitle" {
+        snapshot.subtitles.insert(rel.clone());
+        Ok(())
+    } else {
+        entry.metadata().map_err(anyhow::Error::from).and_then(|m| {
+            record_metadata(rel.as_str(), kind, container, &m, items_map, seen, snapshot)
+        })
+    };
+
+    rel.truncate(saved_len);
+    result
+}
+
+fn walk_serial(
+    root: &Path,
+    subdirs: Vec<(PathBuf, String)>,
+    items_map: &KnownItems,
+) -> Result<(Snapshot, Vec<u64>)> {
+    let mut snapshot = Snapshot::default();
+    let mut seen = vec![0u64; items_map.len().div_ceil(64)];
+    for (dir_path, _) in subdirs {
+        for entry in WalkDir::new(dir_path)
+            .follow_root_links(false)
+            .follow_links(false)
+        {
+            let entry = entry?;
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let relative = entry.path().strip_prefix(root)?;
+            let Some(path) = relative.to_str() else {
+                continue;
+            };
+            let Some(extension) = relative.extension().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            let Some((kind, container)) = classify_extension(extension) else {
+                continue;
+            };
+            if kind == "Subtitle" {
                 snapshot.subtitles.insert(path.to_owned());
                 continue;
             }
-            _ => continue,
-        };
-        let metadata = entry.metadata()?;
-        let size = i64::try_from(metadata.len())?;
-        let mtime_ns = match metadata.modified()?.duration_since(UNIX_EPOCH) {
-            Ok(age) => i64::try_from(age.as_nanos())?,
-            Err(before) => -i64::try_from(before.duration().as_nanos())?,
-        };
-        if kind == "Image" {
-            snapshot.pictures.add(path, size, mtime_ns);
-            continue;
+            let metadata = entry.metadata()?;
+            record_metadata(
+                path,
+                kind,
+                container,
+                &metadata,
+                items_map,
+                &mut seen,
+                &mut snapshot,
+            )?;
         }
-        if kind == "Nfo" {
-            snapshot.nfos.add(path, size, mtime_ns);
-            continue;
-        }
-        snapshot.extras.add(relative, kind == "Audio");
-        match snapshot.missing.remove(path) {
-            Some(old) if old == (size, mtime_ns, true) => {
-                snapshot.stats.unchanged += 1;
+    }
+    Ok((snapshot, seen))
+}
+
+fn walk_subtrees(
+    mut stack: Vec<(PathBuf, String)>,
+    items_map: &KnownItems,
+) -> Result<(Snapshot, Vec<u64>)> {
+    let mut snapshot = Snapshot::default();
+    let mut seen = vec![0u64; items_map.len().div_ceil(64)];
+
+    while let Some((dir_path, mut rel)) = stack.pop() {
+        for entry in std::fs::read_dir(&dir_path)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
                 continue;
+            };
+            if ft.is_file() {
+                record_file(
+                    &entry,
+                    name_str,
+                    &mut rel,
+                    items_map,
+                    &mut seen,
+                    &mut snapshot,
+                )?;
+            } else if ft.is_dir() {
+                let mut child_rel = String::with_capacity(rel.len() + 1 + name_str.len());
+                if !rel.is_empty() {
+                    child_rel.push_str(&rel);
+                    child_rel.push(MAIN_SEPARATOR);
+                }
+                child_rel.push_str(name_str);
+                stack.push((dir_path.join(name_str), child_rel));
             }
-            Some(_) => snapshot.stats.updated += 1,
-            None => snapshot.stats.added += 1,
         }
-        snapshot.changed.push(MediaFile {
-            id: Uuid::new_v5(&Uuid::NAMESPACE_URL, path.as_bytes())
-                .simple()
-                .to_string(),
-            path: path.to_owned(),
-            name: relative
-                .file_stem()
-                .context("missing file stem")?
-                .to_string_lossy()
-                .into_owned(),
-            kind,
-            container,
-            size,
-            mtime_ns,
-        });
+    }
+
+    Ok((snapshot, seen))
+}
+
+fn merge_snapshot(dst: &mut Snapshot, dst_seen: &mut [u64], src: Snapshot, src_seen: &[u64]) {
+    dst.extras.merge(src.extras);
+    dst.pictures.merge(src.pictures);
+    dst.nfos.merge(src.nfos);
+    dst.subtitles.extend(src.subtitles);
+    dst.changed.extend(src.changed);
+    dst.stats.added += src.stats.added;
+    dst.stats.updated += src.stats.updated;
+    dst.stats.unchanged += src.stats.unchanged;
+    for (d, &s) in dst_seen.iter_mut().zip(src_seen) {
+        *d |= s;
+    }
+}
+
+async fn inventory(app: &App, items_map: &Arc<KnownItems>) -> Result<Snapshot> {
+    let scanner = app.clone();
+    let known = Arc::clone(items_map);
+    let (mut snapshot, mut seen, subdirs) = spawn_blocking(move || -> Result<_> {
+        let root = scanner.root.as_path();
+        let metadata = root.symlink_metadata()?;
+        ensure!(metadata.is_dir(), "media root is not a directory");
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt as _;
+            use std::os::unix::fs::MetadataExt as _;
+            let opened = scanner.media_dir.dir_metadata()?;
+            ensure!(
+                (metadata.dev(), metadata.ino()) == (opened.dev(), opened.ino()),
+                "media root changed"
+            );
+        }
+
+        let mut snapshot = Snapshot::default();
+        let mut seen = vec![0u64; known.len().div_ceil(64)];
+        let mut subdirs = Vec::new();
+        let mut rel = String::new();
+
+        for entry in std::fs::read_dir(root)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            if ft.is_file() {
+                record_file(&entry, name_str, &mut rel, &known, &mut seen, &mut snapshot)?;
+            } else if ft.is_dir() {
+                subdirs.push((root.join(name_str), name_str.to_owned()));
+            }
+        }
+        Ok((snapshot, seen, subdirs))
+    })
+    .await??;
+
+    let workers = crate::cache::effective_cpus().clamp(1, 8);
+    if subdirs.len() >= 16 && workers > 1 {
+        let chunk_size = subdirs.len().div_ceil(workers);
+        let mut iter = subdirs.into_iter();
+        let mut handles = Vec::with_capacity(workers);
+        loop {
+            let chunk: Vec<_> = iter.by_ref().take(chunk_size).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            let known = Arc::clone(items_map);
+            handles.push(spawn_blocking(move || walk_subtrees(chunk, &known)));
+        }
+        for partial in try_join_all(handles).await? {
+            let (part_snap, part_seen) = partial?;
+            merge_snapshot(&mut snapshot, &mut seen, part_snap, &part_seen);
+        }
+    } else if !subdirs.is_empty() {
+        let root = Arc::clone(&app.root);
+        let known = Arc::clone(items_map);
+        let (part_snap, part_seen) =
+            spawn_blocking(move || walk_serial(&root, subdirs, &known)).await??;
+        merge_snapshot(&mut snapshot, &mut seen, part_snap, &part_seen);
+    }
+
+    let seen_existing = snapshot.stats.unchanged + snapshot.stats.updated;
+    if seen_existing < items_map.len() {
+        snapshot.missing.reserve(items_map.len() - seen_existing);
+        for (path, &(_, _, _, idx)) in items_map.iter() {
+            if (seen[idx >> 6] & (1u64 << (idx & 63))) == 0 {
+                snapshot.missing.push(path.clone());
+            }
+        }
     }
     snapshot.stats.removed = snapshot.missing.len();
     Ok(snapshot)
@@ -168,20 +404,20 @@ fn media_stream(track: &Value) -> Option<Value> {
     }))
 }
 
-#[derive(Default)]
-struct MusicTags {
-    title: Option<String>,
-    artist: Option<String>,
-    album_artist: Option<String>,
-    album: Option<String>,
-    genre: Option<String>,
-    track: Option<i32>,
-    disc: Option<i32>,
-    year: Option<i32>,
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct MusicTags {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album_artist: Option<String>,
+    pub album: Option<String>,
+    pub genre: Option<String>,
+    pub track: Option<i32>,
+    pub disc: Option<i32>,
+    pub year: Option<i32>,
 }
 
 impl MusicTags {
-    fn parse(tags: &Value) -> Self {
+    pub(crate) fn parse(tags: &Value) -> Self {
         let mut music = Self::default();
         let number = |value: &str| value.split('/').next()?.trim().parse::<i32>().ok();
         for (key, value) in tags.as_object().into_iter().flatten() {
@@ -221,13 +457,14 @@ fn music_id(kind: &str, name: &str) -> String {
         .to_string()
 }
 
-struct Probe {
-    music: MusicTags,
-    duration_ticks: Option<i64>,
-    streams: String,
+#[derive(Debug)]
+pub(crate) struct Probe {
+    pub music: MusicTags,
+    pub duration_ticks: Option<i64>,
+    pub streams: String,
 }
 
-fn parse_probe(output: &[u8]) -> Option<Probe> {
+pub(crate) fn parse_probe(output: &[u8]) -> Option<Probe> {
     let data: Value = serde_json::from_slice(output).ok()?;
     let streams: Vec<_> = data["streams"]
         .as_array()?
@@ -251,18 +488,31 @@ fn parse_probe(output: &[u8]) -> Option<Probe> {
 }
 
 async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)> {
-    #[cfg(target_os = "linux")]
-    let (file, input) = {
-        let dir = app.media_dir.clone();
-        spawn_blocking(move || dir.open(&file.path).map(|input| (file, input))).await??
-    };
+    let dir = app.media_dir.clone();
+    let (file, fast, _input) = spawn_blocking(move || -> std::io::Result<_> {
+        let mut input = dir.open(&file.path)?;
+        let fast = crate::probe::fast_probe(&mut input, file.container, file.kind == "Audio");
+        if fast.is_none() {
+            let _ = input.seek(SeekFrom::Start(0));
+        }
+        Ok((file, fast, input))
+    })
+    .await??;
+
+    if let Some(result) = fast {
+        return Ok((file, Some(result)));
+    }
+
     #[cfg(target_os = "linux")]
     let path = {
         use std::os::fd::AsRawFd;
-        format!("/proc/{}/fd/{}", std::process::id(), input.as_raw_fd())
+        format!("/proc/{}/fd/{}", std::process::id(), _input.as_raw_fd())
     };
     #[cfg(not(target_os = "linux"))]
-    let path = app.root.join(&file.path);
+    let path = {
+        drop(_input);
+        app.root.join(&file.path)
+    };
 
     let mut command = Command::new("ffprobe");
     command.env_clear();
@@ -310,7 +560,7 @@ pub async fn scan_with_reset(
         && reset_images.is_none()
         && let Some(cached) = cache_guard.as_ref()
     {
-        (cached.settings.clone(), cached.items.clone())
+        (Arc::clone(&cached.settings), Arc::clone(&cached.items))
     } else {
         let settings: HashMap<String, String> = sqlx::query_as(
             "SELECT key, value FROM settings WHERE key IN ('artwork','nfo','extras','subtitles','attachments')",
@@ -330,16 +580,12 @@ pub async fn scan_with_reset(
         .bind(has_attachments)
         .fetch(&app.db);
         while let Some((path, size, mtime, complete)) = rows.try_next().await? {
-            items_map.insert(path, (size, mtime, complete));
+            let idx = items_map.len();
+            items_map.insert(path, (size, mtime, complete, idx));
         }
         drop(rows);
-        (settings, items_map)
+        (Arc::new(settings), Arc::new(items_map))
     };
-    let snapshot = Snapshot {
-        missing: items_map.clone(),
-        ..Default::default()
-    };
-    let scanner = app.clone();
     let Snapshot {
         extras,
         pictures,
@@ -348,7 +594,7 @@ pub async fn scan_with_reset(
         changed,
         missing,
         mut stats,
-    } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
+    } = inventory(app, &items_map).await?;
     let fingerprint = pictures.fingerprint();
     let new_artwork = (settings.get("artwork") != Some(&fingerprint)).then_some(fingerprint);
     let nfo_key = nfos.fingerprint();
@@ -403,7 +649,7 @@ pub async fn scan_with_reset(
                 .push_bind(&file.path)
                 .push_bind(&file.name)
                 .push_bind(file.kind)
-                .push_bind(&file.container)
+                .push_bind(file.container)
                 .push_bind(file.size)
                 .push_bind(file.mtime_ns)
                 .push_bind(result.as_ref().and_then(|probe| probe.duration_ticks))
@@ -457,7 +703,6 @@ pub async fn scan_with_reset(
         music.build().execute(&mut *connection).await?;
     }
     use sqlx::Acquire;
-    let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
     sqlx::query("INSERT OR IGNORE INTO settings VALUES ('attachments','1')")
         .execute(&mut *tx)
@@ -546,4 +791,79 @@ pub async fn scan_with_reset(
         app.catalog.invalidate();
     }
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_extension_is_case_insensitive() {
+        assert_eq!(classify_extension("MP4"), Some(("Movie", "mp4")));
+        assert_eq!(classify_extension("Flac"), Some(("Audio", "flac")));
+        assert_eq!(classify_extension("NFO"), Some(("Nfo", "nfo")));
+        assert_eq!(classify_extension("SRT"), Some(("Subtitle", "srt")));
+        assert_eq!(classify_extension("JPEG"), Some(("Image", "jpeg")));
+        assert_eq!(classify_extension("txt"), None);
+        assert_eq!(classify_extension("toolong"), None);
+    }
+
+    #[test]
+    fn walk_subtrees_matches_walk_serial() {
+        let root = std::env::temp_dir().join(format!(
+            "jelly-scan-walk-{}-{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(root.join("Show/Season 01")).unwrap();
+        std::fs::create_dir_all(root.join("Movie")).unwrap();
+        let ep = root.join("Show/Season 01/S01E01.MP4");
+        let film = root.join("Movie/Film.mp4");
+        let sub = root.join("Movie/Film.eng.srt");
+        let nfo = root.join("Movie/Film.nfo");
+        let pic = root.join("Movie/poster.jpg");
+        std::fs::write(&ep, b"ep").unwrap();
+        std::fs::write(&film, b"film").unwrap();
+        std::fs::write(&sub, b"1\n").unwrap();
+        std::fs::write(&nfo, b"<movie/>").unwrap();
+        std::fs::write(&pic, b"img").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&film, root.join("Movie/link.mp4")).unwrap();
+
+        let meta = std::fs::metadata(&film).unwrap();
+        let film_mtime = meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as i64;
+        let mut known = KnownItems::new();
+        known.insert(
+            "Movie/Film.mp4".into(),
+            (meta.len() as i64, film_mtime, true, 0),
+        );
+        known.insert("Movie/Deleted.mp4".into(), (10, 10, true, 1));
+
+        let subdirs = vec![
+            (root.join("Show"), "Show".into()),
+            (root.join("Movie"), "Movie".into()),
+        ];
+        let (s_snap, s_seen) = walk_serial(&root, subdirs.clone(), &known).unwrap();
+        let (p_snap, p_seen) = walk_subtrees(subdirs, &known).unwrap();
+
+        assert_eq!(s_seen, p_seen);
+        assert_eq!(s_snap.stats.unchanged, 1);
+        assert_eq!(p_snap.stats.unchanged, 1);
+        assert_eq!(s_snap.stats.added, 1);
+        assert_eq!(p_snap.stats.added, 1);
+        assert_eq!(s_snap.subtitles, p_snap.subtitles);
+        assert_eq!(s_snap.pictures.fingerprint(), p_snap.pictures.fingerprint());
+        assert_eq!(s_snap.nfos.fingerprint(), p_snap.nfos.fingerprint());
+        assert_eq!(s_snap.changed.len(), 1);
+        assert_eq!(p_snap.changed.len(), 1);
+        assert_eq!(s_snap.changed[0].path, p_snap.changed[0].path);
+        assert_eq!(p_snap.changed[0].container, "mp4");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
