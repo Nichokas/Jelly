@@ -195,6 +195,10 @@ def browse_metadata(address, token, movie, info, show):
     request(address, '/Persons/Missing', token, status=404)
     genre, = get('/Genres?searchTerm=dram')['Items']
     studio, = get('/Studios?searchTerm=stud')['Items']
+    # The movie is a favorite, but its studio and cast are not.
+    assert not get('/Studios?isFavorite=true')['Items']
+    assert not get('/Persons?filters=IsFavorite&recursive=true')['Items']
+    assert get('/Studios?isFavorite=false&searchTerm=stud')['Items'] == [studio]
     actor, = get('/Persons?appearsInItemId=' + item + '&personTypes=Actor')['Items']
     assert genre['Id'] == info['GenreItems'][1]['Id'] and genre['Type'] == 'Genre'
     assert studio['Id'] == info['Studios'][0]['Id'] and studio['Type'] == 'Studio'
