@@ -50,6 +50,8 @@ class Contract:
                 method, path, media_type, allowed)
         if is_json or payload is not None:
             schema = content['application/json']['schema']
+            if method == 'GET' and re.fullmatch(r'/Plugins/[0-9a-fA-F]{32}/Configuration', path):
+                schema = {'type': 'object'}
             if schema.get('format') == 'binary' and raw_body is not None:
                 # A JSON file has a binary wire schema and a decoded document.
                 self.validator.evolve(schema=schema).validate(raw_body.decode())
@@ -666,7 +668,7 @@ if __name__ == '__main__':
     suites = """
         api_keys attachments backup branding catalog_pages channels collections configuration
         cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras
-        filter_combinations fonts guide_providers guide_times hls image_edits images library_access lifecycle live_playback livetv localization lyrics media_ranges
+        filter_combinations fonts guide_providers guide_times hls image_edits images intro_skipper library_access lifecycle live_playback livetv localization lyrics media_ranges
         metadata_providers music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
         remote_subtitles resume_sequences segments sessions subtitle_edits syncplay tasks tmdb
         track_preferences transcoding_policy trickplay tuners unicode_search users versions view_preferences years

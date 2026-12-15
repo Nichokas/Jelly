@@ -71,7 +71,22 @@ async fn segments(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .collect();
-    let mut segments = load(app, path).await?;
+    let mut segments = load(app.clone(), path).await?;
+    let detected: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT kind,start_ticks,end_ticks FROM intro_skipper_segments WHERE item_id=?",
+    )
+    .bind(&id)
+    .fetch_all(&app.db)
+    .await?;
+    segments.extend(
+        detected
+            .into_iter()
+            .map(|(kind, start_ticks, end_ticks)| Segment {
+                kind,
+                start_ticks,
+                end_ticks,
+            }),
+    );
     segments.sort_unstable();
     segments.dedup();
     let mut items = Vec::new();

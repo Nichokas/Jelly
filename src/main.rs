@@ -107,6 +107,7 @@ async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
     })?;
     eprintln!("Scan: {stats:?}");
     diagnostics::scan_completed(&app, &stats).await?;
+    plugins::intro_skipper::detect::queue_after_scan(&app);
     tmdb::notify(&app);
     providers::notify(&app);
     Ok(StatusCode::NO_CONTENT)
@@ -293,6 +294,7 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     providers::migrate(&mut schema).await?;
     artwork::migrate(&mut schema).await?;
+    plugins::migrate(&mut schema).await?;
     let has_rating: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('progress') WHERE name='rating')",
     )
@@ -356,6 +358,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .map_err(|error| anyhow::anyhow!("Live TV recordings: {}", error.0))?;
     livetv::start(&app);
+    plugins::intro_skipper::detect::queue_after_scan(&app);
     tmdb::start(&app);
     providers::start(&app);
     let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);
