@@ -8,6 +8,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, Sqlite};
+use std::collections::HashMap;
 
 type Sql = QueryBuilder<'static, Sqlite>;
 
@@ -260,6 +261,25 @@ async fn list(
     };
     transaction.commit().await?;
     let mut items: Vec<_> = rows.into_iter().map(|row| dto(&app, row, false)).collect();
+    if !query.include_item_types.is_empty() {
+        let ids: Vec<String> = items
+            .iter()
+            .filter_map(|item| item["Id"].as_str().map(str::to_owned))
+            .collect();
+        let mut counts = item_counts(&app, &ids).await?;
+        for item in &mut items {
+            set_counts(&mut counts, item);
+        }
+    }
+    for item in &mut items {
+        if query.enable_user_data == Some(false) {
+            item.as_object_mut().map(|item| item.remove("UserData"));
+        }
+        if contains(&query.fields, "Genres") {
+            item["Genres"] = json!([]);
+            item["GenreItems"] = json!([]);
+        }
+    }
     crate::artwork::attach(&app, &mut items).await?;
     inherit_genre_images(&app, &mut items, false).await?;
     crate::artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
@@ -297,25 +317,10 @@ pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) ->
     };
     let kind = item["Type"].as_str().unwrap_or_default().to_owned();
     let name = item["Name"].as_str().unwrap_or_default().to_owned();
-    let counts: Vec<(Option<String>, i64)> = sqlx::query_as(
-        "SELECT entries.kind,count(DISTINCT facets.owner) FROM facets
-         LEFT JOIN entries ON entries.id=facets.owner
-         WHERE facets.entity_id=? GROUP BY entries.kind",
-    )
-    .bind(&id)
-    .fetch_all(&app.db)
-    .await?;
-    let count = |wanted: &str| {
-        counts
-            .iter()
-            .find(|(kind, _)| kind.as_deref() == Some(wanted))
-            .map_or(0, |(_, count)| *count)
-    };
-    let movies = count("Movie");
-    let series = count("Series");
-    let episodes = count("Episode");
-    let songs = count("Audio");
-    let child_count: i64 = counts.iter().map(|(_, count)| count).sum();
+    set_counts(
+        &mut item_counts(app, std::slice::from_ref(&id)).await?,
+        item,
+    );
     let sort_name = if kind == "Year" {
         format!("{name:0>10}")
     } else if kind == "Person" {
@@ -323,16 +328,12 @@ pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) ->
     } else {
         name.to_lowercase()
     };
-    item["AlbumCount"] = json!(0);
-    item["ArtistCount"] = json!(0);
     item["CanDelete"] = json!(false);
     item["CanDownload"] = json!(false);
     item["Chapters"] = json!([]);
-    item["ChildCount"] = json!(child_count);
     item["DateCreated"] = json!("0001-01-01T00:00:00Z");
     item["DisplayPreferencesId"] = json!(id);
     item["EnableMediaSourceDisplay"] = json!(true);
-    item["EpisodeCount"] = json!(episodes);
     item["Etag"] = json!(item["Id"].clone());
     item["ExternalUrls"] = json!([]);
     item["GenreItems"] = json!([]);
@@ -340,27 +341,68 @@ pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) ->
     item["LocalTrailerCount"] = json!(0);
     item["LockData"] = json!(false);
     item["LockedFields"] = json!([]);
-    item["MovieCount"] = json!(movies);
-    item["MusicVideoCount"] = json!(0);
     item["ParentId"] = Value::Null;
     item["Path"] = json!(format!("/metadata/{kind}/{name}"));
     item["People"] = json!([]);
     item["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
-    item["ProgramCount"] = json!(0);
     item["ProviderIds"] = json!({});
     item["RemoteTrailers"] = json!([]);
-    item["SeriesCount"] = json!(series);
-    item["SongCount"] = json!(songs);
     item["SortName"] = json!(sort_name);
     item["SpecialFeatureCount"] = json!(0);
     item["Studios"] = json!([]);
     item["Taglines"] = json!([]);
     item["Tags"] = json!([]);
-    item["TrailerCount"] = json!(0);
     if let Some(user_data) = item.get_mut("UserData") {
         user_data["Key"] = json!(format!("{kind}-{name}"));
     }
     Ok(())
+}
+
+/// Per-type counts of the items tagged with each entity, keyed by entity ID.
+async fn item_counts(app: &App, ids: &[String]) -> ApiResult<HashMap<String, Vec<(String, i64)>>> {
+    let mut sql = QueryBuilder::new(
+        "SELECT facets.entity_id,coalesce(entries.kind,''),count(DISTINCT facets.owner) FROM facets
+         LEFT JOIN entries ON entries.id=facets.owner WHERE facets.entity_id IN (",
+    );
+    let mut separated = sql.separated(",");
+    for id in ids {
+        separated.push_bind(id.clone());
+    }
+    sql.push(") GROUP BY facets.entity_id,entries.kind");
+    let rows: Vec<(String, String, i64)> = sql.build_query_as().fetch_all(&app.db).await?;
+    let mut counts: HashMap<String, Vec<(String, i64)>> = HashMap::new();
+    for (id, kind, count) in rows {
+        counts.entry(id).or_default().push((kind, count));
+    }
+    Ok(counts)
+}
+
+/// The item-by-name counts Jellyfin 12.4 attaches to details and to type-filtered lists.
+fn set_counts(counts: &mut HashMap<String, Vec<(String, i64)>>, item: &mut Value) {
+    let counts = item["Id"]
+        .as_str()
+        .and_then(|id| counts.remove(id))
+        .unwrap_or_default();
+    let count = |wanted: &str| {
+        counts
+            .iter()
+            .find(|(kind, _)| kind == wanted)
+            .map_or(0, |(_, count)| *count)
+    };
+    item["ChildCount"] = json!(counts.iter().map(|(_, count)| count).sum::<i64>());
+    for (field, kind) in [
+        ("TrailerCount", "Trailer"),
+        ("MovieCount", "Movie"),
+        ("SeriesCount", "Series"),
+        ("ProgramCount", "Program"),
+        ("EpisodeCount", "Episode"),
+        ("SongCount", "Audio"),
+        ("AlbumCount", "MusicAlbum"),
+        ("ArtistCount", "MusicArtist"),
+        ("MusicVideoCount", "MusicVideo"),
+    ] {
+        item[field] = json!(count(kind));
+    }
 }
 
 async fn with_images(
@@ -381,7 +423,7 @@ async fn similar(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-    query: Browse,
+    mut query: Browse,
 ) -> ApiResult<Json<Value>> {
     let item = match find(&app, &user, &id).await {
         Ok(item) if item.kind != "Audio" => item,
@@ -396,6 +438,8 @@ async fn similar(
         }
         Err(e) => return Err(e),
     };
+    // Jellyfin 12.4 always projects provider IDs on library similarity results.
+    query.fields.push_str(",ProviderIds");
     browse(
         &app,
         &user,

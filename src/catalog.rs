@@ -454,8 +454,14 @@ impl Item {
                 if aggregate && !detailed {
                     continue;
                 }
+                if key == "ProviderIds" && !detailed && !contains(fields, key) {
+                    continue;
+                }
                 dto[key] = value.clone();
             }
+        }
+        if contains(fields, "ProviderIds") && dto.get("ProviderIds").is_none() {
+            dto["ProviderIds"] = json!({});
         }
         if contains(fields, "Genres") {
             if dto.get("Genres").is_none() {
@@ -1583,7 +1589,7 @@ async fn ancestors(
     let mut parent = match find(&app, &user, &id).await {
         Ok(item) => item.parent_id,
         Err(ApiError(StatusCode::NOT_FOUND))
-            if music::detail(&app, &user, &id).await?.is_some() =>
+            if music::detail(&app, &user, &id, false).await?.is_some() =>
         {
             MUSIC.into()
         }
@@ -1603,7 +1609,7 @@ async fn ancestors(
         parent.as_str(),
         MOVIES | MUSIC | TV | playlists::FOLDER | collections::FOLDER
     ) {
-        if let Some(Json(folder)) = music::detail(&app, &user, &parent).await? {
+        if let Some(Json(folder)) = music::detail(&app, &user, &parent, false).await? {
             ancestors.push(folder);
             parent = MUSIC.into();
             break;
@@ -1654,7 +1660,7 @@ async fn detail(
             if let Some(collection) = collections::detail(&app, &user, &id).await? {
                 return Ok(collection);
             }
-            if let Some(group) = music::detail(&app, &user, &id).await? {
+            if let Some(group) = music::detail(&app, &user, &id, true).await? {
                 return Ok(group);
             }
             return facets::by_id(&app, &id, &user).await;

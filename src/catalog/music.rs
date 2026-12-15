@@ -375,7 +375,8 @@ pub(super) async fn attach<'a>(
         }
         let genres: Vec<Value> = serde_json::from_str(&t.genres)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-        if !genres.is_empty() {
+        // Jellyfin reads artist and genre genres from their own metadata, never from tracks.
+        if !genres.is_empty() && matches!(item.kind.as_str(), "Audio" | ALBUM) {
             data["Genres"] = genres.iter().map(|g| g["Name"].clone()).collect();
             data["GenreItems"] = Value::Array(genres);
         }
@@ -447,17 +448,87 @@ async fn named(
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let (id, _) = lookup(&app, &user, &name, kind, true).await?;
-    detail(&app, &user, &id).await?.ok_or(NOT_FOUND)
+    detail(&app, &user, &id, true).await?.ok_or(NOT_FOUND)
 }
 
-pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Json<Value>>> {
+/// A music group as a list row (`detailed` false) or as a full item detail.
+pub(super) async fn detail(
+    app: &App,
+    user: &User,
+    id: &str,
+    detailed: bool,
+) -> ApiResult<Option<Json<Value>>> {
     let query = Browse {
         ids: id.to_owned(),
         include_item_types: "MusicArtist,MusicAlbum,MusicGenre".into(),
+        fields: if detailed { "*" } else { "" }.into(),
         ..Default::default()
     };
     let Json(mut page) = browse(app, user, query, Page::Library).await?;
-    Ok(page["Items"].as_array_mut().and_then(Vec::pop).map(Json))
+    let mut item = page["Items"].as_array_mut().and_then(Vec::pop);
+    if detailed && let Some(item) = &mut item {
+        complete_detail(item);
+    }
+    Ok(item.map(Json))
+}
+
+/// Shapes a detailed music group the way Jellyfin 12.4's item-by-name and folder DTOs do.
+fn complete_detail(item: &mut Value) {
+    let kind = item["Type"].as_str().unwrap_or_default().to_owned();
+    item["LocalTrailerCount"] = json!(0);
+    item["SpecialFeatureCount"] = json!(0);
+    if kind != ALBUM {
+        for (field, value) in [
+            ("TrailerCount", 0),
+            ("MovieCount", 0),
+            ("SeriesCount", 0),
+            ("ProgramCount", 0),
+            ("EpisodeCount", 0),
+            ("ArtistCount", 0),
+            ("MusicVideoCount", 0),
+        ] {
+            item[field] = json!(value);
+        }
+    }
+    let Some(fields) = item.as_object_mut() else {
+        return;
+    };
+    match kind.as_str() {
+        GENRE => {
+            for field in [
+                "IsFolder",
+                "RunTimeTicks",
+                "RecursiveItemCount",
+                "DateLastMediaAdded",
+            ] {
+                fields.remove(field);
+            }
+            fields.insert("ParentId".into(), Value::Null);
+        }
+        ALBUM => {
+            fields.remove("AlbumCount");
+            fields.remove("SongCount");
+            let artists = |field: &str, role: &str| -> Vec<Value> {
+                fields
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|artist| {
+                        json!({"Name":artist["Name"],"Id":artist["Id"],"Role":"","Type":role})
+                    })
+                    .collect()
+            };
+            let mut people = artists("AlbumArtists", "AlbumArtist");
+            people.extend(artists("ArtistItems", "Artist"));
+            fields.insert("People".into(), json!(people));
+        }
+        _ => {}
+    }
+    if kind != GENRE {
+        let ticks = fields.get("RunTimeTicks").cloned().unwrap_or(json!(0));
+        fields.insert("CumulativeRunTimeTicks".into(), ticks);
+    }
 }
 
 async fn similar(
