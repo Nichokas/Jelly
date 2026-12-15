@@ -32,6 +32,7 @@ PUBLIC_OPERATIONS = {
     ('GET', '/Branding/Css.css'),
     ('GET', '/Branding/Splashscreen'),
     ('GET', '/GetUtcTime'),
+    ('GET', '/Plugins/{pluginId}/{version}/Image'),
     ('GET', '/QuickConnect/Connect'),
     ('GET', '/QuickConnect/Enabled'),
     ('GET', '/System/Info/Public'),

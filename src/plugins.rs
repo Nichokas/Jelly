@@ -29,14 +29,17 @@ pub fn routes() -> Router<App> {
             get(configuration).post(update),
         )
         .route("/Plugins/{id}/Manifest", post(manifest))
-        .route("/Plugins/{id}/{version}/Image", get(image))
         .route("/Plugins/{id}/{version}/Enable", post(enable))
         .route("/Plugins/{id}/{version}/Disable", post(disable))
         .route("/web/ConfigurationPages", get(pages))
 }
 
+/// Jellyfin 12.4 serves plugin images without credentials, since Jellyfin Web shows them with
+/// plain `<img>` elements.
 pub fn public_routes() -> Router<App> {
-    Router::new().route("/web/ConfigurationPage", get(page))
+    Router::new()
+        .route("/web/ConfigurationPage", get(page))
+        .route("/Plugins/{id}/{version}/Image", get(image))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -213,7 +216,6 @@ async fn list(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
 }
 
 async fn image(
-    _: Admin,
     State(app): State<App>,
     Path((id, version)): Path<(String, String)>,
 ) -> ApiResult<Response> {
