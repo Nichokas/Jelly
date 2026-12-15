@@ -346,13 +346,14 @@ async fn by_id(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
+) -> crate::Reply<Json<Value>> {
     let id = parse_id(&id)
         .filter(|id| *id == user.id || user.is_admin(&app))
         .ok_or(status(StatusCode::NOT_FOUND))?;
     let account = load(&app.db, &id)
-        .await?
-        .ok_or(status(StatusCode::NOT_FOUND))?;
+        .await
+        .map_err(ApiError::from)?
+        .ok_or_else(|| crate::not_found("User not found"))?;
     Ok(Json(account.dto(&app)))
 }
 

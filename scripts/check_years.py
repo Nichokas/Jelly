@@ -59,11 +59,11 @@ def run(check, directory):
         result = get('/Years')
         assert result['StartIndex'] == 0 and result['TotalRecordCount'] == 4
         assert len({item['Id'] for item in result['Items']}) == 4
+        # Jellyfin 12.4 lists years sparsely and details them with more fields.
         for item in result['Items']:
-            year = int(item['Name'])
-            assert item['Type'] == 'Year' and item['ProductionYear'] == year
-            assert item == get('/Years/' + str(year))
-        rows = {item['ProductionYear']: item for item in result['Items']}
+            detail = get('/Years/' + item['Name'])
+            assert item['Type'] == 'Year' and detail['Id'] == item['Id'] and detail['Name'] == item['Name']
+        rows = {int(item['Name']): item for item in result['Items']}
         assert list(rows) == [2001, 2004, 2010, 2019]
         page = get('/Years?sortBy=ProductionYear&sortOrder=Descending&startIndex=1&limit=1')
         assert page == {'Items': [rows[2010]], 'StartIndex': 1, 'TotalRecordCount': 4}
@@ -105,7 +105,7 @@ def run(check, directory):
         user = get('/Users/Me')['Id']
         detail = get('/Years/2004?userId=' + user)
         assert detail['UserData']['ItemId'] == rows[2004]['Id']
-        assert get('/Years?userId=' + user)['Items'][1] == detail
+        assert get('/Years?userId=' + user)['Items'][1]['Id'] == detail['Id']
         compact = get('/Years?enableImages=false&enableUserData=false&userId=' + user)
         assert all('ImageTags' not in row and 'UserData' not in row for row in compact['Items'])
 

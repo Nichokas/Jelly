@@ -1,9 +1,8 @@
 use super::Admin;
-use crate::{ApiError, ApiResult, App, scan::Stats};
+use crate::{ApiError, App, scan::Stats};
 use axum::{
     Json,
     extract::{Query, State},
-    http::StatusCode,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -50,28 +49,20 @@ pub(super) async fn entries(
     _: Admin,
     State(app): State<App>,
     Query(params): Query<Vec<(String, String)>>,
-) -> ApiResult<Json<Value>> {
-    let bad = ApiError(StatusCode::BAD_REQUEST);
+) -> crate::Reply<Json<Value>> {
     let mut start = 0usize;
     let mut limit = 500usize;
     let mut columns = Vec::new();
     let mut orders = Vec::new();
     let mut sql = QueryBuilder::new("SELECT * FROM activity_log WHERE 1");
     for (key, value) in &params {
+        // ASP.NET model binding names the parameter whose value it could not bind.
+        let bad = || crate::validation_error(key, value);
         match key.to_ascii_lowercase().as_str() {
-            "startindex" => {
-                start = value
-                    .parse()
-                    .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?
-            }
-            "limit" => {
-                limit = value
-                    .parse()
-                    .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?
-            }
+            "startindex" => start = value.parse().map_err(|_| bad())?,
+            "limit" => limit = value.parse().map_err(|_| bad())?,
             "mindate" | "maxdate" => {
-                let time = DateTime::parse_from_rfc3339(value)
-                    .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+                let time = DateTime::parse_from_rfc3339(value).map_err(|_| bad())?;
                 sql.push(if key.eq_ignore_ascii_case("mindate") {
                     " AND created_ms >= "
                 } else {
@@ -101,7 +92,7 @@ pub(super) async fn entries(
             "hasuserid" if value.eq_ignore_ascii_case("true") => {
                 sql.push(" AND 0");
             }
-            "hasuserid" if !value.eq_ignore_ascii_case("false") => return Err(bad),
+            "hasuserid" if !value.eq_ignore_ascii_case("false") => return Err(bad()),
             "itemid" | "username" | "shortoverview" if !value.is_empty() => {
                 sql.push(" AND 0");
             }
@@ -114,7 +105,7 @@ pub(super) async fn entries(
                         "datecreated" => "created_ms",
                         "logseverity" => "severity",
                         "shortoverview" | "username" => "NULL",
-                        _ => return Err(bad),
+                        _ => return Err(bad()),
                     });
                 }
             }
@@ -123,7 +114,7 @@ pub(super) async fn entries(
                     orders.push(match order.trim().to_ascii_lowercase().as_str() {
                         "descending" => " DESC",
                         "ascending" => " ASC",
-                        _ => return Err(bad),
+                        _ => return Err(bad()),
                     });
                 }
             }
@@ -144,7 +135,11 @@ pub(super) async fn entries(
     }
     sql.push("id")
         .push(orders.last().copied().unwrap_or(" DESC"));
-    let rows = sql.build_query_as::<Entry>().fetch_all(&app.db).await?;
+    let rows = sql
+        .build_query_as::<Entry>()
+        .fetch_all(&app.db)
+        .await
+        .map_err(ApiError::from)?;
     let total = rows.len();
     let mut items = Vec::new();
     for row in rows.into_iter().skip(start).take(limit) {

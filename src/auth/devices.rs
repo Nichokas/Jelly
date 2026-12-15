@@ -175,13 +175,14 @@ async fn list(
 
 #[derive(Deserialize)]
 struct IdQuery {
+    /// Required: a missing `id` is rejected by the query extractor.
     #[serde(alias = "Id")]
-    id: Option<String>,
+    id: String,
 }
 
 impl IdQuery {
     fn required(self) -> ApiResult<String> {
-        self.id
+        Some(self.id)
             .filter(|id| !id.is_empty())
             .ok_or(ApiError(StatusCode::BAD_REQUEST))
     }
@@ -250,7 +251,8 @@ async fn options(
             .bind(&id)
             .fetch_optional(&app.db)
             .await?;
-    let (row, custom_name) = stored.unwrap_or((0, None));
+    // Jellyfin 12.4 has no options for a device until some are saved.
+    let (row, custom_name) = stored.ok_or(ApiError(StatusCode::NOT_FOUND))?;
     Ok(Json(
         json!({"Id": row, "DeviceId": id, "CustomName": custom_name}),
     ))

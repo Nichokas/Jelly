@@ -6,7 +6,7 @@
 //! into a path, and every file is opened through `open_media`, which refuses symlinks.
 
 use super::{ImageQuery, Origin, Picture, image_type, serve, stored, variants};
-use crate::{ApiError, ApiResult, App};
+use crate::{ApiError, ApiResult, App, Reply};
 use axum::{
     Extension, Router,
     extract::{Path, Query, State},
@@ -117,19 +117,20 @@ async fn image(
     Query(query): Query<ImageQuery>,
     method: Method,
     headers: HeaderMap,
-) -> ApiResult<Response> {
+) -> Reply<Response> {
     let not_found = ApiError(StatusCode::NOT_FOUND);
     let image = image_type(&request.image_type)?;
     let index = request.image_index.or(query.image_index).unwrap_or(0);
     let index = u32::try_from(index).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let name = request.name;
     if name.trim().is_empty() || name.len() > 1024 || !exists(&app, kind, &name).await? {
-        return Err(not_found);
+        return Err(not_found.into());
     }
     let media = app.media_dir.clone();
     let id = entity_id(kind, &name);
+    let lookup = name.clone();
     let found = task::spawn_blocking(move || {
-        images(&media, kind, &name)?
+        images(&media, kind, &lookup)?
             .into_iter()
             .find(|found| found.image == image && found.index == index)
     })
@@ -141,9 +142,38 @@ async fn image(
             tag: found.tag,
             size: found.size,
         },
-        None => stored(&app, id, image, index as i32).await?,
+        None => match stored(&app, id, image, index as i32).await {
+            Err(ApiError(StatusCode::NOT_FOUND)) => inherited(&app, kind, &name, image, index)
+                .await?
+                .ok_or_else(|| super::missing_image(&name, image))?,
+            other => other?,
+        },
     };
-    serve(&app, cache, picture, query, &method, &headers).await
+    Ok(serve(&app, cache, picture, query, &method, &headers).await?)
+}
+
+async fn inherited(
+    app: &App,
+    kind: Kind,
+    name: &str,
+    image: &'static str,
+    index: u32,
+) -> ApiResult<Option<Picture>> {
+    if kind != Kind::Genre || image != "Primary" || index != 0 {
+        return Ok(None);
+    }
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT min(owner) FROM facets WHERE kind='Genre' AND entity_id=?2
+         AND owner IN (SELECT owner FROM item_images WHERE image_type=?1 AND image_index=0)",
+    )
+    .bind(image)
+    .bind(entity_id(kind, name))
+    .fetch_one(&app.db)
+    .await?;
+    match owner {
+        Some(owner) => stored(app, owner, image, 0).await.map(Some),
+        None => Ok(None),
+    }
 }
 
 /// Matches the IDs the scanner and metadata reader give entities.
@@ -356,6 +386,11 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     if found.is_empty() && downloaded.is_empty() {
         return Ok(());
     }
+    for images in found.values() {
+        for image in images {
+            super::analyze_local(&app.media_dir, &image.path, &image.tag).await;
+        }
+    }
     let tag = |wanted: &(Kind, String), image: &str| {
         found
             .get(wanted)?
@@ -375,6 +410,7 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
                     item["ImageTags"][image] = json!(tag);
                 }
             }
+            super::refresh_blur_hashes(item, None);
         }
         for person in item["People"].as_array_mut().into_iter().flatten() {
             let wanted = (

@@ -90,5 +90,5 @@ def run(check, directory):
         with closing(sqlite3.connect(rollback.as_uri() + '?mode=ro&immutable=1', uri=True)) as original:
             assert original.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
             assert original.execute("SELECT value->>'ServerName' FROM settings WHERE key='configuration'").fetchone() == ('After backup',)
-        assert check.request(address, '/Items', restored)['TotalRecordCount'] == 2
+        assert check.request(address, '/Items?recursive=true', restored)['TotalRecordCount'] == 2
     print('PASS: database backups, integrity, staged restoration and retained rollback')

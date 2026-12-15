@@ -40,7 +40,9 @@ def run(check, directory):
         check.request(address, route, token, status=204, data={
             'Name': 'Edited title', 'Overview': None, 'Genres': ['Adventure'], 'People': [],
             'ProductionYear': 2025, 'Id': 'wrong', 'Type': 'Episode', 'Path': '/outside'})
-        detail = check.request(address, route, reader)
+        # CanDelete and CanDownload follow the caller, so compare the editor's own view.
+        detail = check.request(address, route, token)
+        assert check.request(address, route, reader)['Name'] == 'Edited title'
         assert detail['Id'] == item and detail['Name'] == 'Edited title' and detail['Type'] == 'Movie'
         assert detail['ProductionYear'] == 2025 and 'Overview' not in detail
         assert detail['GenreItems'][0]['Name'] == 'Adventure'
@@ -59,6 +61,7 @@ def run(check, directory):
         assert check.request(address, route, token) == detail
         check.request(address, route + '/Refresh?replaceAllMetadata=true', token, method='POST', status=204)
         restored = check.request(address, route, token)
-        assert restored['Name'] == 'New local title' and 'Genres' not in restored
+        # Jellyfin 12.4 item details always carry a (here empty) Genres list.
+        assert restored['Name'] == 'New local title' and restored['Genres'] == []
         assert not check.request(address, '/Items?searchTerm=edited', token)['Items']
     print('PASS: metadata editor permissions, updates, restart, NFO reset and search')

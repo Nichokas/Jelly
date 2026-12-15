@@ -57,15 +57,15 @@ fn music_scope(query: &mut Browse) {
 
 fn dto(app: &App, year: i32, images: bool, user_data: bool) -> Value {
     let id = year_id(year);
-    let mut item = json!({"Id":id,"Name":year.to_string(),"ProductionYear":year,
-        "Type":"Year","ServerId":app.server_id,"MediaType":"Unknown"});
+    let mut item = json!({"Id":id,"Name":year.to_string(),
+        "Type":"Year","ServerId":app.server_id,"MediaType":"Unknown",
+        "LocationType":"FileSystem","ChannelId":Value::Null,"ImageBlurHashes":{}});
     if images {
         item["ImageTags"] = json!({});
         item["BackdropImageTags"] = json!([]);
     }
     if user_data {
-        item["UserData"] = json!({"ItemId":id,"Key":id,"PlaybackPositionTicks":0,
-            "Played":false,"IsFavorite":false,"PlayCount":0});
+        item["UserData"] = super::blank_user_data(&id);
     }
     item
 }
@@ -100,7 +100,7 @@ async fn list(
         .filter(|year| seen.insert(*year))
         .collect();
     let total = years.len();
-    let items: Vec<_> = years
+    let mut items: Vec<_> = years
         .into_iter()
         .skip(query.start_index as usize)
         .take(query.limit.unwrap_or(100).min(500) as usize)
@@ -109,10 +109,15 @@ async fn list(
                 &app,
                 year,
                 options.enable_images.unwrap_or(true),
-                query.enable_user_data.unwrap_or(query.user_id.is_some()),
+                query.enable_user_data.unwrap_or(true),
             )
         })
         .collect();
+    crate::artwork::apply_image_options(
+        &mut items,
+        options.enable_images,
+        &query.enable_image_types,
+    );
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
     ))
@@ -138,5 +143,7 @@ async fn detail(
     if !exists {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    Ok(Json(dto(&app, year, true, query.user_id.is_some())))
+    let mut item = dto(&app, year, true, true);
+    super::facets::complete_detail(&app, &user, &mut item).await?;
+    Ok(Json(item))
 }

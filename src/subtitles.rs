@@ -348,7 +348,10 @@ pub async fn stream(
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
     if resource == "subtitles.m3u8" && track.start.is_none() {
-        return playlist(&app, &id, track.index, timing.segment_length).await;
+        let Some(length) = timing.segment_length else {
+            return Ok(crate::required_error("segmentLength"));
+        };
+        return playlist(&app, &id, track.index, Some(length)).await;
     }
     let format = resource.strip_prefix("stream.").unwrap_or("");
     let mime = match format {

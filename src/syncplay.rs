@@ -10,6 +10,7 @@ use axum::{
     body::Bytes,
     extract::{Path, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
@@ -125,14 +126,17 @@ async fn group(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     permitted(&app, &user, false)?;
-    let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+    // `{id:guid}` is a route constraint: other text matches no route, so the body is empty.
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
     let id = id.simple().to_string();
-    run(&app, |registry, _, _| Ok(registry.info(&id)))
-        .await?
-        .map(Json)
-        .ok_or(ApiError(StatusCode::NOT_FOUND))
+    let Some(info) = run(&app, |registry, _, _| Ok(registry.info(&id))).await? else {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    };
+    Ok(Json(info).into_response())
 }
 
 async fn create(

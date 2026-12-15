@@ -733,7 +733,7 @@ def run(check, directory):
             update = user_data_update(state)
             check.request(address, f'/UserItems/{BY_KEY[key].id}/UserData', token, data=update)
 
-        baseline = check.request(address, '/Items?limit=500&sortBy=SortName', token)
+        baseline = check.request(address, '/Items?recursive=true&limit=500&sortBy=SortName', token)
         expected = [row.id for row in ordered_rows(PHYSICAL, [])]
         actual = [row['Id'] for row in baseline['Items']]
         assert actual == expected, (names(actual), names(expected))
@@ -767,7 +767,8 @@ def run(check, directory):
         guest = entity_id('MusicArtist', 'Guest Voice')
         north_artist = entity_id('MusicArtist', 'North Band')
         targeted = [
-            ('all', []),
+            # Without filters a non-recursive /Items lists the root views, as in Jellyfin 12.4.
+            ('all', [('recursive', 'true')]),
             ('audio-type', [('includeItemTypes', 'Audio')]),
             ('episode-type', [('includeItemTypes', 'Episode')]),
             ('series-season-types', [('includeItemTypes', 'Series,Season')]),

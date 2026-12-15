@@ -69,7 +69,8 @@ def run(check, directory):
         request(address, '/Devices/Info', admin, status=400)
 
         options = '/Devices/Options?id=guest-phone'
-        assert request(address, options, admin) == {'Id': 0, 'DeviceId': 'guest-phone', 'CustomName': None}
+        # Jellyfin 12.4 has no options for a known device until some are saved.
+        request(address, options, admin, status=404)
         request(address, options, admin, data={'CustomName': '  Living room  '}, status=204)
         saved = request(address, options, admin)
         assert saved['CustomName'] == 'Living room' and saved['Id'] > 0

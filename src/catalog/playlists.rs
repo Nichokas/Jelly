@@ -1,5 +1,5 @@
 use super::{Browse, COLUMNS, Item, contains, item_columns, search_key};
-use crate::{ApiError, ApiResult, App, artwork, auth::User};
+use crate::{ApiError, ApiResult, App, Reply, artwork, auth::User};
 use axum::{
     Extension, Json, Router,
     extract::{FromRequestParts, Path, Query, State},
@@ -31,6 +31,15 @@ pub fn routes() -> Router<App> {
 
 const BAD_REQUEST: ApiError = ApiError(StatusCode::BAD_REQUEST);
 const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND);
+
+/// `PlaylistsController` answers an unknown or unreadable playlist with a message.
+fn missing_playlist(error: ApiError) -> axum::response::Response {
+    if error.0 == StatusCode::NOT_FOUND {
+        crate::not_found("Playlist not found")
+    } else {
+        error.into()
+    }
+}
 const FORBIDDEN: ApiError = ApiError(StatusCode::FORBIDDEN);
 
 fn uuid(value: &str) -> ApiResult<String> {
@@ -292,6 +301,26 @@ async fn create(
     Extension(user): Extension<User>,
     query: Options,
     body: Option<Json<Changes>>,
+) -> Reply<Json<Value>> {
+    // `CreatePlaylistDto.Name` is a required JSON property.
+    if body
+        .as_ref()
+        .is_some_and(|Json(changes)| changes.name.is_none())
+        && query.name.is_none()
+    {
+        return Err(crate::missing_property(
+            "Jellyfin.Api.Models.PlaylistDtos.CreatePlaylistDto",
+            "Name",
+        ));
+    }
+    Ok(create_playlist(app, user, query, body).await?)
+}
+
+async fn create_playlist(
+    app: App,
+    user: User,
+    query: Options,
+    body: Option<Json<Changes>>,
 ) -> ApiResult<Json<Value>> {
     let changes = body.map(|Json(dto)| dto).unwrap_or_default();
     check_user(&user, changes.user_id.as_deref())?;
@@ -336,9 +365,11 @@ async fn playlist(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    let mut tx = app.db.begin().await?;
-    let playlist = Playlist::load(&mut tx, &user, &id, Access::Read).await?;
+) -> Reply<Json<Value>> {
+    let mut tx = app.db.begin().await.map_err(ApiError::from)?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Read)
+        .await
+        .map_err(missing_playlist)?;
     let shares = playlist.shares(&mut tx).await?;
     let ids: Vec<_> = playlist
         .entries(&mut tx)
@@ -346,7 +377,7 @@ async fn playlist(
         .into_iter()
         .map(|entry| entry.item_id)
         .collect();
-    tx.commit().await?;
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         json!({"OpenAccess":playlist.is_public,"Shares":shares,"ItemIds":ids}),
     ))
@@ -386,7 +417,7 @@ async fn update(
             playlist.share(&mut tx, share).await?;
         }
     }
-    tx.commit().await?;
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -440,7 +471,7 @@ impl Edit {
             }
         }
         playlist.save_entries(&mut tx, &entries).await?;
-        tx.commit().await?;
+        tx.commit().await.map_err(ApiError::from)?;
         Ok(StatusCode::NO_CONTENT)
     }
 }
@@ -484,11 +515,13 @@ async fn users(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Vec<Share>>> {
-    let mut tx = app.db.begin().await?;
-    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+) -> Reply<Json<Vec<Share>>> {
+    let mut tx = app.db.begin().await.map_err(ApiError::from)?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner)
+        .await
+        .map_err(missing_playlist)?;
     let shares = playlist.shares(&mut tx).await?;
-    tx.commit().await?;
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(shares))
 }
 
@@ -496,15 +529,17 @@ async fn permission(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path((id, target)): Path<(String, String)>,
-) -> ApiResult<Json<Share>> {
+) -> Reply<Json<Share>> {
     let user_id = uuid(&target)?;
     let access = if user_id == user.id {
         Access::Read
     } else {
         Access::Owner
     };
-    let mut tx = app.db.begin().await?;
-    let playlist = Playlist::load(&mut tx, &user, &id, access).await?;
+    let mut tx = app.db.begin().await.map_err(ApiError::from)?;
+    let playlist = Playlist::load(&mut tx, &user, &id, access)
+        .await
+        .map_err(missing_playlist)?;
     let can_edit = if user_id == playlist.owner_id {
         true
     } else {
@@ -512,10 +547,11 @@ async fn permission(
             .bind(playlist.id)
             .bind(&user_id)
             .fetch_optional(&mut *tx)
-            .await?
+            .await
+            .map_err(ApiError::from)?
             .ok_or(NOT_FOUND)?
     };
-    tx.commit().await?;
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(Share { user_id, can_edit }))
 }
 
@@ -571,8 +607,14 @@ async fn items(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     query: Options,
-) -> ApiResult<Json<Value>> {
-    tracks(&app, &user, &id, query, false).await
+) -> Reply<Json<Value>> {
+    // Checked before `tracks` so only this route answers with the playlist message.
+    let mut db = app.db.acquire().await.map_err(ApiError::from)?;
+    Playlist::load(&mut db, &user, &id, Access::Read)
+        .await
+        .map_err(missing_playlist)?;
+    drop(db);
+    Ok(tracks(&app, &user, &id, query, false).await?)
 }
 
 pub(super) async fn mix_from_item(
@@ -681,35 +723,15 @@ async fn tracks(
         }
         items.push(dto);
     }
-    if query.enable_images != Some(false) && query.image_type_limit != Some(0) {
-        for chunk in items.chunks_mut(500) {
-            artwork::attach(app, chunk).await?;
-        }
-        if !query.image_types.is_empty() {
-            let enabled = |kind: &str| {
-                query
-                    .image_types
-                    .iter()
-                    .any(|t| t.eq_ignore_ascii_case(kind))
-            };
-            for dto in &mut items {
-                dto["ImageTags"]
-                    .as_object_mut()
-                    .unwrap()
-                    .retain(|kind, _| enabled(kind));
-                if !enabled("Backdrop") {
-                    dto["BackdropImageTags"] = json!([]);
-                    dto.as_object_mut()
-                        .unwrap()
-                        .remove("ParentBackdropImageTags");
-                    dto.as_object_mut().unwrap().remove("ParentBackdropItemId");
-                }
-                if !enabled("Primary") {
-                    dto.as_object_mut().unwrap().remove("SeriesPrimaryImageTag");
-                }
-            }
-        }
+    for chunk in items.chunks_mut(500) {
+        artwork::attach(app, chunk).await?;
     }
+    let enable_images = if query.image_type_limit == Some(0) {
+        Some(false)
+    } else {
+        query.enable_images
+    };
+    artwork::apply_image_options(&mut items, enable_images, &query.image_types.join(","));
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start,"TotalRecordCount":total}),
     ))

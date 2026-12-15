@@ -118,11 +118,14 @@ def run(check, directory):
             assert body == data and 'Content-Disposition' not in headers
             headers, body = get(direct.format(item), status=206, Range='bytes=0-9')
             assert body == data[:10]
-        for bad in [uuid4().hex, 'not-a-guid', '..%2F..%2Fetc%2Fpasswd', quote(str(movie), safe='')]:
+        for route in ['Download', 'File']:
+            get(f'/Items/{uuid4().hex}/{route}', status=404)
+        # Jellyfin 12.4's GUID model binding rejects malformed item ids before any lookup.
+        for bad in ['not-a-guid', '..%2F..%2Fetc%2Fpasswd', quote(str(movie), safe='')]:
             for route in ['Download', 'File']:
-                get(f'/Items/{bad}/{route}', status=404)
-        # Library containers have ids but no media file.
+                get(f'/Items/{bad}/{route}', status=400)
+        # Library containers have ids but no media file: Jellyfin throws an argument error.
         folder = get('/UserViews')['Items'][0]['Id']
-        get(f'/Items/{folder}/Download', status=404)
+        get(f'/Items/{folder}/Download', status=400)
         movie.unlink()
         get(f'/Items/{video["Id"]}/File', status=404)

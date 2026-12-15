@@ -438,12 +438,13 @@ async fn login(
     .await
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    // Jellyfin's `AuthenticationException` reaches its exception middleware.
     let Some((id, hash, remote_access)) = account else {
-        return Err(ApiError(StatusCode::UNAUTHORIZED));
+        return Ok(crate::exception(StatusCode::UNAUTHORIZED));
     };
     if !matched {
         users::failed_login(&app.db, &id).await?;
-        return Err(ApiError(StatusCode::UNAUTHORIZED));
+        return Ok(crate::exception(StatusCode::UNAUTHORIZED));
     }
     if !remote_access && !crate::in_network(peer.ip().to_canonical()) {
         return Err(ApiError(StatusCode::FORBIDDEN));
@@ -600,6 +601,25 @@ pub async fn require(
             .bind(&user.session_id)
             .execute(&app.db)
             .await?;
+    }
+    // ASP.NET authorizes before model binding, so the download policy outranks a bad ID.
+    let download_denied = !user.can_download(&app)
+        && path.starts_with("/Items/")
+        && (path.ends_with("/Download") || path.ends_with("/File"));
+    if !download_denied && let Some(response) = crate::validation::validate_identifiers(&request) {
+        return Ok(response);
+    }
+    if let Some(parent) = crate::validation::checked_parent(&request)
+        && !crate::catalog::known_parent(&app, &parent).await?
+    {
+        return Ok(crate::exception(StatusCode::BAD_REQUEST));
+    }
+    // `/Items` looks the requested user up first and throws when there is none.
+    if request.uri().path().eq_ignore_ascii_case("/Items")
+        && let Some(id) = crate::validation::query_value(&request, "userId")
+        && crate::catalog::unknown_user(&app, &user, &id).await?
+    {
+        return Ok(crate::exception(StatusCode::NOT_FOUND));
     }
     request.extensions_mut().insert(user);
     if let Some(token) = token {

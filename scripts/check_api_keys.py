@@ -24,7 +24,7 @@ def run(check, directory):
         check.request(address, '/Sessions/Logout', admin, method='POST', status=204)
     with check.server(directory, password, settings=settings) as (address, _):
         admin = check.login(address, password)
-        assert check.request(address, '/Items', key)['Items'] == []
+        assert check.request(address, '/Items?recursive=true', key)['Items'] == []
         check.request(address, keys + '/' + row['AccessToken'], admin, method='DELETE', status=204)
         check.request(address, '/Items', key, status=401)
         assert check.request(address, keys, admin)['TotalRecordCount'] == 0

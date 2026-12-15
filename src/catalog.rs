@@ -3,13 +3,14 @@ mod collections;
 mod discovery;
 mod extras;
 mod facets;
+mod item_filters;
 mod music;
 mod next_up;
 mod playlists;
 mod years;
 
 use crate::{
-    ApiError, ApiResult, App, artwork,
+    ApiError, ApiResult, App, Reply, artwork,
     auth::User,
     library::{MOVIES, MUSIC, TV, search_key, season_name},
 };
@@ -17,11 +18,12 @@ use axum::{
     Extension, Json, Router,
     extract::{FromRequestParts, Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, QueryBuilder, Sqlite};
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -131,16 +133,11 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     {
         views.push((collections::FOLDER, "Collections", "boxsets"));
     }
-    let mut items: Vec<Value> = views
-        .into_iter()
-        .map(|(id, name, collection)| {
-            json!({
-                "Name":name, "Id":id, "ServerId":app.server_id, "Type":"CollectionFolder",
-                "CollectionType":collection, "IsFolder":true, "MediaType":"Unknown",
-                "DisplayPreferencesId":id, "ImageTags":{}, "BackdropImageTags":[]
-            })
-        })
-        .collect();
+    let mut items = Vec::new();
+    for view in views {
+        items.push(view_dto(app, user, view).await?);
+    }
+    artwork::attach_views(app, user, &mut items).await?;
     items.extend(
         crate::environment::views(app)
             .await?
@@ -159,7 +156,95 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     Ok(items)
 }
 
-const ROOT: &str = "df669d811b67485585d42af438320d77";
+/// A library view in the detailed shape Jellyfin 12.4's `/UserViews` returns. The playlist
+/// view is a `UserView` there and a `ManualPlaylistsFolder` under the root folder.
+async fn view_dto(app: &App, user: &User, (id, name, collection): Library) -> ApiResult<Value> {
+    let children: i64 = match id {
+        playlists::FOLDER => sqlx::query_scalar("SELECT count(*) FROM playlists"),
+        collections::FOLDER => sqlx::query_scalar("SELECT count(*) FROM collections"),
+        _ => sqlx::query_scalar("SELECT count(*) FROM entries WHERE parent_id=?").bind(id),
+    }
+    .fetch_one(&app.db)
+    .await?;
+    let playlists = id == playlists::FOLDER;
+    let mut view = json!({
+        "Name":name, "Id":id, "ServerId":app.server_id,
+        "Type":if playlists { "UserView" } else { "CollectionFolder" },
+        "CollectionType":collection, "IsFolder":true, "MediaType":"Unknown",
+        "LocationType":"FileSystem", "ChannelId":Value::Null,
+        "DisplayPreferencesId":id, "Etag":id, "Path":"", "SortName":name.to_lowercase(),
+        "ParentId":if playlists { Value::Null } else { json!(ROOT) },
+        "DateCreated":"0001-01-01T00:00:00Z", "CanDelete":false, "CanDownload":false,
+        "EnableMediaSourceDisplay":true, "LockData":false, "LockedFields":[],
+        "LocalTrailerCount":0, "SpecialFeatureCount":0, "ChildCount":children,
+        "PlayAccess":if user.can_play() { "Full" } else { "None" },
+        "UserData":blank_user_data(id), "ProviderIds":{}, "ExternalUrls":[],
+        "ImageTags":{}, "ImageBlurHashes":{}, "BackdropImageTags":[], "Chapters":[],
+        "Genres":[], "GenreItems":[], "People":[], "RemoteTrailers":[], "Studios":[],
+        "Taglines":[], "Tags":[]
+    });
+    if !playlists {
+        view["DateLastMediaAdded"] = json!("0001-01-01T00:00:00Z");
+    }
+    Ok(view)
+}
+
+/// The fields of a view that `/Items` lists under the root folder.
+const ROOT_LIST_FIELDS: [&str; 13] = [
+    "BackdropImageTags",
+    "ChannelId",
+    "CollectionType",
+    "Id",
+    "ImageBlurHashes",
+    "ImageTags",
+    "IsFolder",
+    "LocationType",
+    "MediaType",
+    "Name",
+    "ServerId",
+    "Type",
+    "UserData",
+];
+
+/// The user-specific fields `/Library/MediaFolders` leaves out of a view.
+const USER_VIEW_FIELDS: [&str; 4] = ["ChildCount", "DateLastMediaAdded", "PlayAccess", "UserData"];
+
+/// Shows the playlist view as the folder it is outside `/UserViews`.
+fn as_folder(view: &mut Value) {
+    if view["Type"] == "UserView" {
+        view["Type"] = json!("ManualPlaylistsFolder");
+        view["ParentId"] = json!(ROOT);
+    }
+}
+
+pub(crate) const ROOT: &str = "df669d811b67485585d42af438320d77";
+
+/// Latest items and filter lists treat an unknown `parentId` as absent, as in Jellyfin 12.4.
+async fn ignore_unknown_parent(app: &App, query: &mut Browse) -> ApiResult<()> {
+    if !query.parent_id.is_empty() && !known_parent(app, &query.parent_id).await? {
+        query.parent_id.clear();
+    }
+    Ok(())
+}
+
+/// Whether an ID names anything a list can sit below: a folder, view, item or entity.
+/// A parent hidden from the account still counts: its list is empty, like any list
+/// filtered by access, and reveals nothing about its contents.
+pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
+    let id = id.replace('-', "").to_ascii_lowercase();
+    if matches!(id.as_str(), ROOT | playlists::FOLDER | collections::FOLDER)
+        || artwork::owner_name(app, &id).await?.is_some()
+    {
+        return Ok(true);
+    }
+    // A configured library stays a known parent while it is disabled.
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM virtual_folders WHERE id=?)")
+            .bind(&id)
+            .fetch_one(&app.db)
+            .await?,
+    )
+}
 
 async fn root(
     State(app): State<App>,
@@ -173,11 +258,17 @@ async fn root(
 }
 
 async fn root_item(app: &App, user: &User) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"Name":"Media", "Id":ROOT, "ServerId":app.server_id,
-        "Type":"UserRootFolder", "IsFolder":true, "MediaType":"Unknown",
-        "ChildCount":folders(app,user).await?.len()}),
-    ))
+    let mut root = [view_dto(app, user, (ROOT, "Media Folders", "")).await?];
+    artwork::attach_views(app, user, &mut root).await?;
+    let [mut root] = root;
+    root["Type"] = json!("UserRootFolder");
+    root["ParentId"] = Value::Null;
+    root["ChildCount"] = json!(folders(app, user).await?.len());
+    if let Some(fields) = root.as_object_mut() {
+        fields.remove("CollectionType");
+        fields.remove("DateLastMediaAdded");
+    }
+    Ok(Json(root))
 }
 
 async fn suggestions(
@@ -196,13 +287,33 @@ async fn suggestions(
     browse(&app, &user, query, Page::Library).await
 }
 
+#[derive(Deserialize)]
+struct MediaFolderQuery {
+    #[serde(rename = "isHidden", alias = "IsHidden")]
+    is_hidden: Option<bool>,
+}
+
 /// Jellyfin 12.4 restricts the media folder list to administrators.
 async fn media_folders(
     _: crate::diagnostics::Admin,
-    state: State<App>,
-    user: Extension<User>,
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Query(query): Query<MediaFolderQuery>,
 ) -> ApiResult<Json<Value>> {
-    views(state, user).await
+    let mut views = folders(&app, &user).await?;
+    // Only the playlist folder is hidden from the library list.
+    if let Some(hidden) = query.is_hidden {
+        views.retain(|view| (view["Id"] == playlists::FOLDER) == hidden);
+    }
+    for view in &mut views {
+        as_folder(view);
+        if let Some(fields) = view.as_object_mut() {
+            fields.retain(|key, _| !USER_VIEW_FIELDS.contains(&key.as_str()));
+        }
+    }
+    Ok(Json(
+        json!({"Items":views, "TotalRecordCount":views.len(), "StartIndex":0}),
+    ))
 }
 
 async fn views(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<Json<Value>> {
@@ -230,24 +341,59 @@ async fn legacy_filters(
     Extension(user): Extension<User>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
+    // Jellyfin 12.4 only collects legacy filters below a parent folder.
+    if query.parent_id.is_empty() {
+        return Ok(Json(
+            json!({"Genres":[],"Tags":[],"OfficialRatings":[],"Years":[]}),
+        ));
+    }
     Ok(Json(facets::options(&app, &user, &query, true).await?))
+}
+
+/// Whether `/Items/Filters2` asks about Live TV programs, which no library item is.
+fn program_filter(uri: &axum::http::Uri) -> bool {
+    let pairs: Vec<(String, String)> = uri
+        .query()
+        .and_then(|query| serde_urlencoded::from_str(query).ok())
+        .unwrap_or_default();
+    pairs
+        .iter()
+        .any(|(key, value)| match key.to_ascii_lowercase().as_str() {
+            "isairing" => true,
+            "issports" | "iskids" | "isnews" | "isseries" => value.eq_ignore_ascii_case("true"),
+            _ => false,
+        })
 }
 
 async fn filters(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    query: Browse,
+    uri: axum::http::Uri,
+    mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    ignore_unknown_parent(&app, &mut query).await?;
+    if program_filter(&uri) {
+        return Ok(Json(
+            json!({"Genres":[],"Tags":[],"AudioLanguages":[],"SubtitleLanguages":[]}),
+        ));
+    }
     let mut sql = filtered(&query, &Page::Library, &user, Projection::Languages);
     sql.push(
         " AND tracks.language IS NOT NULL AND tracks.language NOT IN ('','und')
         AND tracks.kind IN ('Audio','Subtitle') ORDER BY tracks.language",
     );
-    let rows: Vec<(String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
+    // Jellyfin 12.4 lists track languages only for requests that name item types.
+    let rows: Vec<(String, String)> = if query.include_item_types.is_empty() {
+        Vec::new()
+    } else {
+        sql.build_query_as().fetch_all(&app.db).await?
+    };
     let languages = |kind: &str| {
         rows.iter()
             .filter(|(track, _)| track == kind)
-            .map(|(_, language)| json!({"Name":language,"Value":language}))
+            .map(|(_, language)| {
+                json!({"Name":crate::localization::language_label(language),"Value":language})
+            })
             .collect::<Vec<_>>()
     };
     let mut options = facets::options(&app, &user, &query, false).await?;
@@ -267,8 +413,13 @@ async fn counts(
     crate::access::restrict(&mut sql, user.hidden(), "id");
     let (total, movies, songs, series, episodes): (i64, i64, i64, i64, i64) =
         sql.build_query_as().fetch_one(&app.db).await?;
+    let box_sets: i64 = sqlx::query_scalar("SELECT count(*) FROM collections")
+        .fetch_one(&app.db)
+        .await?;
     Ok(Json(
-        json!({"ItemCount":total+artists+albums,"ArtistCount":artists,"AlbumCount":albums,"MovieCount":movies,"SongCount":songs,"SeriesCount":series,"EpisodeCount":episodes}),
+        json!({"ItemCount":total+artists+albums,"ArtistCount":artists,"AlbumCount":albums,
+            "BookCount":0,"BoxSetCount":box_sets,"EpisodeCount":episodes,"MovieCount":movies,
+            "MusicVideoCount":0,"ProgramCount":0,"SeriesCount":series,"SongCount":songs,"TrailerCount":0}),
     ))
 }
 
@@ -281,6 +432,10 @@ pub struct Item {
     series_id: Option<String>,
     series_name: Option<String>,
     season_name: Option<String>,
+    path: Option<String>,
+    added: Option<i64>,
+    mtime_ns: Option<i64>,
+    series_studio: Option<String>,
     #[sqlx(skip)]
     music: Option<Value>,
     metadata: Option<String>,
@@ -300,6 +455,10 @@ pub struct Item {
     play_count: i64,
     last_played: Option<String>,
     rating: Option<f64>,
+    has_subtitles: bool,
+    has_lyrics: bool,
+    #[sqlx(skip)]
+    unplayed_count: Option<i64>,
 }
 
 impl Item {
@@ -312,20 +471,29 @@ impl Item {
     }
 
     pub fn user_data(&self) -> Value {
-        let percent = self
-            .duration_ticks
-            .filter(|duration| *duration > 0)
-            .map(|duration| {
-                if self.played && self.position == 0 {
-                    100.0
-                } else {
-                    100.0 * self.position as f64 / duration as f64
-                }
-            });
-        json!({"ItemId":self.id, "Key":self.id, "PlaybackPositionTicks":self.position,
-            "Rating":self.rating,"Likes":self.rating.map(|rating| rating>=6.5),
-            "Played":self.played, "IsFavorite":self.favorite, "PlayCount":self.play_count,
-            "LastPlayedDate":self.last_played, "PlayedPercentage":percent})
+        let mut data = json!({"ItemId":self.id, "Key":self.id,
+            "PlaybackPositionTicks":self.position, "Played":self.played,
+            "IsFavorite":self.favorite, "PlayCount":self.play_count});
+        if let Some(rating) = self.rating {
+            data["Rating"] = json!(rating);
+            data["Likes"] = json!(rating >= 6.5);
+        }
+        if let Some(last_played) = &self.last_played {
+            data["LastPlayedDate"] = json!(last_played);
+        }
+        if self.position > 0
+            && let Some(percent) = self
+                .duration_ticks
+                .filter(|duration| *duration > 0)
+                .map(|duration| 100.0 * self.position as f64 / duration as f64)
+        {
+            data["PlayedPercentage"] = json!(percent);
+        }
+        if matches!(self.kind.as_str(), "Series" | "Season") {
+            data["PlayedPercentage"] = json!(if self.played { 100.0 } else { 0.0 });
+            data["UnplayedItemCount"] = json!(self.unplayed_count.unwrap_or_default());
+        }
+        data
     }
 
     pub fn source(&self) -> ApiResult<Value> {
@@ -358,11 +526,48 @@ impl Item {
     }
 
     fn dto(&self, app: &App, user: &User, fields: &str) -> ApiResult<Value> {
+        let detailed = fields == "*";
         let mut dto = json!({"Id":self.id,"Name":self.name,"ServerId":app.server_id,"Type":self.kind,
             "IsFolder":self.child_count.is_some(), "MediaType":self.media_type(), "LocationType":"FileSystem",
-            "ParentId":self.parent_id,
-            "RunTimeTicks":self.duration_ticks,"UserData":self.user_data(),"ImageTags":{},
-            "BackdropImageTags":[],"PlayAccess":if user.can_play() {"Full"} else {"None"}});
+            "ChannelId":Value::Null, "UserData":self.user_data(),"ImageTags":{},
+            "ImageBlurHashes":{},"BackdropImageTags":[]});
+        if detailed {
+            let created = self
+                .added
+                .and_then(chrono::DateTime::from_timestamp_secs)
+                .map(|date| date.to_rfc3339())
+                .unwrap_or_else(|| "0001-01-01T00:00:00Z".to_owned());
+            dto["ParentId"] = json!(self.parent_id);
+            dto["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
+            dto["CanDelete"] = json!(user.is_admin(app));
+            dto["CanDownload"] = json!(user.can_download(app));
+            dto["Chapters"] = json!([]);
+            dto["DateCreated"] = json!(created);
+            dto["DisplayPreferencesId"] = json!(self.id);
+            dto["EnableMediaSourceDisplay"] = json!(true);
+            dto["Etag"] = json!(format!("{:x}", self.mtime_ns.unwrap_or_default()));
+            dto["LockData"] = json!(false);
+            dto["LockedFields"] = json!([]);
+            dto["Path"] = json!(self.path.clone().unwrap_or_default());
+            let sort_name = self
+                .name
+                .strip_prefix("The ")
+                .unwrap_or(&self.name)
+                .to_lowercase();
+            dto["SortName"] = json!(sort_name);
+        }
+        if let Some(duration) = self.duration_ticks {
+            dto["RunTimeTicks"] = json!(duration);
+        }
+        if self.kind == "Series" {
+            dto["AirDays"] = json!([]);
+        }
+        if self.has_subtitles && self.media_type() == "Video" {
+            dto["HasSubtitles"] = json!(true);
+        }
+        if self.kind == "Audio" {
+            dto["HasLyrics"] = json!(self.has_lyrics);
+        }
         if let Some(metadata) = &self.metadata {
             let values: serde_json::Map<String, Value> = serde_json::from_str(metadata)
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -385,7 +590,65 @@ impl Item {
         }
         if let Some(data) = &self.music {
             for (key, value) in data.as_object().unwrap() {
+                let aggregate = matches!(
+                    key.as_str(),
+                    "SongCount" | "AlbumCount" | "RecursiveItemCount"
+                );
+                let genre = matches!(key.as_str(), "Genres" | "GenreItems");
+                if (aggregate || genre) && !detailed && !contains(fields, "Genres") {
+                    continue;
+                }
+                if aggregate && !detailed {
+                    continue;
+                }
+                if key == "ProviderIds" && !detailed && !contains(fields, key) {
+                    continue;
+                }
                 dto[key] = value.clone();
+            }
+        }
+        if contains(fields, "ProviderIds") && dto.get("ProviderIds").is_none() {
+            dto["ProviderIds"] = json!({});
+        }
+        if contains(fields, "Genres") {
+            if dto.get("Genres").is_none() {
+                dto["Genres"] = json!([]);
+            }
+            if dto.get("GenreItems").is_none() {
+                dto["GenreItems"] = json!([]);
+            }
+        }
+        if detailed {
+            for key in [
+                "GenreItems",
+                "Genres",
+                "People",
+                "RemoteTrailers",
+                "Studios",
+                "Taglines",
+                "Tags",
+            ] {
+                if dto.get(key).is_none() {
+                    dto[key] = json!([]);
+                }
+            }
+            if dto.get("ProviderIds").is_none() {
+                dto["ProviderIds"] = json!({});
+            }
+            if dto.get("ExternalUrls").is_none() {
+                let mut urls = Vec::new();
+                if let Some(imdb) = dto["ProviderIds"]["Imdb"].as_str() {
+                    urls.push(
+                        json!({"Name":"IMDb","Url":format!("https://www.imdb.com/title/{imdb}")}),
+                    );
+                }
+                dto["ExternalUrls"] = json!(urls);
+            }
+            if self.kind == "Movie" && dto.get("ProductionLocations").is_none() {
+                dto["ProductionLocations"] = json!([]);
+            }
+            if let Some(studio) = &self.series_studio {
+                dto["SeriesStudio"] = json!(studio);
             }
         }
         if let Some(season) = self.season_number {
@@ -406,14 +669,29 @@ impl Item {
             extras::describe(&mut dto, kind);
         }
         if let Some(count) = self.child_count {
-            dto["ChildCount"] = json!(count);
-            dto["DisplayPreferencesId"] = json!(self.id);
+            if detailed {
+                dto["ChildCount"] = json!(count);
+                dto["DateLastMediaAdded"] = dto["DateCreated"].clone();
+                dto["RecursiveItemCount"] = json!(count);
+            }
             return Ok(dto);
         }
         dto["Container"] = json!(self.container);
-        dto["MediaSourceCount"] = json!(1);
         if self.media_type() == "Video" {
             dto["VideoType"] = json!("VideoFile");
+            if detailed {
+                dto["Trickplay"] = json!({});
+                if let Ok(streams) = serde_json::from_str::<Vec<Value>>(&self.streams)
+                    && let Some(video) = streams.iter().find(|stream| stream["Type"] == "Video")
+                {
+                    if video["Width"].is_number() {
+                        dto["Width"] = video["Width"].clone();
+                    }
+                    if video["Height"].is_number() {
+                        dto["Height"] = video["Height"].clone();
+                    }
+                }
+            }
         }
         let previews =
             self.media_type() == "Video" && (fields == "*" || contains(fields, "Trickplay"));
@@ -440,6 +718,11 @@ impl Item {
     }
 }
 
+pub(super) fn blank_user_data(id: &str) -> Value {
+    json!({"ItemId":id,"Key":id,"PlaybackPositionTicks":0,
+        "Played":false,"IsFavorite":false,"PlayCount":0})
+}
+
 fn contains(values: &str, value: &str) -> bool {
     values
         .split(',')
@@ -451,12 +734,62 @@ fn contains(values: &str, value: &str) -> bool {
 struct Browse {
     #[serde(skip)]
     album_artists_only: bool,
+    #[serde(alias = "IsHd")]
+    is_hd: Option<bool>,
+    #[serde(rename = "is4K", alias = "Is4K")]
+    is_4k: Option<bool>,
+    #[serde(rename = "is3D", alias = "Is3D")]
+    is_3d: Option<bool>,
+    #[serde(alias = "IsUnaired")]
+    is_unaired: Option<bool>,
+    #[serde(alias = "IsLocked")]
+    is_locked: Option<bool>,
+    #[serde(alias = "IsPlaceHolder")]
+    is_place_holder: Option<bool>,
+    #[serde(alias = "IsSeries")]
+    is_series: Option<bool>,
+    #[serde(alias = "IsNews")]
+    is_news: Option<bool>,
+    #[serde(alias = "IsKids")]
+    is_kids: Option<bool>,
+    #[serde(alias = "IsSports")]
+    is_sports: Option<bool>,
+    #[serde(alias = "SeriesStatus")]
+    series_status: String,
+    #[serde(alias = "HasOverview")]
+    has_overview: Option<bool>,
+    #[serde(alias = "HasImdbId")]
+    has_imdb_id: Option<bool>,
+    #[serde(alias = "HasTmdbId")]
+    has_tmdb_id: Option<bool>,
+    #[serde(alias = "HasTvdbId")]
+    has_tvdb_id: Option<bool>,
+    #[serde(alias = "HasOfficialRating")]
+    has_official_rating: Option<bool>,
+    #[serde(alias = "MinCommunityRating")]
+    min_community_rating: Option<f64>,
+    #[serde(alias = "MinPremiereDate")]
+    min_premiere_date: String,
+    #[serde(alias = "MaxPremiereDate")]
+    max_premiere_date: String,
+    #[serde(alias = "IndexNumber")]
+    index_number: Option<i64>,
+    #[serde(alias = "ParentIndexNumber")]
+    parent_index_number: Option<i64>,
+    #[serde(alias = "ImageTypes")]
+    image_types: String,
+    #[serde(alias = "MinWidth")]
+    min_width: Option<i64>,
+    #[serde(alias = "MinHeight")]
+    min_height: Option<i64>,
     #[serde(skip)]
     related: String,
     #[serde(alias = "Id")]
     id: String,
     #[serde(alias = "EnableImages")]
     enable_images: Option<bool>,
+    #[serde(alias = "EnableImageTypes")]
+    enable_image_types: String,
     #[serde(alias = "IncludeArtists")]
     include_artists: Option<bool>,
     #[serde(alias = "IncludeGenres")]
@@ -611,13 +944,24 @@ impl Browse {
                     CASE WHEN track IS NULL THEN '' ELSE printf('%04d ',track) END ||
                     entry.sort_name FROM music_tracks WHERE item_id=entry.id)"
             }
+            // Jellyfin sorts an episode as "season - episode - name", padded.
+            _ if self.sort_by.is_empty() => {
+                "CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',
+                    coalesce(entry.season_number,0),coalesce(entry.episode_number,0)) || entry.sort_name
+                    ELSE entry.sort_name END"
+            }
             _ => "entry.sort_name",
         }
     }
 
     fn ordering(&self) -> String {
         let mut directions = self.sort_order.split(',');
-        let first = directions.next().unwrap_or_default();
+        // Jellyfin 12.4 ignores sortOrder unless sortBy names an order.
+        let first = if self.sort_by.is_empty() {
+            ""
+        } else {
+            directions.next().unwrap_or_default()
+        };
         let mut order = Vec::new();
         for (i, key) in self.sort_by.split(',').enumerate() {
             let direction = if i == 0 {
@@ -632,7 +976,9 @@ impl Browse {
                 column.to_owned()
             });
         }
-        if self.sort_column(self.sort_by.split(',').next().unwrap_or_default()) == "entry.sort_name"
+        if self.sort_by.is_empty()
+            || self.sort_column(self.sort_by.split(',').next().unwrap_or_default())
+                == "entry.sort_name"
         {
             order.push("entry.name".to_owned());
         }
@@ -650,12 +996,9 @@ impl Browse {
 }
 
 impl FromRequestParts<App> for Browse {
-    type Rejection = ApiError;
+    type Rejection = Response;
 
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _: &App,
-    ) -> ApiResult<Self> {
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &App) -> Reply<Self> {
         if let Ok(Query(query)) = Query::try_from_uri(&parts.uri) {
             return Ok(query);
         }
@@ -664,6 +1007,12 @@ impl FromRequestParts<App> for Browse {
             Query::<Vec<(String, String)>>::try_from_uri(&parts.uri).map_err(bad_query)?;
         let mut merged = std::collections::BTreeMap::<String, String>::new();
         for (key, value) in pairs {
+            // Jellyfin 12.4 ignores a negative page window.
+            if matches!(key.to_ascii_lowercase().as_str(), "startindex" | "limit")
+                && value.parse::<i64>().is_ok_and(|number| number < 0)
+            {
+                continue;
+            }
             if let Some(existing) = merged.get_mut(&key) {
                 if !matches!(
                     key.to_ascii_lowercase().as_str(),
@@ -699,7 +1048,7 @@ impl FromRequestParts<App> for Browse {
                         | "excludepersontypes"
                         | "enableimagetypes"
                 ) {
-                    return Err(ApiError(StatusCode::BAD_REQUEST));
+                    return Err(ApiError(StatusCode::BAD_REQUEST).into());
                 }
                 existing.push(
                     if matches!(
@@ -716,9 +1065,23 @@ impl FromRequestParts<App> for Browse {
                 merged.insert(key, value);
             }
         }
-        let encoded =
-            serde_urlencoded::to_string(merged).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
-        serde_urlencoded::from_str(&encoded).map_err(|_| ApiError(StatusCode::BAD_REQUEST))
+        let parse = |pairs: &[(&String, &String)]| {
+            serde_urlencoded::to_string(pairs)
+                .ok()
+                .and_then(|encoded| serde_urlencoded::from_str::<Browse>(&encoded).ok())
+        };
+        let pairs: Vec<_> = merged.iter().collect();
+        if let Some(query) = parse(&pairs) {
+            return Ok(query);
+        }
+        // Name the first parameter that fails on its own, as ASP.NET model binding does.
+        Err(pairs
+            .iter()
+            .find(|pair| parse(std::slice::from_ref(pair)).is_none())
+            .map_or_else(
+                || ApiError(StatusCode::BAD_REQUEST).into_response(),
+                |(key, value)| crate::validation_error(key, value),
+            ))
     }
 }
 
@@ -736,9 +1099,14 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
     CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id) END child_count,
+    items.path,items.added,items.mtime_ns,
+    (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played, coalesce(favorite,0) favorite,
-    coalesce(play_count,0) play_count,last_played,rating,";
+    coalesce(play_count,0) play_count,last_played,rating,
+    (EXISTS(SELECT 1 FROM json_each(items.streams) WHERE value->>'Type'='Subtitle')
+        OR EXISTS(SELECT 1 FROM subtitles WHERE owner=entry.id)) has_subtitles,
+    EXISTS(SELECT 1 FROM lyrics WHERE owner=entry.id) has_lyrics,";
 
 const STREAMS: &str = "streams, (SELECT json_group_array(json(stream) ORDER BY stream_index)
     FROM subtitles WHERE owner=entry.id) external";
@@ -809,10 +1177,9 @@ fn filtered(
         Projection::Count => "SELECT count(*)",
         Projection::Ids => "SELECT entry.id",
         Projection::Languages => "SELECT DISTINCT tracks.kind, tracks.language",
-        Projection::Facets | Projection::FilterOptions => {
-            "SELECT DISTINCT facet.kind,facet.entity_id,facet.name"
-        }
-        Projection::FacetCount => "SELECT count(DISTINCT facet.entity_id)",
+        Projection::Facets => "SELECT facet.kind,min(facet.entity_id),min(facet.name)",
+        Projection::FilterOptions => "SELECT DISTINCT facet.kind,facet.entity_id,facet.name",
+        Projection::FacetCount => "SELECT count(DISTINCT lower(facet.name))",
     });
     let items = matches!(projection, Projection::Items);
     if items {
@@ -842,9 +1209,18 @@ fn filtered(
             " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id",
         ),
         Projection::Languages => sql.push(" JOIN track_languages tracks ON tracks.owner=entry.id"),
-        Projection::Facets | Projection::FacetCount => {
-            sql.push(" JOIN facets facet ON facet.owner=entry.id")
-        }
+        // Jellyfin also files audio genres and artists as Genre and Person items.
+        Projection::Facets | Projection::FacetCount => sql.push(
+            " JOIN (
+            SELECT owner,kind,entity_id,name,person_type FROM facets
+            UNION ALL SELECT item_id,'Genre',genre_id,genre,'' FROM music_tracks
+                WHERE genre_id IS NOT NULL
+            UNION ALL SELECT item_id,'Person',artist_id,artist,'Artist' FROM music_tracks
+                WHERE artist_id IS NOT NULL
+            UNION ALL SELECT item_id,'Person',album_artist_id,album_artist,'AlbumArtist'
+                FROM music_tracks WHERE album_artist_id IS NOT NULL
+        ) facet ON facet.owner=entry.id",
+        ),
         Projection::FilterOptions=>sql.push(" JOIN (
             SELECT owner,kind,entity_id,name FROM facets
             UNION ALL SELECT item_id,'Genre',genre_id,genre FROM music_tracks WHERE genre_id IS NOT NULL
@@ -877,6 +1253,7 @@ fn filtered(
     crate::access::restrict(&mut sql, user.hidden(), "entry.id");
     extras::restrict(&mut sql, query);
     facets::restrict(&mut sql, query);
+    item_filters::restrict(&mut sql, query);
     music::restrict(&mut sql, query, groups);
     if let Some(value) = query.has_subtitles {
         sql.push(" AND (")
@@ -1059,6 +1436,44 @@ fn filtered(
     sql
 }
 
+async fn unplayed_counts(
+    db: &mut SqliteConnection,
+    user: &User,
+    rows: &mut [Item],
+) -> ApiResult<()> {
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter(|row| matches!(row.kind.as_str(), "Series" | "Season"))
+        .map(|row| row.id.as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut sql = QueryBuilder::new(
+        "SELECT entry.id,count(ep.id) FROM entries entry
+         JOIN entries ep ON ep.kind='Episode' AND (
+            (entry.kind='Series' AND ep.series_id=entry.id)
+            OR (entry.kind='Season' AND ep.parent_id=entry.id))
+         LEFT JOIN progress p ON p.item_id=ep.id AND p.user_id=",
+    );
+    sql.push_bind(user.id.clone())
+        .push(" WHERE entry.id IN (SELECT value FROM json_each(");
+    sql.push_bind(json!(ids).to_string()).push(
+        ")) AND coalesce(p.played,0)=0
+         AND ep.id NOT IN (SELECT alternate FROM video_versions)",
+    );
+    crate::access::restrict(&mut sql, user.hidden(), "ep.id");
+    sql.push(" GROUP BY entry.id");
+    let counts: Vec<(String, i64)> = sql.build_query_as().fetch_all(db).await?;
+    let counts: std::collections::HashMap<_, _> = counts.into_iter().collect();
+    for row in rows {
+        if let Some(count) = counts.get(&row.id) {
+            row.unplayed_count = Some(*count);
+        }
+    }
+    Ok(())
+}
+
 fn anchored_slice<'a>(
     mut ids: &'a [String],
     start: Option<&str>,
@@ -1139,10 +1554,16 @@ async fn ranked_similar(
 
 async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiResult<Json<Value>> {
     if let Some(id) = &query.user_id {
-        check_legacy_user(user, id)?;
+        // Library lists answer an administrator's unknown userId without user data, as
+        // Jellyfin 12.4 does. Per-user pages still need the caller's own ID.
+        if !matches!(page, Page::Latest | Page::Resume) && unknown_user(app, user, id).await? {
+            query.enable_user_data = Some(false);
+        } else {
+            check_legacy_user(user, id)?;
+        }
     }
     let term = search_key(&query.search_term);
-    let original_term = std::mem::replace(&mut query.search_term, term);
+    query.search_term = term;
     let adjacent = matches!(page, Page::Episodes | Page::Seasons | Page::Library)
         .then_some(query.adjacent_to.as_str())
         .filter(|s| !s.is_empty());
@@ -1235,6 +1656,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     }
     let mut rows = sql.build_query_as::<Item>().fetch_all(&mut *tx).await?;
     music::attach(&mut tx, user, rows.iter_mut()).await?;
+    unplayed_counts(&mut tx, user, &mut rows).await?;
     let total: i64 = if query.enable_total_record_count == Some(false) {
         0
     } else if let Some(total) = anchored_total {
@@ -1256,16 +1678,8 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
     crate::versions::attach(app, user, &mut items).await?;
-    if query.enable_images != Some(false) {
-        artwork::attach(app, &mut items).await?;
-    } else {
-        for item in &mut items {
-            if let Some(map) = item.as_object_mut() {
-                map.remove("ImageTags");
-                map.remove("BackdropImageTags");
-            }
-        }
-    }
+    artwork::attach(app, &mut items).await?;
+    artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
     if query.enable_user_data == Some(false) {
         for item in &mut items {
             if let Some(fields) = item.as_object_mut() {
@@ -1275,10 +1689,36 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     }
     if matches!(page, Page::Hints) {
         for item in &mut items {
-            *item = json!({"ItemId":item["Id"],"Id":item["Id"],"Name":item["Name"],"MatchedTerm":original_term,
-                "Album":item["Album"],"AlbumId":item["AlbumId"],"AlbumArtist":item["AlbumArtist"],"Artists":item.get("Artists").cloned().unwrap_or_else(||json!([])),
-                "Type":item["Type"],"MediaType":item["MediaType"],"IsFolder":item["IsFolder"],"Series":item["SeriesName"],
-                "IndexNumber":item["IndexNumber"],"ParentIndexNumber":item["ParentIndexNumber"],"PrimaryImageTag":item["ImageTags"]["Primary"]});
+            let mut hint = json!({"ItemId":item["Id"],"Id":item["Id"],"Name":item["Name"],
+                "Artists":item.get("Artists").cloned().unwrap_or_else(||json!([])),
+                "Type":item["Type"],"MediaType":item["MediaType"],"ChannelId":Value::Null});
+            for key in [
+                "Album",
+                "AlbumId",
+                "AlbumArtist",
+                "IndexNumber",
+                "ParentIndexNumber",
+                "ProductionYear",
+                "RunTimeTicks",
+                "PrimaryImageAspectRatio",
+            ] {
+                if !item[key].is_null() {
+                    hint[key] = item[key].clone();
+                }
+            }
+            if item["IsFolder"] == true {
+                hint["IsFolder"] = json!(true);
+            }
+            if !item["SeriesName"].is_null() {
+                hint["Series"] = item["SeriesName"].clone();
+            }
+            if let Some(tag) = item["ImageTags"]["Primary"].as_str() {
+                hint["PrimaryImageTag"] = json!(tag);
+                if let Some(ratio) = crate::artwork::cached_aspect(tag) {
+                    hint["PrimaryImageAspectRatio"] = json!(ratio);
+                }
+            }
+            *item = hint;
         }
         return Ok(Json(json!({"SearchHints":items,"TotalRecordCount":total})));
     }
@@ -1290,11 +1730,138 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     ))
 }
 
+/// Query keys that leave a non-recursive `/Items` request at the user's root folder. Any
+/// other parameter makes Jellyfin 12.4 search the whole library instead.
+const ROOT_LISTING_KEYS: [&str; 17] = [
+    "api_key",
+    "apikey",
+    "collapseboxsetitems",
+    "enableimages",
+    "enableimagetypes",
+    "enabletotalrecordcount",
+    "enableuserdata",
+    "fields",
+    "imagetypelimit",
+    "limit",
+    "maxofficialrating",
+    "parentid",
+    "recursive",
+    "sortby",
+    "sortorder",
+    "startindex",
+    "userid",
+];
+
+/// Whether `/Items` lists the root folder's views, which Jellyfin returns whole, unpaged.
+fn lists_root(uri: &axum::http::Uri, query: &Browse) -> bool {
+    let pairs: Vec<(String, String)> = uri
+        .query()
+        .and_then(|query| serde_urlencoded::from_str(query).ok())
+        .unwrap_or_default();
+    !query.recursive
+        && query.parent_id.is_empty()
+        && pairs.iter().all(|(key, value)| {
+            let key = key.to_ascii_lowercase();
+            // Model binding drops enum values it does not know.
+            let known = |names: &[&str]| {
+                value.split(',').any(|part| {
+                    names
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(part.trim()))
+                })
+            };
+            value.trim().is_empty()
+                || ROOT_LISTING_KEYS.contains(&key.as_str())
+                || (key == "includeitemtypes" && !known(&ITEM_KINDS))
+                || (key == "filters" && !known(&ITEM_FILTERS))
+        })
+}
+
+/// Jellyfin 12.4's `BaseItemKind` names.
+const ITEM_KINDS: [&str; 37] = [
+    "AggregateFolder",
+    "Audio",
+    "AudioBook",
+    "BasePluginFolder",
+    "Book",
+    "BoxSet",
+    "Channel",
+    "ChannelFolderItem",
+    "CollectionFolder",
+    "Episode",
+    "Folder",
+    "Genre",
+    "ManualPlaylistsFolder",
+    "Movie",
+    "LiveTvChannel",
+    "LiveTvProgram",
+    "MusicAlbum",
+    "MusicArtist",
+    "MusicGenre",
+    "MusicVideo",
+    "Person",
+    "Photo",
+    "PhotoAlbum",
+    "Playlist",
+    "PlaylistsFolder",
+    "Program",
+    "Recording",
+    "Season",
+    "Series",
+    "Studio",
+    "Trailer",
+    "TvChannel",
+    "TvProgram",
+    "UserRootFolder",
+    "UserView",
+    "Video",
+    "Year",
+];
+
+/// Jellyfin 12.4's `ItemFilter` names.
+const ITEM_FILTERS: [&str; 9] = [
+    "IsFolder",
+    "IsNotFolder",
+    "IsUnplayed",
+    "IsPlayed",
+    "IsFavorite",
+    "IsResumable",
+    "Likes",
+    "Dislikes",
+    "IsFavoriteOrLikes",
+];
+
 async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
+    uri: axum::http::Uri,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    if lists_root(&uri, &query) {
+        if let Some(id) = &query.user_id {
+            check_legacy_user(&user, id)?;
+        }
+        let mut views = folders(&app, &user).await?;
+        for view in &mut views {
+            as_folder(view);
+            if let Some(fields) = view.as_object_mut() {
+                fields.retain(|key, _| ROOT_LIST_FIELDS.contains(&key.as_str()));
+                if query.enable_user_data == Some(false) {
+                    fields.remove("UserData");
+                }
+            }
+            if contains(&query.fields, "Genres") {
+                view["Genres"] = json!([]);
+                view["GenreItems"] = json!([]);
+            }
+        }
+        artwork::apply_image_options(&mut views, query.enable_images, &query.enable_image_types);
+        // Jellyfin sorts the playlist folder after the libraries.
+        views.sort_by_key(|view| view["Type"] == "ManualPlaylistsFolder");
+        return Ok(Json(
+            json!({"Items":views,"TotalRecordCount":views.len(),"StartIndex":0}),
+        ));
+    }
     if query.parent_id.replace('-', "") == ROOT {
         if let Some(id) = &query.user_id {
             check_legacy_user(&user, id)?;
@@ -1359,6 +1926,7 @@ async fn latest(
     Extension(user): Extension<User>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    ignore_unknown_parent(&app, &mut query).await?;
     let config = user.configuration(&app).await?;
     if config["HidePlayedInLatest"] == true && !contains(&query.filters, "IsPlayed") {
         query.is_played.get_or_insert(false);
@@ -1408,6 +1976,50 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     Ok(item)
 }
 
+/// Whether an administrator named a well-formed user ID that no account has.
+pub(crate) async fn unknown_user(app: &App, user: &User, user_id: &str) -> ApiResult<bool> {
+    let Ok(id) = uuid::Uuid::parse_str(user_id) else {
+        return Ok(false);
+    };
+    let id = id.simple().to_string();
+    if id == user.id || !user.is_admin(app) {
+        return Ok(false);
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=?)")
+        .bind(id)
+        .fetch_one(&app.db)
+        .await?;
+    Ok(!exists)
+}
+
+/// Whether the request names an unknown user, which Jellyfin 12.4 answers as if no user
+/// had asked.
+async fn anonymous(app: &App, user: &User, query: &Browse) -> ApiResult<bool> {
+    match &query.user_id {
+        Some(id) => unknown_user(app, user, id).await,
+        None => Ok(false),
+    }
+}
+
+/// The fields a detail only carries for a known user.
+fn strip_user_fields(item: &mut Value) {
+    if let Some(fields) = item.as_object_mut() {
+        for key in [
+            "UserData",
+            "PlayAccess",
+            "CumulativeRunTimeTicks",
+            "DateLastMediaAdded",
+        ] {
+            fields.remove(key);
+        }
+    }
+}
+
+/// Similarity needs a user: Jellyfin 12.4 finds nothing for an unknown one.
+fn no_items() -> Json<Value> {
+    Json(json!({"Items":[],"TotalRecordCount":0,"StartIndex":0}))
+}
+
 fn check_legacy_user(user: &User, user_id: &str) -> ApiResult<()> {
     if !uuid::Uuid::parse_str(user_id).is_ok_and(|uuid| uuid.simple().to_string() == user.id) {
         return Err(ApiError(StatusCode::NOT_FOUND));
@@ -1419,10 +2031,11 @@ async fn legacy_list(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(user_id): Path<String>,
+    uri: axum::http::Uri,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
     check_legacy_user(&user, &user_id)?;
-    list(State(app), Extension(user), query).await
+    list(State(app), Extension(user), uri, query).await
 }
 
 async fn legacy_detail(
@@ -1443,7 +2056,7 @@ async fn ancestors(
     let mut parent = match find(&app, &user, &id).await {
         Ok(item) => item.parent_id,
         Err(ApiError(StatusCode::NOT_FOUND))
-            if music::detail(&app, &user, &id).await?.is_some() =>
+            if music::detail(&app, &user, &id, false).await?.is_some() =>
         {
             MUSIC.into()
         }
@@ -1463,13 +2076,13 @@ async fn ancestors(
         parent.as_str(),
         MOVIES | MUSIC | TV | playlists::FOLDER | collections::FOLDER
     ) {
-        if let Some(Json(folder)) = music::detail(&app, &user, &parent).await? {
+        if let Some(Json(folder)) = music::detail(&app, &user, &parent, true).await? {
             ancestors.push(folder);
             parent = MUSIC.into();
             break;
         }
         let folder = find(&app, &user, &parent).await?;
-        ancestors.push(folder.dto(&app, &user, "")?);
+        ancestors.push(folder.dto(&app, &user, "*")?);
         parent = folder.parent_id;
     }
     artwork::attach(&app, &mut ancestors).await?;
@@ -1479,6 +2092,12 @@ async fn ancestors(
             .into_iter()
             .filter(|view| view["Id"] == parent),
     );
+    // Like Jellyfin, a library chain ends at the user's root folder. Playlists hang off the
+    // server's aggregate root instead, which Jelly does not model.
+    if parent != playlists::FOLDER {
+        let Json(root) = root_item(&app, &user).await?;
+        ancestors.push(root);
+    }
     Ok(Json(ancestors))
 }
 
@@ -1514,19 +2133,27 @@ async fn detail(
             if let Some(collection) = collections::detail(&app, &user, &id).await? {
                 return Ok(collection);
             }
-            if let Some(group) = music::detail(&app, &user, &id).await? {
+            if let Some(group) = music::detail(&app, &user, &id, true).await? {
                 return Ok(group);
             }
             if let Some(entry) = crate::livetv::item(&app, &user, &id).await? {
                 return Ok(Json(entry));
             }
-            return facets::by_id(&app, &id).await;
+            return facets::by_id(&app, &id, &user).await;
         }
         Err(error) => return Err(error),
     };
     crate::versions::attach(&app, &user, std::slice::from_mut(&mut item)).await?;
     extras::counts(&app, &mut item).await?;
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
+    let image_tag = item["ImageTags"]["Primary"]
+        .as_str()
+        .or_else(|| item["SeriesPrimaryImageTag"].as_str());
+    if item["PrimaryImageAspectRatio"].is_null()
+        && let Some(ratio) = image_tag.and_then(artwork::cached_aspect)
+    {
+        item["PrimaryImageAspectRatio"] = json!(ratio);
+    }
     Ok(Json(item))
 }
 

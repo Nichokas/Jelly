@@ -160,7 +160,8 @@ def search_check(address, token, tv):
         return ' '.join(''.join(char if char.isalnum() else ' ' for char in decomposed
                                 if not unicodedata.combining(char)).split())
 
-    for filters in ['', '&includeItemTypes=Movie&includeItemTypes=Episode',
+    # A bare non-recursive /Items lists the root folder's views, as in Jellyfin 12.4.
+    for filters in ['&recursive=true', '&includeItemTypes=Movie&includeItemTypes=Episode',
                     f'&parentId={tv}&recursive=true&mediaTypes=Video&sortOrder=Descending']:
         catalog = get('/Items?limit=500' + filters)['Items']
         for term in ['a', 'il', 'piL', 'lot', '100%', '%_', '_"A', '"', '" OR *',
@@ -203,14 +204,21 @@ def browse_metadata(address, token, movie, info, show):
     assert genre['Id'] == info['GenreItems'][1]['Id'] and genre['Type'] == 'Genre'
     assert studio['Id'] == info['Studios'][0]['Id'] and studio['Type'] == 'Studio'
     assert actor['Id'] == info['People'][0]['Id'] and actor['Type'] == 'Person'
-    assert get('/Genres/Drama') == genre and get('/Items/' + genre['Id']) == genre
-    assert get('/Studios/Example%20Studios') == studio and get('/Persons/Alex%20Doe') == actor
+    # Jellyfin 12.4 details an entity with more fields than its list row.
+    def same(detail, row):
+        return all(detail[key] == row[key] for key in ('Id', 'Name', 'Type'))
+    assert same(get('/Genres/Drama'), genre) and get('/Items/' + genre['Id']) == get('/Genres/Drama')
+    assert same(get('/Studios/Example%20Studios'), studio) and same(get('/Persons/Alex%20Doe'), actor)
     assert get('/Persons?excludePersonTypes=Artist&excludePersonTypes=Actor')['Items'][0]['Name'] == 'Jo Doe'
     page = get('/Genres?limit=1&startIndex=1')
     assert page['TotalRecordCount'] == 2 and page['Items'][0]['Name'] == 'Mystery'
     assert get('/Genres?limit=0')['TotalRecordCount'] == 2
-    assert get('/Studios?parentId=' + show['ParentId'])['Items'] == []
+    assert get('/Studios?parentId=' + get('/Items/' + show['Id'])['ParentId'])['Items'] == []
+    # Jellyfin 12.4 fills legacy filters only below a parent folder.
     assert get('/Items/Filters?includeItemTypes=Movie') == {
+        'Genres': [], 'Years': [], 'Tags': [], 'OfficialRatings': []}
+    movies = next(view['Id'] for view in get('/UserViews')['Items'] if view['CollectionType'] == 'movies')
+    assert get(f'/Items/Filters?includeItemTypes=Movie&parentId={movies}') == {
         'Genres': ['Drama', 'Mystery'], 'Years': [2024], 'Tags': ['Rain'], 'OfficialRatings': ['PG']}
     assert get('/Items/Filters2?includeItemTypes=Series')['Genres'] == [{'Id': genre['Id'], 'Name': 'Drama'}]
     for query in ['genreIds=' + genre['Id'], 'studioIds=' + studio['Id'], 'personIds=' + actor['Id'],
@@ -301,7 +309,8 @@ def metadata(directory):
         sidecar.write_text('<movie><title>Second title</title></movie>')
         refresh()
         assert get('/Items?searchTerm=second')['Items'][0]['Id'] == item
-        assert not get('/Items?searchTerm=jardin')['Items'] and 'Genres' not in get(detail)
+        # Jellyfin 12.4 item details always carry a (here empty) Genres list.
+        assert not get('/Items?searchTerm=jardin')['Items'] and get(detail)['Genres'] == []
         assert not get('/Studios')['Items'] and not get('/Persons')['Items']
         assert get('/Genres')['TotalRecordCount'] == 1
         request(address, '/Items/' + info['People'][0]['Id'], token, status=404)
@@ -359,7 +368,8 @@ def television(directory):
         tv = next(view['Id'] for view in views if view['CollectionType'] == 'tvshows')
         show, = get(f'/Items?parentId={tv}&fields=Path&fields=MediaSourceCount')['Items']
         show_id = show['Id']
-        assert show['Type'] == 'Series' and show['ChildCount'] == 2
+        assert show['Type'] == 'Series'
+        assert get('/Items/' + show_id)['ChildCount'] == 2
         assert get('/Items/Counts')['EpisodeCount'] == 4
         assert get('/Items/Counts')['MovieCount'] == 2
         assert get('/Search/Hints?searchTerm=Pilot&includeItemTypes=Series')['SearchHints'][0]['ItemId'] == show_id
@@ -372,7 +382,9 @@ def television(directory):
         assert get(f'/Shows/{show_id}/Episodes?season=1&limit=1&startIndex=1')['Items'] == episodes[1:2]
         pilot = episodes[0]['Id']
         detail = get(f'/Items/{pilot}')
-        assert [parent['Id'] for parent in get(f'/Items/{pilot}/Ancestors')] == [season_id, show_id, tv]
+        # Jellyfin 12.4 ends every library ancestor chain at the user's root folder.
+        root = get('/Items/Root')['Id']
+        assert [parent['Id'] for parent in get(f'/Items/{pilot}/Ancestors')] == [season_id, show_id, tv, root]
         assert detail['SeriesId'] == show_id and detail['SeasonId'] == season_id
         assert detail['Name'] == 'Pilot' and detail['MediaStreams'][0]['Codec'] == 'h264'
         assert detail['SeriesPrimaryImageTag'] == show['ImageTags']['Primary']
@@ -549,14 +561,14 @@ def check(directory):
         request(address, '/Sessions/Capabilities/Full', token, data={'PlayableMediaTypes': ['Video']}, status=204)
         assert request(address, '/Items/Filters', token)['Years'] == []
         assert len(request(address, '/Items/Latest', token)) == 2
-        page = request(address, '/Items?limit=1', token)
+        page = request(address, '/Items?recursive=true&limit=1', token)
         assert page['TotalRecordCount'] == 2 and len(page['Items']) == 1
-        assert request(address, '/Items?limit=0', token)['TotalRecordCount'] == 2
+        assert request(address, '/Items?recursive=true&limit=0', token)['TotalRecordCount'] == 2
         assert request(address, '/Items?searchTerm=%25', token)['TotalRecordCount'] == 2
         assert not request(address, '/Items?includeItemTypes=Series', token)['Items']
         request(address, '/Items?api_key=' + token, status=401)
         request(address, '/Items?ApiKey=' + token, status=401)
-        assert request(address, '/Items?startIndex=2', token)['Items'] == []
+        assert request(address, '/Items?recursive=true&startIndex=2', token)['Items'] == []
         views = request(address, '/UserViews', token)['Items']
         root = request(address, '/Items/Root?userId=' + user['Id'], token)
         assert root['IsFolder'] and root['ChildCount'] == len(views)
@@ -652,7 +664,7 @@ def check(directory):
         audio.unlink()
         request(address, '/Library/Refresh', token, method='POST', status=403)
         request(address, '/Library/Refresh', other, method='POST', status=204)
-        assert request(address, '/Items', token)['TotalRecordCount'] == 1
+        assert request(address, '/Items?recursive=true', token)['TotalRecordCount'] == 1
         saved = movie.rename(directory / 'outside.mp4')
         movie.symlink_to(saved)
         request(address, url, token, status=404)

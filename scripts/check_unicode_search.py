@@ -108,7 +108,8 @@ def run(check, directory):
 
         expect_page('default sort', SORTED_TITLES)
         expect_page('explicit sort', SORTED_TITLES, sortBy='SortName')
-        expect_page('descending sort', list(reversed(SORTED_TITLES)), sortOrder='Descending')
+        # Jellyfin 12.4 ignores sortOrder unless sortBy names an order.
+        expect_page('descending sort', list(reversed(SORTED_TITLES)), sortBy='SortName', sortOrder='Descending')
         for term, expected in SEARCH_CASES:
             expect_page('search ' + repr(term), expected, searchTerm=term)
 

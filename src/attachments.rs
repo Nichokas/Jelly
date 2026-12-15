@@ -64,7 +64,28 @@ pub fn take(item_id: &str, streams: &mut Vec<Value>) -> Vec<Value> {
 async fn download(
     State(app): State<App>,
     Path((video, source, index)): Path<(String, String, i32)>,
-) -> ApiResult<Response> {
+) -> crate::Reply<Response> {
+    let id = video.replace('-', "").to_ascii_lowercase();
+    match attachment(app.clone(), video, source.clone(), index).await {
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            let known: Option<i64> = sqlx::query_scalar("SELECT 1 FROM items WHERE id=?")
+                .bind(id)
+                .fetch_optional(&app.db)
+                .await
+                .map_err(ApiError::from)?;
+            Err(match known {
+                Some(_) => crate::not_found(format!(
+                    "MediaSource {} has no attachment with stream index {index}",
+                    source.replace('-', "")
+                )),
+                None => ApiError(StatusCode::NOT_FOUND).into(),
+            })
+        }
+        result => Ok(result?),
+    }
+}
+
+async fn attachment(app: App, video: String, source: String, index: i32) -> ApiResult<Response> {
     let missing = || ApiError(StatusCode::NOT_FOUND);
     let id = Uuid::parse_str(&video).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
     if Uuid::parse_str(&source).ok() != Some(id) || !(0..128).contains(&index) {
