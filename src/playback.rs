@@ -330,6 +330,17 @@ async fn negotiate(
             track["DeliveryMethod"] = json!("Embed");
         }
     }
+    if let (true, Some(device)) = (direct, device) {
+        for track in source["MediaStreams"].as_array_mut().into_iter().flatten() {
+            if track["Type"] == "Subtitle" && device.embeds(track) {
+                track["DeliveryMethod"] = json!("Embed");
+                if let Some(fields) = track.as_object_mut() {
+                    fields.remove("DeliveryUrl");
+                    fields.remove("IsExternalUrl");
+                }
+            }
+        }
+    }
     if !convert || direct {
         return Ok(Some(source));
     }

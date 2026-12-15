@@ -8,6 +8,7 @@ contract check.
 import http.client
 import json
 import secrets
+import subprocess
 import time
 
 from check_client_flows import WebSocket
@@ -39,6 +40,11 @@ def run(check, directory):
     season.mkdir(parents=True)
     for number, title in [(1, 'Pilot'), (2, 'Second')]:
         (season / f'Test Show - S01E{number:02} - {title}.mp4').hardlink_to(movie)
+    cues = directory / 'cues.srt'
+    cues.write_text('1\n00:00:01,000 --> 00:00:02,000\nHello\n')
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(movie), '-i', str(cues), '-map', '0', '-map', '1',
+                    '-c', 'copy', '-c:s', 'srt', '-metadata:s:s:0', 'language=eng', str(media / 'Subtitled (2021).mkv')],
+                   check=True)
     password = secrets.token_urlsafe()
     with check.server(directory, password) as (address, _):
         token = check.login(address, password)
@@ -147,4 +153,15 @@ def run(check, directory):
         assert data['UserId'] == user and data['UserDataList'][0]['ItemId'] == film['Id'], data
         assert data['UserDataList'][0]['Played']
         get(f'/UserPlayedItems/{film["Id"]}', method='DELETE')
+
+        # D2: in the default subtitle mode a track that is neither default nor forced stays off,
+        # and a device that reads SRT from the container gets it embedded.
+        subtitled, = get('/Items?recursive=true&searchTerm=Subtitled')['Items']
+        offered = get(f'/Items/{subtitled["Id"]}/PlaybackInfo', data={'DeviceProfile': {
+            'DirectPlayProfiles': [{'Container': 'mkv', 'Type': 'Video'}],
+            'SubtitleProfiles': [{'Format': 'srt', 'Method': 'Embed'}, {'Format': 'srt', 'Method': 'External'}]}})
+        source = offered['MediaSources'][0]
+        assert 'DefaultSubtitleStreamIndex' not in source, source.get('DefaultSubtitleStreamIndex')
+        track, = [t for t in source['MediaStreams'] if t['Type'] == 'Subtitle']
+        assert track['DeliveryMethod'] == 'Embed' and 'DeliveryUrl' not in track, track
     print('PASS: client compatibility')
