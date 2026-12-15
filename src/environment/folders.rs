@@ -43,8 +43,10 @@ struct Folder {
     paths: DbJson<Vec<String>>,
 }
 
+/// Jellyfin Web sends every `LibraryOptions` field. Jelly reads the fields below and keeps the
+/// rest, so the library dialog shows what was saved.
 #[derive(Deserialize, Serialize, Default)]
-#[serde(default, rename_all = "PascalCase", deny_unknown_fields)]
+#[serde(default, rename_all = "PascalCase")]
 struct Options {
     #[serde(alias = "enabled", skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
@@ -57,6 +59,8 @@ struct Options {
     metadata_country_code: Option<String>,
     #[serde(alias = "pathInfos", skip_serializing)]
     path_infos: Option<Vec<Location>>,
+    #[serde(flatten)]
+    other: serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize)]
