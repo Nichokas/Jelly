@@ -283,7 +283,10 @@
     "Accept": "application/json",
     "X-Application": "Kodi/2.2.0"
    },
-   "model": "PublicSystemInfo"
+   "model": "PublicSystemInfo",
+   "fallback": {
+    "path": "/System/Info/Public"
+   }
   },
   {
    "id": "login",
@@ -317,7 +320,10 @@
    "method": "GET",
    "path": "/system/info",
    "auth": "token-only",
-   "model": "SystemInfo"
+   "model": "SystemInfo",
+   "fallback": {
+    "path": "/System/Info"
+   }
   },
   {
    "id": "companion",
@@ -331,6 +337,15 @@
    "method": "GET",
    "path": "/Users/{userId}/Views",
    "model": "BaseItemDtoQueryResult",
+   "fallback": {
+    "path": "/UserViews",
+    "query": [
+     [
+      "userId",
+      "{userId}"
+     ]
+    ]
+   },
    "save": {
     "movieView": "Items[CollectionType=movies].Id",
     "tvView": "Items[CollectionType=tvshows].Id"
@@ -421,7 +436,59 @@
    "model": "BaseItemDtoQueryResult",
    "requires": [
     "TotalRecordCount"
-   ]
+   ],
+   "fallback": {
+    "query": [
+     [
+      "ParentId",
+      "{movieView}"
+     ],
+     [
+      "IncludeItemTypes",
+      "Movie"
+     ],
+     [
+      "SortBy",
+      "SortName"
+     ],
+     [
+      "SortOrder",
+      "Ascending"
+     ],
+     [
+      "Fields",
+      "Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+     ],
+     [
+      "CollapseBoxSetItems",
+      "false"
+     ],
+     [
+      "IsVirtualUnaired",
+      "false"
+     ],
+     [
+      "EnableTotalRecordCount",
+      "true"
+     ],
+     [
+      "LocationTypes",
+      "FileSystem,Remote,Offline"
+     ],
+     [
+      "IsMissing",
+      "false"
+     ],
+     [
+      "Recursive",
+      "true"
+     ],
+     [
+      "Limit",
+      "1"
+     ]
+    ]
+   }
   },
   {
    "id": "sync-movies",
@@ -493,9 +560,65 @@
     "Items[*].UserData"
    ],
    "save": {
-    "movieId": "Items[Name=Resume Test].Id",
-    "hi10Id": "Items[Name=Hi10 Test].Id",
-    "codecId": "Items[Name=Codec Test].Id"
+    "movieId": "Items[Name^=Resume Test].Id",
+    "hi10Id": "Items[Name^=Hi10 Test].Id",
+    "codecId": "Items[Name^=Codec Test].Id"
+   },
+   "fallback": {
+    "query": [
+     [
+      "ParentId",
+      "{movieView}"
+     ],
+     [
+      "IncludeItemTypes",
+      "Movie"
+     ],
+     [
+      "SortBy",
+      "SortName"
+     ],
+     [
+      "SortOrder",
+      "Ascending"
+     ],
+     [
+      "Fields",
+      "Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+     ],
+     [
+      "CollapseBoxSetItems",
+      "false"
+     ],
+     [
+      "IsVirtualUnaired",
+      "false"
+     ],
+     [
+      "EnableTotalRecordCount",
+      "false"
+     ],
+     [
+      "LocationTypes",
+      "FileSystem,Remote,Offline"
+     ],
+     [
+      "IsMissing",
+      "false"
+     ],
+     [
+      "Recursive",
+      "true"
+     ],
+     [
+      "StartIndex",
+      "0"
+     ],
+     [
+      "Limit",
+      "15"
+     ]
+    ]
    }
   },
   {
@@ -563,7 +686,63 @@
     "Items[*].Name"
    ],
    "save": {
-    "seriesId": "Items[Name=Test Show].Id"
+    "seriesId": "Items[Name^=Test Show].Id"
+   },
+   "fallback": {
+    "query": [
+     [
+      "ParentId",
+      "{tvView}"
+     ],
+     [
+      "IncludeItemTypes",
+      "Series"
+     ],
+     [
+      "SortBy",
+      "SortName"
+     ],
+     [
+      "SortOrder",
+      "Ascending"
+     ],
+     [
+      "Fields",
+      "Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+     ],
+     [
+      "CollapseBoxSetItems",
+      "false"
+     ],
+     [
+      "IsVirtualUnaired",
+      "false"
+     ],
+     [
+      "EnableTotalRecordCount",
+      "false"
+     ],
+     [
+      "LocationTypes",
+      "FileSystem,Remote,Offline"
+     ],
+     [
+      "IsMissing",
+      "false"
+     ],
+     [
+      "Recursive",
+      "true"
+     ],
+     [
+      "StartIndex",
+      "0"
+     ],
+     [
+      "Limit",
+      "15"
+     ]
+    ]
    }
   },
   {
@@ -585,7 +764,23 @@
      "Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
     ]
    ],
-   "model": "BaseItemDtoQueryResult"
+   "model": "BaseItemDtoQueryResult",
+   "fallback": {
+    "query": [
+     [
+      "UserId",
+      "{userId}"
+     ],
+     [
+      "EnableImages",
+      "true"
+     ],
+     [
+      "Fields",
+      "Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+     ]
+    ]
+   }
   },
   {
    "id": "sync-episodes",
@@ -618,6 +813,26 @@
    ],
    "save": {
     "ep1Id": "Items[IndexNumber=1].Id"
+   },
+   "fallback": {
+    "query": [
+     [
+      "EnableUserData",
+      "true"
+     ],
+     [
+      "EnableImages",
+      "true"
+     ],
+     [
+      "UserId",
+      "{userId}"
+     ],
+     [
+      "Fields",
+      "Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+     ]
+    ]
    }
   },
   {
@@ -647,7 +862,32 @@
      "Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
     ]
    ],
-   "model": "List<BaseItemDto>"
+   "model": "List<BaseItemDto>",
+   "fallback": {
+    "path": "/Items/Latest",
+    "query": [
+     [
+      "Limit",
+      "25"
+     ],
+     [
+      "UserId",
+      "{userId}"
+     ],
+     [
+      "IncludeItemTypes",
+      "Movie"
+     ],
+     [
+      "ParentId",
+      "{movieView}"
+     ],
+     [
+      "Fields",
+      "Path,Genres,SortName,Studios,Writer,Taglines,LocalTrailerCount,OfficialRating,CumulativeRunTimeTicks,ItemCounts,Metascore,AirTime,DateCreated,People,Overview,Etag,ShortOverview,ProductionLocations,Tags,ProviderIds,ParentId,RemoteTrailers,SpecialEpisodeNumbers,MediaSources,VoteCount,RecursiveItemCount,PrimaryImageAspectRatio"
+     ]
+    ]
+   }
   },
   {
    "id": "home-nextup",
@@ -678,7 +918,10 @@
    "phase": "item",
    "method": "GET",
    "path": "/Users/{userId}/Items/{movieId}/Intros",
-   "model": "BaseItemDtoQueryResult"
+   "model": "BaseItemDtoQueryResult",
+   "fallback": {
+    "path": "/Items/{movieId}/Intros"
+   }
   },
   {
    "id": "segments",
@@ -752,7 +995,10 @@
      "phase": "reporting",
      "method": "POST",
      "path": "/Users/{userId}/PlayedItems/{codecId}",
-     "model": "UserItemDataDto"
+     "model": "UserItemDataDto",
+     "fallback": {
+      "path": "/UserPlayedItems/{codecId}"
+     }
     }
    ]
   },

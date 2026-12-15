@@ -141,6 +141,15 @@
    "method": "GET",
    "path": "/Users/{userId}/Views",
    "model": "BaseItemDtoQueryResult",
+   "fallback": {
+    "path": "/UserViews",
+    "query": [
+     [
+      "userId",
+      "{userId}"
+     ]
+    ]
+   },
    "save": {
     "movieView": "Items[CollectionType=movies].Id",
     "tvView": "Items[CollectionType=tvshows].Id"
@@ -214,9 +223,9 @@
    ],
    "model": "BaseItemDtoQueryResult",
    "save": {
-    "movieId": "Items[Name=Resume Test].Id",
-    "hi10Id": "Items[Name=Hi10 Test].Id",
-    "codecId": "Items[Name=Codec Test].Id"
+    "movieId": "Items[Name^=Resume Test].Id",
+    "hi10Id": "Items[Name^=Hi10 Test].Id",
+    "codecId": "Items[Name^=Codec Test].Id"
    }
   },
   {
@@ -322,13 +331,7 @@
    "phase": "websocket",
    "type": "websocket",
    "path": "/socket",
-   "auth": "query:api_key",
-   "query": [
-    [
-     "deviceId",
-     "{deviceId}"
-    ]
-   ],
+   "auth": "header",
    "inferred": true,
    "send": [
     {

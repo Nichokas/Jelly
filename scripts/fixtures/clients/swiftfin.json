@@ -316,7 +316,8 @@
     },
     "model": "PlaybackInfoResponse",
     "save": {
-     "psid_{tag}": "PlaySessionId"
+     "psid_{tag}": "PlaySessionId",
+     "audio_{tag}": "MediaSources[0].DefaultAudioStreamIndex?"
     }
    },
    {
@@ -633,9 +634,9 @@
    ],
    "model": "BaseItemDtoQueryResult",
    "save": {
-    "movieId": "Items[Name=Resume Test].Id",
-    "hi10Id": "Items[Name=Hi10 Test].Id",
-    "codecId": "Items[Name=Codec Test].Id"
+    "movieId": "Items[Name^=Resume Test].Id",
+    "hi10Id": "Items[Name^=Hi10 Test].Id",
+    "codecId": "Items[Name^=Codec Test].Id"
    }
   },
   {
@@ -695,7 +696,7 @@
    ],
    "model": "BaseItemDtoQueryResult",
    "save": {
-    "seriesId": "Items[Name=Test Show].Id"
+    "seriesId": "Items[Name^=Test Show].Id"
    }
   },
   {
