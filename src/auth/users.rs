@@ -168,7 +168,6 @@ impl Account {
 pub(super) fn public_routes() -> Router<App> {
     Router::new()
         .route("/Users/Public", get(public))
-        .route("/users/public", get(public))
         .route("/Users/ForgotPassword", post(forgot_password))
         .route("/Users/ForgotPassword/Pin", post(forgot_password_pin))
         .layer(DefaultBodyLimit::max(4 * 1024))

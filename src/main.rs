@@ -20,6 +20,7 @@ mod localization;
 mod lyrics;
 mod metadata;
 mod nfo;
+mod paths;
 mod playback;
 mod plugins;
 mod providers;
@@ -367,6 +368,10 @@ async fn main() -> anyhow::Result<()> {
     let routes = router(app.clone(), address, control)
         .merge(web)
         .layer(middleware::from_fn_with_state(app, configuration::access));
+    // A layer on the outer router runs before the inner router matches the path.
+    let routes = Router::new()
+        .fallback_service(routes)
+        .layer(middleware::map_request(paths::canonical));
     println!("{address}");
     serve(listener, routes, async move {
         tokio::select! {

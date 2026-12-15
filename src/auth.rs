@@ -291,8 +291,7 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
 pub fn public_routes() -> Router<App> {
     let authenticate = post(login).layer(DefaultBodyLimit::max(16 * 1024));
     Router::new()
-        .route("/Users/AuthenticateByName", authenticate.clone())
-        .route("/Users/authenticatebyname", authenticate)
+        .route("/Users/AuthenticateByName", authenticate)
         .merge(users::public_routes())
         .merge(quick_connect::public_routes())
 }
