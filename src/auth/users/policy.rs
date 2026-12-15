@@ -196,6 +196,13 @@ impl Policy {
         if requested.login_attempts < -1 {
             return None;
         }
+        // Jelly lists no reset provider, so Jellyfin Web's provider menu is empty and saves "".
+        if read
+            .take("PasswordResetProviderId")
+            .is_some_and(|value| !matches!(value.as_str(), Some("" | "Disabled")))
+        {
+            return None;
+        }
         // Jellyfin stores the default limit in place of 0.
         if let Some(limit) = lockout_limit(requested.login_attempts, administrator) {
             requested.login_attempts = limit;
