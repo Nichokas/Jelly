@@ -151,7 +151,7 @@ fn static_item_or_user_path(segments: &[&str]) -> bool {
     if segments.len() == 3
         && segments[0].eq_ignore_ascii_case("LiveTv")
         && segments[1].eq_ignore_ascii_case("Recordings")
-        && segments[2].eq_ignore_ascii_case("Folders")
+        && is(segments[2], &["Folders", "Groups", "Series"])
     {
         return true;
     }
@@ -335,6 +335,7 @@ mod tests {
         assert!(validate_path("/Users/Me").is_none());
         assert!(validate_path("/Artists/Example Artist").is_none());
         assert!(validate_path("/LiveTv/Recordings/Folders").is_none());
+        assert!(validate_path("/LiveTv/Recordings/Series").is_none());
         assert!(validate_path("/Users/authenticatebyname").is_none());
     }
 
