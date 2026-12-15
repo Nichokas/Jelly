@@ -4,6 +4,7 @@ mod attachments;
 mod auth;
 mod backup;
 mod branding;
+mod canonical;
 mod catalog;
 mod child;
 mod configuration;
@@ -367,6 +368,10 @@ async fn main() -> anyhow::Result<()> {
     let routes = router(app.clone(), address, control)
         .merge(web)
         .layer(middleware::from_fn_with_state(app, configuration::access));
+    // Routing happens inside the fallback, so the rewrite runs before it.
+    let routes = Router::new()
+        .fallback_service(routes)
+        .layer(middleware::from_fn(canonical::rewrite));
     println!("{address}");
     serve(listener, routes, async move {
         tokio::select! {

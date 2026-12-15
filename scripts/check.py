@@ -666,7 +666,7 @@ if __name__ == '__main__':
     from importlib import import_module
 
     suites = """
-        api_keys attachments backup branding catalog_pages channels collections configuration
+        api_keys attachments backup branding catalog_pages channels client_compat collections configuration
         cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras
         filter_combinations fonts guide_providers guide_times hls image_edits images intro_skipper library_access lifecycle live_playback livetv localization lyrics media_ranges
         metadata_providers music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings

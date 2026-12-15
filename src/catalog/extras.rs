@@ -23,19 +23,19 @@ enum Group {
 }
 
 pub(super) fn routes() -> Router<App> {
+    let legacy = |group| get(legacy_related).layer(Extension(group));
     let mut router = Router::new()
         .route("/Trailers", get(trailers))
-        .route("/Trailers/{id}/Similar", get(similar));
-    for (path, group) in [
-        ("/Users/{userId}/Items/{id}/Intros", Group::Intros),
-        (
+        .route("/Trailers/{id}/Similar", get(similar))
+        .route("/Users/{userId}/Items/{id}/Intros", legacy(Group::Intros))
+        .route(
             "/Users/{userId}/Items/{id}/SpecialFeatures",
-            Group::Features,
-        ),
-        ("/Users/{userId}/Items/{id}/LocalTrailers", Group::Trailers),
-    ] {
-        router = router.route(path, get(legacy_related).layer(Extension(group)));
-    }
+            legacy(Group::Features),
+        )
+        .route(
+            "/Users/{userId}/Items/{id}/LocalTrailers",
+            legacy(Group::Trailers),
+        );
     for (path, group) in [
         ("/Items/{id}/ThemeMedia", Group::Themes),
         ("/Items/{id}/ThemeSongs", Group::Songs),

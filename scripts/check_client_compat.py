@@ -1,0 +1,64 @@
+"""Requests that real Jellyfin clients send, as recorded in findings/clients.md.
+
+Each block names the finding it guards. Requests that Jellyfin 12.4 accepts but leaves out of
+its OpenAPI document (lower-case paths, legacy user routes) go through `raw`, which skips the
+contract check.
+"""
+
+import http.client
+import json
+import secrets
+
+
+def raw(address, method, path, token=None, data=None):
+    headers = {'Authorization': f'MediaBrowser Client="compat", Device="check", DeviceId="compat", '
+                                f'Version="1.0"' + (f', Token="{token}"' if token else '')}
+    body = None
+    if data is not None:
+        headers['Content-Type'] = 'application/json'
+        body = json.dumps(data)
+    connection = http.client.HTTPConnection(address, timeout=20)
+    try:
+        connection.request(method, path, body, headers)
+        response = connection.getresponse()
+        payload = response.read()
+        is_json = response.getheader('Content-Type', '').startswith('application/json')
+        return response.status, json.loads(payload) if is_json and payload else None
+    finally:
+        connection.close()
+
+
+def run(check, directory):
+    media = directory / 'media'
+    movie, audio = check.fixture(media)
+    audio.unlink()
+    season = media / 'Test Show (2019)/Season 01'
+    season.mkdir(parents=True)
+    for number, title in [(1, 'Pilot'), (2, 'Second')]:
+        (season / f'Test Show - S01E{number:02} - {title}.mp4').hardlink_to(movie)
+    password = secrets.token_urlsafe()
+    with check.server(directory, password) as (address, _):
+        token = check.login(address, password)
+
+        def get(path, **options):
+            return check.request(address, path, token, **options)
+
+        user = get('/Users/Me')['Id']
+
+        # B4: Kodi probes and validates the server with lower-case paths.
+        status, info = raw(address, 'GET', '/system/info/public')
+        assert status == 200 and info['Id'], (status, info)
+        assert raw(address, 'GET', '/system/info', token)[0] == 200
+        assert raw(address, 'GET', '/SYSTEM/INFO')[0] == 401
+
+        # B6: Python requests sends True and False.
+        series = get('/Items?recursive=true&includeItemTypes=Series')['Items'][0]['Id']
+        for path in (f'/Users/{user}/Items?Recursive=True&IsMissing=False&EnableTotalRecordCount=True'
+                     '&EnableImages=True&EnableUserData=True&IncludeItemTypes=Episode',
+                     f'/Shows/{series}/Seasons?IsMissing=False&EnableUserData=True',
+                     f'/Shows/{series}/Episodes?IsMissing=False&EnableImages=False'):
+            status, page = raw(address, 'GET', path, token)
+            assert status == 200 and page['Items'], (path, status, page)
+        assert raw(address, 'GET', f'/Users/{user}/Items?Recursive=TRUE&IncludeItemTypes=Episode',
+                   token)[1]['TotalRecordCount'] == 2
+    print('PASS: client compatibility')
