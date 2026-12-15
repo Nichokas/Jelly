@@ -7,6 +7,7 @@ import { getMediaInfoApi } from '@jellyfin/sdk/lib/utils/api/media-info-api.js';
 import { getSessionApi } from '@jellyfin/sdk/lib/utils/api/session-api.js';
 import { getShowApi } from '@jellyfin/sdk/lib/utils/api/show-api.js';
 import { getSearchApi } from '@jellyfin/sdk/lib/utils/api/search-api.js';
+import { getUserViewApi } from '@jellyfin/sdk/lib/utils/api/user-view-api.js';
 
 const address = process.argv[2];
 assert.match(address, /^127\.0\.0\.1:\d+$/);
@@ -22,7 +23,8 @@ const auth = await getAuthenticationApi(api).authenticateUserByName({
 assert.equal(auth.data.ServerId, info.data.Id);
 assert.ok(api.accessToken);
 const library = getLibraryApi(api);
-const folders = await library.getMediaFolders();
+// Jellyfin 12.4 restricts /Library/MediaFolders to administrators; clients use /UserViews.
+const folders = await getUserViewApi(api).getUserViews({ userId: auth.data.User.Id });
 let itemId;
 if (process.argv[3] === 'tv') {
     const parentId = folders.data.Items.find(view => view.CollectionType === 'tvshows').Id;
