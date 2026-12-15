@@ -251,7 +251,8 @@ async fn options(
             .bind(&id)
             .fetch_optional(&app.db)
             .await?;
-    let (row, custom_name) = stored.unwrap_or((0, None));
+    // Jellyfin 12.4 has no options for a device until some are saved.
+    let (row, custom_name) = stored.ok_or(ApiError(StatusCode::NOT_FOUND))?;
     Ok(Json(
         json!({"Id": row, "DeviceId": id, "CustomName": custom_name}),
     ))

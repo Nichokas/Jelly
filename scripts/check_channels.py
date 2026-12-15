@@ -41,7 +41,8 @@ def run(check, directory):
         features = get(channel + '/Features')
         assert features['SupportsLatestMedia'] and features['MediaTypes'] == ['Video']
         assert features == get('/Channels/Features')[0]
-        get('/Channels/' + uuid4().hex + '/Items', status=404)
+        # Jellyfin 12.4 throws an argument error for an unknown channel.
+        get('/Channels/' + uuid4().hex + '/Items', status=400)
         items = channel + '/Items'
         videos = get(items + '?fields=MediaSources')['Items']
         a, z = videos
@@ -61,6 +62,6 @@ def run(check, directory):
         assert selected['Id'] == z['Id'] and selected['ChannelId'] == second['Id']
         assert not get(latest + '?channelIds=' + uuid4().hex)['Items']
         feed.write_text(json.dumps(entries[1:]))
-        get(items, status=404)
+        get(items, status=400)
         assert get('/Channels')['Items'] == [second]
     print('PASS: local channel feeds, features, paging, playback and latest videos')

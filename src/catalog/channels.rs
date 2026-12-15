@@ -100,7 +100,9 @@ async fn channels(
     Query(options): Query<Options>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(id) = &q.user_id {
+    if let Some(id) = &q.user_id
+        && !super::unknown_user(&app, &user, id).await?
+    {
         check_legacy_user(&user, id)?;
     }
     let feed = if options.supports_latest_items == Some(false)
@@ -134,16 +136,17 @@ async fn all_features(State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
     ))
 }
 
-async fn channel(app: &App, id: Uuid) -> ApiResult<Channel> {
+/// A channel of the feed. Jellyfin 12.4 throws an argument error (400) for an unknown one.
+async fn channel(app: &App, id: Uuid) -> crate::Reply<Channel> {
     let id = id.simple().to_string();
     load(app)
         .await?
         .into_iter()
         .find(|c| c.id == id)
-        .ok_or(MISSING)
+        .ok_or_else(|| crate::exception(StatusCode::BAD_REQUEST))
 }
 
-async fn features(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn features(State(app): State<App>, Path(id): Path<String>) -> crate::Reply<Json<Value>> {
     Ok(Json(
         channel(&app, Uuid::parse_str(&id).map_err(|_| MISSING)?)
             .await?
@@ -164,16 +167,16 @@ async fn items(
     Path(id): Path<String>,
     Query(folder): Query<Folder>,
     q: Browse,
-) -> ApiResult<Json<Value>> {
+) -> crate::Reply<Json<Value>> {
     let id = Uuid::parse_str(&id).map_err(|_| MISSING)?;
+    let selected = channel(&app, id).await?;
     if let Some(raw) = folder.folder_id {
         let folder = Uuid::parse_str(&raw).map_err(|_| MISSING)?;
         if !folder.is_nil() && folder != id {
-            return Err(MISSING);
+            return Err(MISSING.into());
         }
     }
-    let selected = channel(&app, id).await?;
-    videos(&app, &user, q, vec![selected]).await
+    Ok(videos(&app, &user, q, vec![selected]).await?)
 }
 
 async fn latest(
