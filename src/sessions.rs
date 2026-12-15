@@ -65,6 +65,25 @@ pub(crate) async fn send_event(
         )
 }
 
+/// Tells every session of `user` about the new user data of `item_id`, as Jellyfin's
+/// `UserDataChanged` does after playback starts or stops and after played, favorite or rating
+/// changes. Kodi records watched state and resume points from it.
+pub(crate) async fn user_data_changed(app: &App, user: &User, item_id: &str) -> ApiResult<()> {
+    let Ok(item) = crate::catalog::find(app, user, item_id).await else {
+        return Ok(());
+    };
+    let sessions: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE user_id=? AND expires_at>unixepoch()")
+            .bind(&user.id)
+            .fetch_all(&app.db)
+            .await?;
+    let data = json!({"UserId": user.id, "UserDataList": [item.user_data()]});
+    for session in sessions {
+        send_event(app, &session, "UserDataChanged", data.clone()).await;
+    }
+    Ok(())
+}
+
 const MESSAGE_TYPES: &[&str] = &[
     "ForceKeepAlive",
     "GeneralCommand",

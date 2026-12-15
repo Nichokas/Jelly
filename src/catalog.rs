@@ -1730,6 +1730,7 @@ async fn save_data(
     if result.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
+    crate::sessions::user_data_changed(&app, &user, &id).await?;
     user_data(
         State(app),
         Extension(user),

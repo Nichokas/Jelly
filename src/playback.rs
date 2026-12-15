@@ -491,6 +491,10 @@ async fn progress(
         if changed.rows_affected() == 0 {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
+        // Jellyfin skips progress reports, which arrive every few seconds.
+        if !matches!(kind, Report::Progress) {
+            sessions::user_data_changed(&app, &user, &id).await?;
+        }
     }
     if matches!(kind, Report::Progress)
         && (event.audio_stream_index.is_some() || event.subtitle_stream_index.is_some())
@@ -595,6 +599,7 @@ async fn mark(
         update = update.bind(date);
     }
     update.execute(&app.db).await?;
+    sessions::user_data_changed(&app, &user, &id).await?;
     catalog::user_data(
         State(app),
         Extension(user),

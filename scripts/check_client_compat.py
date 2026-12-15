@@ -8,6 +8,9 @@ contract check.
 import http.client
 import json
 import secrets
+import time
+
+from check_client_flows import WebSocket
 
 
 def raw(address, method, path, token=None, data=None):
@@ -128,4 +131,20 @@ def run(check, directory):
         assert raw(address, 'GET', f'{legacy}/Items?Ids={film["Id"]}&Fields=Etag', token)[1]['Items'][0]['Etag'] \
             == row['Etag']
         assert 'Path' not in get(f'/Items?ids={film["Id"]}')['Items'][0]
+
+        # D1: Kodi and Android TV learn about watched state from UserDataChanged.
+        socket = WebSocket(address, '/socket', {'Authorization': f'MediaBrowser Client="compat", Device="check", '
+                                                                   f'DeviceId="compat", Version="1.0", Token="{token}"'})
+        assert socket.status == 101
+        get(f'/UserPlayedItems/{film["Id"]}', method='POST')
+        deadline = time.monotonic() + 5
+        changed = []
+        while not changed and time.monotonic() < deadline:
+            time.sleep(.1)
+            changed = [m for _, m in socket.messages if m.get('MessageType') == 'UserDataChanged']
+        socket.close()
+        data = changed[0]['Data']
+        assert data['UserId'] == user and data['UserDataList'][0]['ItemId'] == film['Id'], data
+        assert data['UserDataList'][0]['Played']
+        get(f'/UserPlayedItems/{film["Id"]}', method='DELETE')
     print('PASS: client compatibility')
