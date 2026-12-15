@@ -5,27 +5,29 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-const TYPES: [(&str, &str); 3] = [
-    ("Primary", "posters"),
-    ("Backdrop", "backdrops"),
-    ("Logo", "logos"),
+const TYPES: [(&str, &str, &str); 3] = [
+    ("Primary", "posters", "w500"),
+    ("Backdrop", "backdrops", "w780"),
+    ("Logo", "logos", "w500"),
 ];
 
 /// The image types TMDb offers for an item kind, with the key of each list in its
-/// `/images` response.
-fn sources(kind: &str) -> &'static [(&'static str, &'static str)] {
+/// `/images` response and the size of its thumbnail.
+fn sources(kind: &str) -> &'static [(&'static str, &'static str, &'static str)] {
     match kind {
         "Movie" | "Series" => &TYPES,
-        "Season" => &[("Primary", "posters")],
-        "Episode" => &[("Primary", "stills")],
-        "Person" => &[("Primary", "profiles")],
+        "Season" => &[("Primary", "posters", "w500")],
+        "Episode" => &[("Primary", "stills", "w500")],
+        "Person" => &[("Primary", "profiles", "w500")],
         _ => &[],
     }
 }
 
+/// The types Jellyfin 12.4 lists for TMDb. It lists `Thumb` for movies and series but offers
+/// no such images.
 pub(crate) fn image_types(kind: &str) -> &'static [&'static str] {
     match kind {
-        "Movie" | "Series" => &["Primary", "Backdrop", "Logo"],
+        "Movie" | "Series" => &["Primary", "Backdrop", "Logo", "Thumb"],
         "Season" | "Episode" | "Person" => &["Primary"],
         _ => &[],
     }
@@ -71,8 +73,16 @@ pub(crate) async fn remote_images(
     };
     let client = provider(app)?;
     let data = client.api(&format!("{path}/images"), &[]).await?;
-    let language = client.language.split('-').next().unwrap_or_default();
-    for &(name, key) in sources(target.kind()) {
+    let preferred = match target {
+        providers::Target::Entry(item) => item.data()?["PreferredMetadataLanguage"]
+            .as_str()
+            .filter(|lang| !lang.is_empty())
+            .map(String::from),
+        providers::Target::Entity(_) => None,
+    };
+    let preferred = preferred.unwrap_or_else(|| client.language.clone());
+    let language = preferred.split('-').next().unwrap_or_default();
+    for &(name, key, thumbnail) in sources(target.kind()) {
         if !query.wants(name) {
             continue;
         }
@@ -80,7 +90,7 @@ pub(crate) async fn remote_images(
             if !query.include_all_languages
                 && image["iso_639_1"]
                     .as_str()
-                    .is_some_and(|lang| lang != language)
+                    .is_some_and(|lang| !lang.eq_ignore_ascii_case(language) && lang != "en")
             {
                 continue;
             }
@@ -90,12 +100,28 @@ pub(crate) async fn remote_images(
             let Some(full) = url(path, "original") else {
                 continue;
             };
+            let image_language = image["iso_639_1"].as_str().unwrap_or_default();
             images.push(json!({"ProviderName":PROVIDER,"Type":name,"Url":full,
-                "ThumbnailUrl":url(path,"w500"),"Width":image["width"],"Height":image["height"],
+                "ThumbnailUrl":url(path,thumbnail),"Width":image["width"],"Height":image["height"],
                 "CommunityRating":image["vote_average"],"VoteCount":image["vote_count"],
-                "Language":image["iso_639_1"],"RatingType":"Score"}));
+                "Language":image_language,"RatingType":"Score"}));
         }
     }
+    // Jellyfin orders the metadata language first, then English, then images without text,
+    // then by rating and votes.
+    let rank = |image: &Value| match image["Language"].as_str().unwrap_or_default() {
+        found if found.eq_ignore_ascii_case(language) => 0,
+        "en" => 1,
+        "" => 2,
+        _ => 3,
+    };
+    let number = |image: &Value, key: &str| image[key].as_f64().unwrap_or(0.0);
+    images.sort_by(|a, b| {
+        rank(a).cmp(&rank(b)).then_with(|| {
+            let score = number(b, "CommunityRating").total_cmp(&number(a, "CommunityRating"));
+            score.then_with(|| number(b, "VoteCount").total_cmp(&number(a, "VoteCount")))
+        })
+    });
     Ok(images)
 }
 

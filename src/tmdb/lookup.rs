@@ -1,6 +1,5 @@
 use super::{INVALID, PROVIDER, Provider, UPSTREAM, images, provider, tmdb_id};
 use crate::{ApiResult, App};
-use axum::{Extension, Json, extract::State};
 use serde_json::{Value, json};
 
 pub(super) fn title_year(name: &str) -> Option<(&str, i32)> {
@@ -9,29 +8,44 @@ pub(super) fn title_year(name: &str) -> Option<(&str, i32)> {
     (!title.trim().is_empty() && (1850..=2100).contains(&year)).then_some((title, year))
 }
 
-pub(super) async fn search(
-    State(app): State<App>,
-    Extension(kind): Extension<&'static str>,
-    Json(query): Json<Value>,
-) -> ApiResult<Json<Vec<Value>>> {
-    if app.tmdb.is_none()
-        || query["SearchProviderName"]
-            .as_str()
-            .is_some_and(|name| !name.is_empty() && !name.eq_ignore_ascii_case(PROVIDER))
-    {
-        return Ok(Json(vec![]));
-    }
-    let client = provider(&app)?;
-    let info = &query["SearchInfo"];
+/// TMDb results for a `RemoteSearchQuery.SearchInfo`, where `kind` is the TMDb resource:
+/// `movie`, `tv`, `collection` or `person`. A TMDb id is looked up, an IMDb id found, and
+/// otherwise the name is searched.
+pub(crate) async fn search(app: &App, kind: &str, info: &Value) -> ApiResult<Vec<Value>> {
+    let client = provider(app)?;
     let language = info["MetadataLanguage"]
         .as_str()
         .filter(|lang| !lang.is_empty())
         .unwrap_or(&client.language);
     if let Some(id) = tmdb_id(info) {
-        let row = client
-            .api(&format!("{kind}/{id}"), &[("language", language)])
-            .await?;
-        return Ok(Json(vec![result(&row).ok_or(UPSTREAM)?]));
+        let mut params = vec![("language", language)];
+        match kind {
+            "tv" => params.push(("append_to_response", "external_ids")),
+            "person" => params.push(("append_to_response", "external_ids,images")),
+            _ => (),
+        }
+        let row = client.api(&format!("{kind}/{id}"), &params).await?;
+        let mut hit = result(kind, &row).ok_or(UPSTREAM)?;
+        external_ids(&row, &mut hit);
+        if kind == "person" {
+            let fields = hit.as_object_mut().unwrap();
+            fields.remove("ImageUrl");
+            if let Some(url) = row["images"]["profiles"][0]["file_path"]
+                .as_str()
+                .and_then(|path| images::url(path, "original"))
+            {
+                fields.insert("ImageUrl".into(), json!(url));
+            }
+            if let Some(biography) = row["biography"].as_str().filter(|text| !text.is_empty()) {
+                fields.insert("Overview".into(), json!(biography));
+            }
+        }
+        return Ok(vec![hit]);
+    }
+    if let Some(imdb) = info["ProviderIds"]["Imdb"].as_str().and_then(imdb_id)
+        && matches!(kind, "movie" | "tv")
+    {
+        return client.find(kind, imdb, language).await;
     }
     let title = info["Name"]
         .as_str()
@@ -41,7 +55,43 @@ pub(super) async fn search(
     let year = info["Year"]
         .as_i64()
         .and_then(|year| i32::try_from(year).ok());
-    Ok(Json(client.by_name(kind, title, year, language).await?))
+    client.by_name(kind, title, year, language).await
+}
+
+/// The TMDb id of the movie or series with an IMDb id.
+pub(crate) async fn find(app: &App, kind: &str, imdb: &str) -> ApiResult<Option<u64>> {
+    let client = provider(app)?;
+    let imdb = imdb_id(imdb).ok_or(INVALID)?;
+    let found = client
+        .find(super::resource(kind)?, imdb, &client.language)
+        .await?;
+    Ok(found.first().and_then(tmdb_id))
+}
+
+/// Copies the IMDb and TheTVDB ids of a TMDb record into a result.
+fn external_ids(row: &Value, hit: &mut Value) {
+    for (key, provider) in [("imdb_id", "Imdb"), ("tvdb_id", "Tvdb")] {
+        let value = &row["external_ids"][key];
+        let id = value
+            .as_str()
+            .map(String::from)
+            .or_else(|| value.as_u64().map(|id| id.to_string()))
+            .or_else(|| row[key].as_str().map(String::from))
+            .filter(|id| !id.is_empty());
+        if let Some(id) = id {
+            hit["ProviderIds"][provider] = json!(id);
+        }
+    }
+}
+
+/// An IMDb title id such as `tt0111161`, safe to put in a TMDb path.
+fn imdb_id(value: &str) -> Option<&str> {
+    value
+        .strip_prefix("tt")
+        .filter(|digits| {
+            !digits.is_empty() && digits.len() <= 12 && digits.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map(|_| value)
 }
 
 impl Provider {
@@ -70,12 +120,41 @@ impl Provider {
             .as_array()
             .ok_or(UPSTREAM)?
             .iter()
-            .filter_map(result)
+            .filter_map(|row| result(kind, row))
+            .collect())
+    }
+
+    async fn find(&self, kind: &str, imdb: &str, language: &str) -> ApiResult<Vec<Value>> {
+        let data = self
+            .api(
+                &format!("find/{imdb}"),
+                &[("external_source", "imdb_id"), ("language", language)],
+            )
+            .await?;
+        let list = if kind == "tv" {
+            "tv_results"
+        } else {
+            "movie_results"
+        };
+        Ok(data[list]
+            .as_array()
+            .ok_or(UPSTREAM)?
+            .iter()
+            .filter_map(|row| {
+                let mut hit = result(kind, row)?;
+                // Jellyfin 12.4 keeps the IMDb id on series it finds, not on movies.
+                if kind == "tv" {
+                    hit["ProviderIds"]["Imdb"] = json!(imdb);
+                }
+                Some(hit)
+            })
             .collect())
     }
 }
 
-fn result(row: &Value) -> Option<Value> {
+/// A TMDb row in the shape of Jellyfin's `RemoteSearchResult`. Collections carry no overview,
+/// as in Jellyfin.
+fn result(kind: &str, row: &Value) -> Option<Value> {
     let id = row["id"].as_u64()?;
     let name = row["title"]
         .as_str()
@@ -86,7 +165,7 @@ fn result(row: &Value) -> Option<Value> {
     }
     let mut data =
         json!({"Name":name,"ProviderIds":{"Tmdb":id.to_string()},"SearchProviderName":PROVIDER});
-    if let Some(overview) = row["overview"].as_str() {
+    if let Some(overview) = row["overview"].as_str().filter(|_| kind != "collection") {
         data["Overview"] = json!(overview);
     }
     if let Some(date) = row["release_date"]
@@ -96,7 +175,7 @@ fn result(row: &Value) -> Option<Value> {
         && let Ok(date) = date.parse::<chrono::NaiveDate>()
     {
         data["ProductionYear"] = json!(chrono::Datelike::year(&date));
-        data["PremiereDate"] = json!(format!("{date}T00:00:00Z"));
+        data["PremiereDate"] = json!(format!("{date}T00:00:00.0000000Z"));
     }
     if let Some(path) = row["poster_path"]
         .as_str()
@@ -109,10 +188,16 @@ fn result(row: &Value) -> Option<Value> {
 }
 
 pub(super) fn details(row: &Value) -> ApiResult<Value> {
-    let mut data = result(row).ok_or(UPSTREAM)?;
+    let mut data = result("", row).ok_or(UPSTREAM)?;
     let fields = data.as_object_mut().unwrap();
     fields.remove("SearchProviderName");
     fields.remove("ImageUrl");
+    // Stored dates keep whole seconds, which date filters compare as text.
+    if let Some(date) = fields.get_mut("PremiereDate")
+        && let Some(text) = date.as_str()
+    {
+        *date = json!(text.replace(".0000000", ""));
+    }
     if let Some(title) = row["original_title"]
         .as_str()
         .or_else(|| row["original_name"].as_str())
@@ -180,43 +265,4 @@ pub(super) fn details(row: &Value) -> ApiResult<Value> {
     }
     data["People"] = json!(people);
     Ok(data)
-}
-
-pub(super) async fn trailers(
-    State(app): State<App>,
-    Json(query): Json<Value>,
-) -> ApiResult<Json<Vec<Value>>> {
-    let Some(client) = &app.tmdb else {
-        return Ok(Json(vec![]));
-    };
-    let language = query["SearchInfo"]["MetadataLanguage"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&client.language)
-        .to_owned();
-    let Json(movies) = search(State(app.clone()), Extension("movie"), Json(query)).await?;
-    let mut trailers = vec![];
-    // Bound the number of video requests even for common movie titles.
-    for movie in movies.into_iter().take(3) {
-        let id = tmdb_id(&movie).ok_or(UPSTREAM)?;
-        let videos = client
-            .api(&format!("movie/{id}/videos"), &[("language", &language)])
-            .await?;
-        for video in videos["results"].as_array().ok_or(UPSTREAM)? {
-            if video["type"] != "Trailer" {
-                continue;
-            }
-            let Some(name) = video["name"].as_str().filter(|s| !s.trim().is_empty()) else {
-                continue;
-            };
-            let Some(key) = video["id"].as_str().filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let mut hit = movie.clone();
-            hit["Name"] = json!(name);
-            hit["ProviderIds"]["TmdbVideo"] = json!(key);
-            trailers.push(hit);
-        }
-    }
-    Ok(Json(trailers))
 }

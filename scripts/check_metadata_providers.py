@@ -164,10 +164,11 @@ def run(check, directory):
             assert ('/', {'i': ['tt12345'], 'plot': ['short'], 'tomatoes': ['true'], 'r': ['json']}) in log
             assert get(f'/Items?ids={item["Id"]}')['Items'][0]['CriticRating'] == 91
             assert get(route + '/RemoteImages/Providers') == [
-                {'Name': 'TheMovieDb', 'SupportedImages': ['Primary', 'Backdrop', 'Logo']},
+                {'Name': 'TheMovieDb', 'SupportedImages': ['Primary', 'Backdrop', 'Logo', 'Thumb']},
                 {'Name': 'The Open Movie Database', 'SupportedImages': ['Primary']}]
             omdb_images = get(route + '/RemoteImages?' + urlencode({'providerName': 'The Open Movie Database'}))
-            assert omdb_images['Providers'] == ['The Open Movie Database']
+            # Jellyfin lists every provider of the type, not only the one queried.
+            assert omdb_images['Providers'] == ['TheMovieDb', 'The Open Movie Database']
             poster_url, = [image['Url'] for image in omdb_images['Images']]
             get(route + '/RemoteImages/Download?' + urlencode({'type': 'Primary', 'imageUrl': poster_url}),
                 method='POST', status=204)

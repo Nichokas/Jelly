@@ -6,14 +6,16 @@
 //! item image. A background worker fills both and merges OMDb ratings into item metadata.
 //! Every provider can point at a loopback gateway that serves the same paths, for tests.
 
+mod itunes;
 mod music;
 mod omdb;
 mod remote;
+mod search;
 mod studios;
 
 use crate::{ApiError, ApiResult, App, editor::Record, metadata, tmdb};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     middleware,
@@ -26,6 +28,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+pub(crate) use music::similar_artists;
 pub(crate) use remote::{Picture, Remote};
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
@@ -85,6 +88,8 @@ pub struct Providers {
     audiodb: Option<Remote>,
     musicbrainz: Option<Remote>,
     artwork: Option<Remote>,
+    listenbrainz: Option<Remote>,
+    itunes: Option<itunes::Store>,
     signal: Notify,
 }
 
@@ -95,6 +100,8 @@ impl Providers {
             audiodb: music::audiodb()?,
             musicbrainz: music::musicbrainz()?,
             artwork: studios::configured()?,
+            listenbrainz: music::listenbrainz()?,
+            itunes: itunes::Store::configured()?,
             signal: Notify::new(),
         }))
     }
@@ -129,6 +136,24 @@ async fn run(app: &App) -> ApiResult<()> {
         music::fill_gaps(app, providers).await?;
     }
     download_pending(app).await
+}
+
+/// The server's preferred metadata language and country, in lowercase.
+async fn preferences(db: &mut SqliteConnection) -> sqlx::Result<(String, String)> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT value->>'PreferredMetadataLanguage',value->>'MetadataCountryCode' FROM settings
+         WHERE key='configuration'",
+    )
+    .fetch_optional(db)
+    .await?;
+    let (language, country) = row.unwrap_or_default();
+    let pick = |value: Option<String>, fallback: &str| {
+        value
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| fallback.into())
+            .to_ascii_lowercase()
+    };
+    Ok((pick(language, "en"), pick(country, "us")))
 }
 
 /// Marks `owner` as looked up by `provider` for this version of its data.
@@ -273,7 +298,7 @@ pub(crate) async fn merge_entity(
     sqlx::query(
         "INSERT INTO entity_metadata(entity_id,details,pending) VALUES(?1,?2,?3)
          ON CONFLICT(entity_id) DO UPDATE SET details=?2,
-         pending=(SELECT json_group_array(value) FROM (SELECT value FROM json_each(pending)
+         pending=(SELECT json_group_array(json(value)) FROM (SELECT value FROM json_each(pending)
             UNION SELECT value FROM json_each(?3)))",
     )
     .bind(id)
@@ -389,14 +414,38 @@ fn provider_of<'a>(app: &App, url: &str) -> Option<&'a str> {
 }
 
 pub fn routes(app: &App) -> Router<App> {
+    let remote_search =
+        |sources: &'static [search::Source]| post(search::search).layer(Extension(sources));
     Router::new()
         .route("/Items/{id}/RemoteImages/Download", post(download))
+        .route("/Items/RemoteSearch/Apply/{id}", post(search::apply))
+        .route("/Items/RemoteSearch/Person", remote_search(search::PERSON))
         .route_layer(middleware::from_fn_with_state(
             app.clone(),
             crate::editor::require_admin,
         ))
         .route("/Items/{id}/RemoteImages", get(list))
         .route("/Items/{id}/RemoteImages/Providers", get(image_providers))
+        .route("/Items/RemoteSearch/Movie", remote_search(search::MOVIE))
+        .route("/Items/RemoteSearch/Series", remote_search(search::SERIES))
+        .route(
+            "/Items/RemoteSearch/Trailer",
+            remote_search(search::TRAILER),
+        )
+        .route("/Items/RemoteSearch/BoxSet", remote_search(search::BOX_SET))
+        .route(
+            "/Items/RemoteSearch/MusicArtist",
+            remote_search(search::ARTIST),
+        )
+        .route(
+            "/Items/RemoteSearch/MusicAlbum",
+            remote_search(search::ALBUM),
+        )
+        .route("/Items/RemoteSearch/Book", remote_search(search::BOOK))
+        .route(
+            "/Items/RemoteSearch/MusicVideo",
+            remote_search(search::MUSIC_VIDEO),
+        )
 }
 
 /// The image providers for an item kind, in Jellyfin's order, with the image types each
@@ -469,7 +518,12 @@ async fn list(
     let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
     let mut images = Vec::new();
     let mut names = Vec::new();
-    for (name, _) in image_sources(&app, target.kind()) {
+    for (name, types) in image_sources(&app, target.kind()) {
+        // Jellyfin lists every provider of the requested type, whichever one is queried.
+        if !types.iter().any(|kind| query.wants(kind)) {
+            continue;
+        }
+        names.push(name);
         if query
             .provider_name
             .as_deref()
@@ -477,7 +531,6 @@ async fn list(
         {
             continue;
         }
-        names.push(name);
         let found = match name {
             tmdb::PROVIDER => tmdb::remote_images(&app, &target, &query).await?,
             omdb::NAME => omdb::images(&app, &target).await?,

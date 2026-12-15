@@ -445,7 +445,7 @@ fn contains(values: &str, value: &str) -> bool {
         .any(|part| part.trim().eq_ignore_ascii_case(value))
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(default, rename_all = "camelCase")]
 struct Browse {
     #[serde(skip)]

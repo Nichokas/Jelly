@@ -179,7 +179,6 @@ fn router(
         .merge(lifecycle::routes(control))
         .merge(livetv::routes())
         .merge(localization::routes())
-        .merge(tmdb::routes(&app))
         .merge(providers::routes(&app))
         .merge(playback::routes())
         .merge(plugins::routes())
