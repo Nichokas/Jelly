@@ -164,4 +164,15 @@ def run(check, directory):
         assert 'DefaultSubtitleStreamIndex' not in source, source.get('DefaultSubtitleStreamIndex')
         track, = [t for t in source['MediaStreams'] if t['Type'] == 'Subtitle']
         assert track['DeliveryMethod'] == 'Embed' and 'DeliveryUrl' not in track, track
+
+        # D6, D8: series, seasons and library views carry counts, and an empty Music library stays hidden.
+        views = get('/UserViews')['Items']
+        assert [(v['Name'], v['ChildCount']) for v in views] == [('Movies', 2), ('TV Shows', 1)], views
+        show = get(f'/Items/{series}')
+        assert show['RecursiveItemCount'] == 2 and show['UserData']['UnplayedItemCount'] == 2, show
+        episode = get(f'/Shows/{series}/Episodes')['Items'][0]
+        get(f'/UserPlayedItems/{episode["Id"]}', method='POST')
+        assert get(f'/Items/{series}')['UserData']['UnplayedItemCount'] == 1
+        assert get(f'/Shows/{series}/Seasons')['Items'][0]['UserData']['UnplayedItemCount'] == 1
+        get(f'/UserPlayedItems/{episode["Id"]}', method='DELETE')
     print('PASS: client compatibility')

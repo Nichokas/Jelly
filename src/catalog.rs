@@ -95,16 +95,79 @@ async fn remove_groups(app: &App, user: &User, ids: &str) -> ApiResult<StatusCod
 
 type Library = (&'static str, &'static str, &'static str);
 
+/// The libraries that hold media. Movies always appears; like Jellyfin, which lists only the
+/// libraries it has, Music and TV Shows appear once the scan found audio or a series.
 pub(crate) async fn libraries(app: &App) -> ApiResult<Vec<Library>> {
-    let mut views = vec![(MOVIES, "Movies", "movies"), (MUSIC, "Music", "music")];
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE parent_id=?)")
-        .bind(TV)
-        .fetch_one(&app.db)
-        .await?
-    {
+    let (music, tv): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM entries WHERE kind='Audio'),
+            EXISTS(SELECT 1 FROM entries WHERE parent_id=?)",
+    )
+    .bind(TV)
+    .fetch_one(&app.db)
+    .await?;
+    let mut views = vec![(MOVIES, "Movies", "movies")];
+    if music {
+        views.push((MUSIC, "Music", "music"));
+    }
+    if tv {
         views.push((TV, "TV Shows", "tvshows"));
     }
     Ok(views)
+}
+
+/// Visible top-level entries of a library, Jellyfin's `ChildCount` for a library view.
+async fn library_children(app: &App, user: &User, library: &str) -> ApiResult<i64> {
+    let mut sql = QueryBuilder::new("SELECT count(*) FROM entries WHERE parent_id=");
+    sql.push_bind(library.to_owned()).push(
+        " AND id NOT IN (SELECT child FROM extras) AND id NOT IN (SELECT alternate FROM video_versions)",
+    );
+    crate::access::restrict(&mut sql, user.hidden(), "id");
+    Ok(sql.build_query_scalar().fetch_one(&app.db).await?)
+}
+
+/// Episode counts for series and seasons, as Jellyfin reports them: `RecursiveItemCount`, and
+/// `UnplayedItemCount`, `PlayedPercentage` and `Played` in the user data.
+async fn folder_counts(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()> {
+    let ids: Vec<&str> = items
+        .iter()
+        .filter(|item| matches!(item["Type"].as_str(), Some("Series" | "Season")))
+        .filter_map(|item| item["Id"].as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut sql = QueryBuilder::new(
+        "SELECT owner, count(*), count(*) FILTER (WHERE coalesce(p.played,0)) FROM (
+            SELECT id, series_id owner FROM entries WHERE kind='Episode'
+            UNION ALL SELECT id, parent_id FROM entries WHERE kind='Episode') e
+        LEFT JOIN progress p ON p.item_id=e.id AND p.user_id=",
+    );
+    sql.push_bind(user.id.clone())
+        .push(" WHERE owner IN (SELECT value FROM json_each(")
+        .push_bind(json!(ids).to_string())
+        .push("))");
+    crate::access::restrict(&mut sql, user.hidden(), "e.id");
+    sql.push(" GROUP BY owner");
+    let counts: std::collections::HashMap<String, (i64, i64)> = sql
+        .build_query_as::<(String, i64, i64)>()
+        .fetch_all(&app.db)
+        .await?
+        .into_iter()
+        .map(|(owner, total, played)| (owner, (total, played)))
+        .collect();
+    for item in items {
+        let Some(&(total, played)) = item["Id"].as_str().and_then(|id| counts.get(id)) else {
+            continue;
+        };
+        item["RecursiveItemCount"] = json!(total);
+        let data = &mut item["UserData"];
+        if data.is_object() {
+            data["UnplayedItemCount"] = json!(total - played);
+            data["PlayedPercentage"] = json!(100.0 * played as f64 / total as f64);
+            data["Played"] = json!(played == total);
+        }
+    }
+    Ok(())
 }
 
 fn configured_ids(config: &Value, key: &str) -> Vec<String> {
@@ -121,6 +184,10 @@ fn configured_ids(config: &Value, key: &str) -> Vec<String> {
 async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     let mut views = libraries(app).await?;
     views.retain(|(id, _, _)| user.sees_folder(id));
+    let mut children = std::collections::HashMap::new();
+    for (id, _, _) in &views {
+        children.insert(*id, library_children(app, user, id).await?);
+    }
     if playlists::has_visible(app, user).await? {
         views.push((playlists::FOLDER, "Playlists", "playlists"));
     }
@@ -137,7 +204,8 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
             json!({
                 "Name":name, "Id":id, "ServerId":app.server_id, "Type":"CollectionFolder",
                 "CollectionType":collection, "IsFolder":true, "MediaType":"Unknown",
-                "DisplayPreferencesId":id, "ImageTags":{}, "BackdropImageTags":[]
+                "DisplayPreferencesId":id, "ImageTags":{}, "BackdropImageTags":[],
+                "ChildCount":children.get(id), "LocationType":"FileSystem"
             })
         })
         .collect();
@@ -1342,6 +1410,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
     crate::versions::attach(app, user, &mut items).await?;
+    folder_counts(app, user, &mut items).await?;
     if contains(&query.fields, "LocalTrailerCount") {
         for item in &mut items {
             extras::counts(app, item).await?;
@@ -1613,6 +1682,7 @@ async fn detail(
         Err(error) => return Err(error),
     };
     crate::versions::attach(&app, &user, std::slice::from_mut(&mut item)).await?;
+    folder_counts(&app, &user, std::slice::from_mut(&mut item)).await?;
     extras::counts(&app, &mut item).await?;
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
