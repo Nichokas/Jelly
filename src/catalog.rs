@@ -132,16 +132,11 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     {
         views.push((collections::FOLDER, "Collections", "boxsets"));
     }
-    let mut items: Vec<Value> = views
-        .into_iter()
-        .map(|(id, name, collection)| {
-            json!({
-                "Name":name, "Id":id, "ServerId":app.server_id, "Type":"CollectionFolder",
-                "CollectionType":collection, "IsFolder":true, "MediaType":"Unknown",
-                "DisplayPreferencesId":id, "ImageTags":{}, "BackdropImageTags":[]
-            })
-        })
-        .collect();
+    let mut items = Vec::new();
+    for view in views {
+        items.push(view_dto(app, user, view).await?);
+    }
+    artwork::attach_views(app, user, &mut items).await?;
     items.extend(
         crate::environment::views(app)
             .await?
@@ -160,7 +155,68 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     Ok(items)
 }
 
-const ROOT: &str = "df669d811b67485585d42af438320d77";
+/// A library view in the detailed shape Jellyfin 12.4's `/UserViews` returns. The playlist
+/// view is a `UserView` there and a `ManualPlaylistsFolder` under the root folder.
+async fn view_dto(app: &App, user: &User, (id, name, collection): Library) -> ApiResult<Value> {
+    let children: i64 = match id {
+        playlists::FOLDER => sqlx::query_scalar("SELECT count(*) FROM playlists"),
+        collections::FOLDER => sqlx::query_scalar("SELECT count(*) FROM collections"),
+        _ => sqlx::query_scalar("SELECT count(*) FROM entries WHERE parent_id=?").bind(id),
+    }
+    .fetch_one(&app.db)
+    .await?;
+    let playlists = id == playlists::FOLDER;
+    let mut view = json!({
+        "Name":name, "Id":id, "ServerId":app.server_id,
+        "Type":if playlists { "UserView" } else { "CollectionFolder" },
+        "CollectionType":collection, "IsFolder":true, "MediaType":"Unknown",
+        "LocationType":"FileSystem", "ChannelId":Value::Null,
+        "DisplayPreferencesId":id, "Etag":id, "Path":"", "SortName":name.to_lowercase(),
+        "ParentId":if playlists { Value::Null } else { json!(ROOT) },
+        "DateCreated":"0001-01-01T00:00:00Z", "CanDelete":false, "CanDownload":false,
+        "EnableMediaSourceDisplay":true, "LockData":false, "LockedFields":[],
+        "LocalTrailerCount":0, "SpecialFeatureCount":0, "ChildCount":children,
+        "PlayAccess":if user.can_play() { "Full" } else { "None" },
+        "UserData":blank_user_data(id), "ProviderIds":{}, "ExternalUrls":[],
+        "ImageTags":{}, "ImageBlurHashes":{}, "BackdropImageTags":[], "Chapters":[],
+        "Genres":[], "GenreItems":[], "People":[], "RemoteTrailers":[], "Studios":[],
+        "Taglines":[], "Tags":[]
+    });
+    if !playlists {
+        view["DateLastMediaAdded"] = json!("0001-01-01T00:00:00Z");
+    }
+    Ok(view)
+}
+
+/// The fields of a view that `/Items` lists under the root folder.
+const ROOT_LIST_FIELDS: [&str; 13] = [
+    "BackdropImageTags",
+    "ChannelId",
+    "CollectionType",
+    "Id",
+    "ImageBlurHashes",
+    "ImageTags",
+    "IsFolder",
+    "LocationType",
+    "MediaType",
+    "Name",
+    "ServerId",
+    "Type",
+    "UserData",
+];
+
+/// The user-specific fields `/Library/MediaFolders` leaves out of a view.
+const USER_VIEW_FIELDS: [&str; 4] = ["ChildCount", "DateLastMediaAdded", "PlayAccess", "UserData"];
+
+/// Shows the playlist view as the folder it is outside `/UserViews`.
+fn as_folder(view: &mut Value) {
+    if view["Type"] == "UserView" {
+        view["Type"] = json!("ManualPlaylistsFolder");
+        view["ParentId"] = json!(ROOT);
+    }
+}
+
+pub(crate) const ROOT: &str = "df669d811b67485585d42af438320d77";
 
 async fn root(
     State(app): State<App>,
@@ -174,11 +230,17 @@ async fn root(
 }
 
 async fn root_item(app: &App, user: &User) -> ApiResult<Json<Value>> {
-    Ok(Json(
-        json!({"Name":"Media", "Id":ROOT, "ServerId":app.server_id,
-        "Type":"UserRootFolder", "IsFolder":true, "MediaType":"Unknown",
-        "ChildCount":folders(app,user).await?.len()}),
-    ))
+    let mut root = [view_dto(app, user, (ROOT, "Media Folders", "")).await?];
+    artwork::attach_views(app, user, &mut root).await?;
+    let [mut root] = root;
+    root["Type"] = json!("UserRootFolder");
+    root["ParentId"] = Value::Null;
+    root["ChildCount"] = json!(folders(app, user).await?.len());
+    if let Some(fields) = root.as_object_mut() {
+        fields.remove("CollectionType");
+        fields.remove("DateLastMediaAdded");
+    }
+    Ok(Json(root))
 }
 
 async fn suggestions(
@@ -198,12 +260,32 @@ async fn suggestions(
 }
 
 /// Jellyfin 12.4 restricts the media folder list to administrators.
+#[derive(Deserialize)]
+struct MediaFolderQuery {
+    #[serde(rename = "isHidden", alias = "IsHidden")]
+    is_hidden: Option<bool>,
+}
+
 async fn media_folders(
     _: crate::diagnostics::Admin,
-    state: State<App>,
-    user: Extension<User>,
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Query(query): Query<MediaFolderQuery>,
 ) -> ApiResult<Json<Value>> {
-    views(state, user).await
+    let mut views = folders(&app, &user).await?;
+    // Only the playlist folder is hidden from the library list.
+    if let Some(hidden) = query.is_hidden {
+        views.retain(|view| (view["Id"] == playlists::FOLDER) == hidden);
+    }
+    for view in &mut views {
+        as_folder(view);
+        if let Some(fields) = view.as_object_mut() {
+            fields.retain(|key, _| !USER_VIEW_FIELDS.contains(&key.as_str()));
+        }
+    }
+    Ok(Json(
+        json!({"Items":views, "TotalRecordCount":views.len(), "StartIndex":0}),
+    ))
 }
 
 async fn views(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<Json<Value>> {
@@ -1448,11 +1530,73 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     ))
 }
 
+/// Query keys that leave a non-recursive `/Items` request at the user's root folder. Any
+/// other parameter makes Jellyfin 12.4 search the whole library instead.
+const ROOT_LISTING_KEYS: [&str; 17] = [
+    "api_key",
+    "apikey",
+    "collapseboxsetitems",
+    "enableimages",
+    "enableimagetypes",
+    "enabletotalrecordcount",
+    "enableuserdata",
+    "fields",
+    "imagetypelimit",
+    "limit",
+    "maxofficialrating",
+    "parentid",
+    "recursive",
+    "sortby",
+    "sortorder",
+    "startindex",
+    "userid",
+];
+
+/// Whether `/Items` lists the root folder's views, which Jellyfin returns whole, unpaged.
+fn lists_root(uri: &axum::http::Uri, query: &Browse) -> bool {
+    let pairs: Vec<(String, String)> = uri
+        .query()
+        .and_then(|query| serde_urlencoded::from_str(query).ok())
+        .unwrap_or_default();
+    !query.recursive
+        && query.parent_id.is_empty()
+        && pairs.iter().all(|(key, value)| {
+            value.trim().is_empty()
+                || ROOT_LISTING_KEYS.contains(&key.to_ascii_lowercase().as_str())
+        })
+}
+
 async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
+    uri: axum::http::Uri,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    if lists_root(&uri, &query) {
+        if let Some(id) = &query.user_id {
+            check_legacy_user(&user, id)?;
+        }
+        let mut views = folders(&app, &user).await?;
+        for view in &mut views {
+            as_folder(view);
+            if let Some(fields) = view.as_object_mut() {
+                fields.retain(|key, _| ROOT_LIST_FIELDS.contains(&key.as_str()));
+                if query.enable_user_data == Some(false) {
+                    fields.remove("UserData");
+                }
+            }
+            if contains(&query.fields, "Genres") {
+                view["Genres"] = json!([]);
+                view["GenreItems"] = json!([]);
+            }
+        }
+        artwork::apply_image_options(&mut views, query.enable_images, &query.enable_image_types);
+        // Jellyfin sorts the playlist folder after the libraries.
+        views.sort_by_key(|view| view["Type"] == "ManualPlaylistsFolder");
+        return Ok(Json(
+            json!({"Items":views,"TotalRecordCount":views.len(),"StartIndex":0}),
+        ));
+    }
     if query.parent_id.replace('-', "") == ROOT {
         if let Some(id) = &query.user_id {
             check_legacy_user(&user, id)?;
@@ -1577,10 +1721,11 @@ async fn legacy_list(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(user_id): Path<String>,
+    uri: axum::http::Uri,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
     check_legacy_user(&user, &user_id)?;
-    list(State(app), Extension(user), query).await
+    list(State(app), Extension(user), uri, query).await
 }
 
 async fn legacy_detail(
@@ -1621,13 +1766,13 @@ async fn ancestors(
         parent.as_str(),
         MOVIES | MUSIC | TV | playlists::FOLDER | collections::FOLDER
     ) {
-        if let Some(Json(folder)) = music::detail(&app, &user, &parent, false).await? {
+        if let Some(Json(folder)) = music::detail(&app, &user, &parent, true).await? {
             ancestors.push(folder);
             parent = MUSIC.into();
             break;
         }
         let folder = find(&app, &user, &parent).await?;
-        ancestors.push(folder.dto(&app, &user, "")?);
+        ancestors.push(folder.dto(&app, &user, "*")?);
         parent = folder.parent_id;
     }
     artwork::attach(&app, &mut ancestors).await?;
@@ -1637,6 +1782,12 @@ async fn ancestors(
             .into_iter()
             .filter(|view| view["Id"] == parent),
     );
+    // Like Jellyfin, a library chain ends at the user's root folder. Playlists hang off the
+    // server's aggregate root instead, which Jelly does not model.
+    if parent != playlists::FOLDER {
+        let Json(root) = root_item(&app, &user).await?;
+        ancestors.push(root);
+    }
     Ok(Json(ancestors))
 }
 

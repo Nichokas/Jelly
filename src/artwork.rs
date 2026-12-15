@@ -1,5 +1,7 @@
 use crate::{
-    ApiError, ApiResult, App, Reply, library,
+    ApiError, ApiResult, App, Reply,
+    auth::User,
+    library,
     stream::{open_media, open_media_file},
 };
 use axum::{
@@ -214,6 +216,60 @@ fn refresh_blur_hashes(item: &mut Value, inherited_primary: Option<&str>) {
         }
     }
     item["ImageBlurHashes"] = Value::Object(hashes);
+}
+
+/// The child whose primary image stands in for a library view. Jellyfin draws a collage of
+/// the view's children; Jelly shows its first visible child with a poster.
+async fn view_image_owner(app: &App, user: &User, view: &str) -> ApiResult<Option<String>> {
+    let libraries: &[&str] = match view {
+        library::MOVIES | library::MUSIC | library::TV => &[view],
+        // The root folder's collage draws on every library.
+        crate::catalog::ROOT => &[library::MOVIES, library::TV, library::MUSIC],
+        _ => return Ok(None),
+    };
+    for library in libraries {
+        if let Some(owner) = first_poster(app, user, library).await? {
+            return Ok(Some(owner));
+        }
+    }
+    Ok(None)
+}
+
+async fn first_poster(app: &App, user: &User, view: &str) -> ApiResult<Option<String>> {
+    let sql = format!(
+        "SELECT min(entries.id) FROM entries JOIN item_images ON item_images.owner=entries.id
+         WHERE entries.parent_id=?1 AND item_images.image_type='Primary'
+         AND item_images.image_index=0 {}",
+        user.visible("entries.id", "?2")
+    );
+    Ok(sqlx::query_scalar(&sql)
+        .bind(view)
+        .bind(user.visibility())
+        .fetch_one(&app.db)
+        .await?)
+}
+
+/// Gives library views the primary image of the child `view_image_owner` picks.
+pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) -> ApiResult<()> {
+    for view in views {
+        let Some(owner) = view["Id"].as_str() else {
+            continue;
+        };
+        let Some(owner) = view_image_owner(app, user, owner).await? else {
+            continue;
+        };
+        let mut source = [json!({"Id":owner})];
+        attach(app, &mut source).await?;
+        let [source] = source;
+        if let Some(tag) = source["ImageTags"]["Primary"].as_str() {
+            view["ImageTags"]["Primary"] = json!(tag);
+            view["ImageBlurHashes"]["Primary"] = source["ImageBlurHashes"]["Primary"].clone();
+            if let Some(ratio) = cached_aspect(tag) {
+                view["PrimaryImageAspectRatio"] = json!(ratio);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn cached_aspect(tag: &str) -> Option<f64> {
@@ -472,6 +528,7 @@ fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
 async fn image(
     State(app): State<App>,
     Extension(cache): Extension<variants::Cache>,
+    Extension(user): Extension<User>,
     Path(request): Path<ImagePath>,
     Query(query): Query<ImageQuery>,
     method: Method,
@@ -485,7 +542,13 @@ async fn image(
         format: request.format.or(query.format),
         ..query
     };
-    let owner = owner_id(request.id);
+    let mut owner = owner_id(request.id);
+    if kind == "Primary"
+        && index == 0
+        && let Some(child) = view_image_owner(&app, &user, &owner).await?
+    {
+        owner = child;
+    }
     let picture = match stored(&app, owner.clone(), kind, index).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
             return Err(match owner_name(&app, &owner).await? {

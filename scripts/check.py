@@ -160,7 +160,8 @@ def search_check(address, token, tv):
         return ' '.join(''.join(char if char.isalnum() else ' ' for char in decomposed
                                 if not unicodedata.combining(char)).split())
 
-    for filters in ['', '&includeItemTypes=Movie&includeItemTypes=Episode',
+    # A bare non-recursive /Items lists the root folder's views, as in Jellyfin 12.4.
+    for filters in ['&recursive=true', '&includeItemTypes=Movie&includeItemTypes=Episode',
                     f'&parentId={tv}&recursive=true&mediaTypes=Video&sortOrder=Descending']:
         catalog = get('/Items?limit=500' + filters)['Items']
         for term in ['a', 'il', 'piL', 'lot', '100%', '%_', '_"A', '"', '" OR *',
@@ -369,7 +370,9 @@ def television(directory):
         assert get(f'/Shows/{show_id}/Episodes?season=1&limit=1&startIndex=1')['Items'] == episodes[1:2]
         pilot = episodes[0]['Id']
         detail = get(f'/Items/{pilot}')
-        assert [parent['Id'] for parent in get(f'/Items/{pilot}/Ancestors')] == [season_id, show_id, tv]
+        # Jellyfin 12.4 ends every library ancestor chain at the user's root folder.
+        root = get('/Items/Root')['Id']
+        assert [parent['Id'] for parent in get(f'/Items/{pilot}/Ancestors')] == [season_id, show_id, tv, root]
         assert detail['SeriesId'] == show_id and detail['SeasonId'] == season_id
         assert detail['Name'] == 'Pilot' and detail['MediaStreams'][0]['Codec'] == 'h264'
         assert detail['SeriesPrimaryImageTag'] == show['ImageTags']['Primary']
@@ -546,14 +549,14 @@ def check(directory):
         request(address, '/Sessions/Capabilities/Full', token, data={'PlayableMediaTypes': ['Video']}, status=204)
         assert request(address, '/Items/Filters', token)['Years'] == []
         assert len(request(address, '/Items/Latest', token)) == 2
-        page = request(address, '/Items?limit=1', token)
+        page = request(address, '/Items?recursive=true&limit=1', token)
         assert page['TotalRecordCount'] == 2 and len(page['Items']) == 1
-        assert request(address, '/Items?limit=0', token)['TotalRecordCount'] == 2
+        assert request(address, '/Items?recursive=true&limit=0', token)['TotalRecordCount'] == 2
         assert request(address, '/Items?searchTerm=%25', token)['TotalRecordCount'] == 2
         assert not request(address, '/Items?includeItemTypes=Series', token)['Items']
         request(address, '/Items?api_key=' + token, status=401)
         request(address, '/Items?ApiKey=' + token, status=401)
-        assert request(address, '/Items?startIndex=2', token)['Items'] == []
+        assert request(address, '/Items?recursive=true&startIndex=2', token)['Items'] == []
         views = request(address, '/UserViews', token)['Items']
         root = request(address, '/Items/Root?userId=' + user['Id'], token)
         assert root['IsFolder'] and root['ChildCount'] == len(views)
@@ -649,7 +652,7 @@ def check(directory):
         audio.unlink()
         request(address, '/Library/Refresh', token, method='POST', status=403)
         request(address, '/Library/Refresh', other, method='POST', status=204)
-        assert request(address, '/Items', token)['TotalRecordCount'] == 1
+        assert request(address, '/Items?recursive=true', token)['TotalRecordCount'] == 1
         saved = movie.rename(directory / 'outside.mp4')
         movie.symlink_to(saved)
         request(address, url, token, status=404)
