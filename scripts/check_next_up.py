@@ -219,7 +219,8 @@ def run(check, directory, strict=True):
         marked = check.request(address, path + '?datePlayed=2025-01-02T12:00:00Z', token, method='POST')
         assert marked['LastPlayedDate'].startswith('2025-01-02T12:00:00')
         assert check.request(address, path, token, method='POST')['LastPlayedDate'] == marked['LastPlayedDate']
-        assert check.request(address, path, token, method='DELETE')['LastPlayedDate'] is None
+        # Jellyfin 12.4 omits LastPlayedDate once an item is unplayed.
+        assert 'LastPlayedDate' not in check.request(address, path, token, method='DELETE')
         assert check.request(address, path, token, method='POST')['LastPlayedDate']
         mine = get('/Shows/NextUp')['Items']
 
