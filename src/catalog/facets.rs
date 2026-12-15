@@ -128,10 +128,22 @@ pub(super) async fn options(
     let mut tags = Vec::new();
     let mut ratings = Vec::new();
     let mut years = Vec::new();
+    // Outside music-only requests Jellyfin names an audio genre by its Genre item.
+    let music_only = !query.include_item_types.is_empty()
+        && query.include_item_types.split(',').all(|kind| {
+            ["Audio", "MusicAlbum", "MusicArtist", "MusicGenre"]
+                .iter()
+                .any(|music| music.eq_ignore_ascii_case(kind.trim()))
+        });
+    let mut seen = std::collections::HashSet::new();
     for (kind, id, name) in rows {
         match kind.as_str() {
+            "Genre" if !seen.insert(name.to_lowercase()) => (),
             "Genre" if legacy => genres.push(json!(name)),
-            "Genre" => genres.push(json!({"Id":id, "Name":name})),
+            "Genre" if music_only => genres.push(json!({"Id":id, "Name":name})),
+            "Genre" => {
+                genres.push(json!({"Id":crate::metadata::facet_id("Genre", &name), "Name":name}))
+            }
             "Tag" => tags.push(name),
             "OfficialRating" => ratings.push(name),
             "Year" => years.extend(name.parse::<i32>()),
@@ -142,7 +154,6 @@ pub(super) async fn options(
     years.dedup();
     let mut result = json!({"Genres": genres, "Tags": tags});
     if legacy {
-        years.reverse();
         result["Years"] = json!(years);
         result["OfficialRatings"] = json!(ratings);
     }
@@ -241,11 +252,12 @@ async fn list(
     };
     let limit = query.limit.unwrap_or(100).min(500);
     let mut sql = selection(Projection::Facets);
-    sql.push(" ORDER BY facet.name");
-    if contains(&query.sort_order, "Descending") {
+    sql.push(" GROUP BY lower(facet.name) ORDER BY lower(facet.name)");
+    // Jellyfin 12.4 ignores sortOrder unless sortBy names an order.
+    if !query.sort_by.is_empty() && contains(&query.sort_order, "Descending") {
         sql.push(" DESC");
     }
-    sql.push(",facet.entity_id LIMIT ")
+    sql.push(" LIMIT ")
         .push_bind(limit)
         .push(" OFFSET ")
         .push_bind(query.start_index);
@@ -260,6 +272,18 @@ async fn list(
             .await?
     };
     transaction.commit().await?;
+    let total = if query.enable_total_record_count == Some(false) {
+        0
+    } else {
+        total
+    };
+    // A name filed by NFOs and by audio tags is one entity, with the name-derived ID.
+    let rows: Vec<(String, String, String)> = rows
+        .into_iter()
+        .map(|(kind, _, name): (String, String, String)| {
+            (kind.clone(), crate::metadata::facet_id(&kind, &name), name)
+        })
+        .collect();
     let mut items: Vec<_> = rows.into_iter().map(|row| dto(&app, row, false)).collect();
     if !query.include_item_types.is_empty() {
         let ids: Vec<String> = items
@@ -288,27 +312,50 @@ async fn list(
     ))
 }
 
+/// The genres and people that only audio tags name, as (kind, name).
+const AUDIO_FACETS: &str =
+    "SELECT 'Genre' kind,genre name FROM music_tracks WHERE genre IS NOT NULL
+    UNION SELECT 'Person',artist FROM music_tracks WHERE artist IS NOT NULL
+    UNION SELECT 'Person',album_artist FROM music_tracks WHERE album_artist IS NOT NULL";
+
 async fn named(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    let row =
+    let mut row: Option<(String, String, String)> =
         sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE kind=? AND name=? LIMIT 1")
             .bind(kind)
-            .bind(name)
+            .bind(&name)
             .fetch_optional(&app.db)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    with_images(&app, row, &user).await
+            .await?;
+    if row.is_none() {
+        let audio: Option<(String, String)> = sqlx::query_as(&format!(
+            "SELECT kind,name FROM ({AUDIO_FACETS}) WHERE kind=? AND name=? COLLATE NOCASE LIMIT 1"
+        ))
+        .bind(kind)
+        .bind(&name)
+        .fetch_optional(&app.db)
+        .await?;
+        row =
+            audio.map(|(kind, name)| (kind.clone(), crate::metadata::facet_id(&kind, &name), name));
+    }
+    with_images(&app, row.ok_or(ApiError(StatusCode::NOT_FOUND))?, &user).await
 }
 
 pub(super) async fn by_id(app: &App, id: &str, user: &User) -> ApiResult<Json<Value>> {
-    let row = sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE entity_id=? AND kind IN ('Genre','Studio','Person') LIMIT 1")
-        .bind(id.replace('-', "")).fetch_optional(&app.db).await?
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    with_images(app, row, user).await
+    let id = id.replace('-', "");
+    let mut row: Option<(String, String, String)> = sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE entity_id=? AND kind IN ('Genre','Studio','Person') LIMIT 1")
+        .bind(&id).fetch_optional(&app.db).await?;
+    if row.is_none() {
+        let audio: Vec<(String, String)> = sqlx::query_as(AUDIO_FACETS).fetch_all(&app.db).await?;
+        row = audio.into_iter().find_map(|(kind, name)| {
+            let entity = crate::metadata::facet_id(&kind, &name);
+            (entity == id).then_some((kind, entity, name))
+        });
+    }
+    with_images(app, row.ok_or(ApiError(StatusCode::NOT_FOUND))?, user).await
 }
 
 pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) -> ApiResult<()> {

@@ -1080,10 +1080,9 @@ fn filtered(
         Projection::Count => "SELECT count(*)",
         Projection::Ids => "SELECT entry.id",
         Projection::Languages => "SELECT DISTINCT tracks.kind, tracks.language",
-        Projection::Facets | Projection::FilterOptions => {
-            "SELECT DISTINCT facet.kind,facet.entity_id,facet.name"
-        }
-        Projection::FacetCount => "SELECT count(DISTINCT facet.entity_id)",
+        Projection::Facets => "SELECT facet.kind,min(facet.entity_id),min(facet.name)",
+        Projection::FilterOptions => "SELECT DISTINCT facet.kind,facet.entity_id,facet.name",
+        Projection::FacetCount => "SELECT count(DISTINCT lower(facet.name))",
     });
     let items = matches!(projection, Projection::Items);
     if items {
@@ -1113,9 +1112,18 @@ fn filtered(
             " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id",
         ),
         Projection::Languages => sql.push(" JOIN track_languages tracks ON tracks.owner=entry.id"),
-        Projection::Facets | Projection::FacetCount => {
-            sql.push(" JOIN facets facet ON facet.owner=entry.id")
-        }
+        // Jellyfin also files audio genres and artists as Genre and Person items.
+        Projection::Facets | Projection::FacetCount => sql.push(
+            " JOIN (
+            SELECT owner,kind,entity_id,name,person_type FROM facets
+            UNION ALL SELECT item_id,'Genre',genre_id,genre,'' FROM music_tracks
+                WHERE genre_id IS NOT NULL
+            UNION ALL SELECT item_id,'Person',artist_id,artist,'Artist' FROM music_tracks
+                WHERE artist_id IS NOT NULL
+            UNION ALL SELECT item_id,'Person',album_artist_id,album_artist,'AlbumArtist'
+                FROM music_tracks WHERE album_artist_id IS NOT NULL
+        ) facet ON facet.owner=entry.id",
+        ),
         Projection::FilterOptions=>sql.push(" JOIN (
             SELECT owner,kind,entity_id,name FROM facets
             UNION ALL SELECT item_id,'Genre',genre_id,genre FROM music_tracks WHERE genre_id IS NOT NULL

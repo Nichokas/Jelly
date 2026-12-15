@@ -200,8 +200,11 @@ def browse_metadata(address, token, movie, info, show):
     assert genre['Id'] == info['GenreItems'][1]['Id'] and genre['Type'] == 'Genre'
     assert studio['Id'] == info['Studios'][0]['Id'] and studio['Type'] == 'Studio'
     assert actor['Id'] == info['People'][0]['Id'] and actor['Type'] == 'Person'
-    assert get('/Genres/Drama') == genre and get('/Items/' + genre['Id']) == genre
-    assert get('/Studios/Example%20Studios') == studio and get('/Persons/Alex%20Doe') == actor
+    # Jellyfin 12.4 details an entity with more fields than its list row.
+    def same(detail, row):
+        return all(detail[key] == row[key] for key in ('Id', 'Name', 'Type'))
+    assert same(get('/Genres/Drama'), genre) and get('/Items/' + genre['Id']) == get('/Genres/Drama')
+    assert same(get('/Studios/Example%20Studios'), studio) and same(get('/Persons/Alex%20Doe'), actor)
     assert get('/Persons?excludePersonTypes=Artist&excludePersonTypes=Actor')['Items'][0]['Name'] == 'Jo Doe'
     page = get('/Genres?limit=1&startIndex=1')
     assert page['TotalRecordCount'] == 2 and page['Items'][0]['Name'] == 'Mystery'
@@ -302,7 +305,8 @@ def metadata(directory):
         sidecar.write_text('<movie><title>Second title</title></movie>')
         refresh()
         assert get('/Items?searchTerm=second')['Items'][0]['Id'] == item
-        assert not get('/Items?searchTerm=jardin')['Items'] and 'Genres' not in get(detail)
+        # Jellyfin 12.4 item details always carry a (here empty) Genres list.
+        assert not get('/Items?searchTerm=jardin')['Items'] and get(detail)['Genres'] == []
         assert not get('/Studios')['Items'] and not get('/Persons')['Items']
         assert get('/Genres')['TotalRecordCount'] == 1
         request(address, '/Items/' + info['People'][0]['Id'], token, status=404)
