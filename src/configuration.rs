@@ -131,6 +131,10 @@ async fn library_options(
     State(app): State<App>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
+    let new_library = params
+        .get("isNewLibrary")
+        .or_else(|| params.get("IsNewLibrary"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
     let collection = params
         .get("libraryContentType")
         .or_else(|| params.get("LibraryContentType"))
@@ -148,16 +152,10 @@ async fn library_options(
             continue;
         }
         for kind in kinds {
-            let remote =
-                app.tmdb.is_some() && matches!(*kind, "Movie" | "Series" | "Season" | "Episode");
-            let providers: Vec<_> = remote
-                .then(|| json!({"Name":"TheMovieDb","DefaultEnabled":true}))
-                .into_iter()
-                .collect();
-            types.push(
-                json!({"Type":kind,"MetadataFetchers":providers,"ImageFetchers":providers,
-                "SupportedImageTypes":["Primary","Backdrop"]}),
-            );
+            let mut options = crate::providers::available_type_options(&app, kind, new_library);
+            options["Type"] = json!(kind);
+            options["SupportedImageTypes"] = json!(["Primary", "Backdrop"]);
+            types.push(options);
         }
     }
     Json(

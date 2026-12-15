@@ -1,18 +1,10 @@
 mod images;
-mod itunes;
 mod lookup;
 mod television;
 
-use crate::{ApiError, ApiResult, App, editor, editor::Record, metadata, providers};
-use axum::{
-    Extension, Json, Router,
-    extract::{Path, Query, State},
-    http::StatusCode,
-    middleware,
-    routing::post,
-};
+use crate::{ApiError, ApiResult, App, editor::Record, metadata, providers};
+use axum::http::StatusCode;
 use reqwest::{Client, RequestBuilder, redirect::Policy};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::{Notify, Semaphore};
@@ -23,6 +15,7 @@ pub(crate) const IMAGE_ROOT: &str = "https://image.tmdb.org/t/p/";
 const PORTRAITS: usize = 15;
 
 pub(crate) use images::{image_types, picture, remote_images};
+pub(crate) use lookup::{find, person, recommendations, search};
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
 const UPSTREAM: ApiError = ApiError(StatusCode::BAD_GATEWAY);
 
@@ -129,33 +122,6 @@ fn provider(app: &App) -> ApiResult<&Provider> {
         .ok_or(ApiError(StatusCode::SERVICE_UNAVAILABLE))
 }
 
-pub fn routes(app: &App) -> Router<App> {
-    Router::new()
-        .route("/Items/RemoteSearch/Apply/{id}", post(apply))
-        .route(
-            "/Items/RemoteSearch/Person",
-            post(lookup::search).layer(Extension("person")),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            app.clone(),
-            editor::require_admin,
-        ))
-        .route(
-            "/Items/RemoteSearch/Movie",
-            post(lookup::search).layer(Extension("movie")),
-        )
-        .route(
-            "/Items/RemoteSearch/Series",
-            post(lookup::search).layer(Extension("tv")),
-        )
-        .route(
-            "/Items/RemoteSearch/BoxSet",
-            post(lookup::search).layer(Extension("collection")),
-        )
-        .route("/Items/RemoteSearch/Trailer", post(lookup::trailers))
-        .merge(itunes::routes())
-}
-
 fn resource(kind: &str) -> ApiResult<&'static str> {
     match kind {
         "Movie" => Ok("movie"),
@@ -172,34 +138,13 @@ fn tmdb_id(data: &Value) -> Option<u64> {
         .filter(|id| *id > 0)
 }
 
-#[derive(Deserialize)]
-struct Apply {
-    #[serde(rename = "replaceAllImages", alias = "ReplaceAllImages")]
-    replace: Option<bool>,
-}
-
-async fn apply(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    Query(options): Query<Apply>,
-    Json(selection): Json<Value>,
-) -> ApiResult<StatusCode> {
-    let item = Record::load(&mut *app.db.acquire().await?, &id).await?;
-    let selected_id = tmdb_id(&selection).ok_or(INVALID)?;
-    identify(
-        &app,
-        &item,
-        Some(selected_id),
-        options.replace.unwrap_or(true),
-    )
-    .await?;
-    if item.kind == "Series" {
-        notify(&app);
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn identify(app: &App, item: &Record, id: Option<u64>, replace: bool) -> ApiResult<()> {
+/// Replaces an item's metadata with the TMDb record `id`, or the one its stored ids name.
+pub(crate) async fn identify(
+    app: &App,
+    item: &Record,
+    id: Option<u64>,
+    replace: bool,
+) -> ApiResult<()> {
     let client = provider(app)?;
     let target = television::Target::load(&mut *app.db.acquire().await?, item, id)
         .await?
@@ -217,7 +162,14 @@ async fn identify(app: &App, item: &Record, id: Option<u64>, replace: bool) -> A
         return Err(UPSTREAM);
     }
     let mut details = lookup::details(&data)?;
-    metadata::keep_locked(&item.data()?, &mut details);
+    let current = item.data()?;
+    metadata::keep_locked(&current, &mut details);
+    // These are item settings, not provider data.
+    for key in ["PreferredMetadataLanguage", "PreferredMetadataCountryCode"] {
+        if let Some(value) = current.get(key) {
+            details[key] = value.clone();
+        }
+    }
     let pictures = images::defaults(app, item, &data, replace).await?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let current = Record::load(&mut tx, &item.id).await?;

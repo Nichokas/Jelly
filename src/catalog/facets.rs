@@ -502,14 +502,13 @@ async fn similar(
     };
     // Jellyfin 12.4 always projects provider IDs on library similarity results.
     query.fields.push_str(",ProviderIds");
-    browse(
-        &app,
-        &user,
-        query,
-        Page::Similar {
-            id: item.id,
-            kind: item.kind,
-        },
-    )
-    .await
+    let page = || Page::Similar {
+        id: item.id.clone(),
+        kind: item.kind.clone(),
+    };
+    let remote = super::ranked_similar(&app, &user, &item.kind, &item.id, query.clone(), page());
+    match remote.await? {
+        Some(found) => Ok(found),
+        None => browse(&app, &user, query, page()).await,
+    }
 }

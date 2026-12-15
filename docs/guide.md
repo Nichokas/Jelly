@@ -214,7 +214,7 @@ If Jelly stops during a recording, it marks that timer and recording `Error` at 
 
 ## Organize music
 
-Place `Track.lrc` beside `Track.flac` for timed lyrics. The lyrics API also accepts LRC and plain text uploads. Remote searches are optional. Set `JFRS_LRCLIB=1` for lyrics or `JFRS_ITUNES=1` for music metadata. Enabling these providers sends search terms to external services.
+Place `Track.lrc` beside `Track.flac` for timed lyrics. The lyrics API also accepts LRC and plain text uploads. Remote searches are optional. Set `JFRS_LRCLIB=1` for lyrics, or see [Search providers](#search-providers-and-apply-a-result) for music metadata. Enabling these providers sends search terms to external services.
 
 Jelly reads audio tags with `ffprobe`. It uses the title, artist, album, album artist, genre, date, disc, and track tags. Albums group by album name and album artist. Without an album artist tag, Jelly uses the artist. A track with a guest artist still belongs to the album artist's album. Theme songs and soundtracks linked to a movie stay out of music listings.
 
@@ -328,18 +328,53 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Add ratings, studio artwork and music details
 
-Jellyfin 12.4 includes these providers in addition to TMDb. All are off by default and send names or IDs to an external service once enabled. A background worker runs them after startup, after each library refresh and after edits. It queries each item once per provider ID and stores results and images in SQLite, so they remain available offline.
+Jellyfin 12.4 includes these providers in addition to TMDb. All are off by default and send names or IDs to an external service once enabled. A background worker runs them after startup, after each library refresh and after edits. It queries each item once per provider ID and stores results and images in SQLite, so they remain available offline. A provider that fails leaves the others running. Without the Artwork Repository list, studios are checked again on the next run.
 
 | Provider | Enable | Adds |
 | --- | --- | --- |
-| OMDb | `JFRS_OMDB_KEY=<key>` | `CriticRating` from Rotten Tomatoes, plus `CommunityRating`, overview and year when other metadata lacks them. Uses the IMDb ID of movies, series and episodes. Posters appear in `/Items/{id}/RemoteImages`. |
+| OMDb | `JFRS_OMDB_KEY=<key>` | `CriticRating` from Rotten Tomatoes and `CommunityRating` and year when other metadata lacks them. With an English metadata language it also fills the title, overview and genres, and for the United States the rating. Set `JFRS_OMDB_CAST=1`, Jellyfin's `CastAndCrew` option, to fill an empty cast with actors, directors and writers. Uses the IMDb ID of movies, series and episodes. Posters appear in `/Items/{id}/RemoteImages`. |
 | Artwork Repository | `JFRS_STUDIO_ARTWORK=1` | Studio `Thumb` images from the `jellyfin/emby-artwork` repository. Names match after removing spaces and `.&!,/`, ignoring case. |
-| MusicBrainz | `JFRS_MUSICBRAINZ=1` | Artist and release group IDs for artists and albums without MusicBrainz tags. Only exact name matches count. Requests are spaced at least 1.1 seconds apart. |
-| TheAudioDB | `JFRS_AUDIODB_KEY=<key>` | Artist biographies, album descriptions and years, and artist `Primary`, `Logo`, `Banner` and `Backdrop` or album `Primary` and `Disc` images. Requires MusicBrainz IDs from tags or MusicBrainz. |
+| MusicBrainz | `JFRS_MUSICBRAINZ=1` | Artist and release group IDs for artists and albums without MusicBrainz tags. Only exact name matches count. Album dates, genres, tags and labels, and artist life spans, places, genres and tags. Requests are spaced at least 1.1 seconds apart. |
+| TheAudioDB | `JFRS_AUDIODB_KEY=<key>` | Artist biographies and artist `Primary`, `Logo` and `Backdrop` or album `Primary` images. Album descriptions and years only when the library enables it. Requires MusicBrainz IDs from tags or MusicBrainz. |
+| ListenBrainz | `JFRS_LISTENBRAINZ=1` | Similar artists from ListenBrainz Labs, when the library enables it. Results are kept in memory for 14 days. |
+
+### Choose providers for a library
+
+As in Jellyfin 12.4, each library's `TypeOptions` choose providers for an item type. Jelly reads them from the built-in Movies, Music and TV Shows libraries. Set them with `/Library/VirtualFolders/LibraryOptions`, using the library's `ItemId` from `/Library/VirtualFolders`. `/Libraries/AvailableOptions` lists the configured providers and their defaults.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `MetadataFetchers`, `MetadataFetcherOrder` for `MusicArtist` and `MusicAlbum` | MusicBrainz, then TheAudioDB, except TheAudioDB for albums | Which providers add artist and album details. An earlier provider's values win and later ones fill gaps. |
+| `ImageFetchers` and `ImageOptions` for `MusicArtist` and `MusicAlbum` | TheAudioDB, without artist banners, album discs and album backdrops | Which images the worker downloads. `{"Type":"Disc","Limit":1}` adds album discs. |
+| `SimilarItemProviders`, `SimilarItemProviderOrder` for `Movie` and `Series` | `Local Genre/Tag` | Add `TheMovieDb` to rank TMDb recommendations with local matches. |
+| `SimilarItemProviders`, `SimilarItemProviderOrder` for `MusicArtist` | `Local Genre/Tag` | Add `ListenBrainz` to rank ListenBrainz similar artists with local matches. |
+
+Local similarity always applies. Similar item lists mix the providers in the configured order, as Jellyfin scores them: the first three results of each provider come first, then the rest alternate by position. TMDb recommendations are kept in memory for 90 days. Jellyfin 12.4 applies music library options only to artists with their own folder. Jelly applies them to every artist, because artists come from tags.
 
 Jelly reads MusicBrainz IDs from audio tags during scans, as Jellyfin does. Songs show `MusicBrainzArtist`, `MusicBrainzAlbumArtist`, `MusicBrainzAlbum`, `MusicBrainzReleaseGroup`, `MusicBrainzTrack` and `MusicBrainzRecording`. Artists and albums inherit the matching IDs. Files scanned by an earlier version are probed once more to read them.
 
 OMDb fills only empty fields because Jellyfin runs it after TMDb, so TMDb's community rating stays. TheAudioDB picks the biography in the server's preferred metadata language, then English. For tests, each provider also accepts a loopback `JFRS_<NAME>_GATEWAY` that serves the same paths. The [provider check](../scripts/check_metadata_providers.py) shows the expected requests.
+
+### Search providers and apply a result
+
+The metadata editor's identify dialog calls `/Items/RemoteSearch/{type}`. Jelly asks every enabled provider for the type, in Jellyfin's order, and merges results that share a provider ID.
+
+| Type | Providers |
+| --- | --- |
+| `Movie`, `Series` | TMDb, then OMDb |
+| `Trailer` | OMDb |
+| `Person`, `BoxSet` | TMDb |
+| `MusicArtist` | MusicBrainz, then TheAudioDB, which adds its ID and image to the matching MusicBrainz result |
+| `MusicAlbum` | MusicBrainz. Releases of one release group appear once. |
+| `Book`, `MusicVideo` | None in Jellyfin 12.4 |
+
+A known provider ID in the search is looked up instead of the name. Set `SearchProviderName` to ask one provider. A provider that fails leaves the others' results. Jellyfin 12.4 ships no iTunes provider. `JFRS_ITUNES=1` still adds Apple Search API results after the core providers for music artists, albums, music videos and books.
+
+`/Items/RemoteSearch/Apply/{id}` stores the chosen result. A TMDb result, or an OMDb result whose IMDb ID TMDb knows, replaces the movie or series metadata with TMDb's, and OMDb then fills gaps. An OMDb result runs OMDb first, so its rating, and in English its title, overview and genres, win. A MusicBrainz or TheAudioDB result replaces an artist's or album's provider IDs, which then take precedence over file tags, and its details from the providers the [library enables](#choose-providers-for-a-library). A TMDb person result replaces the person's biography, birth and death dates, birthplace and IMDb ID, and keeps the name. Without a TMDb ID, the person's provider IDs become the result's and the details stay. `replaceAllImages=true`, the default, also replaces the downloaded artwork. Locked fields keep their values.
+
+`/Items/{id}/RemoteImages` lists TMDb images in the item's metadata language first, then English, then images without text, each by rating and votes. Other languages appear with `includeAllLanguages=true`. `Providers` names every provider of the requested type, even when `providerName` selects one. The [remote search check](../scripts/check_remote_search.py) covers these rules and can compare them with Jellyfin 12.4.
+
+Jelly does not rename people or studios. The editor ignores a new `Name` for them, because items refer to people and studios by name. Jellyfin 12.4 accepts the rename but leaves every item pointing at the old name, so the person drops out of the cast and `/Persons`.
 
 ## Organize collections and playlists
 

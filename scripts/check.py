@@ -98,7 +98,7 @@ def server(directory, password, user='viewer', transcode=False, web=None, settin
                JFRS_USER=user, JFRS_PASSWORD=password, JFRS_TRANSCODE=str(int(transcode)))
     env.pop('JFRS_WEB', None)
     for key in list(env):
-        if key.startswith(('JFRS_TMDB', 'JFRS_ITUNES', 'JFRS_LRCLIB', 'JFRS_OMDB', 'JFRS_AUDIODB', 'JFRS_MUSICBRAINZ', 'JFRS_STUDIO_ARTWORK')) or key in ('JFRS_SUBTITLE_GATEWAY', 'JFRS_MIN_RESUME_SECONDS', 'JFRS_ADMIN', 'JFRS_RESTORE', 'JFRS_SETUP', 'JFRS_QUICKCONNECT', 'JFRS_TUNER_URLS'):
+        if key.startswith(('JFRS_TMDB', 'JFRS_ITUNES', 'JFRS_LRCLIB', 'JFRS_OMDB', 'JFRS_AUDIODB', 'JFRS_MUSICBRAINZ', 'JFRS_STUDIO_ARTWORK', 'JFRS_LISTENBRAINZ')) or key in ('JFRS_SUBTITLE_GATEWAY', 'JFRS_MIN_RESUME_SECONDS', 'JFRS_ADMIN', 'JFRS_RESTORE', 'JFRS_SETUP', 'JFRS_QUICKCONNECT', 'JFRS_TUNER_URLS'):
             del env[key]
     env.update(settings or {})
     if web:
@@ -682,7 +682,7 @@ if __name__ == '__main__':
         cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras
         filter_combinations fonts guide_providers guide_times hls image_edits images intro_skipper library_access lifecycle live_playback livetv localization lyrics media_ranges
         metadata_providers music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
-        remote_subtitles resume_sequences segments sessions subtitle_edits syncplay tasks tmdb
+        remote_search remote_subtitles resume_sequences segments sessions subtitle_edits syncplay tasks tmdb
         track_preferences transcoding_policy trickplay tuners unicode_search users versions view_preferences years
     """.split()
     for name in suites:

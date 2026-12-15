@@ -61,9 +61,6 @@ def run(check, directory):
                 '/3/tv/21/season/1/episode/1/images': {'stills': images},
                 '/3/tv/21/season/1/episode/2': dict(episode, id=213, name='Noche', episode_number=2),
                 '/t/p/original/season.png': png, '/t/p/original/still.png': png,
-                '/3/movie/123/videos': {'results': [
-                    {'type': 'Teaser', 'name': 'Preview', 'id': '11'},
-                    {'type': 'Trailer', 'name': 'El jardín - Tráiler', 'id': '12'}]},
                 '/3/movie/123/images': {'posters': images},
                 '/3/movie/124': dict(title, id=124, title='Bad', poster_path='/broken.png'),
                 '/t/p/original/film.png': png, '/t/p/original/art.png': png,
@@ -114,12 +111,13 @@ def run(check, directory):
             for kind, name in [('Series', 'The Show'), ('Person', 'Alex'), ('BoxSet', 'Box')]:
                 match, = get(remote + kind, data={'SearchInfo': {'Name': name}})
                 assert match['Name'] == name
-            assert get(remote + 'Movie', data={'SearchInfo': {'ProviderIds': hit['ProviderIds']}}) == [hit]
-            trailer, = get(remote + 'Trailer', data={'SearchInfo': {'Name': 'Garden', 'MetadataLanguage': 'es'}})
-            assert trailer['Name'] == 'El jardín - Tráiler'
-            assert trailer['ProviderIds'] == {'Tmdb': '123', 'TmdbVideo': '12'}
-            assert log[-1] == ('/3/movie/123/videos', {'language': ['es']}, None)
-            assert get(remote + 'Trailer', data={'SearchInfo': {'ProviderIds': {'Tmdb': '123'}}}) == [trailer]
+            # A TMDb id lookup also reports the IMDb id, as in Jellyfin 12.4.
+            by_id = dict(hit, ProviderIds=dict(hit['ProviderIds'], Imdb='tt12345'))
+            assert get(remote + 'Movie', data={'SearchInfo': {'ProviderIds': hit['ProviderIds']}}) == [by_id]
+            # Jellyfin 12.4 searches trailers with OMDb only, which this server lacks.
+            before = len(log)
+            assert get(remote + 'Trailer', data={'SearchInfo': {'Name': 'Garden'}}) == []
+            assert len(log) == before
             before = len(log)
             assert not get(remote + 'MusicAlbum', data={'SearchProviderName': 'Other'})
             assert len(log) == before

@@ -392,8 +392,9 @@ pub(super) async fn attach<'a>(
         if let Some(found) = stored.get(item.id.as_str()) {
             for (key, value) in found.as_object().into_iter().flatten() {
                 if key == "ProviderIds" {
+                    // Applied or looked-up ids win over file tags, as in Jellyfin.
                     for (name, id) in value.as_object().into_iter().flatten() {
-                        ids.entry(name.clone()).or_insert_with(|| id.clone());
+                        ids.insert(name.clone(), id.clone());
                     }
                 } else if data.get(key).is_none() || key == "Overview" {
                     data[key] = value.clone();
@@ -576,10 +577,19 @@ pub(super) async fn related(
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
     let (id, kind) = lookup(app, user, id, kind, false).await?;
+    let artist = kind == ARTIST;
     q.include_item_types = kind;
     q.exclude_item_ids = id.clone();
-    q.related = id;
-    browse(app, user, q, Page::Library).await
+    q.related = id.clone();
+    let remote = if artist {
+        super::ranked_similar(app, user, "MusicArtist", &id, q.clone(), Page::Library).await?
+    } else {
+        None
+    };
+    match remote {
+        Some(found) => Ok(found),
+        None => browse(app, user, q, Page::Library).await,
+    }
 }
 
 async fn mix(

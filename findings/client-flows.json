@@ -1,0 +1,6200 @@
+{
+ "jellyfin": "/scratch/cache/opus-clients/jellyfin/jellyfin",
+ "models": {
+  "sdk": "jellyfin-sdk-kotlin",
+  "commit": "6b9ae9cb717846a697cadc031d56ecb19013a3b7"
+ },
+ "clients": [
+  {
+   "id": "android",
+   "client": "Jellyfin for Android (native ExoPlayer)",
+   "counts": {
+    "cosmetic": 337,
+    "break": 103,
+    "degrade": 60
+   },
+   "steps": [
+    {
+     "id": "login",
+     "phase": "login",
+     "inferred": false,
+     "request": "POST /Users/AuthenticateByName",
+     "differences": [
+      {
+       "kind": "model",
+       "path": "$.SessionInfo.HasCustomDeviceName",
+       "jelly": "$.SessionInfo.HasCustomDeviceName: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.SessionInfo.LastPlaybackCheckIn",
+       "jelly": "$.SessionInfo.LastPlaybackCheckIn: missing required DateTime",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.SessionInfo.SupportsMediaControl",
+       "jelly": "$.SessionInfo.SupportsMediaControl: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.SessionInfo.SupportsRemoteControl",
+       "jelly": "$.SessionInfo.SupportsRemoteControl: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnableMediaConversion",
+       "jelly": "$.User.Policy.EnableMediaConversion: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnablePublicSharing",
+       "jelly": "$.User.Policy.EnablePublicSharing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnableRemoteControlOfOtherUsers",
+       "jelly": "$.User.Policy.EnableRemoteControlOfOtherUsers: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnableSharedDeviceControl",
+       "jelly": "$.User.Policy.EnableSharedDeviceControl: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnableSyncTranscoding",
+       "jelly": "$.User.Policy.EnableSyncTranscoding: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.ForceRemoteSourceTranscoding",
+       "jelly": "$.User.Policy.ForceRemoteSourceTranscoding: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.RemoteClientBitrateLimit",
+       "jelly": "$.User.Policy.RemoteClientBitrateLimit: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "views",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /UserViews",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Movies",
+        "Music",
+        "TV Shows"
+       ],
+       "jellyfin": [
+        "Movies",
+        "TV Shows"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ChildCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].LocationType",
+       "jelly": null,
+       "jellyfin": "FileSystem",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.TotalRecordCount",
+       "jelly": 3,
+       "jellyfin": 2,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "home-latest-movies",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Items/Latest",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$",
+       "jelly": [
+        "Codec Test (2021)",
+        "Hi10 Test (2022)",
+        "Resume Test (2020)"
+       ],
+       "jellyfin": [
+        "Hi10 Test (2022)",
+        "Codec Test (2021)",
+        "Resume Test (2020)"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].Path",
+       "jelly": null,
+       "jellyfin": "\"/scratch/cache/opus-clients/run/media/Movies/Codec Test (2021)/Codec Test (2...",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "browse-movies",
+     "phase": "browse",
+     "inferred": false,
+     "request": "GET /Items",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "episodes",
+     "phase": "browse",
+     "inferred": false,
+     "request": "GET /Items",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Pilot",
+        "Second",
+        "Third"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot",
+        "Test Show - S01E02 - Second",
+        "Test Show - S01E03 - Third"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "item-movie",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Items/65139e557e0840a39e13c3369e3c2b33",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Height",
+       "jelly": null,
+       "jellyfin": 180,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.ProductionYear",
+       "jelly": null,
+       "jellyfin": 2020,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Width",
+       "jelly": null,
+       "jellyfin": 320,
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Trickplay.da1ac44f91f5502f952b96504d0ce197.320.Bandwidth",
+       "jelly": "$.Trickplay.da1ac44f91f5502f952b96504d0ce197.320.Bandwidth: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-movie",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/65139e557e0840a39e13c3369e3c2b33/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "stream-movie",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-hi10",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/1b3824ee3dd4f1bd63a886eeae7b6b3e/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "stream-hi10",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "play-path",
+       "path": "$",
+       "jelly": "/Videos/{id}/master.m3u8",
+       "jellyfin": "/videos/{id}/master.m3u8",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "AudioCodec",
+       "jelly": "mp1,mp2,mp3,aac,ac3,eac3,dts,mlp,truehd",
+       "jellyfin": "mp3,aac,ac3,eac3",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "EnableAudioVbrEncoding",
+       "jelly": null,
+       "jellyfin": "true",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "MaxFramerate",
+       "jelly": null,
+       "jellyfin": "5",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "MinSegments",
+       "jelly": "1",
+       "jellyfin": null,
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "TranscodeReasons",
+       "jelly": "DirectPlayError",
+       "jellyfin": "AudioCodecNotSupported,VideoProfileNotSupported",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "h264-level",
+       "jelly": null,
+       "jellyfin": "11",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "h264-profile",
+       "jelly": null,
+       "jellyfin": "high10",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "h264-videobitdepth",
+       "jelly": null,
+       "jellyfin": "10",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingUrl.path",
+       "jelly": "/Videos/{id}/master.m3u8",
+       "jellyfin": "/videos/{id}/master.m3u8",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingUrl.keys",
+       "jelly": [
+        "AudioBitrate",
+        "AudioCodec",
+        "AudioStreamIndex",
+        "MinSegments",
+        "RequireAvc",
+        "SegmentContainer",
+        "TranscodeReasons",
+        "VideoBitrate",
+        "VideoCodec"
+       ],
+       "jellyfin": [
+        "AudioBitrate",
+        "AudioCodec",
+        "AudioStreamIndex",
+        "EnableAudioVbrEncoding",
+        "MaxFramerate",
+        "RequireAvc",
+        "SegmentContainer",
+        "TranscodeReasons",
+        "VideoBitrate",
+        "VideoCodec",
+        "h264-level",
+        "h264-profile",
+        "h264-videobitdepth"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingUrl.values",
+       "jelly": {
+        "VideoCodec": "h264",
+        "AudioCodec": "mp1,mp2,mp3,aac,ac3,eac3,dts,mlp,truehd",
+        "SegmentContainer": "ts",
+        "MinSegments": "1",
+        "TranscodeReasons": "DirectPlayError"
+       },
+       "jellyfin": {
+        "VideoCodec": "h264",
+        "AudioCodec": "mp3,aac,ac3,eac3",
+        "SegmentContainer": "ts",
+        "TranscodeReasons": "AudioCodecNotSupported,VideoProfileNotSupported"
+       },
+       "impact": "degrade"
+      },
+      {
+       "kind": "fetch",
+       "path": "segment.ranges",
+       "jelly": null,
+       "jellyfin": "bytes",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-codec",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/87a4831594d4925cd8cf2eca583c2552/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].MediaStreams[].DeliveryMethod",
+       "jelly": "External",
+       "jellyfin": "Embed",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[2].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[2].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "stream-codec",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "DefaultSubtitleStreamIndex",
+       "jelly": 2,
+       "jellyfin": null,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-episode",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/cb2213d38981eb7d59d1d158620aad2f/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.MediaSources",
+       "jelly": [
+        "Pilot"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "stream-episode",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "socket",
+     "phase": "websocket",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 101,
+       "jellyfin": 403,
+       "impact": "degrade"
+      },
+      {
+       "kind": "socket-types",
+       "path": "$",
+       "jelly": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1
+       },
+       "jellyfin": {},
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "after-resume",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /UserItems/Resume",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Items[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2020,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "after-nextup",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Shows/NextUp",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Second"
+       ],
+       "jellyfin": [
+        "Test Show - S01E02 - Second"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "androidtv",
+   "client": "Jellyfin for Android TV",
+   "counts": {
+    "cosmetic": 415,
+    "break": 213,
+    "degrade": 89
+   },
+   "steps": [
+    {
+     "id": "login",
+     "phase": "login",
+     "inferred": false,
+     "request": "POST /Users/AuthenticateByName",
+     "differences": [
+      {
+       "kind": "model",
+       "path": "$.SessionInfo.HasCustomDeviceName",
+       "jelly": "$.SessionInfo.HasCustomDeviceName: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.SessionInfo.LastPlaybackCheckIn",
+       "jelly": "$.SessionInfo.LastPlaybackCheckIn: missing required DateTime",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.SessionInfo.SupportsMediaControl",
+       "jelly": "$.SessionInfo.SupportsMediaControl: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.SessionInfo.SupportsRemoteControl",
+       "jelly": "$.SessionInfo.SupportsRemoteControl: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnableMediaConversion",
+       "jelly": "$.User.Policy.EnableMediaConversion: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnablePublicSharing",
+       "jelly": "$.User.Policy.EnablePublicSharing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnableRemoteControlOfOtherUsers",
+       "jelly": "$.User.Policy.EnableRemoteControlOfOtherUsers: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnableSharedDeviceControl",
+       "jelly": "$.User.Policy.EnableSharedDeviceControl: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.EnableSyncTranscoding",
+       "jelly": "$.User.Policy.EnableSyncTranscoding: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.ForceRemoteSourceTranscoding",
+       "jelly": "$.User.Policy.ForceRemoteSourceTranscoding: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.User.Policy.RemoteClientBitrateLimit",
+       "jelly": "$.User.Policy.RemoteClientBitrateLimit: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "current-user",
+     "phase": "login",
+     "inferred": false,
+     "request": "GET /Users/Me",
+     "differences": [
+      {
+       "kind": "model",
+       "path": "$.Policy.EnableMediaConversion",
+       "jelly": "$.Policy.EnableMediaConversion: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Policy.EnablePublicSharing",
+       "jelly": "$.Policy.EnablePublicSharing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Policy.EnableRemoteControlOfOtherUsers",
+       "jelly": "$.Policy.EnableRemoteControlOfOtherUsers: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Policy.EnableSharedDeviceControl",
+       "jelly": "$.Policy.EnableSharedDeviceControl: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Policy.EnableSyncTranscoding",
+       "jelly": "$.Policy.EnableSyncTranscoding: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Policy.ForceRemoteSourceTranscoding",
+       "jelly": "$.Policy.ForceRemoteSourceTranscoding: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Policy.RemoteClientBitrateLimit",
+       "jelly": "$.Policy.RemoteClientBitrateLimit: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "display-preferences",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /DisplayPreferences/usersettings",
+     "differences": [
+      {
+       "kind": "model",
+       "path": "$.PrimaryImageHeight",
+       "jelly": "$.PrimaryImageHeight: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.PrimaryImageWidth",
+       "jelly": "$.PrimaryImageWidth: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.RememberIndexing",
+       "jelly": "$.RememberIndexing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.RememberSorting",
+       "jelly": "$.RememberSorting: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.ScrollDirection",
+       "jelly": "$.ScrollDirection: missing required ScrollDirection",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.ShowBackdrop",
+       "jelly": "$.ShowBackdrop: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.ShowSidebar",
+       "jelly": "$.ShowSidebar: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "views",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /UserViews",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Movies",
+        "Music",
+        "TV Shows"
+       ],
+       "jellyfin": [
+        "Movies",
+        "TV Shows"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ChildCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].LocationType",
+       "jelly": null,
+       "jellyfin": "FileSystem",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.TotalRecordCount",
+       "jelly": 3,
+       "jellyfin": 2,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "home-latest-movies",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Items/Latest",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$",
+       "jelly": [
+        "Codec Test (2021)",
+        "Hi10 Test (2022)",
+        "Resume Test (2020)"
+       ],
+       "jellyfin": [
+        "Hi10 Test (2022)",
+        "Codec Test (2021)",
+        "Resume Test (2020)"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].CanDelete",
+       "jelly": null,
+       "jellyfin": false,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].DateCreated",
+       "jelly": null,
+       "jellyfin": "2026-12-15T12:37:12.7058982Z",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "home-latest-tv",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Items/Latest",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$",
+       "jelly": [
+        "Second",
+        "Third",
+        "Pilot"
+       ],
+       "jellyfin": [
+        "Test Show"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "browse-movies",
+     "phase": "browse",
+     "inferred": false,
+     "request": "GET /Items",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.Items[].CanDelete",
+       "jelly": null,
+       "jellyfin": false,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].DateCreated",
+       "jelly": null,
+       "jellyfin": "2026-12-15T12:37:12.7058982Z",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "browse-tv",
+     "phase": "browse",
+     "inferred": false,
+     "request": "GET /Items",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Test Show (2019)"
+       ],
+       "jellyfin": [
+        "Test Show"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "item-movie",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Items/65139e557e0840a39e13c3369e3c2b33",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Height",
+       "jelly": null,
+       "jellyfin": 180,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.ProductionYear",
+       "jelly": null,
+       "jellyfin": 2020,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Width",
+       "jelly": null,
+       "jellyfin": 320,
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Trickplay.da1ac44f91f5502f952b96504d0ce197.320.Bandwidth",
+       "jelly": "$.Trickplay.da1ac44f91f5502f952b96504d0ce197.320.Bandwidth: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "item-series",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Items/a1f7a493cc4f9ef55412ded004dd23b1",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Name",
+       "jelly": "Test Show (2019)",
+       "jellyfin": "Test Show",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.ProductionYear",
+       "jelly": null,
+       "jellyfin": 2019,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.RecursiveItemCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.UserData.UnplayedItemCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "series-nextup",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Shows/NextUp",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Pilot"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].GenPtsInput",
+       "jelly": "$.Items[0].MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].HasSegments",
+       "jelly": "$.Items[0].MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].IgnoreDts",
+       "jelly": "$.Items[0].MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].IgnoreIndex",
+       "jelly": "$.Items[0].MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].IsInfiniteStream",
+       "jelly": "$.Items[0].MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.Items[0].MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].RequiresClosing",
+       "jelly": "$.Items[0].MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].RequiresLooping",
+       "jelly": "$.Items[0].MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].RequiresOpening",
+       "jelly": "$.Items[0].MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].SupportsProbing",
+       "jelly": "$.Items[0].MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.Items[0].MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.Items[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.Items[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.Items[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.Items[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.Items[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.Items[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].Trickplay.cd8ff9d8627559a1a5767222fa4d8503.320.Bandwidth",
+       "jelly": "$.Items[0].Trickplay.cd8ff9d8627559a1a5767222fa4d8503.320.Bandwidth: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "seasons",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Shows/a1f7a493cc4f9ef55412ded004dd23b1/Seasons",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.Items[].CanDelete",
+       "jelly": null,
+       "jellyfin": false,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].DateCreated",
+       "jelly": null,
+       "jellyfin": "2026-12-15T13:01:29.4433567Z",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].SeriesName",
+       "jelly": "Test Show (2019)",
+       "jellyfin": "Test Show",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].UserData.UnplayedItemCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "episodes",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Shows/a1f7a493cc4f9ef55412ded004dd23b1/Episodes",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Pilot",
+        "Second",
+        "Third"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot",
+        "Test Show - S01E02 - Second",
+        "Test Show - S01E03 - Third"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].GenPtsInput",
+       "jelly": "$.Items[0].MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].HasSegments",
+       "jelly": "$.Items[0].MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].IgnoreDts",
+       "jelly": "$.Items[0].MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].IgnoreIndex",
+       "jelly": "$.Items[0].MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].IsInfiniteStream",
+       "jelly": "$.Items[0].MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.Items[0].MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.Items[0].MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].RequiresClosing",
+       "jelly": "$.Items[0].MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].RequiresLooping",
+       "jelly": "$.Items[0].MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].RequiresOpening",
+       "jelly": "$.Items[0].MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].SupportsProbing",
+       "jelly": "$.Items[0].MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.Items[0].MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.Items[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.Items[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.Items[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.Items[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.Items[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.Items[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[0].Trickplay.cd8ff9d8627559a1a5767222fa4d8503.320.Bandwidth",
+       "jelly": "$.Items[0].Trickplay.cd8ff9d8627559a1a5767222fa4d8503.320.Bandwidth: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].GenPtsInput",
+       "jelly": "$.Items[1].MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].HasSegments",
+       "jelly": "$.Items[1].MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].IgnoreDts",
+       "jelly": "$.Items[1].MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].IgnoreIndex",
+       "jelly": "$.Items[1].MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].IsInfiniteStream",
+       "jelly": "$.Items[1].MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.Items[1].MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.Items[1].MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.Items[1].MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.Items[1].MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.Items[1].MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.Items[1].MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.Items[1].MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].RequiresClosing",
+       "jelly": "$.Items[1].MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].RequiresLooping",
+       "jelly": "$.Items[1].MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].RequiresOpening",
+       "jelly": "$.Items[1].MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].SupportsProbing",
+       "jelly": "$.Items[1].MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.Items[1].MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaStreams[0].IsOriginal",
+       "jelly": "$.Items[1].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.Items[1].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.Items[1].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaStreams[1].IsOriginal",
+       "jelly": "$.Items[1].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.Items[1].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.Items[1].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[1].Trickplay.91cdad188fcc57a9921e46483061af43.320.Bandwidth",
+       "jelly": "$.Items[1].Trickplay.91cdad188fcc57a9921e46483061af43.320.Bandwidth: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].GenPtsInput",
+       "jelly": "$.Items[2].MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].HasSegments",
+       "jelly": "$.Items[2].MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].IgnoreDts",
+       "jelly": "$.Items[2].MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].IgnoreIndex",
+       "jelly": "$.Items[2].MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].IsInfiniteStream",
+       "jelly": "$.Items[2].MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.Items[2].MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.Items[2].MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.Items[2].MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.Items[2].MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.Items[2].MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.Items[2].MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.Items[2].MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].RequiresClosing",
+       "jelly": "$.Items[2].MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].RequiresLooping",
+       "jelly": "$.Items[2].MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].RequiresOpening",
+       "jelly": "$.Items[2].MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].SupportsProbing",
+       "jelly": "$.Items[2].MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.Items[2].MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaStreams[0].IsOriginal",
+       "jelly": "$.Items[2].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.Items[2].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.Items[2].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaStreams[1].IsOriginal",
+       "jelly": "$.Items[2].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.Items[2].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.Items[2].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.Items[2].Trickplay.a6de35e3ae265dc8bca87d86a8dc9f97.320.Bandwidth",
+       "jelly": "$.Items[2].Trickplay.a6de35e3ae265dc8bca87d86a8dc9f97.320.Bandwidth: missing required Int",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-movie",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/65139e557e0840a39e13c3369e3c2b33/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "stream-movie",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "play-query",
+       "path": "container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "Container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "fetch",
+       "path": "stream.type",
+       "jelly": "video/mp4",
+       "jellyfin": "video/quicktime",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-hi10",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/1b3824ee3dd4f1bd63a886eeae7b6b3e/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "stream-hi10",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "play-path",
+       "path": "$",
+       "jelly": "/Videos/{id}/master.m3u8",
+       "jellyfin": "/videos/{id}/master.m3u8",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "EnableAudioVbrEncoding",
+       "jelly": null,
+       "jellyfin": "true",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "EnableSubtitlesInManifest",
+       "jelly": null,
+       "jellyfin": "True",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "MaxFramerate",
+       "jelly": null,
+       "jellyfin": "5",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "MinSegments",
+       "jelly": "1",
+       "jellyfin": null,
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "TranscodeReasons",
+       "jelly": "DirectPlayError",
+       "jellyfin": "AudioCodecNotSupported,VideoProfileNotSupported",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "aac-audiochannels",
+       "jelly": null,
+       "jellyfin": "8",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "h264-level",
+       "jelly": null,
+       "jellyfin": "11",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "h264-profile",
+       "jelly": null,
+       "jellyfin": "high,main,baseline,constrainedbaseline",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "h264-videobitdepth",
+       "jelly": null,
+       "jellyfin": "10",
+       "impact": "degrade"
+      },
+      {
+       "kind": "play-query",
+       "path": "hevc-profile",
+       "jelly": null,
+       "jellyfin": "main,main10",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingUrl.path",
+       "jelly": "/Videos/{id}/master.m3u8",
+       "jellyfin": "/videos/{id}/master.m3u8",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingUrl.keys",
+       "jelly": [
+        "AudioBitrate",
+        "AudioCodec",
+        "AudioStreamIndex",
+        "MaxHeight",
+        "MaxWidth",
+        "MinSegments",
+        "RequireAvc",
+        "SegmentContainer",
+        "TranscodeReasons",
+        "VideoBitrate",
+        "VideoCodec"
+       ],
+       "jellyfin": [
+        "AudioBitrate",
+        "AudioCodec",
+        "AudioStreamIndex",
+        "EnableAudioVbrEncoding",
+        "EnableSubtitlesInManifest",
+        "MaxFramerate",
+        "MaxHeight",
+        "MaxWidth",
+        "RequireAvc",
+        "SegmentContainer",
+        "TranscodeReasons",
+        "VideoBitrate",
+        "VideoCodec",
+        "aac-audiochannels",
+        "h264-level",
+        "h264-profile",
+        "h264-videobitdepth",
+        "hevc-profile"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingUrl.values",
+       "jelly": {
+        "VideoCodec": "hevc,h264",
+        "AudioCodec": "aac,ac3,eac3,mp3",
+        "SegmentContainer": "ts",
+        "MinSegments": "1",
+        "TranscodeReasons": "DirectPlayError"
+       },
+       "jellyfin": {
+        "VideoCodec": "hevc,h264",
+        "AudioCodec": "aac,ac3,eac3,mp3",
+        "SegmentContainer": "ts",
+        "TranscodeReasons": "AudioCodecNotSupported,VideoProfileNotSupported"
+       },
+       "impact": "degrade"
+      },
+      {
+       "kind": "fetch",
+       "path": "segment.ranges",
+       "jelly": null,
+       "jellyfin": "bytes",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-codec",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/87a4831594d4925cd8cf2eca583c2552/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].MediaStreams[].DeliveryMethod",
+       "jelly": "External",
+       "jellyfin": "Embed",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[2].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[2].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "stream-codec",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "DefaultSubtitleStreamIndex",
+       "jelly": 2,
+       "jellyfin": null,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-episode",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/cb2213d38981eb7d59d1d158620aad2f/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.MediaSources",
+       "jelly": [
+        "Pilot"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].GenPtsInput",
+       "jelly": "$.MediaSources[0].GenPtsInput: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].HasSegments",
+       "jelly": "$.MediaSources[0].HasSegments: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreDts",
+       "jelly": "$.MediaSources[0].IgnoreDts: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IgnoreIndex",
+       "jelly": "$.MediaSources[0].IgnoreIndex: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].IsInfiniteStream",
+       "jelly": "$.MediaSources[0].IsInfiniteStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[0].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsOriginal",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsOriginal: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].IsTextSubtitleStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream",
+       "jelly": "$.MediaSources[0].MediaStreams[1].SupportsExternalStream: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].ReadAtNativeFramerate",
+       "jelly": "$.MediaSources[0].ReadAtNativeFramerate: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresClosing",
+       "jelly": "$.MediaSources[0].RequiresClosing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresLooping",
+       "jelly": "$.MediaSources[0].RequiresLooping: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].RequiresOpening",
+       "jelly": "$.MediaSources[0].RequiresOpening: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].SupportsProbing",
+       "jelly": "$.MediaSources[0].SupportsProbing: missing required Boolean",
+       "jellyfin": null,
+       "impact": "break"
+      },
+      {
+       "kind": "model",
+       "path": "$.MediaSources[0].TranscodingSubProtocol",
+       "jelly": "$.MediaSources[0].TranscodingSubProtocol: missing required MediaStreamProtocol",
+       "jellyfin": null,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "stream-episode",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "play-query",
+       "path": "container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "Container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "fetch",
+       "path": "stream.type",
+       "jelly": "video/mp4",
+       "jellyfin": "video/quicktime",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "socket",
+     "phase": "websocket",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "socket-types",
+       "path": "$",
+       "jelly": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1
+       },
+       "jellyfin": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1,
+        "UserDataChanged": 2,
+        "LibraryChanged": 1
+       },
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "after-resume",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /UserItems/Resume",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.Items[].CanDelete",
+       "jelly": null,
+       "jellyfin": false,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].DateCreated",
+       "jelly": null,
+       "jellyfin": "2026-12-15T12:37:12.5143734Z",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2020,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.TotalRecordCount",
+       "jelly": 0,
+       "jellyfin": 1,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "after-nextup",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Shows/NextUp",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Second"
+       ],
+       "jellyfin": [
+        "Test Show - S01E02 - Second"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "infuse",
+   "client": "Infuse 8 (closed source; inferred)",
+   "counts": {
+    "degrade": 52,
+    "cosmetic": 294,
+    "break": 1
+   },
+   "steps": [
+    {
+     "id": "login",
+     "phase": "login",
+     "inferred": false,
+     "request": "POST /Users/AuthenticateByName",
+     "differences": [
+      {
+       "kind": "statuses",
+       "path": "$",
+       "jelly": [
+        200,
+        200,
+        429,
+        429,
+        429
+       ],
+       "jellyfin": [
+        200,
+        200,
+        200,
+        200,
+        200
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "current-user",
+     "phase": "login",
+     "inferred": false,
+     "request": "GET /Users/Me",
+     "differences": [
+      {
+       "kind": "statuses",
+       "path": "$",
+       "jelly": [
+        401,
+        200
+       ],
+       "jellyfin": [
+        401,
+        401,
+        200,
+        401,
+        401
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "views",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Users/ee97a75be65e44fb95761b1e31b96c85/Views",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 404,
+       "jellyfin": 200,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "sync-movies",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Users/ee97a75be65e44fb95761b1e31b96c85/Items",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.Items[].DateCreated",
+       "jelly": null,
+       "jellyfin": "2026-12-15T12:37:12.7058982Z",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaSources[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].Path",
+       "jelly": null,
+       "jellyfin": "\"/scratch/cache/opus-clients/run/media/Movies/Codec Test (2021)/Codec Test (2...",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Path",
+       "jelly": null,
+       "jellyfin": "\"/scratch/cache/opus-clients/run/media/Movies/Codec Test (2021)/Codec Test (2...",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].People",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionLocations",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProviderIds",
+       "jelly": null,
+       "jellyfin": {},
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].RemoteTrailers",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].SortName",
+       "jelly": null,
+       "jellyfin": "codec test (0000002021)",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Studios",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "sync-series",
+     "phase": "sync",
+     "inferred": true,
+     "request": "GET /Users/ee97a75be65e44fb95761b1e31b96c85/Items",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Test Show (2019)"
+       ],
+       "jellyfin": [
+        "Test Show"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "sync-episodes",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Users/ee97a75be65e44fb95761b1e31b96c85/Items",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Pilot",
+        "Second",
+        "Third"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot",
+        "Test Show - S01E02 - Second",
+        "Test Show - S01E03 - Third"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "item-movie",
+     "phase": "item",
+     "inferred": true,
+     "request": "GET /Users/ee97a75be65e44fb95761b1e31b96c85/Items/65139e557e0840a39e13c3369e3c2b33",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Height",
+       "jelly": null,
+       "jellyfin": 180,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.ProductionYear",
+       "jelly": null,
+       "jellyfin": 2020,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Width",
+       "jelly": null,
+       "jellyfin": 320,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "socket",
+     "phase": "websocket",
+     "inferred": true,
+     "differences": [
+      {
+       "kind": "socket-types",
+       "path": "$",
+       "jelly": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1
+       },
+       "jellyfin": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1,
+        "UserDataChanged": 1
+       },
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "after-sync-movies",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Users/ee97a75be65e44fb95761b1e31b96c85/Items",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.Items[].DateCreated",
+       "jelly": null,
+       "jellyfin": "2026-12-15T12:37:12.7058982Z",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaSources[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].Path",
+       "jelly": null,
+       "jellyfin": "\"/scratch/cache/opus-clients/run/media/Movies/Codec Test (2021)/Codec Test (2...",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Path",
+       "jelly": null,
+       "jellyfin": "\"/scratch/cache/opus-clients/run/media/Movies/Codec Test (2021)/Codec Test (2...",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].People",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionLocations",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProviderIds",
+       "jelly": null,
+       "jellyfin": {},
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].RemoteTrailers",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].SortName",
+       "jelly": null,
+       "jellyfin": "codec test (0000002021)",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Studios",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "kodi",
+   "client": "Jellyfin for Kodi (add-on mode)",
+   "counts": {
+    "break": 23,
+    "cosmetic": 425,
+    "degrade": 81
+   },
+   "steps": [
+    {
+     "id": "public-info",
+     "phase": "login",
+     "inferred": false,
+     "request": "GET /system/info/public",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 404,
+       "jellyfin": 200,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "validate-token",
+     "phase": "login",
+     "inferred": false,
+     "request": "GET /system/info",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 404,
+       "jellyfin": 200,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "views",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Views",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 404,
+       "jellyfin": 200,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "media-folders",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Items",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Codec Test (2021)",
+        "Hi10 Test (2022)",
+        "Pilot",
+        "Resume Test (2020)",
+        "Season 1",
+        "Second",
+        "Test Show (2019)",
+        "Third"
+       ],
+       "jellyfin": [
+        "Movies",
+        "TV Shows",
+        "Playlists"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.TotalRecordCount",
+       "jelly": 8,
+       "jellyfin": 3,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "library-movies",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Items/f137a2dd21bbc1b99aa5c0f6bf02a805",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.ChildCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.LocationType",
+       "jelly": null,
+       "jellyfin": "FileSystem",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "library-tv",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Items/767bffe4f11c93ef34b805451a696a4e",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.ChildCount",
+       "jelly": null,
+       "jellyfin": 1,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.LocationType",
+       "jelly": null,
+       "jellyfin": "FileSystem",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "sync-movie-count",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Items",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 400,
+       "jellyfin": 200,
+       "impact": "break"
+      },
+      {
+       "kind": "missing",
+       "path": "$.TotalRecordCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "required",
+       "path": "TotalRecordCount",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "sync-movies",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Items",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 400,
+       "jellyfin": 200,
+       "impact": "break"
+      },
+      {
+       "kind": "missing",
+       "path": "$.TotalRecordCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].Type",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].Id",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].Name",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].MediaSources",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].Path",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].UserData",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].ProviderIds",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "sync-shows",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Items",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 400,
+       "jellyfin": 200,
+       "impact": "break"
+      },
+      {
+       "kind": "missing",
+       "path": "$.TotalRecordCount",
+       "jelly": null,
+       "jellyfin": 1,
+       "impact": "degrade"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].Name",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].Id",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "sync-seasons",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Shows/a1f7a493cc4f9ef55412ded004dd23b1/Seasons",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 400,
+       "jellyfin": 200,
+       "impact": "break"
+      },
+      {
+       "kind": "missing",
+       "path": "$.TotalRecordCount",
+       "jelly": null,
+       "jellyfin": 1,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "sync-episodes",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Shows/a1f7a493cc4f9ef55412ded004dd23b1/Episodes",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 400,
+       "jellyfin": 200,
+       "impact": "break"
+      },
+      {
+       "kind": "missing",
+       "path": "$.TotalRecordCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].Path",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].IndexNumber",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      },
+      {
+       "kind": "required",
+       "path": "Items[*].SeasonId",
+       "jelly": "absent",
+       "jellyfin": "present",
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "home-latest",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Items/Latest",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 404,
+       "jellyfin": 200,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "item-movie",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Items/65139e557e0840a39e13c3369e3c2b33",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Height",
+       "jelly": null,
+       "jellyfin": 180,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.ProductionYear",
+       "jelly": null,
+       "jellyfin": 2020,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Width",
+       "jelly": null,
+       "jellyfin": 320,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-movie",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/65139e557e0840a39e13c3369e3c2b33/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "stream-movie",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "Container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-hi10",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/1b3824ee3dd4f1bd63a886eeae7b6b3e/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "stream-hi10",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-codec",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/87a4831594d4925cd8cf2eca583c2552/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].MediaStreams[].DeliveryMethod",
+       "jelly": "External",
+       "jellyfin": "Embed",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "stream-codec",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "DefaultSubtitleStreamIndex",
+       "jelly": 2,
+       "jellyfin": null,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-episode",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/cb2213d38981eb7d59d1d158620aad2f/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.MediaSources",
+       "jelly": [
+        "Pilot"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "stream-episode",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "Container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "mark-played",
+     "phase": "reporting",
+     "inferred": false,
+     "request": "POST /Users/864119a1693a460599eba952b30a79b9/PlayedItems/87a4831594d4925cd8cf2eca583c2552",
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 404,
+       "jellyfin": 200,
+       "impact": "break"
+      }
+     ]
+    },
+    {
+     "id": "socket",
+     "phase": "websocket",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "socket-types",
+       "path": "$",
+       "jelly": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1
+       },
+       "jellyfin": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1,
+        "UserDataChanged": 1
+       },
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "after-nextup",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Shows/NextUp",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Second"
+       ],
+       "jellyfin": [
+        "Test Show - S01E02 - Second"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "after-userdata",
+     "phase": "sync",
+     "inferred": false,
+     "request": "GET /Users/864119a1693a460599eba952b30a79b9/Items",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Codec Test (2021)",
+        "Pilot",
+        "Resume Test (2020)"
+       ],
+       "jellyfin": [
+        "Resume Test (2020)",
+        "Test Show - S01E01 - Pilot",
+        "Codec Test (2021)"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].DateCreated",
+       "jelly": null,
+       "jellyfin": "2026-12-15T12:37:12.7058982Z",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Etag",
+       "jelly": null,
+       "jellyfin": "cd5c58e775150322d8f111a1953a6cf3",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].LocalTrailerCount",
+       "jelly": null,
+       "jellyfin": 0,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaSources[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].Path",
+       "jelly": null,
+       "jellyfin": "\"/scratch/cache/opus-clients/run/media/Movies/Codec Test (2021)/Codec Test (2...",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Path",
+       "jelly": null,
+       "jellyfin": "\"/scratch/cache/opus-clients/run/media/Movies/Codec Test (2021)/Codec Test (2...",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].People",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionLocations",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProviderIds",
+       "jelly": null,
+       "jellyfin": {},
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].RemoteTrailers",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].SortName",
+       "jelly": null,
+       "jellyfin": "codec test (0000002021)",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Studios",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Taglines",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Tags",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "swiftfin",
+   "client": "Swiftfin (iOS, MPV player)",
+   "counts": {
+    "cosmetic": 808,
+    "degrade": 104
+   },
+   "steps": [
+    {
+     "id": "views",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /UserViews",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Movies",
+        "Music",
+        "TV Shows"
+       ],
+       "jellyfin": [
+        "Movies",
+        "TV Shows"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ChildCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].LocationType",
+       "jelly": null,
+       "jellyfin": "FileSystem",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.TotalRecordCount",
+       "jelly": 3,
+       "jellyfin": 2,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "home-latest-movies",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Items/Latest",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$",
+       "jelly": [
+        "Codec Test (2021)",
+        "Hi10 Test (2022)",
+        "Resume Test (2020)"
+       ],
+       "jellyfin": [
+        "Hi10 Test (2022)",
+        "Codec Test (2021)",
+        "Resume Test (2020)"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$[].Studios",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "home-latest-tv",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Items/Latest",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$",
+       "jelly": [
+        "Second",
+        "Third",
+        "Pilot"
+       ],
+       "jellyfin": [
+        "Test Show"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "browse-movies",
+     "phase": "browse",
+     "inferred": false,
+     "request": "GET /Items",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.Items[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Studios",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Items[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "browse-tv",
+     "phase": "browse",
+     "inferred": false,
+     "request": "GET /Items",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Test Show (2019)"
+       ],
+       "jellyfin": [
+        "Test Show"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "item-series",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Items/a1f7a493cc4f9ef55412ded004dd23b1",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Name",
+       "jelly": "Test Show (2019)",
+       "jellyfin": "Test Show",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.ProductionYear",
+       "jelly": null,
+       "jellyfin": 2019,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.RecursiveItemCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.UserData.UnplayedItemCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "seasons",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Shows/a1f7a493cc4f9ef55412ded004dd23b1/Seasons",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Items[].SeriesName",
+       "jelly": "Test Show (2019)",
+       "jellyfin": "Test Show",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].UserData.UnplayedItemCount",
+       "jelly": null,
+       "jellyfin": 3,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "episodes",
+     "phase": "item",
+     "inferred": false,
+     "request": "GET /Shows/a1f7a493cc4f9ef55412ded004dd23b1/Episodes",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Pilot",
+        "Second",
+        "Third"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot",
+        "Test Show - S01E02 - Second",
+        "Test Show - S01E03 - Third"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "item-movie",
+     "phase": "playback",
+     "inferred": false,
+     "request": "GET /Items/65139e557e0840a39e13c3369e3c2b33",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Height",
+       "jelly": null,
+       "jellyfin": 180,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.ProductionYear",
+       "jelly": null,
+       "jellyfin": 2020,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Width",
+       "jelly": null,
+       "jellyfin": 320,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-movie",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/65139e557e0840a39e13c3369e3c2b33/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "stream-movie",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "Container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "item-hi10",
+     "phase": "playback",
+     "inferred": false,
+     "request": "GET /Items/1b3824ee3dd4f1bd63a886eeae7b6b3e",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.Height",
+       "jelly": null,
+       "jellyfin": 180,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.ProductionYear",
+       "jelly": null,
+       "jellyfin": 2022,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Width",
+       "jelly": null,
+       "jellyfin": 320,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-hi10",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/1b3824ee3dd4f1bd63a886eeae7b6b3e/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "stream-hi10",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "item-codec",
+     "phase": "playback",
+     "inferred": false,
+     "request": "GET /Items/87a4831594d4925cd8cf2eca583c2552",
+     "differences": [
+      {
+       "kind": "missing",
+       "path": "$.Height",
+       "jelly": null,
+       "jellyfin": 180,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsTranscoding",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.ProductionYear",
+       "jelly": null,
+       "jellyfin": 2021,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Width",
+       "jelly": null,
+       "jellyfin": 320,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-codec",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/87a4831594d4925cd8cf2eca583c2552/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].MediaStreams[].BitDepth",
+       "jelly": null,
+       "jellyfin": 8,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].MediaStreams[].DeliveryMethod",
+       "jelly": "External",
+       "jellyfin": "Embed",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.MediaSources[].SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaSources[].TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "stream-codec",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "DefaultSubtitleStreamIndex",
+       "jelly": 2,
+       "jellyfin": null,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "item-episode",
+     "phase": "playback",
+     "inferred": false,
+     "request": "GET /Items/cb2213d38981eb7d59d1d158620aad2f",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Height",
+       "jelly": null,
+       "jellyfin": 180,
+       "impact": "degrade"
+      },
+      {
+       "kind": "items",
+       "path": "$.MediaSources",
+       "jelly": [
+        "Pilot"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot"
+       ],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.Name",
+       "jelly": "Pilot",
+       "jellyfin": "Test Show - S01E01 - Pilot",
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "$.SeriesName",
+       "jelly": "Test Show (2019)",
+       "jellyfin": "Test Show",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Width",
+       "jelly": null,
+       "jellyfin": 320,
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "playbackinfo-episode",
+     "phase": "playback",
+     "inferred": false,
+     "request": "POST /Items/cb2213d38981eb7d59d1d158620aad2f/PlaybackInfo",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.MediaSources",
+       "jelly": [
+        "Pilot"
+       ],
+       "jellyfin": [
+        "Test Show - S01E01 - Pilot"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "stream-episode",
+     "phase": "playback",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "decision",
+       "path": "Container",
+       "jelly": "mp4",
+       "jellyfin": "mov",
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "SupportsDirectStream",
+       "jelly": false,
+       "jellyfin": true,
+       "impact": "degrade"
+      },
+      {
+       "kind": "decision",
+       "path": "TranscodingSubProtocol",
+       "jelly": null,
+       "jellyfin": "http",
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "socket",
+     "phase": "websocket",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "socket-types",
+       "path": "$",
+       "jelly": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1
+       },
+       "jellyfin": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1,
+        "UserDataChanged": 1
+       },
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "after-resume",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /UserItems/Resume",
+     "differences": [
+      {
+       "kind": "value",
+       "path": "$.Items[].Container",
+       "jelly": "mp4",
+       "jellyfin": "mov,mp4,m4a,3gp,3g2,mj2",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Genres",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaStreams[].VideoRange",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].MediaStreams[].VideoRangeType",
+       "jelly": null,
+       "jellyfin": "Unknown",
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].ProductionYear",
+       "jelly": null,
+       "jellyfin": 2020,
+       "impact": "degrade"
+      },
+      {
+       "kind": "missing",
+       "path": "$.Items[].Studios",
+       "jelly": null,
+       "jellyfin": [],
+       "impact": "degrade"
+      }
+     ]
+    },
+    {
+     "id": "after-nextup",
+     "phase": "home",
+     "inferred": false,
+     "request": "GET /Shows/NextUp",
+     "differences": [
+      {
+       "kind": "items",
+       "path": "$.Items",
+       "jelly": [
+        "Second"
+       ],
+       "jellyfin": [
+        "Test Show - S01E02 - Second"
+       ],
+       "impact": "degrade"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
