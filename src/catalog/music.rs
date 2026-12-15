@@ -1,4 +1,4 @@
-use super::{Browse, Item, Page, browse, playlists};
+use super::{Browse, Item, Page, browse, contains, playlists};
 use crate::{ApiError, ApiResult, App, auth::User, library::MUSIC};
 use axum::{
     Extension, Json, Router,
@@ -410,8 +410,25 @@ async fn list(
     Extension(kind): Extension<&'static str>,
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
+    // Jellyfin 12.4 reads includeItemTypes and mediaTypes as the kinds of item an artist
+    // must have, and ignores person filters on artist lists.
+    let names_kind = |values: &str, kinds: &[&str]| {
+        values.is_empty() || kinds.iter().any(|kind| contains(values, kind))
+    };
+    if !names_kind(
+        &q.include_item_types,
+        &["Audio", "MusicAlbum", "MusicVideo"],
+    ) || !names_kind(&q.media_types, &["Audio"])
+    {
+        return Ok(Json(
+            json!({"Items":[],"TotalRecordCount":0,"StartIndex":q.start_index}),
+        ));
+    }
+    q.person.clear();
+    q.person_ids.clear();
     q.album_artists_only = kind == "AlbumArtist";
     q.include_item_types = if q.album_artists_only { ARTIST } else { kind }.into();
+    q.media_types.clear();
     browse(&app, &user, q, Page::Library).await
 }
 

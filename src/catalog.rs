@@ -3,6 +3,7 @@ mod collections;
 mod discovery;
 mod extras;
 mod facets;
+mod item_filters;
 mod music;
 mod next_up;
 mod playlists;
@@ -704,6 +705,54 @@ fn contains(values: &str, value: &str) -> bool {
 struct Browse {
     #[serde(skip)]
     album_artists_only: bool,
+    #[serde(alias = "IsHd")]
+    is_hd: Option<bool>,
+    #[serde(rename = "is4K", alias = "Is4K")]
+    is_4k: Option<bool>,
+    #[serde(rename = "is3D", alias = "Is3D")]
+    is_3d: Option<bool>,
+    #[serde(alias = "IsUnaired")]
+    is_unaired: Option<bool>,
+    #[serde(alias = "IsLocked")]
+    is_locked: Option<bool>,
+    #[serde(alias = "IsPlaceHolder")]
+    is_place_holder: Option<bool>,
+    #[serde(alias = "IsSeries")]
+    is_series: Option<bool>,
+    #[serde(alias = "IsNews")]
+    is_news: Option<bool>,
+    #[serde(alias = "IsKids")]
+    is_kids: Option<bool>,
+    #[serde(alias = "IsSports")]
+    is_sports: Option<bool>,
+    #[serde(alias = "SeriesStatus")]
+    series_status: String,
+    #[serde(alias = "HasOverview")]
+    has_overview: Option<bool>,
+    #[serde(alias = "HasImdbId")]
+    has_imdb_id: Option<bool>,
+    #[serde(alias = "HasTmdbId")]
+    has_tmdb_id: Option<bool>,
+    #[serde(alias = "HasTvdbId")]
+    has_tvdb_id: Option<bool>,
+    #[serde(alias = "HasOfficialRating")]
+    has_official_rating: Option<bool>,
+    #[serde(alias = "MinCommunityRating")]
+    min_community_rating: Option<f64>,
+    #[serde(alias = "MinPremiereDate")]
+    min_premiere_date: String,
+    #[serde(alias = "MaxPremiereDate")]
+    max_premiere_date: String,
+    #[serde(alias = "IndexNumber")]
+    index_number: Option<i64>,
+    #[serde(alias = "ParentIndexNumber")]
+    parent_index_number: Option<i64>,
+    #[serde(alias = "ImageTypes")]
+    image_types: String,
+    #[serde(alias = "MinWidth")]
+    min_width: Option<i64>,
+    #[serde(alias = "MinHeight")]
+    min_height: Option<i64>,
     #[serde(skip)]
     related: String,
     #[serde(alias = "Id")]
@@ -866,13 +915,24 @@ impl Browse {
                     CASE WHEN track IS NULL THEN '' ELSE printf('%04d ',track) END ||
                     entry.sort_name FROM music_tracks WHERE item_id=entry.id)"
             }
+            // Jellyfin sorts an episode as "season - episode - name", padded.
+            _ if self.sort_by.is_empty() => {
+                "CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',
+                    coalesce(entry.season_number,0),coalesce(entry.episode_number,0)) || entry.sort_name
+                    ELSE entry.sort_name END"
+            }
             _ => "entry.sort_name",
         }
     }
 
     fn ordering(&self) -> String {
         let mut directions = self.sort_order.split(',');
-        let first = directions.next().unwrap_or_default();
+        // Jellyfin 12.4 ignores sortOrder unless sortBy names an order.
+        let first = if self.sort_by.is_empty() {
+            ""
+        } else {
+            directions.next().unwrap_or_default()
+        };
         let mut order = Vec::new();
         for (i, key) in self.sort_by.split(',').enumerate() {
             let direction = if i == 0 {
@@ -887,7 +947,9 @@ impl Browse {
                 column.to_owned()
             });
         }
-        if self.sort_column(self.sort_by.split(',').next().unwrap_or_default()) == "entry.sort_name"
+        if self.sort_by.is_empty()
+            || self.sort_column(self.sort_by.split(',').next().unwrap_or_default())
+                == "entry.sort_name"
         {
             order.push("entry.name".to_owned());
         }
@@ -916,6 +978,12 @@ impl FromRequestParts<App> for Browse {
             Query::<Vec<(String, String)>>::try_from_uri(&parts.uri).map_err(bad_query)?;
         let mut merged = std::collections::BTreeMap::<String, String>::new();
         for (key, value) in pairs {
+            // Jellyfin 12.4 ignores a negative page window.
+            if matches!(key.to_ascii_lowercase().as_str(), "startindex" | "limit")
+                && value.parse::<i64>().is_ok_and(|number| number < 0)
+            {
+                continue;
+            }
             if let Some(existing) = merged.get_mut(&key) {
                 if !matches!(
                     key.to_ascii_lowercase().as_str(),
@@ -1156,6 +1224,7 @@ fn filtered(
     crate::access::restrict(&mut sql, user.hidden(), "entry.id");
     extras::restrict(&mut sql, query);
     facets::restrict(&mut sql, query);
+    item_filters::restrict(&mut sql, query);
     music::restrict(&mut sql, query, groups);
     if let Some(value) = query.has_subtitles {
         sql.push(" AND (")
@@ -1603,10 +1672,75 @@ fn lists_root(uri: &axum::http::Uri, query: &Browse) -> bool {
     !query.recursive
         && query.parent_id.is_empty()
         && pairs.iter().all(|(key, value)| {
+            let key = key.to_ascii_lowercase();
+            // Model binding drops enum values it does not know.
+            let known = |names: &[&str]| {
+                value.split(',').any(|part| {
+                    names
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(part.trim()))
+                })
+            };
             value.trim().is_empty()
-                || ROOT_LISTING_KEYS.contains(&key.to_ascii_lowercase().as_str())
+                || ROOT_LISTING_KEYS.contains(&key.as_str())
+                || (key == "includeitemtypes" && !known(&ITEM_KINDS))
+                || (key == "filters" && !known(&ITEM_FILTERS))
         })
 }
+
+/// Jellyfin 12.4's `BaseItemKind` names.
+const ITEM_KINDS: [&str; 37] = [
+    "AggregateFolder",
+    "Audio",
+    "AudioBook",
+    "BasePluginFolder",
+    "Book",
+    "BoxSet",
+    "Channel",
+    "ChannelFolderItem",
+    "CollectionFolder",
+    "Episode",
+    "Folder",
+    "Genre",
+    "ManualPlaylistsFolder",
+    "Movie",
+    "LiveTvChannel",
+    "LiveTvProgram",
+    "MusicAlbum",
+    "MusicArtist",
+    "MusicGenre",
+    "MusicVideo",
+    "Person",
+    "Photo",
+    "PhotoAlbum",
+    "Playlist",
+    "PlaylistsFolder",
+    "Program",
+    "Recording",
+    "Season",
+    "Series",
+    "Studio",
+    "Trailer",
+    "TvChannel",
+    "TvProgram",
+    "UserRootFolder",
+    "UserView",
+    "Video",
+    "Year",
+];
+
+/// Jellyfin 12.4's `ItemFilter` names.
+const ITEM_FILTERS: [&str; 9] = [
+    "IsFolder",
+    "IsNotFolder",
+    "IsUnplayed",
+    "IsPlayed",
+    "IsFavorite",
+    "IsResumable",
+    "Likes",
+    "Dislikes",
+    "IsFavoriteOrLikes",
+];
 
 async fn list(
     State(app): State<App>,
