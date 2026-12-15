@@ -1082,6 +1082,60 @@ fn anchored_slice<'a>(
     Ok(ids)
 }
 
+/// Similar items ranked by local similarity and the remote providers the item's library
+/// enables, paged as `query` asks. `None` when only local similarity applies.
+async fn ranked_similar(
+    app: &App,
+    user: &User,
+    kind: &str,
+    id: &str,
+    local: Browse,
+    page: Page,
+) -> ApiResult<Option<Json<Value>>> {
+    let Some(ranking) = crate::providers::similar(app, kind, id).await? else {
+        return Ok(None);
+    };
+    let mut everything = local.clone();
+    everything.start_index = 0;
+    everything.limit = None;
+    let Json(found) = browse(app, user, everything, page).await?;
+    let ids = found["Items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["Id"].as_str().map(String::from))
+        .collect();
+    let order = ranking.merge(ids);
+    let (start, limit) = (local.start_index as usize, local.limit);
+    let mut items = Vec::new();
+    if !order.is_empty() {
+        let mut query = local;
+        query.start_index = 0;
+        query.limit = None;
+        query.related.clear();
+        query.ids = order.join(",");
+        let Json(mut found) = browse(app, user, query, Page::Library).await?;
+        items = std::mem::take(&mut found["Items"])
+            .as_array_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let rank = |item: &Value| {
+            let id = item["Id"].as_str().unwrap_or_default();
+            order.iter().position(|entry| entry == id)
+        };
+        items.sort_by_key(rank);
+    }
+    let total = items.len();
+    let page: Vec<Value> = items
+        .into_iter()
+        .skip(start)
+        .take(limit.map_or(usize::MAX, |limit| limit as usize))
+        .collect();
+    Ok(Some(Json(
+        json!({"Items":page,"TotalRecordCount":total,"StartIndex":start}),
+    )))
+}
+
 async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiResult<Json<Value>> {
     if let Some(id) = &query.user_id {
         check_legacy_user(user, id)?;

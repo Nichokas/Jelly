@@ -68,6 +68,85 @@ pub(crate) async fn find(app: &App, kind: &str, imdb: &str) -> ApiResult<Option<
     Ok(found.first().and_then(tmdb_id))
 }
 
+/// TMDb's recommendations for the movie or series `id`, as TMDb ids, at most 500 of them.
+pub(crate) async fn recommendations(app: &App, kind: &str, id: u64) -> ApiResult<Vec<String>> {
+    const MAX: usize = 500;
+    let client = provider(app)?;
+    let mut ids = Vec::new();
+    let mut page = 1_u64;
+    loop {
+        let number = page.to_string();
+        // Jellyfin 12.4 sends this language list, which asks for no particular language.
+        let params = [("language", "null,en"), ("page", number.as_str())];
+        let data = client
+            .api(&format!("{kind}/{id}/recommendations"), &params)
+            .await?;
+        let results = data["results"].as_array().ok_or(UPSTREAM)?;
+        if results.is_empty() {
+            break;
+        }
+        ids.extend(
+            results
+                .iter()
+                .filter_map(|row| row["id"].as_u64())
+                .map(|id| id.to_string()),
+        );
+        let pages = data["total_pages"].as_u64().unwrap_or(1);
+        if page >= pages || ids.len() >= MAX {
+            break;
+        }
+        page += 1;
+    }
+    ids.truncate(MAX);
+    Ok(ids)
+}
+
+/// The details Jellyfin keeps from the TMDb person `id` and the URL of its first profile
+/// image, or `None` when TMDb has no such person.
+pub(crate) async fn person(app: &App, id: u64) -> ApiResult<Option<(Value, Option<String>)>> {
+    let client = provider(app)?;
+    let params = [
+        ("language", client.language.as_str()),
+        ("append_to_response", "external_ids,images"),
+    ];
+    let row = match client.api(&format!("person/{id}"), &params).await {
+        Ok(row) => row,
+        Err(crate::ApiError(axum::http::StatusCode::NOT_FOUND)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let found = row["id"].as_u64().ok_or(UPSTREAM)?;
+    let mut details = json!({"ProviderIds":{"Tmdb":found.to_string()}});
+    let imdb = row["imdb_id"]
+        .as_str()
+        .or_else(|| row["external_ids"]["imdb_id"].as_str())
+        .filter(|id| !id.trim().is_empty());
+    if let Some(imdb) = imdb {
+        details["ProviderIds"]["Imdb"] = json!(imdb);
+    }
+    let text = |key: &str| {
+        row[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    };
+    if let Some(biography) = text("biography") {
+        details["Overview"] = json!(biography);
+    }
+    for (key, field) in [("birthday", "PremiereDate"), ("deathday", "EndDate")] {
+        if let Some(date) = text(key).and_then(|date| date.parse::<chrono::NaiveDate>().ok()) {
+            details[field] = json!(format!("{date}T00:00:00.0000000Z"));
+        }
+    }
+    if let Some(place) = text("place_of_birth") {
+        details["ProductionLocations"] = json!([place]);
+    }
+    let image = row["images"]["profiles"][0]["file_path"]
+        .as_str()
+        .or_else(|| row["profile_path"].as_str())
+        .and_then(|path| images::url(path, "original"));
+    Ok(Some((details, image)))
+}
+
 /// Copies the IMDb and TheTVDB ids of a TMDb record into a result.
 fn external_ids(row: &Value, hit: &mut Value) {
     for (key, provider) in [("imdb_id", "Imdb"), ("tvdb_id", "Tvdb")] {

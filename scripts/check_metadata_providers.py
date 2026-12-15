@@ -55,6 +55,10 @@ def run(check, directory):
         '/ws/2/release/': {'releases': [
             {'id': 'not-a-uuid', 'title': 'Lightning', 'release-group': {'id': GROUP}},
             {'id': RELEASE, 'title': 'light', 'release-group': {'id': GROUP}}]},
+        f'/ws/2/release/{RELEASE}': {'id': RELEASE, 'title': 'light', 'date': '2019-02-01',
+                                     'release-group': {'id': GROUP}},
+        f'/ws/2/release-group/{GROUP}': {'id': GROUP, 'title': 'Light', 'first-release-date': '2018'},
+        f'/ws/2/artist/{ARTIST}': {'id': ARTIST, 'name': 'Sam Kit', 'life-span': {'begin': '1999'}},
         '/api/v1/json/test/artist-mb.php': {'artists': [{
             'idArtist': '111', 'strMusicBrainzID': ARTIST, 'strBiographyEN': '<b>Sam</b> and Kit.',
             'strArtistThumb': 'https://r2.theaudiodb.com/images/media/artist/thumb/sam.png',
@@ -201,10 +205,12 @@ def run(check, directory):
             light, = get('/Items?includeItemTypes=MusicAlbum&recursive=true')['Items']
             wait(lambda: get('/Items/' + light['Id'])['ImageTags'].get('Primary'))
             light = get('/Items/' + light['Id'])
-            assert light['Overview'] == 'An album.' and light['ProductionYear'] == 2019
+            # As in Jellyfin 12.4, TheAudioDB adds no album metadata by default and the year comes
+            # from the MusicBrainz release group.
+            assert 'Overview' not in light and light['ProductionYear'] == 2018, light
             assert light['ProviderIds'] == {'MusicBrainzAlbumArtist': ARTIST, 'MusicBrainzReleaseGroup': GROUP,
-                                            'MusicBrainzAlbum': RELEASE, 'AudioDbAlbum': '222',
-                                            'AudioDbArtist': '111'}
+                                            'MusicBrainzAlbum': RELEASE}
+            assert get(f"/Artists/Sam%20Kit")['ProductionYear'] == 1999
             query, = [params['query'] for path, params in log if path == '/ws/2/release/']
             assert query == ['"Light" AND artist:"Sam Kit"']
             assert not any(path == '/ws/2/artist/' for path, _ in log)

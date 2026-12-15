@@ -15,7 +15,7 @@ pub(crate) const IMAGE_ROOT: &str = "https://image.tmdb.org/t/p/";
 const PORTRAITS: usize = 15;
 
 pub(crate) use images::{image_types, picture, remote_images};
-pub(crate) use lookup::{find, search};
+pub(crate) use lookup::{find, person, recommendations, search};
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
 const UPSTREAM: ApiError = ApiError(StatusCode::BAD_GATEWAY);
 
