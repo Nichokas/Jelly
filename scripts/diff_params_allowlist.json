@@ -63,5 +63,665 @@
     "case": "GetQuickConnectState:*",
     "bucket": "endpoint-status",
     "reason": "With Quick Connect disabled Jelly intentionally returns 401 for Connect probes; scripts/check_quickconnect.py asserts that disabled-mode contract."
+  },
+  {
+    "case": "GetYears:baseline:valid",
+    "bucket": "default-list-scope",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:startIndex=1",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:limit=2",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:sortOrder=Ascending",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:parentId=-movies_view",
+    "bucket": "parent-and-recursive-scope",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:fields=Overview-Genres",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:excludeItemTypes=Episode",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:includeItemTypes=Movie",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:mediaTypes=Video",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:sortBy=SortName",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:enableUserData=true",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:enableUserData=false",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:imageTypeLimit=64",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:enableImageTypes=Primary",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:userId=-user",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:recursive=true",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:enableImages=true",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:single:enableImages=false",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortByxsortOrder",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortByxincludeItemTypes",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortByxfields",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortByxrecursive",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortByxparentId",
+    "bucket": "parent-and-recursive-scope",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortByxpaging",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortByxmediaTypes",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortOrderxincludeItemTypes",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortOrderxfields",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortOrderxrecursive",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortOrderxparentId",
+    "bucket": "parent-and-recursive-scope",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortOrderxpaging",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:sortOrderxmediaTypes",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:includeItemTypesxfields",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:includeItemTypesxrecursive",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:includeItemTypesxparentId",
+    "bucket": "parent-and-recursive-scope",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:includeItemTypesxpaging",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:includeItemTypesxmediaTypes",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:fieldsxrecursive",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:fieldsxparentId",
+    "bucket": "parent-and-recursive-scope",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:fieldsxpaging",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:fieldsxmediaTypes",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:recursivexparentId",
+    "bucket": "parent-and-recursive-scope",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:recursivexpaging",
+    "bucket": "inherited-baseline-response",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:recursivexmediaTypes",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:parentIdxpaging",
+    "bucket": "parent-and-recursive-scope",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:parentIdxmediaTypes",
+    "bucket": "parent-and-recursive-scope",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetYears:matrix:pagingxmediaTypes",
+    "bucket": "filter-semantics",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0's /Years TotalRecordCount counts every matching item that has a year, not the distinct years it returns (26 for 5 years in this fixture), so paging clients see phantom pages. Jelly counts the years it lists."
+  },
+  {
+    "case": "GetDisplayPreferences:unknown-query-guid:userId",
+    "bucket": "unknown-id-handling",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "GetChannelMappingOptions:baseline:valid",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "GetChannelMappingOptions:single:providerId=-unknown_guid",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "GetRecordingFolders:unknown-query-guid:userId",
+    "bucket": "unknown-id-handling",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "GetDefaultTimer:single:programId=-unknown_guid",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "GetPlaylistItems:unknown-query-guid:userId",
+    "bucket": "unknown-id-handling",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "GetRemoteSubtitles:baseline:valid",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "GetSubtitle:single:index=1",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "GetSubtitleWithTicks:single:index=1",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "CreateCollection:post:missing-name",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
+    "case": "GetChannels:single:startIndex=1",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 throws an argument error (400) when startIndex passes the end of an empty channel list; Jelly returns an empty page."
+  },
+  {
+    "case": "GetFallbackFont:baseline:valid",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: without a configured fallback font folder, Jellyfin 12.4.0 answers an unknown font name with an empty 200 body and no content type; Jelly answers 404."
+  },
+  {
+    "case": "GetAudioStream:single:params=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:tag=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:deviceProfileId=-unknown_guid",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:playSessionId=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:segmentContainer=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:segmentLength=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:minSegments=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:mediaSourceId=-audio",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:deviceId=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:enableAutoStreamCopy=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:enableAutoStreamCopy=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:allowVideoStreamCopy=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:allowVideoStreamCopy=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:allowAudioStreamCopy=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:allowAudioStreamCopy=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:profile=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:copyTimestamps=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:copyTimestamps=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:subtitleStreamIndex=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:maxRefFrames=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:requireAvc=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:requireAvc=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:deInterlace=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:deInterlace=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:requireNonAnamorphic=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:requireNonAnamorphic=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:cpuCoreLimit=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:enableMpegtsM2TsMode=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:enableMpegtsM2TsMode=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:subtitleCodec=srt",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:transcodeReasons=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:audioStreamIndex=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:videoStreamIndex=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:context=Streaming",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:streamOptions=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:enableAudioVbrEncoding=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetAudioStream:single:enableAudioVbrEncoding=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetAudioStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:params=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:tag=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:deviceProfileId=-unknown_guid",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:playSessionId=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:segmentContainer=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:segmentLength=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:minSegments=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:mediaSourceId=-movie",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:deviceId=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:enableAutoStreamCopy=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:enableAutoStreamCopy=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:allowVideoStreamCopy=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:allowVideoStreamCopy=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:allowAudioStreamCopy=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:allowAudioStreamCopy=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:profile=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:copyTimestamps=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:copyTimestamps=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:subtitleStreamIndex=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:maxRefFrames=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:requireAvc=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:requireAvc=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:deInterlace=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:deInterlace=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:requireNonAnamorphic=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:requireNonAnamorphic=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:cpuCoreLimit=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:enableMpegtsM2TsMode=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:enableMpegtsM2TsMode=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:subtitleCodec=srt",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:transcodeReasons=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:audioStreamIndex=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:videoStreamIndex=1",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:context=Streaming",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:streamOptions=x",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:enableAudioVbrEncoding=true",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
+  },
+  {
+    "case": "GetVideoStream:single:enableAudioVbrEncoding=false",
+    "bucket": "content-negotiation",
+    "reason": "Same accepted direct-play decision as the allowlisted GetVideoStream baseline: this parameter does not request another container, codec or encoding limit, and upstream's content type equals its default-remux baseline. Explicit transcode parameters are not allowlisted."
   }
 ]
