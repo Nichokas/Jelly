@@ -297,7 +297,7 @@ def metadata(directory):
         sidecar.write_text('<movie><title>Second title</title></movie>')
         refresh()
         assert get('/Items?searchTerm=second')['Items'][0]['Id'] == item
-        assert not get('/Items?searchTerm=jardin')['Items'] and 'Genres' not in get(detail)
+        assert not get('/Items?searchTerm=jardin')['Items'] and get(detail)['Genres'] == []
         assert not get('/Studios')['Items'] and not get('/Persons')['Items']
         assert get('/Genres')['TotalRecordCount'] == 1
         request(address, '/Items/' + info['People'][0]['Id'], token, status=404)

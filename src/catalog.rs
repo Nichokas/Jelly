@@ -311,6 +311,16 @@ pub struct Item {
     play_count: i64,
     last_played: Option<String>,
     rating: Option<f64>,
+    /// The file, relative to the media root. Folders have none.
+    #[sqlx(default)]
+    path: Option<String>,
+    #[sqlx(default)]
+    mtime_ns: Option<i64>,
+    #[sqlx(default)]
+    sort_name: Option<String>,
+    /// Unix seconds when the file, or a folder's first file, was indexed.
+    #[sqlx(default)]
+    added: Option<i64>,
 }
 
 impl Item {
@@ -339,7 +349,7 @@ impl Item {
             "LastPlayedDate":self.last_played, "PlayedPercentage":percent})
     }
 
-    pub fn source(&self) -> ApiResult<Value> {
+    pub fn source(&self, app: &App) -> ApiResult<Value> {
         if self.child_count.is_some() {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
@@ -371,11 +381,85 @@ impl Item {
             "GenPtsInput":false, "IsInfiniteStream":false, "RequiresOpening":false,
             "RequiresClosing":false, "RequiresLooping":false, "SupportsProbing":true,
             "HasSegments":false, "DefaultAudioStreamIndex":audio, "MediaStreams":streams,
-            "MediaAttachments":attachments, "RequiredHttpHeaders":{}, "Formats":[]});
+            "MediaAttachments":attachments, "RequiredHttpHeaders":{}, "Formats":[],
+            "ETag":self.etag(), "Path":self.absolute_path(app)});
         if self.media_type() == "Video" {
             source["VideoType"] = json!("VideoFile");
         }
         Ok(source)
+    }
+
+    /// Changes whenever the file, its child count or its stored metadata changes.
+    fn etag(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for part in [
+            self.id.as_str(),
+            &self.size.to_string(),
+            &self.mtime_ns.unwrap_or_default().to_string(),
+            &self.child_count.unwrap_or_default().to_string(),
+            self.metadata.as_deref().unwrap_or_default(),
+        ] {
+            hash.update(part.as_bytes());
+            hash.update([0]);
+        }
+        hash.finalize()[..16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn absolute_path(&self, app: &App) -> Option<String> {
+        let path = self.path.as_ref()?;
+        Some(app.root.join(path).to_string_lossy().into_owned())
+    }
+
+    /// `Fields` values Jellyfin answers for every item, with an empty list or object when the
+    /// item has no such metadata. Kodi reads `Path` and `Etag` with `dict[...]`.
+    fn requested_fields(&self, app: &App, fields: &str, dto: &mut Value) {
+        let wants = |field| fields == "*" || contains(fields, field);
+        if wants("Path")
+            && let Some(path) = self.absolute_path(app)
+        {
+            dto["Path"] = json!(path);
+        }
+        if wants("DateCreated")
+            && let Some(added) = self
+                .added
+                .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+        {
+            dto["DateCreated"] = json!(added.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        }
+        if wants("SortName") {
+            dto["SortName"] = json!(self.sort_name);
+        }
+        if wants("Etag") {
+            dto["Etag"] = json!(self.etag());
+        }
+        if wants("CanDelete") {
+            // Jelly deletes collections and playlists, never library files.
+            dto["CanDelete"] = json!(false);
+        }
+        let mut lists = vec![
+            ("Genres", json!([])),
+            ("People", json!([])),
+            ("Studios", json!([])),
+            ("Tags", json!([])),
+            ("Taglines", json!([])),
+            ("RemoteTrailers", json!([])),
+            ("ProviderIds", json!({})),
+        ];
+        if self.kind == "Movie" {
+            lists.push(("ProductionLocations", json!([])));
+        }
+        for (field, empty) in lists {
+            if wants(field) && dto.get(field).is_none_or(Value::is_null) {
+                dto[field] = empty;
+            }
+        }
+        if wants("Genres") && dto.get("GenreItems").is_none_or(Value::is_null) {
+            dto["GenreItems"] = json!([]);
+        }
     }
 
     fn dto(&self, app: &App, user: &User, fields: &str) -> ApiResult<Value> {
@@ -409,6 +493,7 @@ impl Item {
                 dto[key] = value.clone();
             }
         }
+        self.requested_fields(app, fields, &mut dto);
         if let Some(season) = self.season_number {
             dto["SeriesId"] = json!(self.series_id);
             dto["SeriesName"] = json!(self.series_name);
@@ -443,7 +528,7 @@ impl Item {
             || contains(fields, "MediaStreams")
             || contains(fields, "MediaSources")
         {
-            let source = self.source()?;
+            let source = self.source(app)?;
             if previews && let Some(streams) = source["MediaStreams"].as_array() {
                 let manifest = crate::trickplay::manifest(&self.id, self.duration_ticks, streams);
                 if !manifest.is_null() {
@@ -789,7 +874,11 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
     CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id) END child_count,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played, coalesce(favorite,0) favorite,
-    coalesce(play_count,0) play_count,last_played,rating,";
+    coalesce(play_count,0) play_count,last_played,rating,items.path path,items.mtime_ns mtime_ns,
+    entry.sort_name sort_name,CASE WHEN entry.kind IN ('Season','Series')
+        THEN (SELECT min(added) FROM items WHERE id IN
+            (SELECT id FROM entries WHERE series_id=entry.id OR parent_id=entry.id))
+        ELSE items.added END added,";
 
 const STREAMS: &str = "streams, (SELECT json_group_array(json(stream) ORDER BY stream_index)
     FROM subtitles WHERE owner=entry.id) external";
@@ -1253,6 +1342,11 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
     crate::versions::attach(app, user, &mut items).await?;
+    if contains(&query.fields, "LocalTrailerCount") {
+        for item in &mut items {
+            extras::counts(app, item).await?;
+        }
+    }
     if query.enable_images != Some(false) {
         artwork::attach(app, &mut items).await?;
     } else {

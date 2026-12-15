@@ -227,7 +227,7 @@ async fn negotiate(
     config: &Value,
     client: &Client,
 ) -> ApiResult<Option<Value>> {
-    let mut source = item.source()?;
+    let mut source = item.source(app)?;
     let streams = source["MediaStreams"]
         .as_array()
         .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;

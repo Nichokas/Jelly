@@ -55,6 +55,6 @@ def run(check, directory):
         assert check.request(address, route, token) == detail
         check.request(address, route + '/Refresh?replaceAllMetadata=true', token, method='POST', status=204)
         restored = check.request(address, route, token)
-        assert restored['Name'] == 'New local title' and 'Genres' not in restored
+        assert restored['Name'] == 'New local title' and restored['Genres'] == []
         assert not check.request(address, '/Items?searchTerm=edited', token)['Items']
     print('PASS: metadata editor permissions, updates, restart, NFO reset and search')

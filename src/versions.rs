@@ -136,7 +136,7 @@ pub async fn attach(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()
         item["MediaSourceCount"] = json!(1 + ids.len());
         if let Some(sources) = item.get_mut("MediaSources").and_then(Value::as_array_mut) {
             for id in ids {
-                sources.push(catalog::find(app, user, id).await?.source()?);
+                sources.push(catalog::find(app, user, id).await?.source(app)?);
             }
         }
     }

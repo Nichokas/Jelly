@@ -113,4 +113,19 @@ def run(check, directory):
         assert not get(f'/UserItems/{film["Id"]}/UserData')['Played']
         assert raw(address, 'POST', f'{legacy}/FavoriteItems/{film["Id"]}', token)[1]['IsFavorite']
         assert raw(address, 'GET', legacy + '/Items/Resume', token)[1] == get('/UserItems/Resume')
+
+        # B7: Kodi reads Path and Etag with dict[...], and requested lists come back empty, not absent.
+        wanted = 'Path,DateCreated,Etag,SortName,ProviderIds,Genres,People,Studios,Tags,Taglines,' \
+                 'ProductionLocations,RemoteTrailers,MediaSources,LocalTrailerCount'
+        status, page = raw(address, 'GET', f'{legacy}/Items?Ids={film["Id"]}&Fields={wanted}', token)
+        row, = page['Items']
+        assert row['Path'] == str(movie.resolve()) and row['MediaSources'][0]['Path'] == row['Path'], row
+        assert row['Path'].rsplit('/', 1)[1] == movie.name
+        assert row['DateCreated'].endswith('Z') and row['SortName'] == 'film', row
+        assert len(row['Etag']) == 32 and row['ProviderIds'] == {} and row['LocalTrailerCount'] == 0
+        for key in ('Genres', 'People', 'Studios', 'Tags', 'Taglines', 'ProductionLocations', 'RemoteTrailers'):
+            assert row[key] == [], key
+        assert raw(address, 'GET', f'{legacy}/Items?Ids={film["Id"]}&Fields=Etag', token)[1]['Items'][0]['Etag'] \
+            == row['Etag']
+        assert 'Path' not in get(f'/Items?ids={film["Id"]}')['Items'][0]
     print('PASS: client compatibility')
