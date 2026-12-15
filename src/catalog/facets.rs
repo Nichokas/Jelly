@@ -148,9 +148,65 @@ pub(super) async fn options(
     Ok(result)
 }
 
-fn dto(app: &App, (kind, id, name): (String, String, String)) -> Value {
-    json!({"Type":kind, "Id":id, "Name":name, "ServerId":app.server_id,
-        "MediaType":"Unknown","ImageTags":{},"BackdropImageTags":[]})
+fn dto(app: &App, (kind, id, name): (String, String, String), detailed: bool) -> Value {
+    let mut item = json!({"Type":kind, "Id":id, "Name":name, "ServerId":app.server_id,
+        "MediaType":"Unknown","LocationType":"FileSystem","ChannelId":Value::Null,
+        "ImageTags":{},"ImageBlurHashes":{},"BackdropImageTags":[]});
+    if detailed || item["Type"] != "Genre" {
+        item["UserData"] = super::blank_user_data(&id);
+    }
+    item
+}
+
+async fn inherit_genre_images(app: &App, items: &mut [Value], aspect_ratio: bool) -> ApiResult<()> {
+    let genres: Vec<String> = items
+        .iter()
+        .filter(|item| item["Type"] == "Genre" && !item["ImageTags"]["Primary"].is_string())
+        .filter_map(|item| item["Id"].as_str().map(str::to_owned))
+        .collect();
+    if genres.is_empty() {
+        return Ok(());
+    }
+    let mut sql = QueryBuilder::new(
+        "SELECT entity_id,min(owner) FROM facets WHERE kind='Genre' AND entity_id IN (",
+    );
+    let mut separated = sql.separated(",");
+    for id in &genres {
+        separated.push_bind(id);
+    }
+    sql.push(
+        ") AND owner IN (SELECT owner FROM item_images WHERE image_type='Primary')
+         GROUP BY entity_id",
+    );
+    let rows: Vec<(String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
+    let owners: Vec<String> = rows.iter().map(|(_, owner)| owner.clone()).collect();
+    let mut sources: Vec<Value> = owners.iter().map(|owner| json!({"Id":owner})).collect();
+    crate::artwork::attach(app, &mut sources).await?;
+    for item in items {
+        let Some(entity) = item["Id"].as_str() else {
+            continue;
+        };
+        let Some(index) = rows.iter().position(|(id, _)| id == entity) else {
+            continue;
+        };
+        let Some(source) = sources.get(index) else {
+            continue;
+        };
+        let primary = &source["ImageTags"]["Primary"];
+        if primary.is_string() {
+            item["ImageTags"]["Primary"] = primary.clone();
+            item["ImageBlurHashes"]["Primary"] = source["ImageBlurHashes"]["Primary"].clone();
+            if aspect_ratio {
+                let ratio = source["PrimaryImageAspectRatio"]
+                    .as_f64()
+                    .or_else(|| primary.as_str().and_then(crate::artwork::cached_aspect));
+                if let Some(ratio) = ratio {
+                    item["PrimaryImageAspectRatio"] = json!(ratio);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn list(
@@ -203,8 +259,10 @@ async fn list(
             .await?
     };
     transaction.commit().await?;
-    let mut items: Vec<_> = rows.into_iter().map(|row| dto(&app, row)).collect();
+    let mut items: Vec<_> = rows.into_iter().map(|row| dto(&app, row, false)).collect();
     crate::artwork::attach(&app, &mut items).await?;
+    inherit_genre_images(&app, &mut items, false).await?;
+    crate::artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
     ))
@@ -212,6 +270,7 @@ async fn list(
 
 async fn named(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
@@ -222,19 +281,97 @@ async fn named(
             .fetch_optional(&app.db)
             .await?
             .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    with_images(&app, row).await
+    with_images(&app, row, &user).await
 }
 
-pub(super) async fn by_id(app: &App, id: &str) -> ApiResult<Json<Value>> {
+pub(super) async fn by_id(app: &App, id: &str, user: &User) -> ApiResult<Json<Value>> {
     let row = sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE entity_id=? AND kind IN ('Genre','Studio','Person') LIMIT 1")
         .bind(id.replace('-', "")).fetch_optional(&app.db).await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    with_images(app, row).await
+    with_images(app, row, user).await
 }
 
-async fn with_images(app: &App, row: (String, String, String)) -> ApiResult<Json<Value>> {
-    let mut item = [dto(app, row)];
+pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) -> ApiResult<()> {
+    let Some(id) = item["Id"].as_str().map(str::to_owned) else {
+        return Ok(());
+    };
+    let kind = item["Type"].as_str().unwrap_or_default().to_owned();
+    let name = item["Name"].as_str().unwrap_or_default().to_owned();
+    let counts: Vec<(Option<String>, i64)> = sqlx::query_as(
+        "SELECT entries.kind,count(DISTINCT facets.owner) FROM facets
+         LEFT JOIN entries ON entries.id=facets.owner
+         WHERE facets.entity_id=? GROUP BY entries.kind",
+    )
+    .bind(&id)
+    .fetch_all(&app.db)
+    .await?;
+    let count = |wanted: &str| {
+        counts
+            .iter()
+            .find(|(kind, _)| kind.as_deref() == Some(wanted))
+            .map_or(0, |(_, count)| *count)
+    };
+    let movies = count("Movie");
+    let series = count("Series");
+    let episodes = count("Episode");
+    let songs = count("Audio");
+    let child_count: i64 = counts.iter().map(|(_, count)| count).sum();
+    let sort_name = if kind == "Year" {
+        format!("{name:0>10}")
+    } else if kind == "Person" {
+        name.clone()
+    } else {
+        name.to_lowercase()
+    };
+    item["AlbumCount"] = json!(0);
+    item["ArtistCount"] = json!(0);
+    item["CanDelete"] = json!(false);
+    item["CanDownload"] = json!(false);
+    item["Chapters"] = json!([]);
+    item["ChildCount"] = json!(child_count);
+    item["DateCreated"] = json!("0001-01-01T00:00:00Z");
+    item["DisplayPreferencesId"] = json!(id);
+    item["EnableMediaSourceDisplay"] = json!(true);
+    item["EpisodeCount"] = json!(episodes);
+    item["Etag"] = json!(item["Id"].clone());
+    item["ExternalUrls"] = json!([]);
+    item["GenreItems"] = json!([]);
+    item["Genres"] = json!([]);
+    item["LocalTrailerCount"] = json!(0);
+    item["LockData"] = json!(false);
+    item["LockedFields"] = json!([]);
+    item["MovieCount"] = json!(movies);
+    item["MusicVideoCount"] = json!(0);
+    item["ParentId"] = Value::Null;
+    item["Path"] = json!(format!("/metadata/{kind}/{name}"));
+    item["People"] = json!([]);
+    item["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
+    item["ProgramCount"] = json!(0);
+    item["ProviderIds"] = json!({});
+    item["RemoteTrailers"] = json!([]);
+    item["SeriesCount"] = json!(series);
+    item["SongCount"] = json!(songs);
+    item["SortName"] = json!(sort_name);
+    item["SpecialFeatureCount"] = json!(0);
+    item["Studios"] = json!([]);
+    item["Taglines"] = json!([]);
+    item["Tags"] = json!([]);
+    item["TrailerCount"] = json!(0);
+    if let Some(user_data) = item.get_mut("UserData") {
+        user_data["Key"] = json!(format!("{kind}-{name}"));
+    }
+    Ok(())
+}
+
+async fn with_images(
+    app: &App,
+    row: (String, String, String),
+    user: &User,
+) -> ApiResult<Json<Value>> {
+    let mut item = [dto(app, row, true)];
     crate::artwork::attach(app, &mut item).await?;
+    inherit_genre_images(app, &mut item, true).await?;
+    complete_detail(app, user, &mut item[0]).await?;
     crate::providers::attach(app, &mut item).await?;
     let [item] = item;
     Ok(Json(item))

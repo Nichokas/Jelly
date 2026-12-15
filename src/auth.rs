@@ -593,6 +593,9 @@ pub async fn require(
             .execute(&app.db)
             .await?;
     }
+    if let Some(response) = crate::validation::validate_identifiers(&request) {
+        return Ok(response);
+    }
     request.extensions_mut().insert(user);
     if let Some(token) = token {
         request.extensions_mut().insert(token);

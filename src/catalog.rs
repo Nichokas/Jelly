@@ -21,7 +21,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, QueryBuilder, Sqlite};
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -267,8 +267,13 @@ async fn counts(
     crate::access::restrict(&mut sql, user.hidden(), "id");
     let (total, movies, songs, series, episodes): (i64, i64, i64, i64, i64) =
         sql.build_query_as().fetch_one(&app.db).await?;
+    let box_sets: i64 = sqlx::query_scalar("SELECT count(*) FROM collections")
+        .fetch_one(&app.db)
+        .await?;
     Ok(Json(
-        json!({"ItemCount":total+artists+albums,"ArtistCount":artists,"AlbumCount":albums,"MovieCount":movies,"SongCount":songs,"SeriesCount":series,"EpisodeCount":episodes}),
+        json!({"ItemCount":total+artists+albums,"ArtistCount":artists,"AlbumCount":albums,
+            "BookCount":0,"BoxSetCount":box_sets,"EpisodeCount":episodes,"MovieCount":movies,
+            "MusicVideoCount":0,"ProgramCount":0,"SeriesCount":series,"SongCount":songs,"TrailerCount":0}),
     ))
 }
 
@@ -281,6 +286,10 @@ pub struct Item {
     series_id: Option<String>,
     series_name: Option<String>,
     season_name: Option<String>,
+    path: Option<String>,
+    added: Option<i64>,
+    mtime_ns: Option<i64>,
+    series_studio: Option<String>,
     #[sqlx(skip)]
     music: Option<Value>,
     metadata: Option<String>,
@@ -300,6 +309,10 @@ pub struct Item {
     play_count: i64,
     last_played: Option<String>,
     rating: Option<f64>,
+    has_subtitles: bool,
+    has_lyrics: bool,
+    #[sqlx(skip)]
+    unplayed_count: Option<i64>,
 }
 
 impl Item {
@@ -312,20 +325,29 @@ impl Item {
     }
 
     pub fn user_data(&self) -> Value {
-        let percent = self
-            .duration_ticks
-            .filter(|duration| *duration > 0)
-            .map(|duration| {
-                if self.played && self.position == 0 {
-                    100.0
-                } else {
-                    100.0 * self.position as f64 / duration as f64
-                }
-            });
-        json!({"ItemId":self.id, "Key":self.id, "PlaybackPositionTicks":self.position,
-            "Rating":self.rating,"Likes":self.rating.map(|rating| rating>=6.5),
-            "Played":self.played, "IsFavorite":self.favorite, "PlayCount":self.play_count,
-            "LastPlayedDate":self.last_played, "PlayedPercentage":percent})
+        let mut data = json!({"ItemId":self.id, "Key":self.id,
+            "PlaybackPositionTicks":self.position, "Played":self.played,
+            "IsFavorite":self.favorite, "PlayCount":self.play_count});
+        if let Some(rating) = self.rating {
+            data["Rating"] = json!(rating);
+            data["Likes"] = json!(rating >= 6.5);
+        }
+        if let Some(last_played) = &self.last_played {
+            data["LastPlayedDate"] = json!(last_played);
+        }
+        if self.position > 0
+            && let Some(percent) = self
+                .duration_ticks
+                .filter(|duration| *duration > 0)
+                .map(|duration| 100.0 * self.position as f64 / duration as f64)
+        {
+            data["PlayedPercentage"] = json!(percent);
+        }
+        if matches!(self.kind.as_str(), "Series" | "Season") {
+            data["PlayedPercentage"] = json!(if self.played { 100.0 } else { 0.0 });
+            data["UnplayedItemCount"] = json!(self.unplayed_count.unwrap_or_default());
+        }
+        data
     }
 
     pub fn source(&self) -> ApiResult<Value> {
@@ -357,11 +379,48 @@ impl Item {
     }
 
     fn dto(&self, app: &App, user: &User, fields: &str) -> ApiResult<Value> {
+        let detailed = fields == "*";
         let mut dto = json!({"Id":self.id,"Name":self.name,"ServerId":app.server_id,"Type":self.kind,
             "IsFolder":self.child_count.is_some(), "MediaType":self.media_type(), "LocationType":"FileSystem",
-            "ParentId":self.parent_id,
-            "RunTimeTicks":self.duration_ticks,"UserData":self.user_data(),"ImageTags":{},
-            "BackdropImageTags":[],"PlayAccess":if user.can_play() {"Full"} else {"None"}});
+            "ChannelId":Value::Null, "UserData":self.user_data(),"ImageTags":{},
+            "ImageBlurHashes":{},"BackdropImageTags":[]});
+        if detailed {
+            let created = self
+                .added
+                .and_then(chrono::DateTime::from_timestamp_secs)
+                .map(|date| date.to_rfc3339())
+                .unwrap_or_else(|| "0001-01-01T00:00:00Z".to_owned());
+            dto["ParentId"] = json!(self.parent_id);
+            dto["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
+            dto["CanDelete"] = json!(user.is_admin(app));
+            dto["CanDownload"] = json!(user.can_download(app));
+            dto["Chapters"] = json!([]);
+            dto["DateCreated"] = json!(created);
+            dto["DisplayPreferencesId"] = json!(self.id);
+            dto["EnableMediaSourceDisplay"] = json!(true);
+            dto["Etag"] = json!(format!("{:x}", self.mtime_ns.unwrap_or_default()));
+            dto["LockData"] = json!(false);
+            dto["LockedFields"] = json!([]);
+            dto["Path"] = json!(self.path.clone().unwrap_or_default());
+            let sort_name = self
+                .name
+                .strip_prefix("The ")
+                .unwrap_or(&self.name)
+                .to_lowercase();
+            dto["SortName"] = json!(sort_name);
+        }
+        if let Some(duration) = self.duration_ticks {
+            dto["RunTimeTicks"] = json!(duration);
+        }
+        if self.kind == "Series" {
+            dto["AirDays"] = json!([]);
+        }
+        if self.has_subtitles && self.media_type() == "Video" {
+            dto["HasSubtitles"] = json!(true);
+        }
+        if self.kind == "Audio" {
+            dto["HasLyrics"] = json!(self.has_lyrics);
+        }
         if let Some(metadata) = &self.metadata {
             let values: serde_json::Map<String, Value> = serde_json::from_str(metadata)
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -384,7 +443,59 @@ impl Item {
         }
         if let Some(data) = &self.music {
             for (key, value) in data.as_object().unwrap() {
+                let aggregate = matches!(
+                    key.as_str(),
+                    "SongCount" | "AlbumCount" | "RecursiveItemCount"
+                );
+                let genre = matches!(key.as_str(), "Genres" | "GenreItems");
+                if (aggregate || genre) && !detailed && !contains(fields, "Genres") {
+                    continue;
+                }
+                if aggregate && !detailed {
+                    continue;
+                }
                 dto[key] = value.clone();
+            }
+        }
+        if contains(fields, "Genres") {
+            if dto.get("Genres").is_none() {
+                dto["Genres"] = json!([]);
+            }
+            if dto.get("GenreItems").is_none() {
+                dto["GenreItems"] = json!([]);
+            }
+        }
+        if detailed {
+            for key in [
+                "GenreItems",
+                "Genres",
+                "People",
+                "RemoteTrailers",
+                "Studios",
+                "Taglines",
+                "Tags",
+            ] {
+                if dto.get(key).is_none() {
+                    dto[key] = json!([]);
+                }
+            }
+            if dto.get("ProviderIds").is_none() {
+                dto["ProviderIds"] = json!({});
+            }
+            if dto.get("ExternalUrls").is_none() {
+                let mut urls = Vec::new();
+                if let Some(imdb) = dto["ProviderIds"]["Imdb"].as_str() {
+                    urls.push(
+                        json!({"Name":"IMDb","Url":format!("https://www.imdb.com/title/{imdb}")}),
+                    );
+                }
+                dto["ExternalUrls"] = json!(urls);
+            }
+            if self.kind == "Movie" && dto.get("ProductionLocations").is_none() {
+                dto["ProductionLocations"] = json!([]);
+            }
+            if let Some(studio) = &self.series_studio {
+                dto["SeriesStudio"] = json!(studio);
             }
         }
         if let Some(season) = self.season_number {
@@ -405,14 +516,29 @@ impl Item {
             extras::describe(&mut dto, kind);
         }
         if let Some(count) = self.child_count {
-            dto["ChildCount"] = json!(count);
-            dto["DisplayPreferencesId"] = json!(self.id);
+            if detailed {
+                dto["ChildCount"] = json!(count);
+                dto["DateLastMediaAdded"] = dto["DateCreated"].clone();
+                dto["RecursiveItemCount"] = json!(count);
+            }
             return Ok(dto);
         }
         dto["Container"] = json!(self.container);
-        dto["MediaSourceCount"] = json!(1);
         if self.media_type() == "Video" {
             dto["VideoType"] = json!("VideoFile");
+            if detailed {
+                dto["Trickplay"] = json!({});
+                if let Ok(streams) = serde_json::from_str::<Vec<Value>>(&self.streams)
+                    && let Some(video) = streams.iter().find(|stream| stream["Type"] == "Video")
+                {
+                    if video["Width"].is_number() {
+                        dto["Width"] = video["Width"].clone();
+                    }
+                    if video["Height"].is_number() {
+                        dto["Height"] = video["Height"].clone();
+                    }
+                }
+            }
         }
         let previews =
             self.media_type() == "Video" && (fields == "*" || contains(fields, "Trickplay"));
@@ -439,6 +565,11 @@ impl Item {
     }
 }
 
+pub(super) fn blank_user_data(id: &str) -> Value {
+    json!({"ItemId":id,"Key":id,"PlaybackPositionTicks":0,
+        "Played":false,"IsFavorite":false,"PlayCount":0})
+}
+
 fn contains(values: &str, value: &str) -> bool {
     values
         .split(',')
@@ -456,6 +587,8 @@ struct Browse {
     id: String,
     #[serde(alias = "EnableImages")]
     enable_images: Option<bool>,
+    #[serde(alias = "EnableImageTypes")]
+    enable_image_types: String,
     #[serde(alias = "IncludeArtists")]
     include_artists: Option<bool>,
     #[serde(alias = "IncludeGenres")]
@@ -735,9 +868,14 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
     CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id) END child_count,
+    items.path,items.added,items.mtime_ns,
+    (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played, coalesce(favorite,0) favorite,
-    coalesce(play_count,0) play_count,last_played,rating,";
+    coalesce(play_count,0) play_count,last_played,rating,
+    (EXISTS(SELECT 1 FROM json_each(items.streams) WHERE value->>'Type'='Subtitle')
+        OR EXISTS(SELECT 1 FROM subtitles WHERE owner=entry.id)) has_subtitles,
+    EXISTS(SELECT 1 FROM lyrics WHERE owner=entry.id) has_lyrics,";
 
 const STREAMS: &str = "streams, (SELECT json_group_array(json(stream) ORDER BY stream_index)
     FROM subtitles WHERE owner=entry.id) external";
@@ -1058,6 +1196,44 @@ fn filtered(
     sql
 }
 
+async fn unplayed_counts(
+    db: &mut SqliteConnection,
+    user: &User,
+    rows: &mut [Item],
+) -> ApiResult<()> {
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter(|row| matches!(row.kind.as_str(), "Series" | "Season"))
+        .map(|row| row.id.as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut sql = QueryBuilder::new(
+        "SELECT entry.id,count(ep.id) FROM entries entry
+         JOIN entries ep ON ep.kind='Episode' AND (
+            (entry.kind='Series' AND ep.series_id=entry.id)
+            OR (entry.kind='Season' AND ep.parent_id=entry.id))
+         LEFT JOIN progress p ON p.item_id=ep.id AND p.user_id=",
+    );
+    sql.push_bind(user.id.clone())
+        .push(" WHERE entry.id IN (SELECT value FROM json_each(");
+    sql.push_bind(json!(ids).to_string()).push(
+        ")) AND coalesce(p.played,0)=0
+         AND ep.id NOT IN (SELECT alternate FROM video_versions)",
+    );
+    crate::access::restrict(&mut sql, user.hidden(), "ep.id");
+    sql.push(" GROUP BY entry.id");
+    let counts: Vec<(String, i64)> = sql.build_query_as().fetch_all(db).await?;
+    let counts: std::collections::HashMap<_, _> = counts.into_iter().collect();
+    for row in rows {
+        if let Some(count) = counts.get(&row.id) {
+            row.unplayed_count = Some(*count);
+        }
+    }
+    Ok(())
+}
+
 fn anchored_slice<'a>(
     mut ids: &'a [String],
     start: Option<&str>,
@@ -1087,7 +1263,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         check_legacy_user(user, id)?;
     }
     let term = search_key(&query.search_term);
-    let original_term = std::mem::replace(&mut query.search_term, term);
+    query.search_term = term;
     let adjacent = matches!(page, Page::Episodes | Page::Seasons | Page::Library)
         .then_some(query.adjacent_to.as_str())
         .filter(|s| !s.is_empty());
@@ -1180,6 +1356,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     }
     let mut rows = sql.build_query_as::<Item>().fetch_all(&mut *tx).await?;
     music::attach(&mut tx, user, rows.iter_mut()).await?;
+    unplayed_counts(&mut tx, user, &mut rows).await?;
     let total: i64 = if query.enable_total_record_count == Some(false) {
         0
     } else if let Some(total) = anchored_total {
@@ -1201,16 +1378,8 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
     crate::versions::attach(app, user, &mut items).await?;
-    if query.enable_images != Some(false) {
-        artwork::attach(app, &mut items).await?;
-    } else {
-        for item in &mut items {
-            if let Some(map) = item.as_object_mut() {
-                map.remove("ImageTags");
-                map.remove("BackdropImageTags");
-            }
-        }
-    }
+    artwork::attach(app, &mut items).await?;
+    artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
     if query.enable_user_data == Some(false) {
         for item in &mut items {
             if let Some(fields) = item.as_object_mut() {
@@ -1220,10 +1389,36 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     }
     if matches!(page, Page::Hints) {
         for item in &mut items {
-            *item = json!({"ItemId":item["Id"],"Id":item["Id"],"Name":item["Name"],"MatchedTerm":original_term,
-                "Album":item["Album"],"AlbumId":item["AlbumId"],"AlbumArtist":item["AlbumArtist"],"Artists":item.get("Artists").cloned().unwrap_or_else(||json!([])),
-                "Type":item["Type"],"MediaType":item["MediaType"],"IsFolder":item["IsFolder"],"Series":item["SeriesName"],
-                "IndexNumber":item["IndexNumber"],"ParentIndexNumber":item["ParentIndexNumber"],"PrimaryImageTag":item["ImageTags"]["Primary"]});
+            let mut hint = json!({"ItemId":item["Id"],"Id":item["Id"],"Name":item["Name"],
+                "Artists":item.get("Artists").cloned().unwrap_or_else(||json!([])),
+                "Type":item["Type"],"MediaType":item["MediaType"],"ChannelId":Value::Null});
+            for key in [
+                "Album",
+                "AlbumId",
+                "AlbumArtist",
+                "IndexNumber",
+                "ParentIndexNumber",
+                "ProductionYear",
+                "RunTimeTicks",
+                "PrimaryImageAspectRatio",
+            ] {
+                if !item[key].is_null() {
+                    hint[key] = item[key].clone();
+                }
+            }
+            if item["IsFolder"] == true {
+                hint["IsFolder"] = json!(true);
+            }
+            if !item["SeriesName"].is_null() {
+                hint["Series"] = item["SeriesName"].clone();
+            }
+            if let Some(tag) = item["ImageTags"]["Primary"].as_str() {
+                hint["PrimaryImageTag"] = json!(tag);
+                if let Some(ratio) = crate::artwork::cached_aspect(tag) {
+                    hint["PrimaryImageAspectRatio"] = json!(ratio);
+                }
+            }
+            *item = hint;
         }
         return Ok(Json(json!({"SearchHints":items,"TotalRecordCount":total})));
     }
@@ -1462,13 +1657,21 @@ async fn detail(
             if let Some(group) = music::detail(&app, &user, &id).await? {
                 return Ok(group);
             }
-            return facets::by_id(&app, &id).await;
+            return facets::by_id(&app, &id, &user).await;
         }
         Err(error) => return Err(error),
     };
     crate::versions::attach(&app, &user, std::slice::from_mut(&mut item)).await?;
     extras::counts(&app, &mut item).await?;
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
+    let image_tag = item["ImageTags"]["Primary"]
+        .as_str()
+        .or_else(|| item["SeriesPrimaryImageTag"].as_str());
+    if item["PrimaryImageAspectRatio"].is_null()
+        && let Some(ratio) = image_tag.and_then(artwork::cached_aspect)
+    {
+        item["PrimaryImageAspectRatio"] = json!(ratio);
+    }
     Ok(Json(item))
 }
 

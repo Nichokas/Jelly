@@ -32,3 +32,4 @@ walkdir = "2"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "server", "service", "http1"] }
 tower-service = "0.3"
+blurhash = "0.2.3"
