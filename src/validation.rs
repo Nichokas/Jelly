@@ -240,6 +240,46 @@ fn validate_query(path: &str, query: Option<&str>) -> Option<Response> {
     None
 }
 
+/// The parent of a list on these routes must exist: Jellyfin 12.4 throws an argument error
+/// (400) for an unknown `parentId`. Other lists ignore it or come back empty.
+pub fn checked_parent(request: &Request) -> Option<String> {
+    let path = request.uri().path();
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let is = |names: &[&str]| {
+        segments.len() == names.len()
+            && segments
+                .iter()
+                .zip(names)
+                .all(|(segment, name)| *name == "*" || segment.eq_ignore_ascii_case(name))
+    };
+    let listed = [
+        &["Artists"][..],
+        &["Artists", "AlbumArtists"],
+        &["Genres"],
+        &["MusicGenres"],
+        &["Items"],
+        &["Users", "*", "Items"],
+        &["Items", "Filters"],
+        &["Studios"],
+        &["Years"],
+    ]
+    .iter()
+    .any(|names| is(names));
+    if !listed {
+        return None;
+    }
+    query_value(request, "parentId").filter(|value| valid_uuid(value))
+}
+
+/// A query parameter's value, matching the name without regard to case.
+pub fn query_value(request: &Request, name: &str) -> Option<String> {
+    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(request.uri().query()?).ok()?;
+    pairs
+        .into_iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value)
+}
+
 pub fn validate_identifiers(request: &Request) -> Option<Response> {
     let path = request.uri().path();
     validate_path(path).or_else(|| validate_query(path, request.uri().query()))

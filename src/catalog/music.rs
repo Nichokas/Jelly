@@ -1,4 +1,6 @@
-use super::{Browse, Item, Page, browse, contains, playlists};
+use super::{
+    Browse, Item, Page, anonymous, browse, contains, no_items, playlists, strip_user_fields,
+};
 use crate::{ApiError, ApiResult, App, auth::User, library::MUSIC};
 use axum::{
     Extension, Json, Router,
@@ -463,9 +465,14 @@ async fn named(
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     Path(name): Path<String>,
+    query: Browse,
 ) -> ApiResult<Json<Value>> {
     let (id, _) = lookup(&app, &user, &name, kind, true).await?;
-    detail(&app, &user, &id, true).await?.ok_or(NOT_FOUND)
+    let Json(mut item) = detail(&app, &user, &id, true).await?.ok_or(NOT_FOUND)?;
+    if anonymous(&app, &user, &query).await? {
+        strip_user_fields(&mut item);
+    }
+    Ok(Json(item))
 }
 
 /// A music group as a list row (`detailed` false) or as a full item detail.
@@ -555,6 +562,9 @@ async fn similar(
     Path(id): Path<String>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
+    if anonymous(&app, &user, &q).await? {
+        return Ok(no_items());
+    }
     related(&app, &user, &id, kind, q).await
 }
 

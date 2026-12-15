@@ -601,6 +601,22 @@ pub async fn require(
     if !download_denied && let Some(response) = crate::validation::validate_identifiers(&request) {
         return Ok(response);
     }
+    // A hidden parent answers like an unknown one, so the status reveals nothing.
+    if let Some(parent) = crate::validation::checked_parent(&request)
+        && (!crate::catalog::known_parent(&app, &parent).await?
+            || crate::access::check(&app.db, user.hidden(), &parent.replace('-', ""))
+                .await
+                .is_err())
+    {
+        return Ok(crate::exception(StatusCode::BAD_REQUEST));
+    }
+    // `/Items` looks the requested user up first and throws when there is none.
+    if request.uri().path().eq_ignore_ascii_case("/Items")
+        && let Some(id) = crate::validation::query_value(&request, "userId")
+        && crate::catalog::unknown_user(&app, &user, &id).await?
+    {
+        return Ok(crate::exception(StatusCode::NOT_FOUND));
+    }
     request.extensions_mut().insert(user);
     if let Some(token) = token {
         request.extensions_mut().insert(token);

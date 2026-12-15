@@ -1,4 +1,7 @@
-use super::{Browse, Page, Projection, browse, contains, filtered, find};
+use super::{
+    Browse, Page, Projection, anonymous, browse, contains, filtered, find, no_items,
+    strip_user_fields,
+};
 use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
     Extension, Json, Router,
@@ -227,6 +230,9 @@ async fn list(
     Extension(kind): Extension<&'static str>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    if anonymous(&app, &user, &query).await? {
+        query.enable_user_data = Some(false);
+    }
     let search = std::mem::take(&mut query.search_term);
     query.recursive = true;
     if !query.appears_in_item_id.is_empty() {
@@ -323,6 +329,7 @@ async fn named(
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     Path(name): Path<String>,
+    query: Browse,
 ) -> ApiResult<Json<Value>> {
     let mut row: Option<(String, String, String)> =
         sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE kind=? AND name=? LIMIT 1")
@@ -341,7 +348,12 @@ async fn named(
         row =
             audio.map(|(kind, name)| (kind.clone(), crate::metadata::facet_id(&kind, &name), name));
     }
-    with_images(&app, row.ok_or(ApiError(StatusCode::NOT_FOUND))?, &user).await
+    let Json(mut item) =
+        with_images(&app, row.ok_or(ApiError(StatusCode::NOT_FOUND))?, &user).await?;
+    if anonymous(&app, &user, &query).await? {
+        strip_user_fields(&mut item);
+    }
+    Ok(Json(item))
 }
 
 pub(super) async fn by_id(app: &App, id: &str, user: &User) -> ApiResult<Json<Value>> {
@@ -472,6 +484,9 @@ async fn similar(
     Path(id): Path<String>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    if anonymous(&app, &user, &query).await? {
+        return Ok(no_items());
+    }
     let item = match find(&app, &user, &id).await {
         Ok(item) if item.kind != "Audio" => item,
         Ok(_) | Err(ApiError(StatusCode::NOT_FOUND)) => {

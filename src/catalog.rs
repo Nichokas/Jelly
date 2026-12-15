@@ -219,6 +219,28 @@ fn as_folder(view: &mut Value) {
 
 pub(crate) const ROOT: &str = "df669d811b67485585d42af438320d77";
 
+/// Latest items and filter lists treat an unknown `parentId` as absent, as in Jellyfin 12.4.
+async fn ignore_unknown_parent(app: &App, query: &mut Browse) -> ApiResult<()> {
+    if !query.parent_id.is_empty() && !known_parent(app, &query.parent_id).await? {
+        query.parent_id.clear();
+    }
+    Ok(())
+}
+
+/// Whether an ID names anything a list can sit below: a folder, view, item or entity.
+pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
+    let id = id.replace('-', "").to_ascii_lowercase();
+    if matches!(id.as_str(), ROOT | playlists::FOLDER | collections::FOLDER)
+        || artwork::owner_name(app, &id).await?.is_some()
+    {
+        return Ok(true);
+    }
+    Ok(crate::environment::views(app)
+        .await?
+        .iter()
+        .any(|view| view["Id"] == id))
+}
+
 async fn root(
     State(app): State<App>,
     Extension(user): Extension<User>,
@@ -342,8 +364,9 @@ async fn filters(
     State(app): State<App>,
     Extension(user): Extension<User>,
     uri: axum::http::Uri,
-    query: Browse,
+    mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    ignore_unknown_parent(&app, &mut query).await?;
     if program_filter(&uri) {
         return Ok(Json(
             json!({"Genres":[],"Tags":[],"AudioLanguages":[],"SubtitleLanguages":[]}),
@@ -1471,7 +1494,13 @@ fn anchored_slice<'a>(
 
 async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiResult<Json<Value>> {
     if let Some(id) = &query.user_id {
-        check_legacy_user(user, id)?;
+        // Library lists answer an administrator's unknown userId without user data, as
+        // Jellyfin 12.4 does. Per-user pages still need the caller's own ID.
+        if !matches!(page, Page::Latest | Page::Resume) && unknown_user(app, user, id).await? {
+            query.enable_user_data = Some(false);
+        } else {
+            check_legacy_user(user, id)?;
+        }
     }
     let term = search_key(&query.search_term);
     query.search_term = term;
@@ -1837,6 +1866,7 @@ async fn latest(
     Extension(user): Extension<User>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    ignore_unknown_parent(&app, &mut query).await?;
     let config = user.configuration(&app).await?;
     if config["HidePlayedInLatest"] == true && !contains(&query.filters, "IsPlayed") {
         query.is_played.get_or_insert(false);
@@ -1884,6 +1914,50 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         music::attach(&mut db, user, std::iter::once(&mut item)).await?;
     }
     Ok(item)
+}
+
+/// Whether an administrator named a well-formed user ID that no account has.
+pub(crate) async fn unknown_user(app: &App, user: &User, user_id: &str) -> ApiResult<bool> {
+    let Ok(id) = uuid::Uuid::parse_str(user_id) else {
+        return Ok(false);
+    };
+    let id = id.simple().to_string();
+    if id == user.id || !user.is_admin(app) {
+        return Ok(false);
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=?)")
+        .bind(id)
+        .fetch_one(&app.db)
+        .await?;
+    Ok(!exists)
+}
+
+/// Whether the request names an unknown user, which Jellyfin 12.4 answers as if no user
+/// had asked.
+async fn anonymous(app: &App, user: &User, query: &Browse) -> ApiResult<bool> {
+    match &query.user_id {
+        Some(id) => unknown_user(app, user, id).await,
+        None => Ok(false),
+    }
+}
+
+/// The fields a detail only carries for a known user.
+fn strip_user_fields(item: &mut Value) {
+    if let Some(fields) = item.as_object_mut() {
+        for key in [
+            "UserData",
+            "PlayAccess",
+            "CumulativeRunTimeTicks",
+            "DateLastMediaAdded",
+        ] {
+            fields.remove(key);
+        }
+    }
+}
+
+/// Similarity needs a user: Jellyfin 12.4 finds nothing for an unknown one.
+fn no_items() -> Json<Value> {
+    Json(json!({"Items":[],"TotalRecordCount":0,"StartIndex":0}))
 }
 
 fn check_legacy_user(user: &User, user_id: &str) -> ApiResult<()> {
