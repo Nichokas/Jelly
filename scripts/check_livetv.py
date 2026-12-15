@@ -216,6 +216,9 @@ def run(check, directory):
         assert detail['Name'] == 'Night Shift' and detail['Overview'] == 'A long night & a short fuse.'
         assert detail['ChannelName'] == 'News One' and detail['Type'] == 'Program'
         get(f'/LiveTv/Programs/{uuid.uuid4().hex}', status=404)
+        # Jellyfin Web opens a program or channel details page through the item routes.
+        assert get(f'/Items/{first["Id"]}') == detail
+        assert get(f'/Items/{ids["Movie Max"]}')['Name'] == 'Movie Max'
 
         recommended = get('/LiveTv/Programs/Recommended')
         assert 'Morning News' not in names(recommended) and recommended['TotalRecordCount'] == 8
@@ -307,6 +310,13 @@ def timers(check, directory, password, path, now):
         token = check.login(address, password)
         # Administrators manage Live TV whatever EnableLiveTvManagement reports, as in Jellyfin.
         assert check.request(address, '/Users/Me', token)['Policy']['IsAdministrator']
+        # Without Live TV access a guide program is not an item either.
+        viewer = check.request(address, '/Users/New', token, data={'Name': 'nolive', 'Password': password})['Id']
+        check.request(address, f'/Users/{viewer}/Policy', token, status=204, data=dict(
+            check.request(address, f'/Users/{viewer}', token)['Policy'], EnableLiveTvAccess=False))
+        nolive = check.login(address, password, 'nolive')
+        airing = check.request(address, '/LiveTv/Programs?limit=1', token)['Items'][0]['Id']
+        check.request(address, f'/Items/{airing}', nolive, status=404)
 
         def get(route, status=200):
             return check.request(address, route, token, status=status)

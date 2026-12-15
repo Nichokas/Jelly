@@ -623,6 +623,32 @@ async fn recommended(
     search(app, user, params, true).await
 }
 
+/// A guide program or channel by ID, as `GET /Items/{id}` returns it for the details page.
+/// `None` for other IDs and for accounts without Live TV access.
+pub async fn item(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> {
+    let Ok(id) = uuid(id) else {
+        return Ok(None);
+    };
+    if !user.watches_live_tv(app) {
+        return Ok(None);
+    }
+    let guide = xmltv::load(app).await;
+    let marks = timers::marks(app, &guide).await?;
+    if let Some(program) = guide.programs.iter().find(|program| program.id == id) {
+        let mut dto = program_dto(app, &guide, program, true);
+        timers::mark(&mut dto, &marks);
+        return Ok(Some(dto));
+    }
+    Ok(guide
+        .channels
+        .iter()
+        .position(|channel| channel.id == id)
+        .map(|index| {
+            let current = current_programs(&guide, Utc::now())[index];
+            channel_dto(app, &guide, &marks, index, current)
+        }))
+}
+
 async fn program(
     State(app): State<App>,
     Extension(user): Extension<User>,

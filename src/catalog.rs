@@ -1462,6 +1462,9 @@ async fn detail(
             if let Some(group) = music::detail(&app, &user, &id).await? {
                 return Ok(group);
             }
+            if let Some(entry) = crate::livetv::item(&app, &user, &id).await? {
+                return Ok(Json(entry));
+            }
             return facets::by_id(&app, &id).await;
         }
         Err(error) => return Err(error),
