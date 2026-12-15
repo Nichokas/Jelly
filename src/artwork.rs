@@ -1,5 +1,5 @@
 use crate::{
-    ApiError, ApiResult, App, library,
+    ApiError, ApiResult, App, Reply, library,
     stream::{open_media, open_media_file},
 };
 use axum::{
@@ -476,7 +476,7 @@ async fn image(
     Query(query): Query<ImageQuery>,
     method: Method,
     headers: HeaderMap,
-) -> ApiResult<Response> {
+) -> Reply<Response> {
     let index = request.image_index.or(query.image_index).unwrap_or(0);
     let kind = image_type(&request.image_type)?;
     let query = ImageQuery {
@@ -485,8 +485,49 @@ async fn image(
         format: request.format.or(query.format),
         ..query
     };
-    let picture = stored(&app, owner_id(request.id), kind, index).await?;
-    serve(&app, cache, picture, query, &method, &headers).await
+    let owner = owner_id(request.id);
+    let picture = match stored(&app, owner.clone(), kind, index).await {
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            return Err(match owner_name(&app, &owner).await? {
+                Some(name) => missing_image(&name, kind),
+                None => ApiError(StatusCode::NOT_FOUND).into(),
+            });
+        }
+        picture => picture?,
+    };
+    Ok(serve(&app, cache, picture, query, &method, &headers).await?)
+}
+
+/// Jellyfin's 404 for an existing item that has no image of the requested type.
+fn missing_image(name: &str, kind: &str) -> Response {
+    crate::not_found(format!("{name} does not have an image of type {kind}"))
+}
+
+/// The name of any library view, item, music group, facet, playlist or collection with this ID.
+pub(crate) async fn owner_name(app: &App, owner: &str) -> ApiResult<Option<String>> {
+    let view = match owner {
+        library::MOVIES => Some("Movies"),
+        library::MUSIC => Some("Music"),
+        library::TV => Some("Shows"),
+        _ => None,
+    };
+    if let Some(view) = view {
+        return Ok(Some(view.to_owned()));
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT name FROM entries WHERE id=?1
+         UNION ALL SELECT album FROM music_tracks WHERE album_id=?1
+         UNION ALL SELECT album_artist FROM music_tracks WHERE album_artist_id=?1
+         UNION ALL SELECT artist FROM music_tracks WHERE artist_id=?1
+         UNION ALL SELECT genre FROM music_tracks WHERE genre_id=?1
+         UNION ALL SELECT name FROM facets WHERE entity_id=?1
+         UNION ALL SELECT name FROM playlists WHERE id=?1
+         UNION ALL SELECT name FROM collections WHERE id=?1
+         LIMIT 1",
+    )
+    .bind(owner)
+    .fetch_optional(&app.db)
+    .await?)
 }
 
 /// The catalog, downloaded or uploaded image an owner holds at a type and index.

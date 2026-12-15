@@ -8,7 +8,7 @@
 //! lookup, so a denied account learns nothing about which ids exist.
 
 use super::{mime, open_media, send_file};
-use crate::{ApiError, ApiResult, App, auth::User};
+use crate::{ApiError, App, auth::User};
 use axum::{
     Extension, Router,
     extract::{Path, State},
@@ -44,17 +44,31 @@ async fn serve(
     Path(id): Path<String>,
     method: Method,
     headers: HeaderMap,
-) -> ApiResult<Response> {
+) -> crate::Reply<Response> {
     if !user.can_download(&app) {
-        return Err(ApiError(StatusCode::FORBIDDEN));
+        return Err(ApiError(StatusCode::FORBIDDEN).into());
     }
-    let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-    let (path, container): (String, String) =
+    let id = Uuid::parse_str(&id)
+        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?
+        .simple()
+        .to_string();
+    let row: Option<(String, String)> =
         sqlx::query_as("SELECT path, container FROM items WHERE id = ?")
-            .bind(id.simple().to_string())
+            .bind(&id)
             .fetch_optional(&app.db)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+            .await
+            .map_err(ApiError::from)?;
+    let Some((path, container)) = row else {
+        // Jellyfin throws for a known item without a file: `Download` reports an argument
+        // error and `File` a missing resource.
+        if crate::artwork::owner_name(&app, &id).await?.is_none() {
+            return Err(ApiError(StatusCode::NOT_FOUND).into());
+        }
+        return Err(crate::exception(match disposition {
+            Disposition::Attachment => StatusCode::BAD_REQUEST,
+            Disposition::Inline => StatusCode::NOT_FOUND,
+        }));
+    };
     let name = std::path::Path::new(&path)
         .file_name()
         .and_then(|name| name.to_str())
@@ -67,7 +81,7 @@ async fn serve(
     if let Disposition::Attachment = disposition {
         response = response.header(header::CONTENT_DISPOSITION, attachment(&name));
     }
-    send_file(file, size, mime(&container), &method, &headers, response).await
+    Ok(send_file(file, size, mime(&container), &method, &headers, response).await?)
 }
 
 /// RFC 6266 value with an ASCII fallback and an RFC 8187 UTF-8 name.

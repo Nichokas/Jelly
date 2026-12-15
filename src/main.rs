@@ -122,16 +122,70 @@ pub fn problem_details(status: StatusCode) -> Value {
     })
 }
 
-pub fn validation_error(field: &str, value: &str) -> Response {
+/// ASP.NET's validation problem details: one message for one field.
+fn validation_problem(field: &str, message: String) -> Response {
     let mut body = problem_details(StatusCode::BAD_REQUEST);
     body["title"] = json!("One or more validation errors occurred.");
-    body["errors"] = json!({field: [format!("The value '{value}' is not valid.")]});
+    body["errors"] = json!({field: [message]});
     (StatusCode::BAD_REQUEST, Json(body)).into_response()
 }
+
+/// A parameter whose value could not be bound.
+pub fn validation_error(field: &str, value: &str) -> Response {
+    validation_problem(field, format!("The value '{value}' is not valid."))
+}
+
+/// A required parameter the request left out.
+pub fn required_error(field: &str) -> Response {
+    validation_problem(field, format!("The {field} field is required."))
+}
+
+/// A `[BindRequired]` parameter the request left out.
+pub fn unbound_error(field: &str) -> Response {
+    validation_problem(
+        field,
+        format!("A value for the '{field}' parameter or property was not provided."),
+    )
+}
+
+/// A JSON body without a required property, as System.Text.Json reports it.
+pub fn missing_property(kind: &str, property: &str) -> Response {
+    validation_problem(
+        "$",
+        format!(
+            "JSON deserialization for type '{kind}' was missing required properties including: '{property}'."
+        ),
+    )
+}
+
+/// The JSON string body ASP.NET writes for `NotFound("...")`.
+pub fn not_found(message: impl Into<String>) -> Response {
+    (StatusCode::NOT_FOUND, Json(message.into())).into_response()
+}
+
+/// What Jellyfin's exception middleware writes when a handler throws, such as a
+/// `ResourceNotFoundException` (404) or an `AuthenticationException` (401).
+pub fn exception(status: StatusCode) -> Response {
+    (
+        status,
+        [(axum::http::header::CONTENT_TYPE, "text/plain")],
+        "Error processing request.",
+    )
+        .into_response()
+}
+
+/// A handler result whose error can carry one of the bodies above instead of problem details.
+pub type Reply<T> = Result<T, Response>;
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(problem_details(self.0))).into_response()
+    }
+}
+
+impl From<ApiError> for Response {
+    fn from(error: ApiError) -> Self {
+        error.into_response()
     }
 }
 
@@ -256,6 +310,7 @@ fn router(
         .route("/GetUtcTime", get(utc_time))
         .route("/health", get(|| async { "Healthy" }))
         .layer(axum::Extension(address))
+        .layer(middleware::map_response(validation::query_rejections))
         .with_state(app)
 }
 

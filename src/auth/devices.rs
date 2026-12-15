@@ -175,13 +175,14 @@ async fn list(
 
 #[derive(Deserialize)]
 struct IdQuery {
+    /// Required: a missing `id` is rejected by the query extractor.
     #[serde(alias = "Id")]
-    id: Option<String>,
+    id: String,
 }
 
 impl IdQuery {
     fn required(self) -> ApiResult<String> {
-        self.id
+        Some(self.id)
             .filter(|id| !id.is_empty())
             .ok_or(ApiError(StatusCode::BAD_REQUEST))
     }

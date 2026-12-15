@@ -132,20 +132,36 @@ async fn stream(
     Query(params): Query<Vec<(String, String)>>,
     method: Method,
     headers: HeaderMap,
-) -> ApiResult<Response> {
+) -> crate::Reply<Response> {
     if !user.can_play() {
-        return Err(ApiError(StatusCode::FORBIDDEN));
+        return Err(ApiError(StatusCode::FORBIDDEN).into());
     }
     use crate::transcode::{Media, Output, Params, progressive};
     let params = Params(params);
     let id = crate::versions::resolve(&app, &id, params.get("MediaSourceId")).await?;
-    let (path, container): (String, String) =
+    let row: Option<(String, String)> =
         sqlx::query_as("SELECT path, container FROM items WHERE id = ? AND kind = ?")
             .bind(id.replace('-', ""))
             .bind(kind)
             .fetch_optional(&app.db)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+            .await
+            .map_err(ApiError::from)?;
+    let Some((path, container)) = row else {
+        // Jellyfin's stream helper throws: an argument error for a folder, otherwise a
+        // missing resource.
+        let id = id.replace('-', "");
+        let playable: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM items WHERE id=?)")
+            .bind(&id)
+            .fetch_one(&app.db)
+            .await
+            .map_err(ApiError::from)?;
+        let folder = !playable && crate::artwork::owner_name(&app, &id).await?.is_some();
+        return Err(crate::exception(if folder {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::NOT_FOUND
+        }));
+    };
     let extension = resource.strip_prefix("stream.");
     // Like Jellyfin, a request that is not `static` converts when it names another container
     // or codecs. Plain requests for the original container still serve the file.
@@ -160,23 +176,23 @@ async fn stream(
         };
     if let (true, Some(output)) = (convert, extension.and_then(Output::progressive)) {
         if !user.video_transcoding {
-            return Err(ApiError(StatusCode::FORBIDDEN));
+            return Err(ApiError(StatusCode::FORBIDDEN).into());
         }
         let media = Media::load(&app, &id, None).await?;
         let owner = params.owner(&user, crate::auth::parameter(&headers, "DeviceId"));
-        return progressive(&app, owner, media, &params, output, method).await;
+        return Ok(progressive(&app, owner, media, &params, output, method).await?);
     }
     if resource != "stream"
         && !resource
             .strip_prefix("stream.")
             .is_some_and(|ext| ext.eq_ignore_ascii_case(&container))
     {
-        return Err(ApiError(StatusCode::NOT_FOUND));
+        return Err(ApiError(StatusCode::NOT_FOUND).into());
     }
     let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-    send_file(
+    Ok(send_file(
         file,
         size,
         mime(&container),
@@ -184,7 +200,7 @@ async fn stream(
         &headers,
         Response::builder(),
     )
-    .await
+    .await?)
 }
 
 pub(crate) fn mime(container: &str) -> &'static str {

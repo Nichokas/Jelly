@@ -197,8 +197,11 @@ struct Lookup {
 async fn manifest(
     _: Admin,
     State(app): State<App>,
-    Query(query): Query<Lookup>,
+    query: Result<Query<Lookup>, axum::extract::rejection::QueryRejection>,
 ) -> ApiResult<Response> {
+    let Ok(Query(query)) = query else {
+        return Ok(crate::unbound_error("path"));
+    };
     let dir = directory(&app, false).await?;
     if query.path.parent() != Some(dir.as_path()) {
         return Err(MISSING);

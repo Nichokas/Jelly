@@ -6,7 +6,7 @@
 //! into a path, and every file is opened through `open_media`, which refuses symlinks.
 
 use super::{ImageQuery, Origin, Picture, image_type, serve, stored, variants};
-use crate::{ApiError, ApiResult, App};
+use crate::{ApiError, ApiResult, App, Reply};
 use axum::{
     Extension, Router,
     extract::{Path, Query, State},
@@ -117,14 +117,14 @@ async fn image(
     Query(query): Query<ImageQuery>,
     method: Method,
     headers: HeaderMap,
-) -> ApiResult<Response> {
+) -> Reply<Response> {
     let not_found = ApiError(StatusCode::NOT_FOUND);
     let image = image_type(&request.image_type)?;
     let index = request.image_index.or(query.image_index).unwrap_or(0);
     let index = u32::try_from(index).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let name = request.name;
     if name.trim().is_empty() || name.len() > 1024 || !exists(&app, kind, &name).await? {
-        return Err(not_found);
+        return Err(not_found.into());
     }
     let media = app.media_dir.clone();
     let id = entity_id(kind, &name);
@@ -145,11 +145,11 @@ async fn image(
         None => match stored(&app, id, image, index as i32).await {
             Err(ApiError(StatusCode::NOT_FOUND)) => inherited(&app, kind, &name, image, index)
                 .await?
-                .ok_or(not_found)?,
+                .ok_or_else(|| super::missing_image(&name, image))?,
             other => other?,
         },
     };
-    serve(&app, cache, picture, query, &method, &headers).await
+    Ok(serve(&app, cache, picture, query, &method, &headers).await?)
 }
 
 async fn inherited(

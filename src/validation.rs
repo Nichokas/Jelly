@@ -1,4 +1,9 @@
-use axum::{extract::Request, response::Response};
+use axum::{
+    body::{Body, to_bytes},
+    extract::Request,
+    http::{StatusCode, header},
+    response::Response,
+};
 use uuid::Uuid;
 
 const UUID_PATHS: &[&str] = &[
@@ -240,9 +245,47 @@ pub fn validate_identifiers(request: &Request) -> Option<Response> {
     validate_path(path).or_else(|| validate_query(path, request.uri().query()))
 }
 
+/// Rewrites axum's plain-text "missing field" query rejection into the validation problem
+/// details ASP.NET model binding returns for a required parameter.
+pub async fn query_rejections(response: Response) -> Response {
+    let plain = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/plain"));
+    if response.status() != StatusCode::BAD_REQUEST || !plain {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let Ok(bytes) = to_bytes(body, 4096).await else {
+        return Response::from_parts(parts, Body::empty());
+    };
+    match missing_field(&bytes) {
+        Some(field) => crate::required_error(field),
+        None => Response::from_parts(parts, Body::from(bytes)),
+    }
+}
+
+fn missing_field(body: &[u8]) -> Option<&str> {
+    std::str::from_utf8(body)
+        .ok()?
+        .strip_prefix("Failed to deserialize query string: missing field `")?
+        .strip_suffix('`')
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{validate_path, validate_query};
+    use super::{missing_field, validate_path, validate_query};
+
+    #[test]
+    fn names_the_missing_query_field() {
+        let body = b"Failed to deserialize query string: missing field `path`";
+        assert_eq!(missing_field(body), Some("path"));
+        assert_eq!(
+            missing_field(b"Failed to deserialize query string: invalid digit"),
+            None
+        );
+    }
 
     #[test]
     fn rejects_malformed_uuid_path_parameters() {

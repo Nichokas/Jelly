@@ -9,7 +9,7 @@ mod playlists;
 mod years;
 
 use crate::{
-    ApiError, ApiResult, App, artwork,
+    ApiError, ApiResult, App, Reply, artwork,
     auth::User,
     library::{MOVIES, MUSIC, TV, search_key, season_name},
 };
@@ -17,6 +17,7 @@ use axum::{
     Extension, Json, Router,
     extract::{FromRequestParts, Path, Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde::Deserialize;
@@ -788,12 +789,9 @@ impl Browse {
 }
 
 impl FromRequestParts<App> for Browse {
-    type Rejection = ApiError;
+    type Rejection = Response;
 
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _: &App,
-    ) -> ApiResult<Self> {
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &App) -> Reply<Self> {
         if let Ok(Query(query)) = Query::try_from_uri(&parts.uri) {
             return Ok(query);
         }
@@ -837,7 +835,7 @@ impl FromRequestParts<App> for Browse {
                         | "excludepersontypes"
                         | "enableimagetypes"
                 ) {
-                    return Err(ApiError(StatusCode::BAD_REQUEST));
+                    return Err(ApiError(StatusCode::BAD_REQUEST).into());
                 }
                 existing.push(
                     if matches!(
@@ -854,9 +852,23 @@ impl FromRequestParts<App> for Browse {
                 merged.insert(key, value);
             }
         }
-        let encoded =
-            serde_urlencoded::to_string(merged).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
-        serde_urlencoded::from_str(&encoded).map_err(|_| ApiError(StatusCode::BAD_REQUEST))
+        let parse = |pairs: &[(&String, &String)]| {
+            serde_urlencoded::to_string(pairs)
+                .ok()
+                .and_then(|encoded| serde_urlencoded::from_str::<Browse>(&encoded).ok())
+        };
+        let pairs: Vec<_> = merged.iter().collect();
+        if let Some(query) = parse(&pairs) {
+            return Ok(query);
+        }
+        // Name the first parameter that fails on its own, as ASP.NET model binding does.
+        Err(pairs
+            .iter()
+            .find(|pair| parse(std::slice::from_ref(pair)).is_none())
+            .map_or_else(
+                || ApiError(StatusCode::BAD_REQUEST).into_response(),
+                |(key, value)| crate::validation_error(key, value),
+            ))
     }
 }
 

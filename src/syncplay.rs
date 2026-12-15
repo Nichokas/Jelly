@@ -128,13 +128,13 @@ async fn group(
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
     permitted(&app, &user, false)?;
-    let missing = StatusCode::NOT_FOUND.into_response();
+    // `{id:guid}` is a route constraint: other text matches no route, so the body is empty.
     let Ok(id) = Uuid::parse_str(&id) else {
-        return Ok(missing);
+        return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let id = id.simple().to_string();
     let Some(info) = run(&app, |registry, _, _| Ok(registry.info(&id))).await? else {
-        return Ok(missing);
+        return Err(ApiError(StatusCode::NOT_FOUND));
     };
     Ok(Json(info).into_response())
 }
