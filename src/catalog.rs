@@ -389,6 +389,9 @@ pub struct Item {
     /// Unix seconds when the file, or a folder's first file, was indexed.
     #[sqlx(default)]
     added: Option<i64>,
+    /// The year in the file or folder name.
+    #[sqlx(default)]
+    year: Option<i64>,
 }
 
 impl Item {
@@ -560,6 +563,11 @@ impl Item {
             for (key, value) in data.as_object().unwrap() {
                 dto[key] = value.clone();
             }
+        }
+        if dto.get("ProductionYear").is_none_or(Value::is_null)
+            && let Some(year) = self.year
+        {
+            dto["ProductionYear"] = json!(year);
         }
         self.requested_fields(app, fields, &mut dto);
         if let Some(season) = self.season_number {
@@ -788,7 +796,7 @@ impl Browse {
             "random" => "random()",
             "runtime" => "duration_ticks",
             "productionyear" => {
-                "coalesce(metadata.summary->>'ProductionYear',(SELECT year FROM music_tracks WHERE item_id=entry.id),(SELECT min(year) FROM music_tracks WHERE album_id=entry.id))"
+                "coalesce(metadata.summary->>'ProductionYear',(SELECT year FROM entries WHERE id=entry.id),(SELECT year FROM music_tracks WHERE item_id=entry.id),(SELECT min(year) FROM music_tracks WHERE album_id=entry.id))"
             }
             "artist" => "(SELECT artist FROM music_tracks WHERE item_id=entry.id) COLLATE NOCASE",
             "albumartist" => {
@@ -943,7 +951,7 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played, coalesce(favorite,0) favorite,
     coalesce(play_count,0) play_count,last_played,rating,items.path path,items.mtime_ns mtime_ns,
-    entry.sort_name sort_name,CASE WHEN entry.kind IN ('Season','Series')
+    entry.sort_name sort_name,(SELECT year FROM entries WHERE id=entry.id) year,CASE WHEN entry.kind IN ('Season','Series')
         THEN (SELECT min(added) FROM items WHERE id IN
             (SELECT id FROM entries WHERE series_id=entry.id OR parent_id=entry.id))
         ELSE items.added END added,";

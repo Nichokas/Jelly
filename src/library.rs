@@ -47,6 +47,20 @@ pub fn title_keys(name: &str) -> (String, Option<String>) {
     (key, joined)
 }
 
+/// A title and the year that follows it in a folder or file name, as in `Test Show (2019)`.
+/// Jellyfin reads the year into `ProductionYear` and drops it from a series name.
+pub fn split_year(name: &str) -> (&str, Option<i64>) {
+    static YEAR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(.*?)[ ._]*[\(\[]((?:19|20)[0-9]{2})[\)\]]$").unwrap());
+    match YEAR.captures(name.trim()) {
+        Some(found) if !found[1].trim().is_empty() => (
+            found.get(1).map_or(name, |title| title.as_str().trim()),
+            found[2].parse().ok(),
+        ),
+        _ => (name, None),
+    }
+}
+
 pub fn show_directory(dir: &Path) -> (&Path, bool) {
     static SEASON: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)^(?:season[ ._-]*[0-9]+|specials)$").unwrap());
@@ -71,6 +85,9 @@ struct Entry {
     series: Option<String>,
     season: Option<i64>,
     episode: Option<i64>,
+    year: Option<i64>,
+    /// The name an earlier scan stored before the year moved out of it.
+    previous_name: Option<String>,
 }
 
 pub struct Sidecar {
@@ -209,6 +226,8 @@ impl<'a> Batch<'a> {
                 series: None,
                 season: None,
                 episode: None,
+                year: (!audio).then(|| split_year(&name).1).flatten(),
+                previous_name: None,
             };
             self.index(
                 file,
@@ -228,14 +247,18 @@ impl<'a> Batch<'a> {
         let series_id = series.simple().to_string();
         let episode_title =
             name[captures.get(0).unwrap().end()..].trim_matches([' ', '.', '-', '_']);
+        let folder = title.to_string_lossy().into_owned();
+        let (series_name, year) = split_year(&folder);
         let entry = Entry {
             id: series_id.clone(),
-            name: title.to_string_lossy().into_owned(),
+            name: series_name.to_owned(),
             kind: "Series",
             parent: TV.into(),
             series: None,
             season: None,
             episode: None,
+            year,
+            previous_name: year.map(|_| folder.clone()),
         };
         self.index(entry, show, "", true, pictures);
         let entry = Entry {
@@ -246,6 +269,8 @@ impl<'a> Batch<'a> {
             series: Some(series_id.clone()),
             season: Some(season),
             episode: None,
+            year: None,
+            previous_name: None,
         };
         if nested {
             self.index(entry, dir, "", true, pictures);
@@ -264,13 +289,15 @@ impl<'a> Batch<'a> {
             series: Some(series_id),
             season: Some(season),
             episode: Some(episode),
+            year: None,
+            previous_name: None,
         };
         self.index(entry, dir, &name, false, pictures);
     }
 
     async fn save(&self, db: &mut SqliteConnection) -> sqlx::Result<()> {
         let mut entries = QueryBuilder::new(
-            "INSERT INTO entries(id,name,search_name,joined_name,kind,parent_id,series_id,season_number,episode_number) ",
+            "INSERT INTO entries(id,name,search_name,joined_name,kind,parent_id,series_id,season_number,episode_number,year) ",
         );
         entries.push_values(&self.entries, |mut row, entry| {
             let (key, joined) = title_keys(&entry.name);
@@ -282,13 +309,31 @@ impl<'a> Batch<'a> {
                 .push_bind(&entry.parent)
                 .push_bind(&entry.series)
                 .push_bind(entry.season)
-                .push_bind(entry.episode);
+                .push_bind(entry.episode)
+                .push_bind(entry.year);
         });
         entries
-            .push(" ON CONFLICT(id) DO NOTHING")
+            .push(
+                " ON CONFLICT(id) DO UPDATE SET year=excluded.year WHERE year IS NOT excluded.year",
+            )
             .build()
             .execute(&mut *db)
             .await?;
+        for entry in &self.entries {
+            if let Some(previous) = &entry.previous_name {
+                let (key, joined) = title_keys(&entry.name);
+                sqlx::query(
+                    "UPDATE entries SET name=?,search_name=?,joined_name=? WHERE id=? AND name=? COLLATE BINARY",
+                )
+                .bind(&entry.name)
+                .bind(key)
+                .bind(joined)
+                .bind(&entry.id)
+                .bind(previous)
+                .execute(&mut *db)
+                .await?;
+            }
+        }
         if !self.images.is_empty() {
             let mut images = QueryBuilder::new("INSERT OR IGNORE INTO artwork ");
             images.push_values(&self.images, |mut row, (owner, kind, picture)| {
@@ -352,4 +397,22 @@ pub async fn sync(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_year;
+
+    #[test]
+    fn years_leave_folder_names() {
+        assert_eq!(split_year("Test Show (2019)"), ("Test Show", Some(2019)));
+        assert_eq!(
+            split_year("Blade Runner [1982]"),
+            ("Blade Runner", Some(1982))
+        );
+        assert_eq!(split_year("2001 (1968)"), ("2001", Some(1968)));
+        assert_eq!(split_year("(2019)"), ("(2019)", None));
+        assert_eq!(split_year("Room 2019"), ("Room 2019", None));
+        assert_eq!(split_year("Show (1850)"), ("Show (1850)", None));
+    }
 }

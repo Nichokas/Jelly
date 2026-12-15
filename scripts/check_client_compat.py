@@ -180,4 +180,11 @@ def run(check, directory):
         status, root = raw(address, 'GET', f'{legacy}/Items', token)
         assert [i['Name'] for i in root['Items']] == ['Movies', 'TV Shows', 'Playlists'], root
         assert {i['Type'] for i in get('/Items?includeItemTypes=Movie')['Items']} == {'Movie'}
+
+        # D7: the year moves from the series folder name to ProductionYear, as for movies.
+        show = get(f'/Items/{series}')
+        assert show['Name'] == 'Test Show' and show['ProductionYear'] == 2019, show
+        assert get(f'/Shows/{series}/Episodes')['Items'][0]['SeriesName'] == 'Test Show'
+        assert get(f'/Items/{subtitled["Id"]}')['ProductionYear'] == 2021
+        assert 'ProductionYear' not in get(f'/Items/{film["Id"]}')
     print('PASS: client compatibility')

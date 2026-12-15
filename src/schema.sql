@@ -99,7 +99,8 @@ CREATE TABLE IF NOT EXISTS entries(
     parent_id TEXT NOT NULL,
     series_id TEXT,
     season_number INTEGER,
-    episode_number INTEGER
+    episode_number INTEGER,
+    year INTEGER
 );
 CREATE INDEX IF NOT EXISTS entry_name ON entries(sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_parent ON entries(parent_id,sort_name,name,id);

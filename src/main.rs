@@ -308,6 +308,16 @@ async fn main() -> anyhow::Result<()> {
             .execute(&mut *schema)
             .await?;
     }
+    let has_year: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='year')",
+    )
+    .fetch_one(&mut *schema)
+    .await?;
+    if !has_year {
+        sqlx::query("ALTER TABLE entries ADD COLUMN year INTEGER")
+            .execute(&mut *schema)
+            .await?;
+    }
     schema.commit().await?;
     let path = root.to_str().context("Use a UTF-8 media root")?;
     sqlx::query("INSERT OR IGNORE INTO settings VALUES ('root', ?), ('id', ?)")
