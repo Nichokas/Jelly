@@ -786,6 +786,8 @@ struct Browse {
     appears_in_item_id: String,
     #[serde(alias = "NameStartsWith")]
     name_starts_with: String,
+    #[serde(alias = "GroupItems")]
+    group_items: Option<bool>,
 }
 
 impl Browse {
@@ -1583,7 +1585,55 @@ async fn latest(
             query.exclude_item_types.push_str(kind);
         }
     }
-    browse(&app, &user, query, Page::Latest).await
+    if query.group_items == Some(false) {
+        return browse(&app, &user, query, Page::Latest).await;
+    }
+    // Jellyfin shows a series once, in place of its newest episode, when several of its
+    // episodes are among the latest. Fetch more rows so the grouped page can still fill.
+    let limit = query.limit.unwrap_or(20).min(1000) as usize;
+    query.limit = Some((limit * 4).max(200) as u32);
+    let fields = query.fields.clone();
+    let images = query.enable_images != Some(false);
+    let Json(Value::Array(rows)) = browse(&app, &user, query, Page::Latest).await? else {
+        return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+    };
+    let mut episodes: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for row in &rows {
+        if row["Type"] == "Episode"
+            && let Some(series) = row["SeriesId"].as_str()
+        {
+            *episodes.entry(series.to_owned()).or_default() += 1;
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut grouped = Vec::new();
+    for row in rows {
+        if grouped.len() == limit {
+            break;
+        }
+        let series = row["SeriesId"].as_str().map(str::to_owned);
+        match series {
+            Some(series) if row["Type"] == "Episode" && episodes[&series] > 1 => {
+                if !seen.insert(series.clone()) {
+                    continue;
+                }
+                let Ok(parent) = find(&app, &user, &series).await else {
+                    grouped.push(row);
+                    continue;
+                };
+                let mut card = parent.dto(&app, &user, &fields)?;
+                card["ChildCount"] = json!(episodes[&series]);
+                let cards = std::slice::from_mut(&mut card);
+                folder_counts(&app, &user, cards).await?;
+                if images {
+                    artwork::attach(&app, cards).await?;
+                }
+                grouped.push(card);
+            }
+            _ => grouped.push(row),
+        }
+    }
+    Ok(Json(Value::Array(grouped)))
 }
 
 async fn resume(

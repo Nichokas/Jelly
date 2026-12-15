@@ -13,6 +13,8 @@ import time
 
 from check_client_flows import WebSocket
 
+TV = 'ec1ead8482a75a4496be39c1a4cbed9f'
+
 
 def raw(address, method, path, token=None, data=None):
     headers = {'Authorization': f'MediaBrowser Client="compat", Device="check", DeviceId="compat", '
@@ -187,4 +189,10 @@ def run(check, directory):
         assert get(f'/Shows/{series}/Episodes')['Items'][0]['SeriesName'] == 'Test Show'
         assert get(f'/Items/{subtitled["Id"]}')['ProductionYear'] == 2021
         assert 'ProductionYear' not in get(f'/Items/{film["Id"]}')
+
+        # D5: the latest row shows a series once when several of its episodes are new.
+        latest = get(f'/Items/Latest?parentId={TV}&groupItems=true')
+        assert [(i['Type'], i['Id'], i['ChildCount']) for i in latest] == [('Series', series, 2)], latest
+        assert latest[0]['UserData']['UnplayedItemCount'] == 2
+        assert len(get(f'/Items/Latest?parentId={TV}&groupItems=false')) == 2
     print('PASS: client compatibility')
