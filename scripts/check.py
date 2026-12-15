@@ -207,7 +207,11 @@ def browse_metadata(address, token, movie, info, show):
     assert page['TotalRecordCount'] == 2 and page['Items'][0]['Name'] == 'Mystery'
     assert get('/Genres?limit=0')['TotalRecordCount'] == 2
     assert get('/Studios?parentId=' + get('/Items/' + show['Id'])['ParentId'])['Items'] == []
+    # Jellyfin 12.4 fills legacy filters only below a parent folder.
     assert get('/Items/Filters?includeItemTypes=Movie') == {
+        'Genres': [], 'Years': [], 'Tags': [], 'OfficialRatings': []}
+    movies = next(view['Id'] for view in get('/UserViews')['Items'] if view['CollectionType'] == 'movies')
+    assert get(f'/Items/Filters?includeItemTypes=Movie&parentId={movies}') == {
         'Genres': ['Drama', 'Mystery'], 'Years': [2024], 'Tags': ['Rain'], 'OfficialRatings': ['PG']}
     assert get('/Items/Filters2?includeItemTypes=Series')['Genres'] == [{'Id': genre['Id'], 'Name': 'Drama'}]
     for query in ['genreIds=' + genre['Id'], 'studioIds=' + studio['Id'], 'personIds=' + actor['Id'],

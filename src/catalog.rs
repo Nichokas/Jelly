@@ -259,13 +259,13 @@ async fn suggestions(
     browse(&app, &user, query, Page::Library).await
 }
 
-/// Jellyfin 12.4 restricts the media folder list to administrators.
 #[derive(Deserialize)]
 struct MediaFolderQuery {
     #[serde(rename = "isHidden", alias = "IsHidden")]
     is_hidden: Option<bool>,
 }
 
+/// Jellyfin 12.4 restricts the media folder list to administrators.
 async fn media_folders(
     _: crate::diagnostics::Admin,
     State(app): State<App>,
@@ -313,24 +313,58 @@ async fn legacy_filters(
     Extension(user): Extension<User>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
+    // Jellyfin 12.4 only collects legacy filters below a parent folder.
+    if query.parent_id.is_empty() {
+        return Ok(Json(
+            json!({"Genres":[],"Tags":[],"OfficialRatings":[],"Years":[]}),
+        ));
+    }
     Ok(Json(facets::options(&app, &user, &query, true).await?))
+}
+
+/// Whether `/Items/Filters2` asks about Live TV programs, which no library item is.
+fn program_filter(uri: &axum::http::Uri) -> bool {
+    let pairs: Vec<(String, String)> = uri
+        .query()
+        .and_then(|query| serde_urlencoded::from_str(query).ok())
+        .unwrap_or_default();
+    pairs
+        .iter()
+        .any(|(key, value)| match key.to_ascii_lowercase().as_str() {
+            "isairing" => true,
+            "issports" | "iskids" | "isnews" | "isseries" => value.eq_ignore_ascii_case("true"),
+            _ => false,
+        })
 }
 
 async fn filters(
     State(app): State<App>,
     Extension(user): Extension<User>,
+    uri: axum::http::Uri,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
+    if program_filter(&uri) {
+        return Ok(Json(
+            json!({"Genres":[],"Tags":[],"AudioLanguages":[],"SubtitleLanguages":[]}),
+        ));
+    }
     let mut sql = filtered(&query, &Page::Library, &user, Projection::Languages);
     sql.push(
         " AND tracks.language IS NOT NULL AND tracks.language NOT IN ('','und')
         AND tracks.kind IN ('Audio','Subtitle') ORDER BY tracks.language",
     );
-    let rows: Vec<(String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
+    // Jellyfin 12.4 lists track languages only for requests that name item types.
+    let rows: Vec<(String, String)> = if query.include_item_types.is_empty() {
+        Vec::new()
+    } else {
+        sql.build_query_as().fetch_all(&app.db).await?
+    };
     let languages = |kind: &str| {
         rows.iter()
             .filter(|(track, _)| track == kind)
-            .map(|(_, language)| json!({"Name":language,"Value":language}))
+            .map(|(_, language)| {
+                json!({"Name":crate::localization::language_label(language),"Value":language})
+            })
             .collect::<Vec<_>>()
     };
     let mut options = facets::options(&app, &user, &query, false).await?;
