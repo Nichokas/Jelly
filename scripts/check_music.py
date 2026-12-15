@@ -70,6 +70,10 @@ def run(check, directory):
         songs = items('/Items?includeItemTypes=Audio', 'Audio')
         assert set(songs) == {'Dawn', 'Noon', 'Dusk'}, songs
         children = f'/Items?parentId={album}&includeItemTypes=Audio'
+        # Jellyfin Web asks for theme media and containing collections on album and artist pages.
+        for group in [album, artists['Blue Sky']]:
+            assert get(f'/Items/{group}/ThemeMedia?inheritFromParent=true')['ThemeSongsResult']['Items'] == []
+            assert get(f'/Items/{group}/Collections')['Items'] == []
         light = {name: songs[name] for name in ['Dawn', 'Noon']}
         assert items(children, 'Audio') == light
         assert theme['Id'] not in songs.values()

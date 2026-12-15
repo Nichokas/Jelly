@@ -242,7 +242,8 @@ async fn containing(
     let Some(total) = total else {
         // Collections hold library entries only, so a valid virtual folder is never a member.
         let virtual_item = exists(&mut tx, &id).await?
-            || super::playlists::detail(&app, &user, &id).await?.is_some();
+            || super::playlists::detail(&app, &user, &id).await?.is_some()
+            || super::music::detail(&app, &user, &id).await?.is_some();
         return if virtual_item {
             Ok(Json(
                 json!({"Items":[],"TotalRecordCount":0,"StartIndex":params.start}),
