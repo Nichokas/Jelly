@@ -44,7 +44,7 @@ def run(check, directory):
         assert get(f'/Items/{item}')['Trickplay'] == video['Trickplay']
         info = video['Trickplay'][item]['320']
         assert info == dict(Width=320, Height=180, TileWidth=2, TileHeight=2,
-                            ThumbnailCount=5, Interval=5000)
+                            ThumbnailCount=5, Interval=5000, Bandwidth=11520)
         base = f'/Videos/{item}/Trickplay/320/'
         playlist = base + 'tiles.m3u8'
         for url in [playlist, base + '0.jpg']:
@@ -71,6 +71,7 @@ def run(check, directory):
         headers, first = results[0]
         assert headers['Content-Type'] == 'image/jpeg' and 'no-store' in headers['Cache-Control']
         assert all(data == first for _, data in results)
+        assert len(first) * 8 / 20 <= info['Bandwidth'], len(first)
         black = (0, 0, 0)
         inspect_sheet(first, [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)])
         last = check.request(address, urls[1] + f'&api_key={token}')[1]

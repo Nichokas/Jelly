@@ -91,7 +91,10 @@ pub fn manifest(item_id: &str, duration_ticks: Option<i64>, streams: &[Value]) -
     json!({item_id: { (WIDTH.to_string()): {
         "Width": WIDTH, "Height": layout.height, "TileWidth": SIDE, "TileHeight": SIDE,
         "ThumbnailCount": layout.duration_ms.div_ceil(INTERVAL * 1000),
-        "Interval": INTERVAL * 1000
+        "Interval": INTERVAL * 1000,
+        // Jellyfin measures the largest sheet. Sheets here are drawn on demand, so this assumes
+        // one bit per pixel, a generous size for a JPEG at the quality the sheets use.
+        "Bandwidth": WIDTH * layout.height * SIDE * SIDE / SECONDS
     }}})
 }
 
