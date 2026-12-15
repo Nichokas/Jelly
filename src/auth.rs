@@ -418,11 +418,15 @@ async fn login(
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
 ) -> ApiResult<Response> {
-    let permit = app
-        .login_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+    // Infuse signs in four to six times at once. Jellyfin answers each, so a sign-in waits for
+    // a password check slot and gives up only when the queue stays full.
+    let permit = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        app.login_slots.clone().acquire_owned(),
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
     let account: Option<(String, String, bool)> =
         sqlx::query_as("SELECT id, password_hash, remote_access FROM users WHERE name = ?")
             .bind(credentials.username)

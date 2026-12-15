@@ -10,6 +10,7 @@ import json
 import secrets
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from check_client_flows import WebSocket
 
@@ -195,4 +196,19 @@ def run(check, directory):
         assert [(i['Type'], i['Id'], i['ChildCount']) for i in latest] == [('Series', series, 2)], latest
         assert latest[0]['UserData']['UnplayedItemCount'] == 2
         assert len(get(f'/Items/Latest?parentId={TV}&groupItems=false')) == 2
+
+        # D9: Infuse signs in several times at once with one device id.
+        body = json.dumps({'Username': 'viewer', 'Pw': password})
+        def sign_in(_):
+            connection = http.client.HTTPConnection(address, timeout=60)
+            connection.request('POST', '/Users/AuthenticateByName', body, {
+                'Content-Type': 'application/json',
+                'Authorization': 'MediaBrowser Client="Infuse", Device="iPhone", DeviceId="infuse-1", Version="8.5"'})
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        with ThreadPoolExecutor(5) as pool:
+            results = list(pool.map(sign_in, range(5)))
+        assert [status for status, _ in results] == [200] * 5, results
+        working = [b['AccessToken'] for _, b in results if raw(address, 'GET', '/Users/Me', b['AccessToken'])[0] == 200]
+        assert len(working) == 1, working
     print('PASS: client compatibility')
