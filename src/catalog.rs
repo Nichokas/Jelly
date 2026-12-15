@@ -379,9 +379,13 @@ pub struct Item {
     play_count: i64,
     last_played: Option<String>,
     rating: Option<f64>,
-    /// The file, relative to the media root. Folders have none.
+    /// The file, relative to the media root. For a series or season, one of its episodes.
     #[sqlx(default)]
     path: Option<String>,
+    #[sqlx(default)]
+    width: Option<i64>,
+    #[sqlx(default)]
+    height: Option<i64>,
     #[sqlx(default)]
     mtime_ns: Option<i64>,
     #[sqlx(default)]
@@ -480,9 +484,18 @@ impl Item {
             .collect()
     }
 
+    /// The file, or for a season and series the folder the scan took it from, as Jellyfin
+    /// reports `Path`.
     fn absolute_path(&self, app: &App) -> Option<String> {
-        let path = self.path.as_ref()?;
-        Some(app.root.join(path).to_string_lossy().into_owned())
+        let file = app.root.join(self.path.as_ref()?);
+        let path = match self.kind.as_str() {
+            "Season" => file.parent()?.to_path_buf(),
+            "Series" => crate::library::show_directory(file.parent()?)
+                .0
+                .to_path_buf(),
+            _ => file,
+        };
+        Some(path.to_string_lossy().into_owned())
     }
 
     /// `Fields` values Jellyfin answers for every item, with an empty list or object when the
@@ -563,6 +576,12 @@ impl Item {
             for (key, value) in data.as_object().unwrap() {
                 dto[key] = value.clone();
             }
+        }
+        if self.media_type() == "Video"
+            && let (Some(width), Some(height)) = (self.width, self.height)
+        {
+            dto["Width"] = json!(width);
+            dto["Height"] = json!(height);
         }
         if dto.get("ProductionYear").is_none_or(Value::is_null)
             && let Some(year) = self.year
@@ -952,7 +971,14 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
     CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id) END child_count,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played, coalesce(favorite,0) favorite,
-    coalesce(play_count,0) play_count,last_played,rating,items.path path,items.mtime_ns mtime_ns,
+    coalesce(play_count,0) play_count,last_played,rating,items.mtime_ns mtime_ns,
+    CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT i.path FROM items i JOIN entries e ON e.id=i.id
+        WHERE e.kind='Episode' AND (e.parent_id=entry.id OR e.series_id=entry.id) ORDER BY i.path LIMIT 1)
+        ELSE items.path END path,
+    (SELECT json_extract(value,'$.Width') FROM json_each(items.streams)
+        WHERE json_extract(value,'$.Type')='Video' LIMIT 1) width,
+    (SELECT json_extract(value,'$.Height') FROM json_each(items.streams)
+        WHERE json_extract(value,'$.Type')='Video' LIMIT 1) height,
     entry.sort_name sort_name,(SELECT year FROM entries WHERE id=entry.id) year,CASE WHEN entry.kind IN ('Season','Series')
         THEN (SELECT min(added) FROM items WHERE id IN
             (SELECT id FROM entries WHERE series_id=entry.id OR parent_id=entry.id))

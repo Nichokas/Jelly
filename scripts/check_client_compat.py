@@ -233,4 +233,12 @@ def run(check, directory):
         assert len(changed) == 1 and changed[0]['Played'] and changed[0]['IsFavorite'], changed
         get(f'/UserPlayedItems/{film["Id"]}', method='DELETE')
         get(f'/UserFavoriteItems/{film["Id"]}', method='DELETE')
+
+        # C2, B7: video items carry their frame size, and folders report their directory as Path.
+        detail = get(f'/Items/{film["Id"]}')
+        assert (detail['Width'], detail['Height']) == (160, 90), detail
+        status, shows = raw(address, 'GET', f'{legacy}/Items?IncludeItemTypes=Series,Season&Recursive=true&Fields=Path',
+                            token)
+        paths = {i['Type']: i['Path'] for i in shows['Items']}
+        assert paths == {'Series': str(season.parent.resolve()), 'Season': str(season.resolve())}, paths
     print('PASS: client compatibility')
