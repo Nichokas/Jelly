@@ -46,7 +46,11 @@ def run(check, directory):
         assert detail['GenreItems'][0]['Name'] == 'Adventure'
         assert check.request(address, '/Items?genres=Adventure&searchTerm=edited', reader)['TotalRecordCount'] == 1
         assert not check.request(address, '/Persons', token)['Items']
-        for invalid in [{'Name': ' '}, {'ProductionYear': -1}, {'Name': 'Ooops', 'Genres': [{}]}]:
+        # Jellyfin Web sends number inputs as strings.
+        check.request(address, route, token, status=204, data={'ProductionYear': '2025'})
+        assert check.request(address, route, reader)['ProductionYear'] == 2025
+        for invalid in [{'Name': ' '}, {'ProductionYear': -1}, {'ProductionYear': 'soon'},
+                        {'Name': 'Ooops', 'Genres': [{}]}]:
             check.request(address, route, token, data=invalid, status=400)
         assert check.request(address, route, token) == detail
         assert nfo.read_text() == check.MOVIE_NFO

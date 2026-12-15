@@ -13,6 +13,7 @@ mod environment;
 mod extras;
 mod fonts;
 mod hls;
+mod json;
 mod library;
 mod lifecycle;
 mod livetv;

@@ -115,7 +115,9 @@ def run(check, directory):
                         dict(base, Url='.jelly/LiveTv/../LiveTv/../../Track.flac'),
                         dict(base, ImportFavoritesOnly=True), dict(base, TunerCount=-1), dict(base, Id='a/b')]:
             call(hosts, data=invalid, status=400)
-        host = call(hosts, data=dict(base, Url=str(folder / 'local.m3u'), allowHWTranscoding=False))
+        # Jellyfin Web sends the tuner count input as a string.
+        host = call(hosts, data=dict(base, Url=str(folder / 'local.m3u'), allowHWTranscoding=False,
+                                     TunerCount='1'))
         assert host['Url'] == '.jelly/LiveTv/local.m3u' and host['Type'] == 'm3u' and host['Id']
         assert host['TunerCount'] == 1 and not host['AllowStreamSharing'] and not host['AllowHWTranscoding']
         assert host['FriendlyName'] == 'Local' and host['IgnoreDts'] and not host['EnableStreamLooping']
