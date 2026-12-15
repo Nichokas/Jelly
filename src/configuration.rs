@@ -42,9 +42,11 @@ async fn configuration(State(app): State<App>) -> ApiResult<Json<Value>> {
     let config: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='configuration'")
         .fetch_one(&app.db)
         .await?;
-    Ok(Json(serde_json::from_str(&config).map_err(|_| {
-        ApiError(StatusCode::INTERNAL_SERVER_ERROR)
-    })?))
+    let mut config: Value =
+        serde_json::from_str(&config).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    // Set by `JFRS_QUICKCONNECT`, not stored, so the dashboard checkbox shows the real state.
+    config["QuickConnectAvailable"] = json!(crate::auth::quick_connect_available());
+    Ok(Json(config))
 }
 
 pub async fn info(
@@ -61,10 +63,9 @@ pub async fn info(
 
 async fn startup(_: Admin, state: State<App>) -> ApiResult<Json<Value>> {
     let Json(mut config) = configuration(state).await?;
-    config
-        .as_object_mut()
-        .unwrap()
-        .remove("IsStartupWizardCompleted");
+    let fields = config.as_object_mut().unwrap();
+    fields.remove("IsStartupWizardCompleted");
+    fields.remove("QuickConnectAvailable");
     Ok(Json(config))
 }
 
@@ -77,7 +78,26 @@ async fn update(
     let Some(fields) = changes.as_object() else {
         return Err(invalid);
     };
+    let mut stored = serde_json::Map::new();
     for (key, value) in fields {
+        // The dashboard's general page sends these with every save. Jelly has no setting for
+        // them, so it accepts only the values that describe what it does.
+        let fixed = match key.as_str() {
+            "CachePath" | "MetadataPath" => Some(value.is_null() || value == ""),
+            "LibraryScanFanoutConcurrency" | "ParallelImageEncodingLimit" => {
+                Some(value.is_null() || value == 0)
+            }
+            "QuickConnectAvailable" => {
+                Some(value.as_bool() == Some(crate::auth::quick_connect_available()))
+            }
+            _ => None,
+        };
+        if let Some(valid) = fixed {
+            if !valid {
+                return Err(invalid);
+            }
+            continue;
+        }
         let valid = match key.as_str() {
             "ServerName" | "UICulture" | "MetadataCountryCode" | "PreferredMetadataLanguage" => {
                 value.as_str().is_some_and(|s| {
@@ -93,9 +113,10 @@ async fn update(
         if !valid {
             return Err(invalid);
         }
+        stored.insert(key.clone(), value.clone());
     }
     sqlx::query("UPDATE settings SET value=json_patch(value, ?) WHERE key='configuration'")
-        .bind(changes.to_string())
+        .bind(Value::Object(stored).to_string())
         .execute(&app.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)

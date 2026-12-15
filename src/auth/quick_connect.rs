@@ -92,6 +92,10 @@ fn misses() -> std::sync::MutexGuard<'static, Misses> {
 static ENABLED: LazyLock<bool> =
     LazyLock::new(|| std::env::var("JFRS_QUICKCONNECT").as_deref() == Ok("1"));
 
+pub(super) fn available() -> bool {
+    *ENABLED
+}
+
 fn enabled(status: StatusCode) -> ApiResult<()> {
     if *ENABLED {
         Ok(())

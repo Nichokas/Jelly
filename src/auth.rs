@@ -288,6 +288,11 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
     Ok(())
 }
 
+/// Whether `JFRS_QUICKCONNECT=1` enabled Quick Connect.
+pub fn quick_connect_available() -> bool {
+    quick_connect::available()
+}
+
 pub fn public_routes() -> Router<App> {
     let authenticate = post(login).layer(DefaultBodyLimit::max(16 * 1024));
     Router::new()
