@@ -1,0 +1,415 @@
+{
+ "id": "infuse",
+ "client": "Infuse 8 (closed source; inferred)",
+ "source": [
+  {
+   "repo": "https://github.com/jellyfin/jellyfin/issues/18944",
+   "note": "Infuse 8.5.12 sends 4-6 parallel AuthenticateByName requests with one DeviceId and Client=\"Infuse-Direct\", then GET /Users/Me."
+  },
+  {
+   "repo": "https://github.com/jellyfin/jellyfin/issues/4654",
+   "note": "Captured Infuse requests: GET /Users/{id}/Views, GET /Library/MediaFolders, the movie sync query, and firecore's note that Infuse expects DateCreated with fractional seconds."
+  },
+  {
+   "repo": "https://github.com/jellyfin/jellyfin/issues/7921",
+   "note": "Captured Infuse episode sync pages and GET /Videos/{id}/stream?MediaSourceId={id}&Static=true."
+  },
+  {
+   "repo": "https://github.com/firecore/InfuseSync",
+   "commit": "273bd0cb8ce455ccdb0242ecfc48fd951aa1c03c",
+   "files": [
+    "InfuseSync/API/InfuseSyncController.cs"
+   ],
+   "note": "Incremental sync endpoints Infuse uses when the plugin is installed."
+  }
+ ],
+ "assumptions": [
+  "Infuse is closed source. Requests not seen in the captures above (progress reports, series query, item detail) follow the shapes Infuse's Emby-era API usage implies and are marked inferred.",
+  "Infuse keeps its own library database, so its home rows come from synced items rather than /Resume or /NextUp.",
+  "Infuse never asks the server to convert video; it plays the original file."
+ ],
+ "models": "infuse",
+ "player": "infuse",
+ "auth": {
+  "order": [
+   "Client",
+   "Device",
+   "DeviceId",
+   "Version",
+   "Token"
+  ],
+  "quote": true,
+  "encode": false,
+  "values": {
+   "Client": "Infuse-Direct",
+   "Device": "iPhone",
+   "DeviceId": "flows-infuse-0001",
+   "Version": "8.5.12"
+  }
+ },
+ "profile": {},
+ "macros": {
+  "playback": [
+   {
+    "id": "stream-{tag}",
+    "phase": "playback",
+    "type": "play",
+    "item": "{item}",
+    "tag": "{tag}"
+   },
+   {
+    "id": "start-{tag}",
+    "phase": "reporting",
+    "method": "POST",
+    "path": "/Sessions/Playing",
+    "body": {
+     "ItemId": "{item}",
+     "MediaSourceId": "{item}",
+     "PositionTicks": 0,
+     "IsPaused": false,
+     "PlayMethod": "DirectPlay",
+     "CanSeek": true
+    },
+    "inferred": true
+   },
+   {
+    "id": "progress-{tag}",
+    "phase": "reporting",
+    "method": "POST",
+    "path": "/Sessions/Playing/Progress",
+    "body": {
+     "ItemId": "{item}",
+     "MediaSourceId": "{item}",
+     "PositionTicks": "{progress}",
+     "IsPaused": false,
+     "PlayMethod": "DirectPlay",
+     "CanSeek": true
+    },
+    "inferred": true
+   },
+   {
+    "id": "stopped-{tag}",
+    "phase": "reporting",
+    "method": "POST",
+    "path": "/Sessions/Playing/Stopped",
+    "body": {
+     "ItemId": "{item}",
+     "MediaSourceId": "{item}",
+     "PositionTicks": "{stop}"
+    },
+    "inferred": true
+   }
+  ]
+ },
+ "steps": [
+  {
+   "id": "public-info",
+   "phase": "login",
+   "method": "GET",
+   "path": "/System/Info/Public",
+   "auth": "anonymous",
+   "model": "PublicSystemInfo"
+  },
+  {
+   "id": "login",
+   "phase": "login",
+   "method": "POST",
+   "path": "/Users/AuthenticateByName",
+   "auth": "anonymous",
+   "body": {
+    "Username": "{username}",
+    "Pw": "{password}"
+   },
+   "concurrency": 5,
+   "model": "AuthenticationResult",
+   "save": {
+    "token": "AccessToken",
+    "userId": "User.Id"
+   }
+  },
+  {
+   "id": "current-user",
+   "phase": "login",
+   "method": "GET",
+   "path": "/Users/Me",
+   "each_token": "login",
+   "model": "UserDto"
+  },
+  {
+   "id": "views",
+   "phase": "home",
+   "method": "GET",
+   "path": "/Users/{userId}/Views",
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "movieView": "Items[CollectionType=movies].Id",
+    "tvView": "Items[CollectionType=tvshows].Id"
+   }
+  },
+  {
+   "id": "media-folders",
+   "phase": "home",
+   "method": "GET",
+   "path": "/Library/MediaFolders",
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "infusesync-checkpoint",
+   "phase": "sync",
+   "method": "POST",
+   "path": "/InfuseSync/Checkpoint",
+   "query": [
+    [
+     "deviceId",
+     "{deviceId}"
+    ],
+    [
+     "userId",
+     "{userId}"
+    ]
+   ]
+  },
+  {
+   "id": "sync-movies",
+   "phase": "sync",
+   "method": "GET",
+   "path": "/Users/{userId}/Items",
+   "query": [
+    [
+     "Recursive",
+     "true"
+    ],
+    [
+     "IncludeItemTypes",
+     "Movie"
+    ],
+    [
+     "ParentId",
+     "{movieView}"
+    ],
+    [
+     "ExcludeLocationTypes",
+     "Virtual"
+    ],
+    [
+     "Fields",
+     "Genres,SortName,Path,Overview,RunTimeTicks,ParentId,People,ProviderIds,OriginalTitle,Studios,ProductionLocations,MediaSources,DateCreated,VoteCount,RemoteTrailers,ProductionYear,CommunityRating,OfficialRating"
+    ],
+    [
+     "startIndex",
+     "0"
+    ],
+    [
+     "CollapseBoxSetItems",
+     "false"
+    ],
+    [
+     "limit",
+     "500"
+    ],
+    [
+     "UserId",
+     "{userId}"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "movieId": "Items[Name=Resume Test].Id",
+    "hi10Id": "Items[Name=Hi10 Test].Id",
+    "codecId": "Items[Name=Codec Test].Id"
+   }
+  },
+  {
+   "id": "sync-series",
+   "phase": "sync",
+   "method": "GET",
+   "path": "/Users/{userId}/Items",
+   "inferred": true,
+   "query": [
+    [
+     "Recursive",
+     "true"
+    ],
+    [
+     "IncludeItemTypes",
+     "Series"
+    ],
+    [
+     "ParentId",
+     "{tvView}"
+    ],
+    [
+     "ExcludeLocationTypes",
+     "Virtual"
+    ],
+    [
+     "Fields",
+     "Genres,SortName,Path,Overview,RunTimeTicks,ParentId,People,ProviderIds,OriginalTitle,Studios,ProductionLocations,MediaSources,DateCreated,VoteCount,RemoteTrailers,ProductionYear,CommunityRating,OfficialRating"
+    ],
+    [
+     "startIndex",
+     "0"
+    ],
+    [
+     "CollapseBoxSetItems",
+     "false"
+    ],
+    [
+     "limit",
+     "500"
+    ],
+    [
+     "UserId",
+     "{userId}"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "sync-episodes",
+   "phase": "sync",
+   "method": "GET",
+   "path": "/Users/{userId}/Items",
+   "query": [
+    [
+     "ExcludeLocationTypes",
+     "Virtual"
+    ],
+    [
+     "Fields",
+     "DateCreated,Etag,Genres,MediaSources,Overview,ParentId,Path,People,ProviderIds,SortName"
+    ],
+    [
+     "ParentId",
+     "{tvView}"
+    ],
+    [
+     "StartIndex",
+     "0"
+    ],
+    [
+     "Limit",
+     "200"
+    ],
+    [
+     "IncludeItemTypes",
+     "Episode"
+    ],
+    [
+     "Recursive",
+     "true"
+    ],
+    [
+     "CollapseBoxSetItems",
+     "false"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "ep1Id": "Items[IndexNumber=1].Id"
+   }
+  },
+  {
+   "id": "item-movie",
+   "phase": "item",
+   "method": "GET",
+   "path": "/Users/{userId}/Items/{movieId}",
+   "inferred": true,
+   "model": "BaseItemDto"
+  },
+  {
+   "id": "socket",
+   "phase": "websocket",
+   "type": "websocket",
+   "path": "/socket",
+   "auth": "query:api_key",
+   "query": [
+    [
+     "deviceId",
+     "{deviceId}"
+    ]
+   ],
+   "inferred": true,
+   "send": [
+    {
+     "MessageType": "KeepAlive"
+    }
+   ],
+   "listen": 6,
+   "during": [
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "movie",
+      "item": "{movieId}",
+      "progress": 600000000,
+      "stop": 1800000000
+     }
+    },
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "codec",
+      "item": "{codecId}",
+      "progress": 10000000,
+      "stop": 50000000
+     }
+    },
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "episode",
+      "item": "{ep1Id}",
+      "progress": 600000000,
+      "stop": 3550000000
+     }
+    }
+   ]
+  },
+  {
+   "id": "after-sync-movies",
+   "phase": "sync",
+   "method": "GET",
+   "path": "/Users/{userId}/Items",
+   "query": [
+    [
+     "Recursive",
+     "true"
+    ],
+    [
+     "IncludeItemTypes",
+     "Movie"
+    ],
+    [
+     "ParentId",
+     "{movieView}"
+    ],
+    [
+     "ExcludeLocationTypes",
+     "Virtual"
+    ],
+    [
+     "Fields",
+     "Genres,SortName,Path,Overview,RunTimeTicks,ParentId,People,ProviderIds,OriginalTitle,Studios,ProductionLocations,MediaSources,DateCreated,VoteCount,RemoteTrailers,ProductionYear,CommunityRating,OfficialRating"
+    ],
+    [
+     "startIndex",
+     "0"
+    ],
+    [
+     "CollapseBoxSetItems",
+     "false"
+    ],
+    [
+     "limit",
+     "500"
+    ],
+    [
+     "UserId",
+     "{userId}"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  }
+ ]
+}

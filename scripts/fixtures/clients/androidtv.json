@@ -1,0 +1,1401 @@
+{
+ "id": "androidtv",
+ "client": "Jellyfin for Android TV",
+ "source": [
+  {
+   "repo": "https://github.com/jellyfin/jellyfin-androidtv",
+   "commit": "640683f4f3f08b10afb9a02dfe94e4c814d41dce",
+   "files": [
+    "app/src/main/java/org/jellyfin/androidtv/util/profile/deviceProfile.kt",
+    "app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackManager.kt",
+    "app/src/main/java/org/jellyfin/androidtv/util/apiclient/ReportingHelper.kt",
+    "app/src/main/java/org/jellyfin/androidtv/ui/home/HomeFragmentHelper.kt",
+    "app/src/main/java/org/jellyfin/androidtv/ui/home/HomeFragmentLatestRow.kt",
+    "app/src/main/java/org/jellyfin/androidtv/data/repository/ItemRepository.kt",
+    "app/src/main/java/org/jellyfin/androidtv/data/eventhandling/SocketHandler.kt",
+    "app/src/main/java/org/jellyfin/androidtv/ui/itemdetail/FullDetailsFragmentHelper.kt"
+   ]
+  },
+  {
+   "repo": "https://github.com/jellyfin/jellyfin-sdk-kotlin",
+   "commit": "6b9ae9cb717846a697cadc031d56ecb19013a3b7",
+   "files": [
+    "jellyfin-api/src/commonMain/kotlin/org/jellyfin/sdk/api/client/util/AuthorizationHeaderBuilder.kt",
+    "jellyfin-api/src/commonMain/kotlin/org/jellyfin/sdk/api/client/util/UrlBuilder.kt",
+    "jellyfin-api/src/commonMain/kotlin/org/jellyfin/sdk/api/client/util/ApiSerializer.kt",
+    "jellyfin-api/src/commonMain/kotlin/org/jellyfin/sdk/api/sockets/DefaultSocketApi.kt",
+    "jellyfin-model/src/commonMain/kotlin/org/jellyfin/sdk/model/deviceprofile/"
+   ]
+  }
+ ],
+ "assumptions": [
+  "Device: a 4K Google TV stick with hardware HEVC Main/Main 10 and HDR10, no AV1, VC-1, Dolby Vision or H.264 High 10 decoder, AVC level 5.2, HEVC level 153, max 3840x2160.",
+  "AC3 and E-AC3 pass through over HDMI; DTS and TrueHD do not. Default preferences: 100 Mbit/s, no downmix, libass off, PGS on.",
+  "kotlinx.serialization omits defaults (encodeDefaults=false) and nulls (explicitNulls=false); the SDK sends UUIDs with dashes.",
+  "Library grid parameters follow the SDK GetItemsRequest the grid adapter builds; paging size 100 is approximate."
+ ],
+ "models": "kotlin",
+ "player": "androidtv",
+ "auth": {
+  "order": [
+   "Client",
+   "Version",
+   "DeviceId",
+   "Device",
+   "Token"
+  ],
+  "quote": true,
+  "encode": true,
+  "values": {
+   "Client": "Jellyfin for Android TV",
+   "Version": "0.19.4",
+   "DeviceId": "flows-androidtv-0001",
+   "Device": "Chromecast HD"
+  }
+ },
+ "profile": {
+  "Name": "AndroidTV-Default",
+  "MaxStreamingBitrate": 100000000,
+  "MaxStaticBitrate": 100000000,
+  "DirectPlayProfiles": [
+   {
+    "Container": "asf,hls,m4v,mkv,mov,mp4,ogm,ogv,ts,vob,webm,wmv,xvid",
+    "AudioCodec": "aac,aac_latm,ac3,alac,eac3,flac,mlp,mp2,mp3,opus,pcm_alaw,pcm_mulaw,pcm_s16le,pcm_s20le,pcm_s24le,vorbis",
+    "VideoCodec": "av1,h264,hevc,mpeg,mpeg2video,vc1,vp8,vp9",
+    "Type": "Video"
+   },
+   {
+    "Container": "",
+    "AudioCodec": "aac,aac_latm,ac3,alac,eac3,flac,mlp,mp2,mp3,opus,pcm_alaw,pcm_mulaw,pcm_s16le,pcm_s20le,pcm_s24le,vorbis",
+    "VideoCodec": "",
+    "Type": "Audio"
+   }
+  ],
+  "TranscodingProfiles": [
+   {
+    "Container": "ts",
+    "Type": "Video",
+    "VideoCodec": "hevc,h264",
+    "AudioCodec": "aac,ac3,eac3,mp3",
+    "Protocol": "hls",
+    "EnableSubtitlesInManifest": true,
+    "Conditions": []
+   },
+   {
+    "Container": "mp4",
+    "Type": "Video",
+    "VideoCodec": "hevc,h264",
+    "AudioCodec": "aac,ac3,eac3,mp3,alac,flac,opus",
+    "Protocol": "hls",
+    "EnableSubtitlesInManifest": true,
+    "Conditions": []
+   },
+   {
+    "Container": "ts",
+    "Type": "Audio",
+    "VideoCodec": "",
+    "AudioCodec": "aac",
+    "Protocol": "hls",
+    "Conditions": []
+   }
+  ],
+  "ContainerProfiles": [],
+  "CodecProfiles": [
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "high|main|baseline|constrained baseline",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "h264"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "VideoLevel",
+      "Value": "52",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "high|main|baseline|constrained baseline",
+      "IsRequired": false
+     }
+    ],
+    "Codec": "h264"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "RefFrames",
+      "Value": "12",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [
+     {
+      "Condition": "GreaterThanEqual",
+      "Property": "Width",
+      "Value": "1200",
+      "IsRequired": false
+     }
+    ],
+    "Codec": "h264"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "RefFrames",
+      "Value": "4",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [
+     {
+      "Condition": "GreaterThanEqual",
+      "Property": "Width",
+      "Value": "1900",
+      "IsRequired": false
+     }
+    ],
+    "Codec": "h264"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "main|main 10",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "hevc"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "VideoLevel",
+      "Value": "153",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [
+     {
+      "Condition": "Equals",
+      "Property": "VideoProfile",
+      "Value": "main",
+      "IsRequired": false
+     }
+    ],
+    "Codec": "hevc"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "VideoLevel",
+      "Value": "153",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [
+     {
+      "Condition": "Equals",
+      "Property": "VideoProfile",
+      "Value": "main 10",
+      "IsRequired": false
+     }
+    ],
+    "Codec": "hevc"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "Equals",
+      "Property": "VideoProfile",
+      "Value": "none",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "av1"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "Equals",
+      "Property": "VideoProfile",
+      "Value": "none",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "vc1"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "Width",
+      "Value": "3840",
+      "IsRequired": false
+     },
+     {
+      "Condition": "LessThanEqual",
+      "Property": "Height",
+      "Value": "2160",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "h264"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "Width",
+      "Value": "3840",
+      "IsRequired": false
+     },
+     {
+      "Condition": "LessThanEqual",
+      "Property": "Height",
+      "Value": "2160",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "hevc"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "Width",
+      "Value": "0",
+      "IsRequired": false
+     },
+     {
+      "Condition": "LessThanEqual",
+      "Property": "Height",
+      "Value": "0",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "av1"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "Width",
+      "Value": "0",
+      "IsRequired": false
+     },
+     {
+      "Condition": "LessThanEqual",
+      "Property": "Height",
+      "Value": "0",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "vc1"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "NotEquals",
+      "Property": "VideoRangeType",
+      "Value": "DOVIInvalid|DOVI|DOVIWithHDR10|DOVIWithHDR10Plus|HDR10Plus|HDR10",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoRangeType",
+      "Value": "DOVIInvalid|DOVI|DOVIWithHDR10|DOVIWithHDR10Plus|HDR10Plus|HDR10",
+      "IsRequired": false
+     }
+    ],
+    "Codec": "av1"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "NotEquals",
+      "Property": "VideoRangeType",
+      "Value": "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10Plus|HDR10Plus",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoRangeType",
+      "Value": "DOVIInvalid|DOVIWithEL|DOVIWithELHDR10Plus|DOVI|DOVIWithHDR10Plus|HDR10Plus",
+      "IsRequired": false
+     }
+    ],
+    "Codec": "hevc"
+   },
+   {
+    "Type": "VideoAudio",
+    "Conditions": [
+     {
+      "Condition": "LessThanEqual",
+      "Property": "AudioChannels",
+      "Value": "8",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": []
+   }
+  ],
+  "SubtitleProfiles": [
+   {
+    "Format": "vtt",
+    "Method": "Embed"
+   },
+   {
+    "Format": "vtt",
+    "Method": "External"
+   },
+   {
+    "Format": "vtt",
+    "Method": "Hls"
+   },
+   {
+    "Format": "webvtt",
+    "Method": "Embed"
+   },
+   {
+    "Format": "webvtt",
+    "Method": "External"
+   },
+   {
+    "Format": "webvtt",
+    "Method": "Hls"
+   },
+   {
+    "Format": "srt",
+    "Method": "Embed"
+   },
+   {
+    "Format": "srt",
+    "Method": "External"
+   },
+   {
+    "Format": "subrip",
+    "Method": "Embed"
+   },
+   {
+    "Format": "subrip",
+    "Method": "External"
+   },
+   {
+    "Format": "ttml",
+    "Method": "Embed"
+   },
+   {
+    "Format": "ttml",
+    "Method": "External"
+   },
+   {
+    "Format": "dvbsub",
+    "Method": "Embed"
+   },
+   {
+    "Format": "dvbsub",
+    "Method": "Encode"
+   },
+   {
+    "Format": "dvdsub",
+    "Method": "Embed"
+   },
+   {
+    "Format": "dvdsub",
+    "Method": "Encode"
+   },
+   {
+    "Format": "idx",
+    "Method": "Embed"
+   },
+   {
+    "Format": "idx",
+    "Method": "Encode"
+   },
+   {
+    "Format": "pgs",
+    "Method": "Embed"
+   },
+   {
+    "Format": "pgs",
+    "Method": "Encode"
+   },
+   {
+    "Format": "pgssub",
+    "Method": "Embed"
+   },
+   {
+    "Format": "pgssub",
+    "Method": "Encode"
+   },
+   {
+    "Format": "ass",
+    "Method": "Encode"
+   },
+   {
+    "Format": "ssa",
+    "Method": "Encode"
+   }
+  ]
+ },
+ "macros": {
+  "playback": [
+   {
+    "id": "playbackinfo-{tag}",
+    "phase": "playback",
+    "method": "POST",
+    "path": "/Items/{item}/PlaybackInfo",
+    "body": {
+     "StartTimeTicks": 0,
+     "DeviceProfile": "$profile",
+     "EnableDirectStream": true,
+     "EnableDirectPlay": true,
+     "AllowVideoStreamCopy": true,
+     "AllowAudioStreamCopy": true,
+     "AutoOpenLiveStream": true,
+     "AlwaysBurnInSubtitleWhenTranscoding": false
+    },
+    "model": "PlaybackInfoResponse",
+    "save": {
+     "psid_{tag}": "PlaySessionId"
+    }
+   },
+   {
+    "id": "stream-{tag}",
+    "phase": "playback",
+    "type": "play",
+    "from": "playbackinfo-{tag}",
+    "tag": "{tag}"
+   },
+   {
+    "id": "start-{tag}",
+    "phase": "reporting",
+    "method": "POST",
+    "path": "/Sessions/Playing",
+    "body": {
+     "ItemId": "{item|dashed}",
+     "PositionTicks": 0,
+     "CanSeek": true,
+     "IsPaused": false,
+     "PlaySessionId": "{psid_{tag}}",
+     "PlayMethod": "{method_{tag}}",
+     "IsMuted": false,
+     "RepeatMode": "RepeatNone",
+     "PlaybackOrder": "Default",
+     "MediaSourceId": "{msid_{tag}}"
+    }
+   },
+   {
+    "id": "progress-{tag}",
+    "phase": "reporting",
+    "method": "POST",
+    "path": "/Sessions/Playing/Progress",
+    "body": {
+     "ItemId": "{item|dashed}",
+     "PositionTicks": "{progress}",
+     "CanSeek": true,
+     "IsPaused": false,
+     "PlaySessionId": "{psid_{tag}}",
+     "PlayMethod": "{method_{tag}}",
+     "IsMuted": false,
+     "RepeatMode": "RepeatNone",
+     "PlaybackOrder": "Default",
+     "MediaSourceId": "{msid_{tag}}"
+    }
+   },
+   {
+    "id": "stopped-{tag}",
+    "phase": "reporting",
+    "method": "POST",
+    "path": "/Sessions/Playing/Stopped",
+    "body": {
+     "ItemId": "{item|dashed}",
+     "PositionTicks": "{stop}",
+     "MediaSourceId": "{msid_{tag}}",
+     "PlaySessionId": "{psid_{tag}}",
+     "Failed": false
+    }
+   }
+  ]
+ },
+ "steps": [
+  {
+   "id": "public-info",
+   "phase": "login",
+   "method": "GET",
+   "path": "/System/Info/Public",
+   "auth": "anonymous",
+   "model": "PublicSystemInfo"
+  },
+  {
+   "id": "login",
+   "phase": "login",
+   "method": "POST",
+   "path": "/Users/AuthenticateByName",
+   "auth": "anonymous",
+   "body": {
+    "Username": "{username}",
+    "Pw": "{password}"
+   },
+   "model": "AuthenticationResult",
+   "save": {
+    "token": "AccessToken",
+    "userId": "User.Id"
+   }
+  },
+  {
+   "id": "current-user",
+   "phase": "login",
+   "method": "GET",
+   "path": "/Users/Me",
+   "model": "UserDto"
+  },
+  {
+   "id": "capabilities",
+   "phase": "login",
+   "method": "POST",
+   "path": "/Sessions/Capabilities",
+   "query": [
+    [
+     "playableMediaTypes",
+     "Video"
+    ],
+    [
+     "playableMediaTypes",
+     "Audio"
+    ],
+    [
+     "supportsMediaControl",
+     "true"
+    ],
+    [
+     "supportedCommands",
+     "DisplayContent"
+    ],
+    [
+     "supportedCommands",
+     "SetSubtitleStreamIndex"
+    ],
+    [
+     "supportedCommands",
+     "SetAudioStreamIndex"
+    ],
+    [
+     "supportedCommands",
+     "DisplayMessage"
+    ],
+    [
+     "supportedCommands",
+     "SendString"
+    ],
+    [
+     "supportedCommands",
+     "VolumeUp"
+    ],
+    [
+     "supportedCommands",
+     "VolumeDown"
+    ],
+    [
+     "supportedCommands",
+     "SetVolume"
+    ],
+    [
+     "supportedCommands",
+     "Mute"
+    ],
+    [
+     "supportedCommands",
+     "Unmute"
+    ],
+    [
+     "supportedCommands",
+     "ToggleMute"
+    ]
+   ]
+  },
+  {
+   "id": "display-preferences",
+   "phase": "home",
+   "method": "GET",
+   "path": "/DisplayPreferences/usersettings",
+   "query": [
+    [
+     "client",
+     "emby"
+    ]
+   ],
+   "model": "DisplayPreferencesDto"
+  },
+  {
+   "id": "views",
+   "phase": "home",
+   "method": "GET",
+   "path": "/UserViews",
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "movieView": "Items[CollectionType=movies].Id",
+    "tvView": "Items[CollectionType=tvshows].Id"
+   }
+  },
+  {
+   "id": "home-resume",
+   "phase": "home",
+   "method": "GET",
+   "path": "/UserItems/Resume",
+   "query": [
+    [
+     "limit",
+     "50"
+    ],
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ],
+    [
+     "imageTypeLimit",
+     "1"
+    ],
+    [
+     "enableTotalRecordCount",
+     "false"
+    ],
+    [
+     "mediaTypes",
+     "Video"
+    ],
+    [
+     "excludeItemTypes",
+     "AudioBook"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "home-nextup",
+   "phase": "home",
+   "method": "GET",
+   "path": "/Shows/NextUp",
+   "query": [
+    [
+     "imageTypeLimit",
+     "1"
+    ],
+    [
+     "limit",
+     "50"
+    ],
+    [
+     "enableResumable",
+     "false"
+    ],
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "home-latest-movies",
+   "phase": "home",
+   "method": "GET",
+   "path": "/Items/Latest",
+   "query": [
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ],
+    [
+     "imageTypeLimit",
+     "1"
+    ],
+    [
+     "parentId",
+     "{movieView}"
+    ],
+    [
+     "groupItems",
+     "true"
+    ],
+    [
+     "limit",
+     "50"
+    ]
+   ],
+   "model": "List<BaseItemDto>"
+  },
+  {
+   "id": "home-latest-tv",
+   "phase": "home",
+   "method": "GET",
+   "path": "/Items/Latest",
+   "query": [
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ],
+    [
+     "imageTypeLimit",
+     "1"
+    ],
+    [
+     "parentId",
+     "{tvView}"
+    ],
+    [
+     "groupItems",
+     "true"
+    ],
+    [
+     "limit",
+     "50"
+    ]
+   ],
+   "model": "List<BaseItemDto>"
+  },
+  {
+   "id": "browse-movies",
+   "phase": "browse",
+   "method": "GET",
+   "path": "/Items",
+   "query": [
+    [
+     "parentId",
+     "{movieView}"
+    ],
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ],
+    [
+     "includeItemTypes",
+     "Movie"
+    ],
+    [
+     "recursive",
+     "true"
+    ],
+    [
+     "sortBy",
+     "SortName"
+    ],
+    [
+     "sortOrder",
+     "Ascending"
+    ],
+    [
+     "startIndex",
+     "0"
+    ],
+    [
+     "limit",
+     "100"
+    ],
+    [
+     "imageTypeLimit",
+     "1"
+    ],
+    [
+     "enableTotalRecordCount",
+     "true"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "movieId": "Items[Name=Resume Test].Id",
+    "hi10Id": "Items[Name=Hi10 Test].Id",
+    "codecId": "Items[Name=Codec Test].Id"
+   }
+  },
+  {
+   "id": "browse-tv",
+   "phase": "browse",
+   "method": "GET",
+   "path": "/Items",
+   "query": [
+    [
+     "parentId",
+     "{tvView}"
+    ],
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ],
+    [
+     "includeItemTypes",
+     "Series"
+    ],
+    [
+     "recursive",
+     "true"
+    ],
+    [
+     "sortBy",
+     "SortName"
+    ],
+    [
+     "sortOrder",
+     "Ascending"
+    ],
+    [
+     "startIndex",
+     "0"
+    ],
+    [
+     "limit",
+     "100"
+    ],
+    [
+     "imageTypeLimit",
+     "1"
+    ],
+    [
+     "enableTotalRecordCount",
+     "true"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "seriesId": "Items[Name=Test Show].Id"
+   }
+  },
+  {
+   "id": "item-movie",
+   "phase": "item",
+   "method": "GET",
+   "path": "/Items/{movieId}",
+   "model": "BaseItemDto"
+  },
+  {
+   "id": "item-series",
+   "phase": "item",
+   "method": "GET",
+   "path": "/Items/{seriesId}",
+   "model": "BaseItemDto"
+  },
+  {
+   "id": "series-nextup",
+   "phase": "item",
+   "method": "GET",
+   "path": "/Shows/NextUp",
+   "query": [
+    [
+     "seriesId",
+     "{seriesId|dashed}"
+    ],
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChannelInfo"
+    ],
+    [
+     "fields",
+     "Chapters"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "CumulativeRunTimeTicks"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "DisplayPreferencesId"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "ItemCounts"
+    ],
+    [
+     "fields",
+     "MediaSourceCount"
+    ],
+    [
+     "fields",
+     "MediaSources"
+    ],
+    [
+     "fields",
+     "MediaStreams"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "Path"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ],
+    [
+     "fields",
+     "Taglines"
+    ],
+    [
+     "fields",
+     "Trickplay"
+    ],
+    [
+     "limit",
+     "1"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "seasons",
+   "phase": "item",
+   "method": "GET",
+   "path": "/Shows/{seriesId}/Seasons",
+   "query": [
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "seasonId": "Items[IndexNumber=1].Id"
+   }
+  },
+  {
+   "id": "episodes",
+   "phase": "item",
+   "method": "GET",
+   "path": "/Shows/{seriesId}/Episodes",
+   "query": [
+    [
+     "seasonId",
+     "{seasonId|dashed}"
+    ],
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChannelInfo"
+    ],
+    [
+     "fields",
+     "Chapters"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "CumulativeRunTimeTicks"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "DisplayPreferencesId"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "ItemCounts"
+    ],
+    [
+     "fields",
+     "MediaSourceCount"
+    ],
+    [
+     "fields",
+     "MediaSources"
+    ],
+    [
+     "fields",
+     "MediaStreams"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "Path"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ],
+    [
+     "fields",
+     "Taglines"
+    ],
+    [
+     "fields",
+     "Trickplay"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "ep1Id": "Items[IndexNumber=1].Id"
+   }
+  },
+  {
+   "id": "socket",
+   "phase": "websocket",
+   "type": "websocket",
+   "path": "/socket",
+   "auth": "header",
+   "send": [
+    {
+     "MessageType": "KeepAlive"
+    }
+   ],
+   "listen": 6,
+   "during": [
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "movie",
+      "item": "{movieId}",
+      "progress": 600000000,
+      "stop": 1800000000
+     }
+    },
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "hi10",
+      "item": "{hi10Id}",
+      "progress": 10000000,
+      "stop": 50000000
+     }
+    },
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "codec",
+      "item": "{codecId}",
+      "progress": 10000000,
+      "stop": 50000000
+     }
+    },
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "episode",
+      "item": "{ep1Id}",
+      "progress": 600000000,
+      "stop": 3550000000
+     }
+    }
+   ]
+  },
+  {
+   "id": "after-resume",
+   "phase": "home",
+   "method": "GET",
+   "path": "/UserItems/Resume",
+   "query": [
+    [
+     "limit",
+     "50"
+    ],
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ],
+    [
+     "imageTypeLimit",
+     "1"
+    ],
+    [
+     "enableTotalRecordCount",
+     "false"
+    ],
+    [
+     "mediaTypes",
+     "Video"
+    ],
+    [
+     "excludeItemTypes",
+     "AudioBook"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "after-nextup",
+   "phase": "home",
+   "method": "GET",
+   "path": "/Shows/NextUp",
+   "query": [
+    [
+     "imageTypeLimit",
+     "1"
+    ],
+    [
+     "limit",
+     "50"
+    ],
+    [
+     "enableResumable",
+     "false"
+    ],
+    [
+     "fields",
+     "CanDelete"
+    ],
+    [
+     "fields",
+     "ChildCount"
+    ],
+    [
+     "fields",
+     "DateCreated"
+    ],
+    [
+     "fields",
+     "Genres"
+    ],
+    [
+     "fields",
+     "Overview"
+    ],
+    [
+     "fields",
+     "PrimaryImageAspectRatio"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "logout",
+   "phase": "login",
+   "method": "POST",
+   "path": "/Sessions/Logout"
+  }
+ ]
+}

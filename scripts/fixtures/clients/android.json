@@ -1,0 +1,958 @@
+{
+ "id": "android",
+ "client": "Jellyfin for Android (native ExoPlayer)",
+ "source": [
+  {
+   "repo": "https://github.com/jellyfin/jellyfin-android",
+   "commit": "15dcbe4ff5365684c0b837c51438bbe28cc845ed",
+   "files": [
+    "app/src/main/java/org/jellyfin/mobile/player/deviceprofile/DeviceProfileBuilder.kt",
+    "app/src/main/java/org/jellyfin/mobile/player/deviceprofile/CodecHelpers.kt",
+    "app/src/main/java/org/jellyfin/mobile/player/source/MediaSourceResolver.kt",
+    "app/src/main/java/org/jellyfin/mobile/player/source/RemoteJellyfinMediaSource.kt",
+    "app/src/main/java/org/jellyfin/mobile/player/queue/QueueManager.kt",
+    "app/src/main/java/org/jellyfin/mobile/player/PlayerViewModel.kt"
+   ]
+  },
+  {
+   "repo": "https://github.com/jellyfin/jellyfin-sdk-kotlin",
+   "commit": "6b9ae9cb717846a697cadc031d56ecb19013a3b7",
+   "files": [
+    "jellyfin-api/src/commonMain/kotlin/org/jellyfin/sdk/api/client/util/AuthorizationHeaderBuilder.kt"
+   ]
+  }
+ ],
+ "assumptions": [
+  "The app wraps Jellyfin Web for sign-in, home and browsing; those requests below follow Jellyfin Web 12.4's defaults and are already covered by the Web tests in PORTING.md. The native part is playback.",
+  "Device: a recent Pixel phone. MediaCodecList reports H.263, MPEG-4, H.264 (no High 10), HEVC Main/Main 10, VP8, VP9 and AV1 decoders; profile names come from CodecHelpers. VP9 and AV1 profile conditions are omitted.",
+  "The web view socket uses api_key and deviceId query parameters as Jellyfin Web does."
+ ],
+ "models": "kotlin",
+ "player": "android",
+ "auth": {
+  "order": [
+   "Client",
+   "Version",
+   "DeviceId",
+   "Device",
+   "Token"
+  ],
+  "quote": true,
+  "encode": true,
+  "values": {
+   "Client": "Jellyfin for Android",
+   "Version": "2.6.3",
+   "DeviceId": "flows-android-0001",
+   "Device": "Pixel 8"
+  }
+ },
+ "profile": {
+  "Name": "Jellyfin for Android",
+  "DirectPlayProfiles": [
+   {
+    "Container": "mp4",
+    "AudioCodec": "mp3,aac,alac,ac3,opus",
+    "VideoCodec": "h263,mpeg4,h264,hevc,av1,vp9",
+    "Type": "Video"
+   },
+   {
+    "Container": "mp4",
+    "AudioCodec": "mp3,aac,alac,ac3,opus",
+    "Type": "Audio"
+   },
+   {
+    "Container": "fmp4",
+    "AudioCodec": "mp3,aac,ac3,eac3",
+    "VideoCodec": "h263,mpeg4,h264,hevc,av1,vp9",
+    "Type": "Video"
+   },
+   {
+    "Container": "fmp4",
+    "AudioCodec": "mp3,aac,ac3,eac3",
+    "Type": "Audio"
+   },
+   {
+    "Container": "webm",
+    "AudioCodec": "vorbis,opus",
+    "VideoCodec": "vp8,vp9,av1",
+    "Type": "Video"
+   },
+   {
+    "Container": "webm",
+    "AudioCodec": "vorbis,opus",
+    "Type": "Audio"
+   },
+   {
+    "Container": "mkv",
+    "AudioCodec": "pcm_s8,pcm_s16be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_alaw,pcm_mulaw,mp3,aac,vorbis,opus,flac,alac,ac3,eac3,dts,mlp,truehd",
+    "VideoCodec": "h263,mpeg4,h264,hevc,av1,vp8,vp9",
+    "Type": "Video"
+   },
+   {
+    "Container": "mkv",
+    "AudioCodec": "pcm_s8,pcm_s16be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_alaw,pcm_mulaw,mp3,aac,vorbis,opus,flac,alac,ac3,eac3,dts,mlp,truehd",
+    "Type": "Audio"
+   },
+   {
+    "Container": "mp3",
+    "AudioCodec": "mp3",
+    "Type": "Audio"
+   },
+   {
+    "Container": "ogg",
+    "AudioCodec": "vorbis,opus,flac",
+    "Type": "Audio"
+   },
+   {
+    "Container": "wav",
+    "AudioCodec": "pcm_s8,pcm_s16be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_alaw,pcm_mulaw",
+    "Type": "Audio"
+   },
+   {
+    "Container": "mpegts",
+    "AudioCodec": "pcm_s8,pcm_s16be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_alaw,pcm_mulaw,mp3,aac,ac3,eac3,dts,mlp,truehd",
+    "VideoCodec": "mpeg4,h264,hevc",
+    "Type": "Video"
+   },
+   {
+    "Container": "mpegts",
+    "AudioCodec": "pcm_s8,pcm_s16be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_alaw,pcm_mulaw,mp3,aac,ac3,eac3,dts,mlp,truehd",
+    "Type": "Audio"
+   },
+   {
+    "Container": "flv",
+    "AudioCodec": "mp3,aac",
+    "VideoCodec": "mpeg4,h264",
+    "Type": "Video"
+   },
+   {
+    "Container": "flv",
+    "AudioCodec": "mp3,aac",
+    "Type": "Audio"
+   },
+   {
+    "Container": "aac",
+    "AudioCodec": "aac",
+    "Type": "Audio"
+   },
+   {
+    "Container": "flac",
+    "AudioCodec": "flac",
+    "Type": "Audio"
+   },
+   {
+    "Container": "3gp",
+    "AudioCodec": "3gpp,aac,flac",
+    "VideoCodec": "h263,mpeg4,h264,hevc",
+    "Type": "Video"
+   },
+   {
+    "Container": "3gp",
+    "AudioCodec": "3gpp,aac,flac",
+    "Type": "Audio"
+   }
+  ],
+  "TranscodingProfiles": [
+   {
+    "Container": "ts",
+    "Type": "Video",
+    "VideoCodec": "h264",
+    "AudioCodec": "mp1,mp2,mp3,aac,ac3,eac3,dts,mlp,truehd",
+    "Protocol": "hls",
+    "Conditions": []
+   },
+   {
+    "Container": "mkv",
+    "Type": "Video",
+    "VideoCodec": "h264",
+    "AudioCodec": "pcm_s8,pcm_s16be,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_alaw,pcm_mulaw,mp1,mp2,mp3,aac,vorbis,opus,flac,alac,ac3,eac3,dts,mlp,truehd",
+    "Protocol": "hls",
+    "Conditions": []
+   },
+   {
+    "Container": "mp3",
+    "Type": "Audio",
+    "VideoCodec": "",
+    "AudioCodec": "mp3",
+    "Protocol": "http",
+    "Conditions": []
+   }
+  ],
+  "ContainerProfiles": [
+   {
+    "Type": "Video",
+    "Container": "mp4",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "mp4",
+    "Conditions": []
+   },
+   {
+    "Type": "Video",
+    "Container": "fmp4",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "fmp4",
+    "Conditions": []
+   },
+   {
+    "Type": "Video",
+    "Container": "webm",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "webm",
+    "Conditions": []
+   },
+   {
+    "Type": "Video",
+    "Container": "mkv",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "mkv",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "mp3",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "ogg",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "wav",
+    "Conditions": []
+   },
+   {
+    "Type": "Video",
+    "Container": "mpegts",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "mpegts",
+    "Conditions": []
+   },
+   {
+    "Type": "Video",
+    "Container": "flv",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "flv",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "aac",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "flac",
+    "Conditions": []
+   },
+   {
+    "Type": "Video",
+    "Container": "3gp",
+    "Conditions": []
+   },
+   {
+    "Type": "Audio",
+    "Container": "3gp",
+    "Conditions": []
+   }
+  ],
+  "CodecProfiles": [
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "baseline|main|high|constrained baseline|constrained high",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "h264",
+    "Container": "mp4"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "Main|Main 10|Main 10 HDR 10|Main 10 HDR 10 Plus",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "hevc",
+    "Container": "mp4"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "baseline|main|high|constrained baseline|constrained high",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "h264",
+    "Container": "fmp4"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "Main|Main 10|Main 10 HDR 10|Main 10 HDR 10 Plus",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "hevc",
+    "Container": "fmp4"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "main",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "vp8",
+    "Container": "webm"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "baseline|main|high|constrained baseline|constrained high",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "h264",
+    "Container": "mkv"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "Main|Main 10|Main 10 HDR 10|Main 10 HDR 10 Plus",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "hevc",
+    "Container": "mkv"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "main",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "vp8",
+    "Container": "mkv"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "baseline|main|high|constrained baseline|constrained high",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "h264",
+    "Container": "mpegts"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "Main|Main 10|Main 10 HDR 10|Main 10 HDR 10 Plus",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "hevc",
+    "Container": "mpegts"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "baseline|main|high|constrained baseline|constrained high",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "h264",
+    "Container": "flv"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "baseline|main|high|constrained baseline|constrained high",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "h264",
+    "Container": "3gp"
+   },
+   {
+    "Type": "Video",
+    "Conditions": [
+     {
+      "Condition": "EqualsAny",
+      "Property": "VideoProfile",
+      "Value": "Main|Main 10|Main 10 HDR 10|Main 10 HDR 10 Plus",
+      "IsRequired": false
+     }
+    ],
+    "ApplyConditions": [],
+    "Codec": "hevc",
+    "Container": "3gp"
+   }
+  ],
+  "SubtitleProfiles": [
+   {
+    "Format": "dvbsub",
+    "Method": "Embed"
+   },
+   {
+    "Format": "pgssub",
+    "Method": "Embed"
+   },
+   {
+    "Format": "srt",
+    "Method": "Embed"
+   },
+   {
+    "Format": "subrip",
+    "Method": "Embed"
+   },
+   {
+    "Format": "ttml",
+    "Method": "Embed"
+   },
+   {
+    "Format": "srt",
+    "Method": "External"
+   },
+   {
+    "Format": "subrip",
+    "Method": "External"
+   },
+   {
+    "Format": "ttml",
+    "Method": "External"
+   },
+   {
+    "Format": "vtt",
+    "Method": "External"
+   },
+   {
+    "Format": "webvtt",
+    "Method": "External"
+   }
+  ],
+  "MaxStreamingBitrate": 120000000,
+  "MaxStaticBitrate": 100000000,
+  "MusicStreamingTranscodingBitrate": 384000
+ },
+ "macros": {
+  "playback": [
+   {
+    "id": "playbackinfo-{tag}",
+    "phase": "playback",
+    "method": "POST",
+    "path": "/Items/{item}/PlaybackInfo",
+    "body": {
+     "DeviceProfile": "$profile",
+     "AutoOpenLiveStream": true
+    },
+    "model": "PlaybackInfoResponse",
+    "save": {
+     "psid_{tag}": "PlaySessionId"
+    }
+   },
+   {
+    "id": "stream-{tag}",
+    "phase": "playback",
+    "type": "play",
+    "from": "playbackinfo-{tag}",
+    "tag": "{tag}"
+   },
+   {
+    "id": "start-{tag}",
+    "phase": "reporting",
+    "method": "POST",
+    "path": "/Sessions/Playing",
+    "body": {
+     "ItemId": "{item|dashed}",
+     "PlayMethod": "{method_{tag}}",
+     "PlaySessionId": "{psid_{tag}}",
+     "IsPaused": false,
+     "IsMuted": false,
+     "CanSeek": true,
+     "PositionTicks": 0,
+     "VolumeLevel": 60,
+     "RepeatMode": "RepeatNone",
+     "PlaybackOrder": "Default"
+    }
+   },
+   {
+    "id": "progress-{tag}",
+    "phase": "reporting",
+    "method": "POST",
+    "path": "/Sessions/Playing/Progress",
+    "body": {
+     "ItemId": "{item|dashed}",
+     "PlayMethod": "{method_{tag}}",
+     "PlaySessionId": "{psid_{tag}}",
+     "IsPaused": false,
+     "IsMuted": false,
+     "CanSeek": true,
+     "PositionTicks": "{progress}",
+     "VolumeLevel": 60,
+     "RepeatMode": "RepeatNone",
+     "PlaybackOrder": "Default"
+    }
+   },
+   {
+    "id": "stopped-{tag}",
+    "phase": "reporting",
+    "method": "POST",
+    "path": "/Sessions/Playing/Stopped",
+    "body": {
+     "ItemId": "{item|dashed}",
+     "PositionTicks": "{stop}",
+     "PlaySessionId": "{psid_{tag}}",
+     "MediaSourceId": "{msid_{tag}}",
+     "Failed": false
+    }
+   }
+  ]
+ },
+ "steps": [
+  {
+   "id": "public-info",
+   "phase": "login",
+   "method": "GET",
+   "path": "/System/Info/Public",
+   "auth": "anonymous",
+   "model": "PublicSystemInfo"
+  },
+  {
+   "id": "login",
+   "phase": "login",
+   "method": "POST",
+   "path": "/Users/AuthenticateByName",
+   "auth": "anonymous",
+   "body": {
+    "Username": "{username}",
+    "Pw": "{password}"
+   },
+   "model": "AuthenticationResult",
+   "save": {
+    "token": "AccessToken",
+    "userId": "User.Id"
+   }
+  },
+  {
+   "id": "views",
+   "phase": "home",
+   "method": "GET",
+   "path": "/UserViews",
+   "query": [
+    [
+     "userId",
+     "{userId}"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "movieView": "Items[CollectionType=movies].Id",
+    "tvView": "Items[CollectionType=tvshows].Id"
+   }
+  },
+  {
+   "id": "home-resume",
+   "phase": "home",
+   "method": "GET",
+   "path": "/UserItems/Resume",
+   "query": [
+    [
+     "userId",
+     "{userId}"
+    ],
+    [
+     "Limit",
+     "12"
+    ],
+    [
+     "Recursive",
+     "true"
+    ],
+    [
+     "Fields",
+     "PrimaryImageAspectRatio,MediaSourceCount,BasicSyncInfo"
+    ],
+    [
+     "ImageTypeLimit",
+     "1"
+    ],
+    [
+     "EnableImageTypes",
+     "Primary,Backdrop,Thumb"
+    ],
+    [
+     "EnableTotalRecordCount",
+     "false"
+    ],
+    [
+     "MediaTypes",
+     "Video"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "home-nextup",
+   "phase": "home",
+   "method": "GET",
+   "path": "/Shows/NextUp",
+   "query": [
+    [
+     "Limit",
+     "24"
+    ],
+    [
+     "Fields",
+     "PrimaryImageAspectRatio,DateCreated,Path,MediaSourceCount"
+    ],
+    [
+     "UserId",
+     "{userId}"
+    ],
+    [
+     "ImageTypeLimit",
+     "1"
+    ],
+    [
+     "EnableImageTypes",
+     "Primary,Backdrop,Banner,Thumb"
+    ],
+    [
+     "EnableTotalRecordCount",
+     "false"
+    ],
+    [
+     "DisableFirstEpisode",
+     "false"
+    ],
+    [
+     "NextUpDateCutoff",
+     "2000-01-01T00:00:00.000Z"
+    ],
+    [
+     "EnableResumable",
+     "false"
+    ],
+    [
+     "EnableRewatching",
+     "false"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "home-latest-movies",
+   "phase": "home",
+   "method": "GET",
+   "path": "/Items/Latest",
+   "query": [
+    [
+     "Limit",
+     "16"
+    ],
+    [
+     "Fields",
+     "PrimaryImageAspectRatio,Path"
+    ],
+    [
+     "ImageTypeLimit",
+     "1"
+    ],
+    [
+     "EnableImageTypes",
+     "Primary,Backdrop,Thumb"
+    ],
+    [
+     "ParentId",
+     "{movieView}"
+    ],
+    [
+     "userId",
+     "{userId}"
+    ]
+   ],
+   "model": "List<BaseItemDto>"
+  },
+  {
+   "id": "browse-movies",
+   "phase": "browse",
+   "method": "GET",
+   "path": "/Items",
+   "query": [
+    [
+     "SortBy",
+     "SortName,ProductionYear"
+    ],
+    [
+     "SortOrder",
+     "Ascending"
+    ],
+    [
+     "IncludeItemTypes",
+     "Movie"
+    ],
+    [
+     "Recursive",
+     "true"
+    ],
+    [
+     "Fields",
+     "PrimaryImageAspectRatio,MediaSourceCount"
+    ],
+    [
+     "ImageTypeLimit",
+     "1"
+    ],
+    [
+     "EnableImageTypes",
+     "Primary,Backdrop,Banner,Thumb"
+    ],
+    [
+     "StartIndex",
+     "0"
+    ],
+    [
+     "ParentId",
+     "{movieView}"
+    ],
+    [
+     "Limit",
+     "100"
+    ],
+    [
+     "userId",
+     "{userId}"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "movieId": "Items[Name=Resume Test].Id",
+    "hi10Id": "Items[Name=Hi10 Test].Id",
+    "codecId": "Items[Name=Codec Test].Id"
+   }
+  },
+  {
+   "id": "episodes",
+   "phase": "browse",
+   "method": "GET",
+   "path": "/Items",
+   "query": [
+    [
+     "IncludeItemTypes",
+     "Episode"
+    ],
+    [
+     "Recursive",
+     "true"
+    ],
+    [
+     "ParentId",
+     "{tvView}"
+    ],
+    [
+     "SortBy",
+     "ParentIndexNumber,IndexNumber,SortName"
+    ],
+    [
+     "userId",
+     "{userId}"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult",
+   "save": {
+    "ep1Id": "Items[IndexNumber=1].Id"
+   }
+  },
+  {
+   "id": "item-movie",
+   "phase": "item",
+   "method": "GET",
+   "path": "/Items/{movieId}",
+   "query": [
+    [
+     "userId",
+     "{userId}"
+    ]
+   ],
+   "model": "BaseItemDto"
+  },
+  {
+   "id": "socket",
+   "phase": "websocket",
+   "type": "websocket",
+   "path": "/socket",
+   "auth": "query:api_key",
+   "query": [
+    [
+     "deviceId",
+     "{deviceId}"
+    ]
+   ],
+   "send": [
+    {
+     "MessageType": "KeepAlive"
+    }
+   ],
+   "listen": 6,
+   "during": [
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "movie",
+      "item": "{movieId}",
+      "progress": 600000000,
+      "stop": 1800000000
+     }
+    },
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "hi10",
+      "item": "{hi10Id}",
+      "progress": 10000000,
+      "stop": 50000000
+     }
+    },
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "codec",
+      "item": "{codecId}",
+      "progress": 10000000,
+      "stop": 50000000
+     }
+    },
+    {
+     "macro": "playback",
+     "args": {
+      "tag": "episode",
+      "item": "{ep1Id}",
+      "progress": 600000000,
+      "stop": 3550000000
+     }
+    }
+   ]
+  },
+  {
+   "id": "after-resume",
+   "phase": "home",
+   "method": "GET",
+   "path": "/UserItems/Resume",
+   "query": [
+    [
+     "userId",
+     "{userId}"
+    ],
+    [
+     "Limit",
+     "12"
+    ],
+    [
+     "Recursive",
+     "true"
+    ],
+    [
+     "Fields",
+     "PrimaryImageAspectRatio,MediaSourceCount"
+    ],
+    [
+     "MediaTypes",
+     "Video"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  },
+  {
+   "id": "after-nextup",
+   "phase": "home",
+   "method": "GET",
+   "path": "/Shows/NextUp",
+   "query": [
+    [
+     "Limit",
+     "24"
+    ],
+    [
+     "UserId",
+     "{userId}"
+    ],
+    [
+     "EnableResumable",
+     "false"
+    ]
+   ],
+   "model": "BaseItemDtoQueryResult"
+  }
+ ]
+}
