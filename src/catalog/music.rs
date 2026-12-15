@@ -212,8 +212,10 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
             sql.push(
                 " AND (member.kind='Audio' OR m.item_id IN (SELECT item_id FROM members WHERE id=",
             )
-            .push_bind(parent)
-            .push("))");
+            .push_bind(parent.clone())
+            .push(") OR m.item_id IN (");
+            crate::environment::push_tracks(sql, &parent);
+            sql.push("))");
         }
     } else {
         sql.push("entry.id IN (SELECT m.item_id FROM music_tracks m WHERE m.item_id NOT IN (SELECT child FROM extras)");

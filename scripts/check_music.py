@@ -3,7 +3,7 @@ import json
 import secrets
 import subprocess
 import sys
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 
 def run(check, directory):
@@ -173,6 +173,22 @@ def run(check, directory):
         assert set(items('/Artists', 'MusicArtist')) == {'Blue Sky', 'Guest'}
         assert items('/Items?includeItemTypes=Audio', 'Audio') == light
     print('PASS: tagged tracks, artists, albums, genres, similarity, instant mixes and refresh')
+    with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        token = check.login(address, password)
+        query = urlencode({'name': 'Tunes', 'collectionType': 'music', 'paths': str((media / 'One').resolve())})
+        check.request(address, '/Library/VirtualFolders?' + query, token, data={'LibraryOptions': {}}, status=204)
+        tunes, = [f['ItemId'] for f in check.request(address, '/Library/VirtualFolders', token)
+                  if f['Name'] == 'Tunes']
+
+        def names(path):
+            return {row['Name'] for row in check.request(address, path, token)['Items']}
+
+        # Jellyfin Web's Albums, Album Artists and Songs tabs of a library added from the dashboard.
+        scope = f'parentId={tunes}&recursive=true'
+        assert names(f'/Items?{scope}&includeItemTypes=MusicAlbum') == {'Light'}
+        assert names(f'/Artists/AlbumArtists?{scope}') == {'Blue Sky'}
+        assert names(f'/Items?{scope}&includeItemTypes=Audio') == {'Dawn', 'Noon'}
+    print('PASS: albums, artists and songs of a music library added from the dashboard')
     if sys.platform == 'linux':
         with check.server(directory, password, transcode=True) as (address, _):
             token = check.login(address, password)
