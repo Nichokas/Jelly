@@ -1349,7 +1349,8 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     let order;
     let sort = match page {
         Page::Similar { .. } => "related.score DESC,entry.sort_name",
-        Page::Latest => "added DESC",
+        // A first scan indexes every file in the same second; the file time breaks the tie.
+        Page::Latest => "added DESC, items.mtime_ns DESC",
         Page::Resume => "last_played DESC",
         Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
         Page::Hints => "entry.sort_name",
@@ -1360,6 +1361,17 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
                 && query.include_item_types.eq_ignore_ascii_case("Audio") =>
         {
             "(SELECT disc FROM music_tracks WHERE item_id=entry.id),(SELECT track FROM music_tracks WHERE item_id=entry.id),entry.sort_name"
+        }
+        // Like Jellyfin, items requested by id come back in the order of the ids.
+        Page::Library if query.sort_by.is_empty() && !query.ids.is_empty() => {
+            let ids: String = query
+                .ids
+                .chars()
+                .filter(|c| c.is_ascii_hexdigit() || *c == ',')
+                .collect::<String>()
+                .to_ascii_lowercase();
+            order = format!("instr(',{ids},', ','||entry.id||','), entry.sort_name");
+            &order
         }
         Page::Library => {
             order = query.ordering();
@@ -1648,7 +1660,11 @@ async fn latest(
                     continue;
                 };
                 let mut card = parent.dto(&app, &user, &fields)?;
-                card["ChildCount"] = json!(episodes[&series]);
+                // Jellyfin counts the grouped episodes, unless the client asked for the series'
+                // own ChildCount, its seasons.
+                if !contains(&fields, "ChildCount") {
+                    card["ChildCount"] = json!(episodes[&series]);
+                }
                 let cards = std::slice::from_mut(&mut card);
                 folder_counts(&app, &user, cards).await?;
                 if images {

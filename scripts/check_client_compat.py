@@ -241,4 +241,8 @@ def run(check, directory):
                             token)
         paths = {i['Type']: i['Path'] for i in shows['Items']}
         assert paths == {'Series': str(season.parent.resolve()), 'Season': str(season.resolve())}, paths
+
+        # Kodi lists items by id and expects them in that order; Jellyfin keeps the order of Ids.
+        order = [subtitled['Id'], film['Id']]
+        assert [i['Id'] for i in get('/Items?ids=' + ','.join(order))['Items']] == order
     print('PASS: client compatibility')
