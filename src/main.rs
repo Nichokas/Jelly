@@ -30,6 +30,7 @@ mod scan;
 mod segments;
 mod sessions;
 mod stream;
+mod streams;
 mod subtitles;
 mod syncplay;
 mod tasks;

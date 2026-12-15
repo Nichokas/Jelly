@@ -341,6 +341,7 @@ impl Item {
                     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
             );
         }
+        crate::streams::label(&mut streams);
         let audio = streams
             .iter()
             .find(|stream| stream["Type"] == "Audio")
