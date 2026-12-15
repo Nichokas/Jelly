@@ -156,7 +156,7 @@ async fn info(
     let options = body.unwrap_or_default().0;
     let client = Client {
         session: Uuid::new_v4().simple().to_string(),
-        device: crate::auth::parameter(&headers, "DeviceId").map(str::to_owned),
+        device: crate::auth::parameter(&headers, "DeviceId").map(std::borrow::Cow::into_owned),
         token: token.map(|Extension(token)| token.0),
     };
     let selected = query
@@ -227,7 +227,7 @@ async fn negotiate(
     config: &Value,
     client: &Client,
 ) -> ApiResult<Option<Value>> {
-    let mut source = item.source()?;
+    let mut source = item.source(app)?;
     let streams = source["MediaStreams"]
         .as_array()
         .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -255,12 +255,11 @@ async fn negotiate(
             .find(|profile| profile.producible())
             .map(Some),
     };
-    let convert = app.encoder.is_some()
+    let may_convert = app.encoder.is_some()
         && user.video_transcoding
         && item.media_type() == "Video"
-        && query.enable_transcoding.or(options.enable_transcoding) != Some(false)
-        && limit.is_none_or(|max| max >= 192_000)
-        && target.is_some();
+        && query.enable_transcoding.or(options.enable_transcoding) != Some(false);
+    let convert = may_convert && limit.is_none_or(|max| max >= 192_000) && target.is_some();
     if !valid {
         return Ok(None);
     }
@@ -316,7 +315,10 @@ async fn negotiate(
         return Ok(None);
     }
     source["SupportsDirectPlay"] = json!(direct);
-    source["SupportsTranscoding"] = json!(convert);
+    // Like Jellyfin, a file the device plays as it is could also be remuxed unchanged.
+    source["SupportsDirectStream"] = json!(direct);
+    // Jellyfin reports whether the account may convert, even for a file played as it is.
+    source["SupportsTranscoding"] = json!(convert || (direct && may_convert));
     if direct && burn {
         let selected = source["DefaultSubtitleStreamIndex"].clone();
         if let Some(track) = source["MediaStreams"]
@@ -326,6 +328,17 @@ async fn negotiate(
             .find(|track| track["Type"] == "Subtitle" && track["Index"] == selected)
         {
             track["DeliveryMethod"] = json!("Embed");
+        }
+    }
+    if let (true, Some(device)) = (direct, device) {
+        for track in source["MediaStreams"].as_array_mut().into_iter().flatten() {
+            if track["Type"] == "Subtitle" && device.embeds(track) {
+                track["DeliveryMethod"] = json!("Embed");
+                if let Some(fields) = track.as_object_mut() {
+                    fields.remove("DeliveryUrl");
+                    fields.remove("IsExternalUrl");
+                }
+            }
         }
     }
     if !convert || direct {
@@ -489,6 +502,10 @@ async fn progress(
         if changed.rows_affected() == 0 {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
+        // Jellyfin skips progress reports, which arrive every few seconds.
+        if !matches!(kind, Report::Progress) {
+            sessions::user_data_changed(&app, &user, &id).await?;
+        }
     }
     if matches!(kind, Report::Progress)
         && (event.audio_stream_index.is_some() || event.subtitle_stream_index.is_some())
@@ -574,9 +591,9 @@ async fn mark(
         Flag::Played => "INSERT INTO progress(user_id,item_id,played,play_count,last_played)
             SELECT ?1,id,?2,?2,?4 FROM items WHERE id=?3
             ON CONFLICT(user_id,item_id) DO UPDATE SET position=0, played=excluded.played,
-            last_played=CASE WHEN excluded.played AND progress.played
+            last_played=CASE WHEN excluded.played AND progress.played AND NOT ?5
                 THEN coalesce(progress.last_played,excluded.last_played) ELSE excluded.last_played END,
-            play_count=CASE WHEN excluded.played THEN max(1,progress.play_count) ELSE 0 END",
+            play_count=CASE WHEN excluded.played THEN max(1,progress.play_count + ?5) ELSE 0 END",
     };
     let mut update = sqlx::query(statement)
         .bind(&user.id)
@@ -590,8 +607,15 @@ async fn mark(
             .transpose()
             .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
         let date = set.then(|| requested.unwrap_or_else(chrono::Utc::now).to_rfc3339());
-        update = update.bind(date);
+        update = update.bind(date).bind(requested.is_some());
     }
     update.execute(&app.db).await?;
-    catalog::user_data(State(app), Extension(user), Path(id)).await
+    sessions::user_data_changed(&app, &user, &id).await?;
+    catalog::user_data(
+        State(app),
+        Extension(user),
+        Path(id),
+        Query(catalog::UserQuery::default()),
+    )
+    .await
 }

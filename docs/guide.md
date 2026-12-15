@@ -160,6 +160,8 @@ Example Show/
 
 The TV Shows view appears when the scanner finds an episode. File IDs depend on the relative path. On upgrade, a file previously listed as a movie keeps its ID and watch history when reclassified as an episode.
 
+Next Up uses each account’s watch history. If you skip episode 2 and finish episode 3, the next suggestion is episode 4. Use `enableResumable=false` to hide partly watched suggestions or `enableRewatching=true` to include episodes you have seen. The Latest row groups new episodes from the same series by default. Set `groupItems=false` to list them separately.
+
 For movies, use `Movie Name-poster.jpg` next to `Movie Name.mp4`. A folder can supply `poster`, `backdrop`, `banner`, `logo`, and `thumb` images. Refresh the library after replacing images. Same-origin Jellyfin Web uses session cookies for images and subtitles only. They do not authorize video streams or API calls. Logout revokes them. Other clients can use the token header or a stream URL key.
 
 ### Edit artwork and avatars

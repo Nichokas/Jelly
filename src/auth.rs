@@ -72,7 +72,6 @@ struct Grant {
     session_id: String,
     token: String,
     image_key: String,
-    device_id: String,
 }
 
 /// Password and Quick Connect sign-ins count existing sessions before device
@@ -149,18 +148,18 @@ async fn grant(
         session_id,
         token,
         image_key,
-        device_id,
     })
 }
 
-fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
+async fn authentication(app: &App, grant: Grant, tx: &mut SqliteConnection) -> ApiResult<Response> {
     let Grant {
         account,
         session_id,
         token,
         image_key,
-        device_id,
     } = grant;
+    // Another sign-in on this device can replace the session as soon as we commit.
+    let session_info = crate::sessions::sign_in_info(app, tx, &session_id).await?;
     let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
         (
             header::SET_COOKIE,
@@ -173,16 +172,9 @@ fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
         "User": account.dto(app),
         "AccessToken": token,
         "ServerId": app.server_id,
-        "SessionInfo": {
-            "Id": session_id, "UserId": account.id, "UserName": account.name,
-            "ServerId": app.server_id, "IsActive": true,
-            "Client": client.client, "DeviceName": client.device, "DeviceId": device_id,
-            "ApplicationVersion": client.version,
-            "LastActivityDate": chrono::Utc::now().to_rfc3339(),
-            "PlayableMediaTypes": ["Audio", "Video"], "SupportedCommands": [], "AdditionalUsers": []
-        }
+        "SessionInfo": session_info,
     }));
-    (cookies, payload).into_response()
+    Ok((cookies, payload).into_response())
 }
 
 #[derive(Deserialize)]
@@ -357,14 +349,22 @@ async fn preferences(
             .bind(&id)
             .fetch_optional(&app.db)
             .await?;
-    Ok(Json(match data {
-        Some(data) => {
-            serde_json::from_str(&data).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+    // Jellyfin stores these as typed columns, so a saved document never lacks them, and the
+    // Kotlin SDK requires them.
+    let mut preferences = json!({"Id":id,"Client":client.client,"CustomPrefs":{},
+        "SortBy":"SortName","SortOrder":"Ascending","RememberIndexing":false,
+        "RememberSorting":false,"PrimaryImageHeight":250,"PrimaryImageWidth":250,
+        "ScrollDirection":"Horizontal","ShowBackdrop":true,"ShowSidebar":false});
+    if let Some(data) = data {
+        let saved: serde_json::Map<String, Value> =
+            serde_json::from_str(&data).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        for (key, value) in saved {
+            if !value.is_null() || preferences.get(&key).is_none() {
+                preferences[key] = value;
+            }
         }
-        None => {
-            json!({"Id":id,"Client":client.client,"CustomPrefs":{},"SortBy":"SortName","SortOrder":"Ascending"})
-        }
-    }))
+    }
+    Ok(Json(preferences))
 }
 
 async fn save_preferences(
@@ -387,7 +387,12 @@ async fn save_preferences(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Option<&'header str> {
+/// A field of the `MediaBrowser` authorization header, URL-decoded as Jellyfin decodes it, so
+/// `Client="Android%20TV"` names the client `Android TV`.
+pub(crate) fn parameter<'header>(
+    headers: &'header HeaderMap,
+    key: &str,
+) -> Option<std::borrow::Cow<'header, str>> {
     ["authorization", "x-emby-authorization"]
         .into_iter()
         .find_map(|header| {
@@ -406,7 +411,17 @@ pub(crate) fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Opti
                 .find_map(|field| {
                     let (name, value) = field.split_once('=')?;
                     let value = value.trim().trim_matches('"');
-                    (name.trim().eq_ignore_ascii_case(key) && !value.is_empty()).then_some(value)
+                    (name.trim().eq_ignore_ascii_case(key) && !value.is_empty()).then(|| {
+                        if value.contains(['%', '+']) {
+                            let spaced = value.replace('+', " ");
+                            percent_encoding::percent_decode_str(&spaced)
+                                .decode_utf8_lossy()
+                                .into_owned()
+                                .into()
+                        } else {
+                            value.into()
+                        }
+                    })
                 })
         })
 }
@@ -417,11 +432,15 @@ async fn login(
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
 ) -> ApiResult<Response> {
-    let permit = app
-        .login_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+    // Infuse signs in four to six times at once. Jellyfin answers each, so a sign-in waits for
+    // a password check slot and gives up only when the queue stays full.
+    let permit = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        app.login_slots.clone().acquire_owned(),
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
     let account: Option<(String, String, bool)> =
         sqlx::query_as("SELECT id, password_hash, remote_access FROM users WHERE name = ?")
             .bind(credentials.username)
@@ -457,8 +476,9 @@ async fn login(
         .bind(&id)
         .execute(&mut *tx)
         .await?;
+    let response = authentication(&app, grant, &mut tx).await?;
     tx.commit().await?;
-    Ok(authentication(&app, grant, &client))
+    Ok(response)
 }
 
 /// The access token that authenticated a request, for URLs that must carry it.
@@ -547,9 +567,10 @@ pub async fn require(
                         .to_str()
                         .ok()
                         .filter(|value| !value.is_empty())
+                        .map(Into::into)
                 })
         })
-        .map(|key| Credential::Token(key.to_owned()))
+        .map(|key| Credential::Token(key.into_owned()))
         .or_else(|| stream_key(&request))
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let token = match &credential {

@@ -573,7 +573,9 @@ def check(directory):
         root = request(address, '/Items/Root?userId=' + user['Id'], token)
         assert root['IsFolder'] and root['ChildCount'] == len(views)
         assert request(address, '/Items/' + root['Id'], token) == root
-        assert request(address, '/Items?parentId=' + root['Id'], token)['Items'] == views
+        # The root also holds the playlists folder, which views list only once it has a playlist.
+        children = request(address, '/Items?parentId=' + root['Id'], token)['Items']
+        assert [item for item in children if item['Type'] != 'ManualPlaylistsFolder'] == views
         suggested = request(address, '/Items/Suggestions?type=Movie&type=Audio&mediaType=Video&enableTotalRecordCount=true', token)
         assert suggested['TotalRecordCount'] == 1 and suggested['Items'][0]['Type'] == 'Movie'
         assert not request(address, '/Items/Suggestions?type=Movie&startIndex=1', token)['Items']
@@ -682,7 +684,7 @@ if __name__ == '__main__':
     from importlib import import_module
 
     suites = """
-        api_keys attachments backup branding catalog_pages channels collections configuration
+        api_keys attachments backup branding catalog_pages channels client_compat collections configuration
         cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras
         filter_combinations fonts guide_providers guide_times hls image_edits images intro_skipper library_access lifecycle live_playback livetv localization lyrics media_ranges
         metadata_providers music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings

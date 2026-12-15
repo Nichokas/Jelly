@@ -28,7 +28,24 @@ CARGO_TARGET_DIR=/scratch/cache/opus-clients/target JFRS_UPSTREAM=/path/to/jelly
 
 The servers listen on 127.0.0.1:18121 (Jelly) and 127.0.0.1:18122 (Jellyfin). The script re-runs itself in a user and network namespace that has only loopback. A full run takes about 15 minutes. `--recompare report.json` re-diffs saved observations without starting the servers. [client-flows.json](client-flows.json) holds the per-step differences of the run described here, at base d5078b2.
 
-## Summary
+## Client integration retest
+
+The December 15 replay used the same five fixtures and Jellyfin Server 12.4.0. The table counts individual response differences at every step. Repeated omissions count each time they occur. The earlier summary below groups findings by cause.
+
+| Client | Blocking | Degraded | Cosmetic |
+| --- | ---: | ---: | ---: |
+| Android | 0 | 22 | 172 |
+| Android TV | 0 | 34 | 209 |
+| Infuse | 0 | 11 | 184 |
+| Kodi | 0 | 21 | 376 |
+| Swiftfin | 0 | 16 | 463 |
+| **Total** | **0** | **104** | **1,404** |
+
+The same replay on `f762577` reported 334 blocking differences. The fixes include the session and media fields required by the Kotlin decoder, Kodi’s legacy requests and simultaneous sign-ins from one Infuse device. [Regression tests](../scripts/check_client_compat.py) exercise these cases on each local run.
+
+Remaining differences include container names, episode titles, HLS conversion decisions and WebSocket messages. The replay checks HTTP and socket traffic. Native apps and device decoders still need testing.
+
+## Original summary at `d5078b2`
 
 The counts below are distinct findings, ranked by what the user of that client would see. The script's raw counts in `client-flows.json` count every differing field once per step, so they are much larger.
 

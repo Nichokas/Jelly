@@ -97,7 +97,7 @@ def run(check, directory):
         filtered = get('/Trailers?excludeItemIds=' + trailers[0]['Id'])
         assert filtered['TotalRecordCount'] == 1 and filtered['Items'][0]['Id'] == trailers[1]['Id']
         compact = get('/Trailers?enableUserData=false&enableTotalRecordCount=false')
-        assert compact['TotalRecordCount'] == 0 and len(compact['Items']) == 2
+        assert compact['TotalRecordCount'] == 2 and len(compact['Items']) == 2
         assert all('UserData' not in row for row in compact['Items'])
         features = get(item + '/SpecialFeatures')
         assert [(row['Name'], row['ExtraType']) for row in features] == [

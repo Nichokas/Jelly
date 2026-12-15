@@ -32,13 +32,10 @@ pub(super) fn routes() -> Router<App> {
             get(similar).layer(Extension(ARTIST)),
         )
         .route("/Albums/{id}/Similar", get(similar).layer(Extension(ALBUM)))
-        .route(
-            "/Artists/{id}/InstantMix",
-            get(mix).layer(Extension(ARTIST)),
-        )
-        .route("/Albums/{id}/InstantMix", get(mix).layer(Extension(ALBUM)))
-        .route("/Songs/{id}/InstantMix", get(mix).layer(Extension("Audio")))
-        .route("/Items/{id}/InstantMix", get(mix).layer(Extension("")))
+        .route("/Artists/{id}/InstantMix", get(mix))
+        .route("/Albums/{id}/InstantMix", get(mix))
+        .route("/Songs/{id}/InstantMix", get(mix))
+        .route("/Items/{id}/InstantMix", get(mix))
         .route("/MusicGenres/{name}/InstantMix", get(genre_mix))
         .route("/MusicGenres/InstantMix", get(genre_mix_id))
 }
@@ -434,7 +431,13 @@ async fn list(
     q.album_artists_only = kind == "AlbumArtist";
     q.include_item_types = if q.album_artists_only { ARTIST } else { kind }.into();
     q.media_types.clear();
-    browse(&app, &user, q, Page::Library).await
+    // Unlike /Items, artist lists suppress the count even when all rows fit on one page.
+    let suppress_count = kind != GENRE && q.enable_total_record_count == Some(false);
+    let Json(mut page) = browse(&app, &user, q, Page::Library).await?;
+    if suppress_count {
+        page["TotalRecordCount"] = json!(0);
+    }
+    Ok(Json(page))
 }
 
 async fn lookup(
@@ -597,13 +600,21 @@ pub(super) async fn related(
 async fn mix(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    Extension(kind): Extension<&'static str>,
     Path(id): Path<String>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
-    match lookup(&app, &user, &id, kind, false).await {
+    // All four routes use the seed's actual type, even when it differs from the URL.
+    match lookup(&app, &user, &id, "", false).await {
         Ok(seed) => instant(&app, &user, seed, q).await,
-        Err(ApiError(StatusCode::NOT_FOUND)) if kind.is_empty() => {
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            let mut video = QueryBuilder::new(
+                "SELECT 1 FROM entries WHERE kind IN ('Movie','Episode','Series') AND id=",
+            );
+            video.push_bind(id.replace('-', "").to_ascii_lowercase());
+            crate::access::restrict(&mut video, user.hidden(), "id");
+            if video.build().fetch_optional(&app.db).await?.is_some() {
+                return Ok(no_items());
+            }
             playlists::mix_from_item(&app, &user, &id, q).await
         }
         Err(error) => Err(error),
@@ -624,9 +635,12 @@ async fn genre_mix_id(
     State(app): State<App>,
     Extension(user): Extension<User>,
     q: Browse,
-) -> ApiResult<Json<Value>> {
+) -> crate::Reply<Json<Value>> {
+    if q.id.is_empty() {
+        return Err(crate::required_error("id"));
+    }
     let seed = lookup(&app, &user, &q.id, GENRE, false).await?;
-    instant(&app, &user, seed, q).await
+    Ok(instant(&app, &user, seed, q).await?)
 }
 
 async fn instant(

@@ -237,7 +237,11 @@ async fn videos(app: &App, user: &User, q: Browse, feed: Vec<Channel>) -> ApiRes
         recursive: true,
         start_index: q.start_index,
         limit: q.limit,
-        sort_by: q.sort_by,
+        sort_by: if q.sort_by.is_empty() {
+            "SortName".into()
+        } else {
+            q.sort_by
+        },
         sort_order: q.sort_order,
         fields: q.fields,
         filters: q.filters,

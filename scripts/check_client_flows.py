@@ -10,7 +10,8 @@ own model (Kotlin SDK for the Android apps, Swift SDK types for Swiftfin, the ke
     CARGO_TARGET_DIR=/scratch/cache/opus-clients/target \\
     JFRS_UPSTREAM=/path/to/jellyfin/jellyfin python3 scripts/check_client_flows.py --out report.json
 
-Servers listen on 127.0.0.1:18121 (Jelly) and 127.0.0.1:18122 (Jellyfin). By default the script
+Servers listen on 127.0.0.1:18121 (Jelly) and 127.0.0.1:18122 (Jellyfin), or on the ports in
+JFRS_FLOWS_JELLY_PORT and JFRS_FLOWS_UPSTREAM_PORT. By default the script
 re-runs itself in a private network namespace with only loopback, so nothing leaves the host.
 Regenerate the Kotlin model table with --extract-models <jellyfin-sdk-kotlin checkout>.
 """
@@ -40,7 +41,8 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / 'fixtures/clients'
 MODELS = FIXTURES / 'kotlin-models.json'
-JELLY_PORT, UPSTREAM_PORT = 18121, 18122
+JELLY_PORT = int(os.environ.get('JFRS_FLOWS_JELLY_PORT', 18121))
+UPSTREAM_PORT = int(os.environ.get('JFRS_FLOWS_UPSTREAM_PORT', 18122))
 SERVERS = ('jelly', 'jellyfin')
 
 # Values compared across servers. Everything else is compared by shape only, since IDs, dates,

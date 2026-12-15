@@ -80,11 +80,14 @@ class Socket:
         self.write(1, json.dumps(message).encode())
 
     def receive(self):
-        """The next text message as JSON, or ('close', code) for a close frame."""
+        """The next text message as JSON, or ('close', code) for a close frame. UserDataChanged
+        messages, which the playback reports here cause at any time, are skipped."""
         while True:
             opcode, payload = self.frame()
             if opcode == 1:
-                return json.loads(payload)
+                message = json.loads(payload)
+                if message.get('MessageType') != 'UserDataChanged':
+                    return message
             if opcode == 8:
                 return ('close', struct.unpack('>H', payload[:2])[0] if len(payload) >= 2 else None)
             if opcode == 9:

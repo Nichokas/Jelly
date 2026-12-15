@@ -2,7 +2,21 @@
 
 Goal: measure functional parity between Jelly and the official Jellyfin Server 12.4.0 for parameter combinations, validation failures, and safe state-changing requests. The rerunnable harness is `scripts/diff_params.py`. Its accepted intentional differences are in `scripts/diff_params_allowlist.json`.
 
-## Final run
+## December 15 integration run
+
+The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` against the official Jellyfin Server 12.4.0 binary. Each case must match after normalization. An accepted exception still counts as a difference.
+
+| Revision | Matches | Match rate | Differences | Outside the allowlist |
+| --- | ---: | ---: | ---: | ---: |
+| Original run | 753 | 30.11% | 1,748 | 1,488 |
+| Parameter integration `f762577` | 1,771 | 70.81% | 730 | 338 |
+| Client and Instant Mix integration | 1,788 | 71.49% | 713 | 321 |
+
+The largest remaining groups outside the allowlist are response content (55), filter behavior (51) and content negotiation (40). The comparison covers 2,501 cases. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method.
+
+The rest of this document records the original run and its investigation. Some findings below have since been fixed.
+
+## Original run
 
 - Seed: `20261214`
 - Ports: upstream `127.0.0.1:18131`, Jelly `127.0.0.1:18132`

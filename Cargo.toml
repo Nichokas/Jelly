@@ -15,6 +15,7 @@ futures-util = "0.3"
 http-range-header = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 mime_guess = "2"
+percent-encoding = "2"
 rand = "0.8"
 regex-lite = "0.1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "query"] }

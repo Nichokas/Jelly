@@ -219,6 +219,11 @@ def run(check, directory, strict=True):
         marked = check.request(address, path + '?datePlayed=2025-01-02T12:00:00Z', token, method='POST')
         assert marked['LastPlayedDate'].startswith('2025-01-02T12:00:00')
         assert check.request(address, path, token, method='POST')['LastPlayedDate'] == marked['LastPlayedDate']
+        # An explicit date records another play, even if the same date is submitted twice.
+        for count in (2, 3):
+            replay = check.request(address, path + '?datePlayed=2024-03-02T12:00:00Z', token, method='POST')
+            assert replay['PlayCount'] == count and replay['LastPlayedDate'].startswith('2024-03-02T12:00:00')
+        assert check.request(address, path, token, method='POST')['PlayCount'] == 3
         # Jellyfin 12.4 omits LastPlayedDate once an item is unplayed.
         assert 'LastPlayedDate' not in check.request(address, path, token, method='DELETE')
         assert check.request(address, path, token, method='POST')['LastPlayedDate']

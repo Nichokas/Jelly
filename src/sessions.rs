@@ -65,6 +65,51 @@ pub(crate) async fn send_event(
         )
 }
 
+/// Tells every session of `user` about the new user data of `item_id`, as Jellyfin's
+/// `UserDataChanged` does after playback starts or stops and after played, favorite or rating
+/// changes. Kodi records watched state and resume points from it. Like Jellyfin, changes that
+/// follow each other within half a second go out as one message with the latest state.
+pub(crate) async fn user_data_changed(app: &App, user: &User, item_id: &str) -> ApiResult<()> {
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+    let item_id = item_id.replace('-', "");
+    let due = tokio::time::Instant::now() + QUIET;
+    if app.sessions.queue_user_data(&user.id, &item_id, due) {
+        let (app, user) = (app.clone(), user.clone());
+        tokio::spawn(async move {
+            while let Some(due) = app.sessions.user_data_due(&user.id) {
+                if tokio::time::Instant::now() >= due {
+                    break;
+                }
+                tokio::time::sleep_until(due).await;
+            }
+            let _ = announce_user_data(&app, &user).await;
+        });
+    }
+    Ok(())
+}
+
+async fn announce_user_data(app: &App, user: &User) -> ApiResult<()> {
+    let mut list = Vec::new();
+    for id in app.sessions.take_user_data(&user.id) {
+        if let Ok(item) = crate::catalog::find(app, user, &id).await {
+            list.push(item.user_data());
+        }
+    }
+    if list.is_empty() {
+        return Ok(());
+    }
+    let sessions: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE user_id=? AND expires_at>unixepoch()")
+            .bind(&user.id)
+            .fetch_all(&app.db)
+            .await?;
+    let data = json!({"UserId": user.id, "UserDataList": list});
+    for session in sessions {
+        send_event(app, &session, "UserDataChanged", data.clone()).await;
+    }
+    Ok(())
+}
+
 const MESSAGE_TYPES: &[&str] = &[
     "ForceKeepAlive",
     "GeneralCommand",
@@ -512,20 +557,42 @@ fn timestamp(seconds: Option<i64>) -> Option<String> {
     Some(time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
+const ROWS: &str = "SELECT s.id, s.user_id, u.name AS user_name,
+        COALESCE(s.device_id, s.id) AS device_id, s.device_name, s.client, s.version,
+        s.last_activity, o.custom_name, c.data AS capabilities
+    FROM sessions s JOIN users u ON u.id = s.user_id
+    LEFT JOIN device_options o ON o.device_id = COALESCE(s.device_id, s.id)
+    LEFT JOIN capabilities c ON c.session_id = s.id
+    WHERE s.expires_at > unixepoch()";
+
+fn offline() -> View {
+    View {
+        activity: Activity::default(),
+        connected: false,
+    }
+}
+
+/// The `SessionInfoDto` of one session, as the sign-in response carries it.
+pub async fn sign_in_info(
+    app: &App,
+    tx: &mut sqlx::SqliteConnection,
+    session_id: &str,
+) -> ApiResult<Value> {
+    let row: Row = sqlx::query_as(&format!("{ROWS} AND s.id = ?"))
+        .bind(session_id)
+        .fetch_one(tx)
+        .await?;
+    let capabilities = Capabilities::stored(row.capabilities.as_deref());
+    dto(app, row, offline(), capabilities).await
+}
+
 /// Sessions `user` may see, newest activity first, as `SessionInfoDto`.
 pub(super) async fn visible(app: &App, user: &User, filter: &Filter) -> ApiResult<Vec<Value>> {
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT s.id, s.user_id, u.name AS user_name, COALESCE(s.device_id, s.id) AS device_id,
-            s.device_name, s.client, s.version, s.last_activity, o.custom_name,
-            c.data AS capabilities
-        FROM sessions s JOIN users u ON u.id = s.user_id
-        LEFT JOIN device_options o ON o.device_id = COALESCE(s.device_id, s.id)
-        LEFT JOIN capabilities c ON c.session_id = s.id
-        WHERE s.expires_at > unixepoch()
-            AND (?1 IS NULL OR COALESCE(s.device_id, s.id) = ?1)
+    let rows: Vec<Row> = sqlx::query_as(&format!(
+        "{ROWS} AND (?1 IS NULL OR COALESCE(s.device_id, s.id) = ?1)
             AND (?2 IS NULL OR s.last_activity >= unixepoch() - ?2)
-        ORDER BY s.last_activity IS NULL, s.last_activity DESC, s.id",
-    )
+        ORDER BY s.last_activity IS NULL, s.last_activity DESC, s.id"
+    ))
     .bind(&filter.device_id)
     .bind(filter.active_within)
     .fetch_all(&app.db)
@@ -533,10 +600,7 @@ pub(super) async fn visible(app: &App, user: &User, filter: &Filter) -> ApiResul
     let admin = user.is_admin(app);
     let mut sessions = Vec::new();
     for row in rows {
-        let view = app.sessions.view(&row.id).unwrap_or(View {
-            activity: Activity::default(),
-            connected: false,
-        });
+        let view = app.sessions.view(&row.id).unwrap_or_else(offline);
         let member =
             |id: &String| row.user_id == *id || view.activity.additional_users.contains(id);
         if !admin && !member(&user.id) {
@@ -597,7 +661,7 @@ async fn dto(app: &App, row: Row, view: View, capabilities: Capabilities) -> Api
         "Capabilities": capabilities,
         "AdditionalUsers": additional,
         "PlayState": state,
-        "NowPlayingQueue": activity.playing.as_ref().map(|playing| &playing.queue),
+        "NowPlayingQueue": activity.playing.as_ref().map_or(json!([]), |playing| json!(playing.queue)),
         "PlaylistItemId": activity.playing.as_ref().and_then(|playing| playing.playlist_item_id.as_ref()),
     });
     if let Some(item) = playing {

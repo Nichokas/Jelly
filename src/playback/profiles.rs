@@ -141,7 +141,33 @@ pub(super) struct SubtitleProfile {
 
 const TEXT_FORMATS: [&str; 7] = ["vtt", "webvtt", "srt", "subrip", "ass", "ssa", "ttml"];
 
+/// Whether a subtitle profile `format` names the ffprobe `codec`.
+fn names_codec(format: &str, codec: &str) -> bool {
+    let canonical = |name: &str| match name.to_ascii_lowercase().as_str() {
+        "srt" => "subrip".to_owned(),
+        "vtt" => "webvtt".to_owned(),
+        "pgs" | "pgssub" => "hdmv_pgs_subtitle".to_owned(),
+        "dvdsub" => "dvd_subtitle".to_owned(),
+        other => other.to_owned(),
+    };
+    canonical(format) == canonical(codec)
+}
+
 impl Device {
+    /// Whether a directly played file can carry `track` to the device, which reads it from
+    /// the container, as Jellyfin's `Embed` subtitle profiles say.
+    pub(super) fn embeds(&self, track: &Value) -> bool {
+        let codec = track["Codec"].as_str().unwrap_or_default();
+        track["IsExternal"] != true
+            && self.subtitle_profiles.iter().any(|profile| {
+                profile
+                    .method
+                    .as_deref()
+                    .is_some_and(|method| method.eq_ignore_ascii_case("Embed"))
+                    && names_codec(profile.format.as_deref().unwrap_or_default(), codec)
+            })
+    }
+
     /// Whether the selected subtitle must be drawn into the video. Text tracks convert to any
     /// text format the device reads separately; image tracks need their own format listed.
     pub(super) fn burns(&self, track: &Value) -> bool {

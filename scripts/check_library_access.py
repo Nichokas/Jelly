@@ -252,7 +252,8 @@ def scenario(server):
                                names('/Artists'), names('/Search/Hints?searchTerm=Band')]
 
     # Folder access: views, lookups and the stored id format.
-    policy(EnableAllFolders=False, EnabledFolders=[views['Movies']])
+    policy(EnableAllFolders=False, EnabledFolders=[views['Movies']],
+           BlockedChannels=None, BlockedMediaFolders=None)
     answers['views'] = names('/UserViews')
     answers['folder status'] = [server.get(token, f'/Items/{everything[name]}')[0] for name in ('Song', 'Bare S01E01')]
     answers['folder view'] = [server.get(token, f'/Items/{views[name]}')[0] for name in ('Movies', 'Music')]

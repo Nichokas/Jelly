@@ -45,7 +45,7 @@ To compare ordered search results, movie metadata, and genre, studio, and people
 JFRS_UPSTREAM=/path/to/jellyfin python3 scripts/search_parity.py
 ```
 
-With the release build available, compare device profile decisions, saved audio and subtitle preferences, and library access limits on both servers.
+With the release build available, compare playback, library access, TV navigation, music ordering and client requests on both servers.
 
 ```bash
 export JFRS_UPSTREAM=/path/to/jellyfin
@@ -53,6 +53,9 @@ python3 scripts/check_profiles.py
 python3 scripts/check_track_preferences.py
 python3 scripts/check_library_access.py
 python3 scripts/check_hls.py
+python3 scripts/check_next_up.py
+python3 scripts/check_music_order.py
+python3 scripts/check_client_flows.py --out /scratch/cache/client-report.json
 ```
 
 The parental rating table comes from the same release. Regenerate it with `python3 -I scripts/extract_ratings.py /path/to/jellyfin > src/access/ratings.json`. The HLS check prints each difference in playback decisions, conversion URLs, playlists and segment streams.

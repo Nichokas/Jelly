@@ -67,7 +67,9 @@ pub(super) fn select(
                 None if forced_only => return None,
                 None if mode == "Default" && pref.is_empty() && audio.is_none() && forced => 0,
                 None if matches && !forced && t["IsDefault"] == true => 1,
-                None if matches && !forced => 2,
+                // Jellyfin's default mode follows the file's flags, so it adds only an
+                // external track here, never an embedded one that is neither default nor forced.
+                None if matches && !forced && (mode != "Default" || t["IsExternal"] == true) => 2,
                 None if forced && (matches || mode == "Default") => 3,
                 _ => return None,
             };

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 mod access;
 mod artwork;
 mod attachments;
@@ -405,6 +407,16 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     if !has_rating {
         sqlx::query("ALTER TABLE progress ADD COLUMN rating REAL")
+            .execute(&mut *schema)
+            .await?;
+    }
+    let has_year: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='year')",
+    )
+    .fetch_one(&mut *schema)
+    .await?;
+    if !has_year {
+        sqlx::query("ALTER TABLE entries ADD COLUMN year INTEGER")
             .execute(&mut *schema)
             .await?;
     }

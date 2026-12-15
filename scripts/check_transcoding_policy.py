@@ -35,6 +35,10 @@ def run(check, directory):
             assert get(original)[1] == movie.read_bytes()
             assert get(universal + '?container=flac')[1] == song.read_bytes()
             assert get(info)['MediaSources'][0]['SupportsTranscoding'] == allow_video
+            # Jellyfin reports the permission for a file played as it is, whatever the profile.
+            profiled, = get(info, data={'DeviceProfile': {
+                'DirectPlayProfiles': [{'Container': 'mp4', 'Type': 'Video'}]}})['MediaSources']
+            assert profiled['SupportsDirectPlay'] and profiled['SupportsTranscoding'] == allow_video
             if allow_video:
                 assert get(info, data=convert)['MediaSources'][0]['TranscodingUrl'] == ts
                 assert get(ts)[1]

@@ -14,7 +14,7 @@ The local HTTP suite observed an expected success for **364 of 364 operations** 
 | --- | --- | --- |
 | Jellyfin Web 12.4.0 in Chromium | Sign in, search, poster, NFO titles, plot and cast, featurette and trailer button, movie and selected episode playback, active SRT subtitle cue, private playlist and collection browsing | Local MP4 fixture. Optional requests still fail. |
 | Official TypeScript SDK 1.0.2 | Authentication, views, movie and TV browse, playback info, logout | No decoder or device UI |
-| Android, Android TV, iOS, Swiftfin, Infuse, Kodi | Not tested | No compatibility claim |
+| Android, Android TV, Swiftfin, Infuse, Kodi | [Recorded request sequences](findings/clients.md) and [client regression tests](scripts/check_client_compat.py) | No device UI or decoder tests. Some Infuse requests are inferred. |
 
 ## Working paths
 
@@ -30,7 +30,7 @@ The local HTTP suite observed an expected success for **364 of 364 operations** 
 | [TV guide](docs/guide.md#browse-a-local-tv-guide) | Local XMLTV channels, schedules, program details, date and category filters, recommendations, shared timers, local M3U playback and completed recordings from external recorders. |
 | [Recording](docs/guide.md#record-live-tv) | Timers record M3U channels with FFmpeg into MPEG-TS, with padding, tuner limits, conflicts, cancellation, series rules, guide refreshes, `KeepUpTo` retention, NFO files and restart recovery. Recordings list, play with byte ranges and delete. The [loopback test](scripts/check_dvr.py) records a real-time HTTP stream. Recordings are not library items, so they have no user data or detail page. |
 | Discovery | Movie recommendations use personal playback history, favorites, ratings and shared cast or directors. Upcoming episodes include dated regular episodes starting yesterday in UTC. |
-| TV | Series, seasons, specials, and episodes. Basic Next Up returns the first unplayed regular episode of each started series. |
+| TV | Series, seasons, specials, and episodes. Next Up ranks series by viewing history and picks the next regular episode after the highest numbered one watched. It supports date cutoffs, rewatching and resumable episodes. Specials with custom air order and multi-episode files remain unsupported. |
 | [Local extras](docs/guide.md#add-local-extras) | Trailers, special features, intros, theme songs, theme videos, soundtracks, and additional video parts. Episodes can inherit themes from the season or series. |
 | Metadata | [Local NFO files](docs/guide.md#add-local-metadata) for movies, series, seasons, and episodes. Editing or removing an NFO updates title search and preserves watch history. |
 | [Music](docs/guide.md#organize-music) | Artists, album artists, albums, and music genres from audio tags. Similar albums and artists, and instant mixes from a song, album, artist, or genre. |

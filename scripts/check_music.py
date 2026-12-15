@@ -57,6 +57,9 @@ def run(check, directory):
         film_id, = items('/Items?includeItemTypes=Movie', 'Movie').values()
         theme, = get(f'/Items/{film_id}/ThemeSongs')['Items']
         assert theme['ExtraType'] == 'ThemeSong'
+        for route in ('/Artists', '/Artists/AlbumArtists'):
+            page = get(route + '?enableTotalRecordCount=false')
+            assert page['Items'] == get(route)['Items'] and page['TotalRecordCount'] == 0
         artists = items('/Artists', 'MusicArtist')
         assert set(artists) == {'Blue Sky', 'Guest', 'Cloud'}, artists
         assert items('/Artists/AlbumArtists', 'MusicArtist') == {
@@ -171,6 +174,12 @@ def run(check, directory):
         similar = items(f'/Artists/{lead}/Similar', 'MusicArtist')
         assert similar.get('Cloud') == artists['Cloud'] and lead not in similar.values(), similar
         seed = songs['Dawn']
+        for route in ('Items', 'Songs', 'Artists', 'Albums'):
+            assert get(f'/{route}/{film_id}/InstantMix') == {
+                'Items': [], 'TotalRecordCount': 0, 'StartIndex': 0}
+        assert items(f'/Albums/{seed}/InstantMix', 'Audio') == songs
+        missing = get('/MusicGenres/InstantMix', status=400)
+        assert missing['errors'] == {'id': ['The id field is required.']}
         for path in [f'/Songs/{seed}/InstantMix', f'/Albums/{album}/InstantMix',
                      f'/Artists/{lead}/InstantMix', f'/Items/{seed}/InstantMix',
                      '/MusicGenres/Dream%20Pop/InstantMix', '/MusicGenres/InstantMix?id=' + genre['Id']]:

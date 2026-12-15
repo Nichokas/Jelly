@@ -14,7 +14,15 @@ uv run --no-project --python 3.12 --with playwright python scripts/web_e2e.py
 
 `--targets jelly` reruns one server and `--diff` rewrites `diff.md` from saved reports. Intro Skipper runs on Jelly only, because the upstream plugin cannot be installed offline.
 
-## Result
+## December 15 integration retest
+
+The full Chromium run passed 37 of 45 scenarios on Jelly and 44 of 45 on Jellyfin. Jellyfin skipped Intro Skipper. The extra failure on Jelly was the user access editor. Saving library access sends null for two legacy lists, `BlockedChannels` and `BlockedMediaFolders`. Jelly now accepts those nulls and continues to reject unsupported restrictions.
+
+A focused rerun of `--targets jelly --only dashboard_users` passed the editor scenario and confirmed that the selected library and parental rating were saved. The initial Add User policy request still returned 400 for a channel restriction. The full 45 scenarios were not rerun after that fix.
+
+Seven scenarios remain open. They cover first-run setup, adding libraries, books, photos, transcoding settings, resume settings and plugin repositories. The original table below records the earlier run.
+
+## Original result
 
 Final run: Jellyfin passed 44 of 45 scenarios and skipped Intro Skipper. Jelly passed 38 of 45. Each Jelly failure comes from differences 2 to 7 below. Difference 1 shows only in the console and the saved policy.
 

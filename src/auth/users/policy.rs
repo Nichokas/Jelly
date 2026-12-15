@@ -120,6 +120,13 @@ impl Policy {
             "EnableAudioPlaybackTranscoding": self.audio_transcoding,
             "EnableVideoPlaybackTranscoding": self.video_transcoding,
             "EnableAllDevices": true, "EnableAllChannels": true, "EnableUserPreferenceAccess": true,
+            // Fixed values Jellyfin's defaults also report. The Kotlin SDK requires the flags.
+            "EnableRemoteControlOfOtherUsers": self.is_administrator(context),
+            "EnableSharedDeviceControl": true, "EnablePublicSharing": true,
+            "EnableMediaConversion": true, "EnableSyncTranscoding": true,
+            "ForceRemoteSourceTranscoding": false, "RemoteClientBitrateLimit": 0,
+            "AccessSchedules": [], "BlockedChannels": [], "BlockedMediaFolders": [],
+            "EnabledChannels": [], "EnabledDevices": [],
         })
     }
 
@@ -202,6 +209,12 @@ impl Policy {
             .is_some_and(|value| !matches!(value.as_str(), Some("" | "Disabled")))
         {
             return None;
+        }
+        // Jellyfin Web clears these legacy lists with null when saving folder access.
+        for key in ["BlockedChannels", "BlockedMediaFolders"] {
+            if body.get(key).is_some_and(Value::is_null) {
+                read.take(key);
+            }
         }
         // Jellyfin stores the default limit in place of 0.
         if let Some(limit) = lockout_limit(requested.login_attempts, administrator) {

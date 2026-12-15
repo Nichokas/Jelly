@@ -25,6 +25,10 @@ const LEGACY: &[(&str, &str)] = &[
         "/Users/{userId}/Items/{itemId}/Rating",
         "/UserItems/{itemId}/Rating",
     ),
+    (
+        "/Users/{userId}/Items/{itemId}/UserData",
+        "/UserItems/{itemId}/UserData",
+    ),
     ("/Users/{userId}/Items/Root", "/Items/Root"),
     ("/Users/{userId}/Items/Latest", "/Items/Latest"),
     ("/Users/{userId}/Items/Resume", "/UserItems/Resume"),
@@ -48,6 +52,14 @@ static OFFICIAL: LazyLock<Vec<Template>> = LazyLock::new(|| {
         .skip(1)
         .filter_map(|line| line.split('\t').nth(1))
         .collect();
+    // These legacy routes still have their own handlers and need the same casing rules.
+    paths.extend([
+        "/Users/{userId}/Items",
+        "/Users/{userId}/Items/{itemId}",
+        "/Users/{userId}/Items/{itemId}/Intros",
+        "/Users/{userId}/Items/{itemId}/SpecialFeatures",
+        "/Users/{userId}/Items/{itemId}/LocalTrailers",
+    ]);
     paths.sort_unstable();
     paths.dedup();
     paths.into_iter().map(split).collect()
@@ -110,12 +122,59 @@ fn fill(template: &[&str], source: &[&str], parts: &[&str]) -> String {
     path
 }
 
+// Boolean query parameters from the 12.4 contract. Keep free text such as search terms intact.
+const BOOLEAN_KEYS: &str =
+    "addCurrentProgram addVttTimeMap allowAudioStreamCopy allowVideoStreamCopy
+alwaysBurnInSubtitleWhenTranscoding autoOpenLiveStream collapseBoxSetItems copyTimestamps
+deInterlace enableAudioVbrEncoding enableAutoStreamCopy enableDirectPlay enableDirectStream
+enableFavoriteSorting enableImages enableInMainMenu enableMpegtsM2TsMode enableRedirection
+enableRemoteMedia enableResumable enableRewatching enableTotalRecordCount enableTranscoding
+enableUserData excludeActiveSessions groupItems hasAired hasImdbId hasOfficialRating
+hasOverview hasParentalRating hasSpecialFeature hasSubtitles hasThemeSong hasThemeVideo
+hasTmdbId hasTrailer hasTvdbId hasUserId includeAllLanguages includeArtists includeDirectories
+includeExternalContent includeFiles includeGenres includeHidden includeMedia includePeople
+includeStudios inheritFromParent is3D is4K isActive isAiring isDisabled isDisliked isEnabled
+isFavorite isHd isHidden isInProgress isKids isLibraryItem isLiked isLocked isMissing isMovie
+isNewLibrary isNews isPerfectMatch isPlaceHolder isPlayed isScheduled isSeries isSpecialSeason
+isSports isUnaired likes newDevicesOnly recursive refreshLibrary regenerateTrickplay
+replaceAllImages replaceAllMetadata requireAvc requireNonAnamorphic static supportsLatestItems
+supportsMediaControl supportsMediaDeletion supportsPersistentIdentifier validateListings
+validateLogin";
+
+fn normalize_booleans(query: &mut str) {
+    let mut rest = query;
+    while !rest.is_empty() {
+        let end = rest.find('&').unwrap_or(rest.len());
+        let (pair, tail) = rest.split_at_mut(end);
+        rest = if tail.is_empty() {
+            tail
+        } else {
+            &mut tail[1..]
+        };
+        if let Some(index) = pair.find('=') {
+            let (key, rest) = pair.split_at_mut(index);
+            let value = &mut rest[1..];
+            if !matches!(&*value, "true" | "false")
+                && (value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false"))
+                && BOOLEAN_KEYS
+                    .split_ascii_whitespace()
+                    .any(|name| name.eq_ignore_ascii_case(key))
+            {
+                value.make_ascii_lowercase();
+            }
+        }
+    }
+}
+
 /// The request target Jelly routes, when it differs from `uri`.
 fn rewrite(uri: &Uri) -> Option<Uri> {
     let path = uri.path();
     let trimmed = path.strip_suffix('/').filter(|rest| !rest.is_empty());
     let parts: Vec<&str> = trimmed.unwrap_or(path).split('/').skip(1).collect();
     let mut query = uri.query().map(str::to_owned);
+    if let Some(query) = &mut query {
+        normalize_booleans(query);
+    }
     let target = if let Some((source, target)) = best(
         OBSOLETE.iter().map(|(source, target)| (source, target)),
         &parts,
@@ -140,7 +199,7 @@ fn rewrite(uri: &Uri) -> Option<Uri> {
     } else {
         let (template, ()) = best(OFFICIAL.iter().map(|t| (t, ())), &parts)?;
         let canonical = fill(template, template, &parts);
-        if canonical == path {
+        if canonical == path && query.as_deref() == uri.query() {
             return None;
         }
         canonical
@@ -180,6 +239,19 @@ mod tests {
         assert_eq!(target("/Items/Latest"), None);
         assert_eq!(target("/web/index.html"), None);
         assert_eq!(target("/"), None);
+    }
+
+    #[test]
+    fn query_case_only_changes_boolean_parameters() {
+        assert_eq!(
+            target("/Items?Recursive=True&searchTerm=TRUE&isPlayed=FALSE").as_deref(),
+            Some("/Items?Recursive=true&searchTerm=TRUE&isPlayed=false")
+        );
+        assert_eq!(target("/Items?searchTerm=False"), None);
+        assert_eq!(
+            target("/users/u/items?Recursive=True").as_deref(),
+            Some("/Users/u/Items?Recursive=true")
+        );
     }
 
     #[test]
