@@ -494,8 +494,12 @@ fn stream_key(request: &Request) -> Option<Credential> {
         ("Videos", _) if subtitle => matches!(segments.count(), 3 | 4),
         ("Videos", "master.m3u8" | "main.m3u8") => segments.next().is_none(),
         ("Videos", "hls1") => segments.count() == 2,
+        // Jellyfin Web sets an audio element's source to `/Audio/{id}/universal?ApiKey=…`.
         ("Videos" | "Audio", resource) => {
-            segments.next().is_none() && (resource == "stream" || resource.starts_with("stream."))
+            segments.next().is_none()
+                && (resource == "stream"
+                    || resource.starts_with("stream.")
+                    || (kind == "Audio" && resource == "universal"))
         }
         _ => false,
     };

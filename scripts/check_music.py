@@ -104,6 +104,10 @@ def run(check, directory):
         compatible = (f'{universal}?mediaSourceId={source_id}&container=mp3,aac&container=FLAC%7Cflac'
                       '&maxAudioChannels=2&maxAudioSampleRate=44100&maxStreamingBitrate=1000000')
         check.request(address, universal, status=401)
+        # Jellyfin Web puts the token in the audio element's URL.
+        keyed = check.request(address, f'{compatible}&ApiKey={token}')[1]
+        assert keyed == body
+        check.request(address, f'{universal}?ApiKey=wrong', status=401)
         headers, audio_body = get(compatible)
         assert headers['Content-Type'].startswith('audio/') and audio_body == body
         head, empty = get(universal, method='HEAD')
