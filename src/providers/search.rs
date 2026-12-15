@@ -1,6 +1,6 @@
 //! `/Items/RemoteSearch`: every enabled provider's results for one item type, merged as
 //! Jellyfin 12.4 merges them, and `/Items/RemoteSearch/Apply`.
-use super::{Target, itunes, music, omdb};
+use super::{Target, itunes, music, omdb, people};
 use crate::{ApiError, ApiResult, App, tmdb};
 use axum::{
     Extension, Json,
@@ -179,6 +179,10 @@ pub(super) async fn apply(
 ) -> ApiResult<StatusCode> {
     let replace = options.replace.unwrap_or(true);
     let item = match Target::load(&mut *app.db.acquire().await?, &id).await? {
+        Target::Entity(entity) if entity.kind == "Person" => {
+            people::apply(&app, &entity, &selection, replace).await?;
+            return Ok(StatusCode::NO_CONTENT);
+        }
         Target::Entity(entity) => {
             music::apply(&app, &entity, &selection, replace).await?;
             return Ok(StatusCode::NO_CONTENT);

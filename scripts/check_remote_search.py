@@ -1,4 +1,4 @@
-"""Check remote search, apply, remote images and similar artists through the core providers.
+"""Check remote search, apply, remote images, library options and similar items through the core providers.
 
 `run(check, directory)` serves TMDb, OMDb, MusicBrainz, TheAudioDB, ListenBrainz and the studio
 artwork list from one loopback fake and checks Jelly against it. No request leaves loopback.
@@ -28,7 +28,7 @@ OTHER = '11111111-2222-4333-8444-555555555555'
 GROUP = '1dc4c347-a1db-32aa-b14f-bc9cc507b843'
 RELEASE = 'b84ee12a-09ef-421b-82de-0441a926375b'
 DELUXE = 'c84ee12a-09ef-421b-82de-0441a926375c'
-UPSTREAM_PORT = 18214
+UPSTREAM_PORT = int(os.environ.get('JFRS_UPSTREAM_PORT', '18214'))
 HOSTS = ['api.themoviedb.org', 'image.tmdb.org', 'www.omdbapi.com', 'm.media-amazon.com', 'www.theaudiodb.com',
          'r2.theaudiodb.com', 'musicbrainz.org', 'raw.githubusercontent.com', 'labs.api.listenbrainz.org']
 AUDIODB = 'https://r2.theaudiodb.com/images/media/'
@@ -37,10 +37,11 @@ EMPTY_ARTISTS = {'created': '2024-01-01T00:00:00.000Z', 'count': 0, 'offset': 0,
 
 def fixture(media):
     ffmpeg = ['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i']
-    film = media / 'movies' / 'Garden (2024)'
-    film.mkdir(parents=True)
-    subprocess.run([*ffmpeg, 'testsrc2=size=160x90:rate=12', '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
-                    str(film / 'Garden (2024).mp4')], check=True)
+    for title in ['Garden (2024)', 'Meadow (2023)']:
+        film = media / 'movies' / title
+        film.mkdir(parents=True)
+        subprocess.run([*ffmpeg, 'testsrc2=size=160x90:rate=12', '-t', '2', '-c:v', 'libx264', '-pix_fmt',
+                        'yuv420p', str(film / f'{title}.mp4')], check=True)
     for folder, artist, tags in [('Light', 'Sam Kit', []), ('Other', 'Sam Kitt', [OTHER]), ('Zed', 'Zed', [])]:
         album = media / 'music' / folder
         album.mkdir(parents=True)
@@ -53,6 +54,9 @@ def fixture(media):
 
 def release(rid, title, date):
     return {'id': rid, 'score': 100, 'title': title, 'date': date, 'status': 'Official',
+            'genres': [{'id': '00000001-0000-4000-8000-000000000000', 'name': 'pop', 'count': 2}, {'id': '00000002-0000-4000-8000-000000000000', 'name': 'folk', 'count': 5}],
+            'tags': [{'name': 'calm', 'count': 1}],
+            'label-info': [{'label': {'id': '33333333-2222-4333-8444-555555555555', 'name': 'Quiet Label'}}],
             'artist-credit': [{'name': 'Sam Kit', 'joinphrase': ' & ', 'artist': {'id': ARTIST, 'name': 'Sam Kit'}},
                               {'name': 'Guest', 'artist': {'id': OTHER, 'name': 'Guest'}}],
             'release-group': {'id': GROUP, 'title': title, 'primary-type': 'Album'}}
@@ -68,12 +72,25 @@ def answers(png):
         {'file_path': '/p3.png', 'width': 400, 'height': 600, 'vote_average': 0, 'vote_count': 0, 'iso_639_1': None}],
         'backdrops': [{'file_path': '/b1.png', 'width': 1280, 'height': 720, 'vote_average': 1, 'vote_count': 1,
                        'iso_639_1': None}], 'logos': []}
-    movie = dict(hit, genres=[{'id': 1, 'name': 'Drama'}], production_companies=[], imdb_id='tt12345',
+    movie = dict(hit, genres=[{'id': 1, 'name': 'Drama'}], production_companies=[{'id': 9, 'name': 'Garden Works'}],
+                 imdb_id='tt12345',
                  external_ids={'imdb_id': 'tt12345'}, credits={'cast': [], 'crew': []}, images=images,
                  releases={'countries': []}, videos={'results': []}, keywords={'keywords': []})
+    meadow_hit = dict(hit, id=456, title='Meadow', original_title='Meadow', release_date='2023-06-01',
+                      overview='Fields', poster_path='/meadow.png')
+    meadow = dict(meadow_hit, genres=[], production_companies=[], imdb_id='tt45600', external_ids={'imdb_id': 'tt45600'},
+                  credits={'cast': [{'id': 44, 'name': 'Alex Ray', 'character': 'Gardener', 'order': 0,
+                                     'profile_path': '/alex.png'}], 'crew': []},
+                  images={'posters': [], 'backdrops': [], 'logos': []}, releases={'countries': []},
+                  videos={'results': []}, keywords={'keywords': []})
+    person = {'id': 44, 'name': 'Alex Ray', 'biography': 'Alex grows things.', 'birthday': '1980-02-03',
+              'deathday': None, 'place_of_birth': 'Lisbon, Portugal', 'homepage': 'https://alex.example',
+              'imdb_id': 'nm0000044', 'profile_path': '/alex.png', 'external_ids': {'imdb_id': 'nm0000044'},
+              'images': {'profiles': [{'file_path': '/alex.png', 'width': 300, 'height': 450,
+                                       'vote_average': 5, 'vote_count': 1}]}}
     omdb = {'Title': 'Garden OMDb', 'Year': '2024', 'Rated': 'PG-13', 'Released': '13 Apr 2024',
             'Genre': 'Drama, Mystery', 'Director': 'Dana Lee', 'Writer': 'Wes Ink, Ola Pen',
-            'Actors': 'Alex Ray, Noor Sun', 'Plot': 'OMDb plot', 'imdbRating': '7.9', 'imdbID': 'tt12345',
+            'Actors': 'Ava Ray, Noor Sun', 'Plot': 'OMDb plot', 'imdbRating': '7.9', 'imdbID': 'tt12345',
             'Poster': 'https://m.media-amazon.com/images/M/poster.png', 'Type': 'movie', 'Response': 'True',
             'Ratings': [{'Source': 'Rotten Tomatoes', 'Value': '91%'}]}
     found = {'Search': [{'Title': 'Garden', 'Year': '2024', 'imdbID': 'tt12345', 'Type': 'movie',
@@ -81,7 +98,9 @@ def answers(png):
                         {'Title': 'Garden Party', 'Year': '2024', 'imdbID': 'tt99999', 'Type': 'movie',
                          'Poster': 'N/A'}], 'totalResults': '2', 'Response': 'True'}
     artists = dict(EMPTY_ARTISTS, count=2, artists=[
-        {'id': ARTIST, 'score': 100, 'name': 'Sam Kit', 'life-span': {'begin': '1999-05'}},
+        {'id': ARTIST, 'score': 100, 'name': 'Sam Kit', 'life-span': {'begin': '1999-05', 'end': '2021-07-04'},
+         'country': 'GB', 'area': {'id': '44444444-2222-4333-8444-555555555555', 'name': 'Leeds'},
+         'genres': [{'id': '00000003-0000-4000-8000-000000000000', 'name': 'indie', 'count': 4}], 'tags': [{'name': 'loud', 'count': 1}]},
         {'id': OTHER, 'score': 80, 'name': 'Sam Kitt'}])
     audiodb = {'artists': [{
         'idArtist': '111', 'strArtist': 'Sam Kit', 'strMusicBrainzID': ARTIST, 'intFormedYear': '1999',
@@ -100,6 +119,7 @@ def answers(png):
             'poster_sizes': ['w500', 'original'], 'backdrop_sizes': ['w780', 'original'],
             'logo_sizes': ['w500', 'original'], 'profile_sizes': ['original'], 'still_sizes': ['original']}}),
         ('api.themoviedb.org', '/3/search/movie', 'query=Garden', {'page': 1, 'results': [hit]}),
+        ('api.themoviedb.org', '/3/search/movie', 'query=Meadow', {'page': 1, 'results': [meadow_hit]}),
         ('api.themoviedb.org', '/3/search/movie', '', {'page': 1, 'results': []}),
         ('api.themoviedb.org', '/3/search/tv', '', {'page': 1, 'results': []}),
         ('api.themoviedb.org', '/3/search/person', 'Alex', {'page': 1, 'results': [
@@ -107,7 +127,15 @@ def answers(png):
         ('api.themoviedb.org', '/3/search/collection', 'Garden', {'page': 1, 'results': [
             {'id': 77, 'name': 'Garden Collection', 'poster_path': '/gc.png', 'overview': 'All gardens'}]}),
         ('api.themoviedb.org', '/3/movie/123/images', '', images),
+        ('api.themoviedb.org', '/3/movie/123/recommendations', '', {'page': 1, 'total_pages': 1, 'results': [
+            meadow_hit, dict(hit, id=999, title='Elsewhere')]}),
+        ('api.themoviedb.org', '/3/movie/456/recommendations', '', {'page': 1, 'total_pages': 1, 'results': []}),
+        ('api.themoviedb.org', '/3/movie/456/images', '', {'posters': [], 'backdrops': [], 'logos': []}),
         ('api.themoviedb.org', '/3/movie/123', '', movie),
+        ('api.themoviedb.org', '/3/movie/456', '', meadow),
+        ('api.themoviedb.org', '/3/person/44/images', '', {'profiles': [
+            {'file_path': '/alex.png', 'width': 300, 'height': 450, 'vote_average': 5, 'vote_count': 1}]}),
+        ('api.themoviedb.org', '/3/person/44', '', person),
         ('api.themoviedb.org', '/3/find/tt12345', '', {'movie_results': [hit], 'tv_results': []}),
         ('www.omdbapi.com', '/', 'i=tt12345', omdb),
         ('www.omdbapi.com', '/', 's=Garden', found),
@@ -117,12 +145,15 @@ def answers(png):
                                                                       artists=[artists['artists'][1]])),
         ('musicbrainz.org', '/ws/2/artist/', '', EMPTY_ARTISTS),
         ('musicbrainz.org', f'/ws/2/artist/{ARTIST}', '', artists['artists'][0]),
+        ('musicbrainz.org', f'/ws/2/artist/{OTHER}', '', artists['artists'][1]),
         ('musicbrainz.org', '/ws/2/release/', 'query="Light"', dict(EMPTY_ARTISTS, count=2, releases=[
             release(RELEASE, 'Light', '2019-03-01'), release(DELUXE, 'Light (Deluxe)', '2020')])),
         ('musicbrainz.org', '/ws/2/release/', '', dict(EMPTY_ARTISTS, releases=[])),
         ('musicbrainz.org', f'/ws/2/release/{RELEASE}', '', release(RELEASE, 'Light', '2019-03-01')),
         ('musicbrainz.org', f'/ws/2/release/{DELUXE}', '', release(DELUXE, 'Light (Deluxe)', '2020')),
-        ('musicbrainz.org', f'/ws/2/release-group/{GROUP}', '', {'id': GROUP, 'title': 'Light', 'releases': [
+        ('musicbrainz.org', f'/ws/2/release-group/{GROUP}', '', {
+            'id': GROUP, 'title': 'Light', 'first-release-date': '2018-11-30', 'primary-type': 'Album',
+            'genres': [{'id': '00000004-0000-4000-8000-000000000000', 'name': 'ambient', 'count': 3}], 'tags': [{'name': 'warm', 'count': 2}], 'releases': [
             {'id': RELEASE, 'title': 'Light'}, {'id': DELUXE, 'title': 'Light (Deluxe)'}]}),
         ('www.theaudiodb.com', '/api/v1/json/KEY/artist-mb.php', ARTIST, audiodb),
         ('www.theaudiodb.com', '/api/v1/json/KEY/artist-mb.php', '', {'artists': None}),
@@ -134,7 +165,8 @@ def answers(png):
             {'artist_mbid': ARTIST, 'name': 'Sam Kit', 'score': 900},
             {'artist_mbid': '22222222-2222-4333-8444-555555555555', 'name': 'Elsewhere', 'score': 70},
             {'artist_mbid': OTHER, 'name': 'Sam Kitt', 'score': 50}]),
-        ('raw.githubusercontent.com', studios + '/thumbs.txt', '', b'Other\n'),
+        # The studio list is missing, which must not stop the other providers.
+        ('raw.githubusercontent.com', studios + '/thumbs.txt', '', None),
         ('*', '/images/', '', png),
         ('*', '/t/p/', '', png),
     ]
@@ -231,18 +263,19 @@ def observe(get, post, ids):
     seen = {}
     for kind, body in SEARCHES:
         seen[f'{kind} {json.dumps(body, sort_keys=True)}'] = post('/Items/RemoteSearch/' + kind, body)
-    for label, item in ids.items():
+    for label in ('movie', 'album', 'artist'):
+        item = ids[label]
         for query in IMAGE_QUERIES:
             seen[label + query] = get(f'/Items/{item}{query}')
     return seen
 
 
 def items(get):
-    movie, = get('/Items?recursive=true&includeItemTypes=Movie')['Items']
+    movies = {item['Name'].split(' (')[0]: item['Id'] for item in get('/Items?recursive=true&includeItemTypes=Movie')['Items']}
     album = next(item for item in get('/Items?recursive=true&includeItemTypes=MusicAlbum')['Items']
                  if item['Name'] == 'Light')
     artists = {item['Name']: item['Id'] for item in get('/Artists')['Items']}
-    return {'movie': movie['Id'], 'album': album['Id'], 'artist': artists['Sam Kit']}
+    return {'movie': movies['Garden'], 'album': album['Id'], 'artist': artists['Sam Kit'], 'meadow': movies['Meadow']}
 
 
 def details(get, item):
@@ -264,6 +297,227 @@ APPLIED = {
     ('de', 'tmdb'): {'Name': 'Garden', 'Overview': 'Plot', 'CommunityRating': 7.1, 'OfficialRating': None,
                      'Genres': ['Drama']},
 }
+
+
+APPLY_MEADOW = {'Name': 'Meadow', 'ProviderIds': {'Tmdb': '456'}, 'SearchProviderName': 'TheMovieDb'}
+APPLY_PERSON = {'Name': 'Alex Ray', 'ProviderIds': {'Tmdb': '44'}, 'SearchProviderName': 'TheMovieDb'}
+APPLY_ALBUM = {'Name': 'Light', 'SearchProviderName': 'MusicBrainz',
+               'ProviderIds': {'MusicBrainzAlbum': DELUXE, 'MusicBrainzReleaseGroup': GROUP}}
+APPLY_ARTIST = {'Name': 'Sam Kit', 'SearchProviderName': 'MusicBrainz', 'ProviderIds': {'MusicBrainzArtist': ARTIST}}
+OPTION_TYPES = {'movies': ['Movie'], 'tvshows': ['Series', 'Season', 'Episode'], 'music': ['MusicArtist', 'MusicAlbum']}
+PROVIDERS = {'TheMovieDb', 'The Open Movie Database', 'MusicBrainz', 'TheAudioDB', 'ListenBrainz', 'Local Genre/Tag'}
+
+
+def enabled_types(collection):
+    """Library TypeOptions that enable TMDb and ListenBrainz similar items, TheAudioDB metadata and album discs."""
+    def options(kind, metadata, images, similar=(), image_options=()):
+        return {'Type': kind, 'MetadataFetchers': metadata, 'MetadataFetcherOrder': metadata, 'ImageFetchers': images,
+                'ImageFetcherOrder': images, 'SimilarItemProviders': list(similar), 'SimilarItemProviderOrder': [],
+                'ImageOptions': list(image_options)}
+    if collection == 'movies':
+        return [options('Movie', ['TheMovieDb', 'The Open Movie Database'], ['TheMovieDb', 'The Open Movie Database'],
+                        ['TheMovieDb', 'Local Genre/Tag'])]
+    music = ['MusicBrainz', 'TheAudioDB']
+    return [options('MusicArtist', music, ['TheAudioDB'], ['ListenBrainz', 'Local Genre/Tag']),
+            options('MusicAlbum', music, ['TheAudioDB'], image_options=[{'Type': 'Disc', 'Limit': 1, 'MinWidth': 0}])]
+
+
+def configure(call):
+    for folder in call('/Library/VirtualFolders'):
+        if folder['CollectionType'] in ('movies', 'music'):
+            options = dict(folder.get('LibraryOptions') or {}, TypeOptions=enabled_types(folder['CollectionType']))
+            call('/Library/VirtualFolders/LibraryOptions', {'Id': folder['ItemId'], 'LibraryOptions': options},
+                 status=204)
+
+
+def available(call):
+    """The core metadata fetchers and similar item providers each library type offers."""
+    found = {}
+    for new in ('false', 'true'):
+        for collection, kinds in OPTION_TYPES.items():
+            query = urlencode({'libraryContentType': collection, 'isNewLibrary': new})
+            for entry in call('/Libraries/AvailableOptions?' + query)['TypeOptions']:
+                if entry['Type'] in kinds:
+                    found[f"{entry['Type']} new={new}"] = {
+                        key: [[option['Name'], option['DefaultEnabled']] for option in entry.get(key, [])
+                              if option['Name'] in PROVIDERS] for key in ('MetadataFetchers', 'SimilarItemProviders')}
+    return found
+
+
+def entity(call, item):
+    """The details a provider refresh sets, with empty values as None."""
+    found = call('/Items/' + item)
+    keys = ['Name', 'Overview', 'ProductionYear', 'PremiereDate', 'EndDate', 'Genres', 'Tags',
+            'ProductionLocations', 'ProviderIds']
+    result = {key: found.get(key) or None for key in keys}
+    result['Studios'] = [studio['Name'] for studio in found.get('Studios') or []] or None
+    result['Images'] = sorted(found.get('ImageTags') or {}) + (['Backdrop'] if found.get('BackdropImageTags') else [])
+    return result
+
+
+def status(call, path, body):
+    """The status of a POST that may fail."""
+    try:
+        call(path, body, status=204)
+        return 204
+    except AssertionError as error:
+        return str(error)[:80]
+
+
+def scenario(call, ids, pause):
+    """Person, album and artist applies, studio images and similar items, before and after the
+    libraries enable more providers. Run after the movies have their TMDb ids."""
+    seen = {'AvailableOptions': available(call)}
+
+    def names(path):
+        return [item['Name'] for item in call(path)['Items']]
+    seen['Similar movie, default options'] = names(f"/Movies/{ids['movie']}/Similar")
+    seen['Similar artist, default options'] = names(f"/Artists/{ids['artist']}/Similar")
+    studio = next(item['Id'] for item in call('/Studios?searchTerm=Garden')['Items'] if item['Name'] == 'Garden Works')
+    seen['Studio images'] = call(f'/Items/{studio}/RemoteImages')
+    seen['Studio image providers'] = call(f'/Items/{studio}/RemoteImages/Providers')
+    person = next(item['Id'] for item in call('/Persons?searchTerm=Alex')['Items'] if item['Name'] == 'Alex Ray')
+    seen['Person apply'] = status(call, f'/Items/RemoteSearch/Apply/{person}', APPLY_PERSON)
+    pause()
+    seen['Person after apply'] = entity(call, person)
+    seen['Person apply without ids'] = status(call, f'/Items/RemoteSearch/Apply/{person}?replaceAllImages=false',
+                                              {'ProviderIds': {}})
+    pause()
+    seen['Person after apply without ids'] = entity(call, person)
+    for label, body in (('Album', APPLY_ALBUM), ('Artist', APPLY_ARTIST)):
+        status(call, f"/Items/RemoteSearch/Apply/{ids[label.lower()]}", body)
+    pause()
+    for label in ('Album', 'Artist'):
+        seen[f'{label} after apply, default options'] = entity(call, ids[label.lower()])
+    configure(call)
+    seen['Similar movie, TMDb enabled'] = names(f"/Movies/{ids['movie']}/Similar")
+    seen['Similar item route, TMDb enabled'] = names(f"/Items/{ids['movie']}/Similar")
+    seen['Similar of a movie without recommendations'] = names(f"/Movies/{ids['meadow']}/Similar")
+    for label, body in (('Album', APPLY_ALBUM), ('Artist', APPLY_ARTIST)):
+        status(call, f"/Items/RemoteSearch/Apply/{ids[label.lower()]}", body)
+    pause()
+    for label in ('Album', 'Artist'):
+        seen[f'{label} after apply, TheAudioDB enabled'] = entity(call, ids[label.lower()])
+    return seen
+
+
+# What Jellyfin 12.4.0 answered in the scenario with this fixture (JFRS_RECORD writes them).
+SCENARIO = {'AvailableOptions': {'Episode new=false': {'MetadataFetchers': [['TheMovieDb', True],
+                                                                 ['The Open Movie Database', True]],
+                                            'SimilarItemProviders': []},
+                      'Episode new=true': {'MetadataFetchers': [['TheMovieDb', False],
+                                                                ['The Open Movie Database', False]],
+                                           'SimilarItemProviders': []},
+                      'Movie new=false': {'MetadataFetchers': [['TheMovieDb', True],
+                                                               ['The Open Movie Database', True]],
+                                          'SimilarItemProviders': [['TheMovieDb', False],
+                                                                   ['Local Genre/Tag', True]]},
+                      'Movie new=true': {'MetadataFetchers': [['TheMovieDb', True],
+                                                              ['The Open Movie Database', False]],
+                                         'SimilarItemProviders': [['TheMovieDb', False],
+                                                                  ['Local Genre/Tag', True]]},
+                      'MusicAlbum new=false': {'MetadataFetchers': [['MusicBrainz', True], ['TheAudioDB', False]],
+                                               'SimilarItemProviders': [['Local Genre/Tag', True]]},
+                      'MusicAlbum new=true': {'MetadataFetchers': [['MusicBrainz', True], ['TheAudioDB', True]],
+                                              'SimilarItemProviders': [['Local Genre/Tag', True]]},
+                      'MusicArtist new=false': {'MetadataFetchers': [['MusicBrainz', True], ['TheAudioDB', False]],
+                                                'SimilarItemProviders': [['ListenBrainz', False],
+                                                                         ['Local Genre/Tag', True]]},
+                      'MusicArtist new=true': {'MetadataFetchers': [['MusicBrainz', True], ['TheAudioDB', True]],
+                                               'SimilarItemProviders': [['ListenBrainz', False],
+                                                                        ['Local Genre/Tag', True]]},
+                      'Season new=false': {'MetadataFetchers': [['TheMovieDb', True]], 'SimilarItemProviders': []},
+                      'Season new=true': {'MetadataFetchers': [['TheMovieDb', False]], 'SimilarItemProviders': []},
+                      'Series new=false': {'MetadataFetchers': [['TheMovieDb', True],
+                                                                ['The Open Movie Database', True]],
+                                           'SimilarItemProviders': [['TheMovieDb', False],
+                                                                    ['Local Genre/Tag', True]]},
+                      'Series new=true': {'MetadataFetchers': [['TheMovieDb', True],
+                                                               ['The Open Movie Database', False]],
+                                          'SimilarItemProviders': [['TheMovieDb', False],
+                                                                   ['Local Genre/Tag', True]]}},
+ 'Similar movie, default options': [],
+ 'Similar artist, default options': [],
+ 'Studio images': {'Images': [], 'Providers': ['Artwork Repository'], 'TotalRecordCount': 0},
+ 'Studio image providers': [{'Name': 'Artwork Repository', 'SupportedImages': ['Thumb']}],
+ 'Person apply': 204,
+ 'Person after apply': {'EndDate': None,
+                        'Genres': None,
+                        'Images': ['Primary'],
+                        'Name': 'Alex Ray',
+                        'Overview': 'Alex grows things.',
+                        'PremiereDate': '1980-02-03T00:00:00.0000000Z',
+                        'ProductionLocations': ['Lisbon, Portugal'],
+                        'ProductionYear': None,
+                        'ProviderIds': {'Imdb': 'nm0000044', 'Tmdb': '44'},
+                        'Studios': None,
+                        'Tags': None},
+ 'Person apply without ids': 204,
+ 'Person after apply without ids': {'EndDate': None,
+                                    'Genres': None,
+                                    'Images': ['Primary'],
+                                    'Name': 'Alex Ray',
+                                    'Overview': 'Alex grows things.',
+                                    'PremiereDate': '1980-02-03T00:00:00.0000000Z',
+                                    'ProductionLocations': ['Lisbon, Portugal'],
+                                    'ProductionYear': None,
+                                    'ProviderIds': None,
+                                    'Studios': None,
+                                    'Tags': None},
+ 'Album after apply, default options': {'EndDate': None,
+                                        'Genres': ['ambient'],
+                                        'Images': ['Primary'],
+                                        'Name': 'Light',
+                                        'Overview': None,
+                                        'PremiereDate': '2018-11-30T00:00:00.0000000Z',
+                                        'ProductionLocations': None,
+                                        'ProductionYear': 2018,
+                                        'ProviderIds': {'MusicBrainzAlbum': 'c84ee12a-09ef-421b-82de-0441a926375c',
+                                                        'MusicBrainzReleaseGroup': '1dc4c347-a1db-32aa-b14f-bc9cc507b843'},
+                                        'Studios': ['Quiet Label'],
+                                        'Tags': ['warm']},
+ 'Artist after apply, default options': {'EndDate': '2021-07-04T00:00:00.0000000Z',
+                                         'Genres': ['indie'],
+                                         'Images': ['Logo', 'Primary', 'Backdrop'],
+                                         'Name': 'Sam Kit',
+                                         'Overview': 'Bio',
+                                         'PremiereDate': '1999-05-01T00:00:00.0000000Z',
+                                         'ProductionLocations': ['Leeds'],
+                                         'ProductionYear': 1999,
+                                         'ProviderIds': {'AudioDbArtist': '111',
+                                                         'MusicBrainzArtist': '0383dadf-2a4e-4d10-a46a-e9e041da8eb3'},
+                                         'Studios': None,
+                                         'Tags': ['loud']},
+ 'Similar movie, TMDb enabled': ['Meadow'],
+ 'Similar item route, TMDb enabled': ['Meadow'],
+ 'Similar of a movie without recommendations': [],
+ 'Album after apply, TheAudioDB enabled': {'EndDate': None,
+                                           'Genres': ['ambient'],
+                                           'Images': ['Disc', 'Primary'],
+                                           'Name': 'Light',
+                                           'Overview': 'An album.',
+                                           'PremiereDate': '2018-11-30T00:00:00.0000000Z',
+                                           'ProductionLocations': None,
+                                           'ProductionYear': 2018,
+                                           'ProviderIds': {'AudioDbAlbum': '222',
+                                                           'AudioDbArtist': '111',
+                                                           'MusicBrainzAlbum': 'c84ee12a-09ef-421b-82de-0441a926375c',
+                                                           'MusicBrainzAlbumArtist': '0383dadf-2a4e-4d10-a46a-e9e041da8eb3',
+                                                           'MusicBrainzReleaseGroup': '1dc4c347-a1db-32aa-b14f-bc9cc507b843'},
+                                           'Studios': ['Quiet Label'],
+                                           'Tags': ['warm']},
+ 'Artist after apply, TheAudioDB enabled': {'EndDate': '2021-07-04T00:00:00.0000000Z',
+                                            'Genres': ['indie'],
+                                            'Images': ['Logo', 'Primary', 'Backdrop'],
+                                            'Name': 'Sam Kit',
+                                            'Overview': 'Bio',
+                                            'PremiereDate': '1999-05-01T00:00:00.0000000Z',
+                                            'ProductionLocations': ['Leeds'],
+                                            'ProductionYear': 1999,
+                                            'ProviderIds': {'AudioDbArtist': '111',
+                                                            'MusicBrainzArtist': '0383dadf-2a4e-4d10-a46a-e9e041da8eb3'},
+                                            'Studios': None,
+                                            'Tags': ['loud']}}
 
 
 def run(check, directory):
@@ -295,6 +549,7 @@ def run(check, directory):
 
             ids = items(get)
             post(f"/Items/RemoteSearch/Apply/{ids['movie']}", APPLY_TMDB, status=204)
+            post(f"/Items/RemoteSearch/Apply/{ids['meadow']}", APPLY_MEADOW, status=204)
             seen = observe(get, post, ids)
             check_answers(seen)
             # The worker merges OMDb data after a TMDb apply, so wait for each expected state.
@@ -307,30 +562,29 @@ def run(check, directory):
                 found = settle(lambda: details(get, ids['movie']), expected)
                 assert found == expected, (key, found)
             # OMDb cast and crew fill an empty cast with JFRS_OMDB_CAST=1.
-            cast = [('Alex Ray', 'Actor'), ('Noor Sun', 'Actor'), ('Dana Lee', 'Director'),
+            cast = [('Ava Ray', 'Actor'), ('Noor Sun', 'Actor'), ('Dana Lee', 'Director'),
                     ('Wes Ink', 'Writer'), ('Ola Pen', 'Writer')]
             people = settle(lambda: [(person['Name'], person['Type'])
                                      for person in get('/Items/' + ids['movie'])['People']], cast)
             assert people == cast, people
 
-            # Applying a MusicBrainz result replaces the album's ids and images.
-            album = '/Items/' + ids['album']
-            settle(lambda: get(album)['ImageTags'].get('Primary') is not None, True)
-            selection = {'Name': 'Light', 'SearchProviderName': 'MusicBrainz',
-                         'ProviderIds': {'MusicBrainzAlbum': DELUXE, 'MusicBrainzReleaseGroup': GROUP}}
-            post(f'/Items/RemoteSearch/Apply/{ids["album"]}?replaceAllImages=true', selection, status=204)
-            light = settle(lambda: get(album), None)
-            assert light['ProviderIds']['MusicBrainzAlbum'] == DELUXE and light['Overview'] == 'An album.'
-            assert settle(lambda: set(get(album)['ImageTags']), {'Primary', 'Disc'}) == {'Primary', 'Disc'}
             # An artist takes the applied MusicBrainz id over its file tag.
             kitt = next(item['Id'] for item in get('/Artists')['Items'] if item['Name'] == 'Sam Kitt')
             post(f'/Items/RemoteSearch/Apply/{kitt}', {'ProviderIds': {'MusicBrainzArtist': ARTIST}}, status=204)
             assert get('/Artists/Sam%20Kitt')['ProviderIds']['MusicBrainzArtist'] == ARTIST
             post(f'/Items/RemoteSearch/Apply/{kitt}', {'ProviderIds': {'MusicBrainzArtist': OTHER}}, status=204)
             post(f"/Items/RemoteSearch/Apply/{ids['movie']}", {'ProviderIds': {}}, status=400)
-
-            # ListenBrainz ranks library artists with matching MusicBrainz ids first.
             settle(lambda: get('/Artists/Sam%20Kit')['ProviderIds'].get('MusicBrainzArtist'), ARTIST)
+
+            def call(path, body=None, status=200):
+                return get(path, data=body, status=status)
+
+            # Each scenario answer matches what Jellyfin 12.4 gave with this fixture.
+            found = scenario(call, ids, lambda: time.sleep(2))
+            for key, expected in SCENARIO.items():
+                assert found[key] == expected, (key, found[key], expected)
+
+            # With ListenBrainz enabled for artists, library artists with matching MusicBrainz ids come first.
             similar = get(f"/Artists/{ids['artist']}/Similar?limit=5")
             assert [item['Name'] for item in similar['Items']][:1] == ['Sam Kitt'], similar
             assert get(f"/Artists/{ids['artist']}/Similar?startIndex=1")['TotalRecordCount'] == similar['TotalRecordCount']
@@ -341,8 +595,8 @@ def run(check, directory):
     served = {path for _, path, _ in log}
     known = {path for _, path, _, _ in answers(png)}
     assert all(path in known or path.startswith(('/images/', '/t/p/')) for path in served), served - known
-    print('PASS: remote search merging, OMDb and TMDb apply rules, music apply, remote images and '
-          'ListenBrainz similar artists')
+    print('PASS: remote search merging, OMDb, TMDb, person and music apply rules, remote images, library '
+          'options, TMDb and ListenBrainz similar items')
 
 
 def check_answers(seen):
@@ -457,6 +711,7 @@ def compare(binary, root):
                     raise TimeoutError('Jellyfin did not finish scanning the fixture')
                 time.sleep(1)
             call(f"/Items/RemoteSearch/Apply/{ids['movie']}", APPLY_TMDB, status=204)
+            call(f"/Items/RemoteSearch/Apply/{ids['meadow']}", APPLY_MEADOW, status=204)
             time.sleep(3)
             answers_by_server['Jellyfin 12.4'] = observe(call, call, ids)
 
@@ -471,6 +726,7 @@ def compare(binary, root):
                      APPLY_OMDB if name == 'omdb' else APPLY_TMDB, status=204)
                 time.sleep(3)
                 upstream_applied[key] = details(call, ids['movie'])
+            answers_by_server['Jellyfin 12.4'].update(scenario(call, ids, lambda: time.sleep(3)))
     differences = [key for key in APPLIED if upstream_applied[key] != APPLIED[key]]
     for key in differences:
         print('APPLY', key, 'Jellyfin 12.4:', upstream_applied[key], 'recorded:', APPLIED[key])
@@ -490,9 +746,13 @@ def compare(binary, root):
                 time.sleep(2)
                 ids = items(jelly_call)
                 jelly_call(f"/Items/RemoteSearch/Apply/{ids['movie']}", APPLY_TMDB, status=204)
+                jelly_call(f"/Items/RemoteSearch/Apply/{ids['meadow']}", APPLY_MEADOW, status=204)
                 time.sleep(2)
                 answers_by_server['Jelly'] = observe(jelly_call, jelly_call, ids)
+                answers_by_server['Jelly'].update(scenario(jelly_call, ids, lambda: time.sleep(3)))
     theirs, ours = answers_by_server['Jellyfin 12.4'], answers_by_server['Jelly']
+    if os.environ.get('JFRS_RECORD'):  # Writes Jellyfin's answers, to update SCENARIO.
+        Path(os.environ['JFRS_RECORD']).write_text(json.dumps(theirs, indent=1, sort_keys=True))
     for key in theirs:
         if theirs[key] != ours[key]:
             differences.append(key)

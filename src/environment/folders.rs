@@ -57,6 +57,9 @@ struct Options {
     metadata_country_code: Option<String>,
     #[serde(alias = "pathInfos", skip_serializing)]
     path_infos: Option<Vec<Location>>,
+    /// Stored by the providers, which read the built-in libraries' options.
+    #[serde(alias = "typeOptions", skip_serializing)]
+    type_options: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -76,11 +79,12 @@ impl Folder {
         self.paths.iter().map(|p| app.root.join(p)).collect()
     }
 
-    fn info(self, app: &App) -> Value {
+    fn info(self, app: &App, types: Value) -> Value {
         let locations = self.locations(app);
         let mut options = json!(self.options.0);
         options["PathInfos"] =
             Value::Array(locations.iter().map(|path| json!({"Path":path})).collect());
+        options["TypeOptions"] = types;
         json!({"Name":self.name,"ItemId":self.id,"CollectionType":self.kind,"Locations":locations,"LibraryOptions":options})
     }
 }
@@ -155,10 +159,18 @@ async fn physical(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<PathBu
 
 async fn folders(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
     let mut result = Vec::new();
+    let mut db = app.db.acquire().await?;
     for (id, name, kind) in libraries(&app).await? {
-        result.push(json!({"Name":name,"ItemId":id,"CollectionType":kind,"Locations":[*app.root]}));
+        let types = crate::providers::type_options(&mut db, id).await?;
+        result.push(
+            json!({"Name":name,"ItemId":id,"CollectionType":kind,"Locations":[*app.root],
+            "LibraryOptions":{"TypeOptions":types}}),
+        );
     }
-    result.extend(all(&app).await?.into_iter().map(|f| f.info(&app)));
+    for folder in all(&app).await? {
+        let types = crate::providers::type_options(&mut db, &folder.id).await?;
+        result.push(folder.info(&app, types));
+    }
     Ok(Json(result))
 }
 
@@ -337,6 +349,27 @@ async fn configure(
         .map(|infos| locations(&app, infos.into_iter().map(|p| p.path)))
         .transpose()?;
     let id = Uuid::parse_str(body.id.as_deref().ok_or(INVALID)?).map_err(|_| INVALID)?;
+    let id = id.simple().to_string();
+    let builtin = libraries(&app)
+        .await?
+        .iter()
+        .any(|(library, ..)| *library == id);
+    if let Some(types) = opts.type_options.take() {
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM virtual_folders WHERE id=?)")
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !builtin && !exists {
+            return Err(MISSING);
+        }
+        crate::providers::store_type_options(&mut tx, &id, &types).await?;
+        tx.commit().await?;
+    }
+    if builtin {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     check_write(
         sqlx::query(
             "UPDATE virtual_folders SET options=json_patch(options,?),paths=coalesce(?,paths)
@@ -344,7 +377,7 @@ async fn configure(
         )
         .bind(DbJson(opts))
         .bind(paths.map(DbJson))
-        .bind(id.simple().to_string())
+        .bind(id)
         .execute(&app.db)
         .await,
     )?;

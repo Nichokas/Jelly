@@ -478,53 +478,19 @@ pub(super) async fn related(
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
     let (id, kind) = lookup(app, user, id, kind, false).await?;
-    let ranked = if kind == ARTIST {
-        crate::providers::similar_artists(app, &id).await?
-    } else {
-        Vec::new()
-    };
+    let artist = kind == ARTIST;
     q.include_item_types = kind;
     q.exclude_item_ids = id.clone();
-    if ranked.is_empty() {
-        q.related = id;
-        return browse(app, user, q, Page::Library).await;
-    }
-    // ListenBrainz matches come first, most similar first, then the local matches.
-    let (start, limit) = (q.start_index as usize, q.limit);
-    q.start_index = 0;
-    q.limit = None;
-    let mut remote = q.clone();
-    remote.ids = ranked.join(",");
-    q.related = id;
-    let Json(mut found) = browse(app, user, remote, Page::Library).await?;
-    let Json(mut local) = browse(app, user, q, Page::Library).await?;
-    let mut items = std::mem::take(&mut found["Items"])
-        .as_array_mut()
-        .map(std::mem::take)
-        .unwrap_or_default();
-    let rank = |item: &Value| {
-        let id = item["Id"].as_str().unwrap_or_default();
-        ranked.iter().position(|entry| entry == id)
+    q.related = id.clone();
+    let remote = if artist {
+        super::ranked_similar(app, user, "MusicArtist", &id, q.clone(), Page::Library).await?
+    } else {
+        None
     };
-    items.sort_by_key(rank);
-    for item in std::mem::take(&mut local["Items"])
-        .as_array_mut()
-        .map(std::mem::take)
-        .unwrap_or_default()
-    {
-        if rank(&item).is_none() {
-            items.push(item);
-        }
+    match remote {
+        Some(found) => Ok(found),
+        None => browse(app, user, q, Page::Library).await,
     }
-    let total = items.len();
-    let page: Vec<Value> = items
-        .into_iter()
-        .skip(start)
-        .take(limit.map_or(usize::MAX, |limit| limit as usize))
-        .collect();
-    Ok(Json(
-        json!({"Items":page,"TotalRecordCount":total,"StartIndex":start}),
-    ))
 }
 
 async fn mix(

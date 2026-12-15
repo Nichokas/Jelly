@@ -1,9 +1,11 @@
-//! MusicBrainz ids and TheAudioDB biographies and artwork for artists and albums.
+//! MusicBrainz and TheAudioDB metadata and TheAudioDB artwork for artists and albums.
 //!
 //! An artist or album takes its MusicBrainz id from file tags, or else from a MusicBrainz
-//! search that must match its name exactly. TheAudioDB looks artists up by MusicBrainz artist
-//! id and albums by MusicBrainz release group id, as in Jellyfin.
-use super::{Entity, Providers, Remote, Target, checked, merge_entity, remote_image};
+//! search that must match its name exactly. MusicBrainz then adds dates, genres, tags, labels
+//! and places. TheAudioDB looks artists up by MusicBrainz artist id and albums by MusicBrainz
+//! release group id, as in Jellyfin. The Music library's options choose the metadata fetchers
+//! and their order; by default TheAudioDB adds no album metadata.
+use super::{Entity, Remote, Target, checked, merge_entity, options, remote_image};
 use crate::{ApiError, ApiResult, App, metadata};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -18,7 +20,8 @@ pub(super) const AUDIODB: &str = "TheAudioDB";
 pub(super) const MUSICBRAINZ: &str = "MusicBrainz";
 pub(super) const ARTIST_IMAGES: [&str; 4] = ["Primary", "Logo", "Banner", "Backdrop"];
 pub(super) const ALBUM_IMAGES: [&str; 2] = ["Primary", "Disc"];
-const CHECK: &str = "music";
+/// Renamed when lookups gained MusicBrainz details, so every artist and album is looked up again.
+const CHECK: &str = "music-details";
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
 /// MusicBrainz asks clients to send at most one request per second.
 const MUSICBRAINZ_INTERVAL: Duration = Duration::from_millis(1100);
@@ -100,7 +103,7 @@ async fn language(db: &mut SqliteConnection) -> sqlx::Result<String> {
     Ok(language.split('-').next().unwrap_or("en").to_owned())
 }
 
-pub(super) async fn fill_gaps(app: &App, providers: &Providers) -> ApiResult<()> {
+pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
     let language = language(&mut *app.db.acquire().await?).await?;
     let rows: Vec<SubjectRow> = sqlx::query_as(&format!(
         "SELECT * FROM ({SUBJECTS}) s
@@ -113,7 +116,7 @@ pub(super) async fn fill_gaps(app: &App, providers: &Providers) -> ApiResult<()>
     for row in rows {
         let subject = subject(row);
         let fingerprint = subject.tagged.clone().unwrap_or_default();
-        let (update, pending) = match lookup(providers, &subject, &language).await {
+        let (update, pending) = match lookup(app, &subject, &language).await {
             Ok(found) => found,
             Err(error @ ApiError(StatusCode::TOO_MANY_REQUESTS)) => return Err(error),
             Err(error) => {
@@ -131,32 +134,37 @@ pub(super) async fn fill_gaps(app: &App, providers: &Providers) -> ApiResult<()>
     Ok(())
 }
 
-/// Provider ids, overview and queued images for one artist or album.
-async fn lookup(
-    providers: &Providers,
-    subject: &Subject,
-    language: &str,
-) -> ApiResult<(Value, Vec<Value>)> {
+/// Provider ids, details and queued images for one artist or album.
+async fn lookup(app: &App, subject: &Subject, language: &str) -> ApiResult<(Value, Vec<Value>)> {
     let mut update = json!({});
     let mut id = subject.tagged.clone();
+    let mut release = subject.release.clone();
     if id.is_none()
-        && let Some(remote) = &providers.musicbrainz
+        && let Some(remote) = &app.providers.musicbrainz
     {
         if subject.album {
-            if let Some((group, release)) = search_release(remote, subject).await? {
+            if let Some((group, found)) = search_release(remote, subject).await? {
                 update["ProviderIds"]["MusicBrainzReleaseGroup"] = json!(group);
-                update["ProviderIds"]["MusicBrainzAlbum"] = json!(release);
+                update["ProviderIds"]["MusicBrainzAlbum"] = json!(found);
                 id = Some(group);
+                release = Some(found);
             }
         } else if let Some(artist) = search_artist(remote, &subject.name).await? {
             update["ProviderIds"]["MusicBrainzArtist"] = json!(artist);
             id = Some(artist);
         }
     }
-    let Some(id) = id else {
+    if id.is_none() && release.is_none() {
         return Ok((update, Vec::new()));
-    };
-    let (found, pending) = describe(providers, subject.album, &id, language).await?;
+    }
+    let (found, pending) = describe(
+        app,
+        subject.album,
+        id.as_deref(),
+        release.as_deref(),
+        language,
+    )
+    .await?;
     for (key, value) in found.as_object().into_iter().flatten() {
         if key == "ProviderIds" {
             for (name, id) in value.as_object().into_iter().flatten() {
@@ -169,19 +177,209 @@ async fn lookup(
     Ok((update, pending))
 }
 
+/// Adds the fields of `found` that `update` lacks.
+fn fill(update: &mut Value, found: &Value) {
+    for (key, value) in found.as_object().into_iter().flatten() {
+        if key == "ProviderIds" {
+            for (name, id) in value.as_object().into_iter().flatten() {
+                if update["ProviderIds"].get(name).is_none() {
+                    update["ProviderIds"][name] = id.clone();
+                }
+            }
+        } else if update.get(key).is_none() {
+            update[key] = value.clone();
+        }
+    }
+}
+
+/// Details and queued images for an artist with the MusicBrainz artist id `id`, or an album
+/// with the release group id `id` and release id `release`. The metadata fetchers the Music
+/// library enables run in its order: earlier ones win and later ones fill gaps. TheAudioDB
+/// images follow its image fetcher setting.
+async fn describe(
+    app: &App,
+    album: bool,
+    id: Option<&str>,
+    release: Option<&str>,
+    language: &str,
+) -> ApiResult<(Value, Vec<Value>)> {
+    let providers = &app.providers;
+    let kind = if album { "MusicAlbum" } else { "MusicArtist" };
+    let library = options::for_kind(app, kind).await?;
+    let configured: Vec<&str> = [
+        (providers.musicbrainz.is_some(), MUSICBRAINZ),
+        (providers.audiodb.is_some(), AUDIODB),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    let enabled = options::fetchers(library.as_ref(), kind, &configured);
+    let mut brainz = json!({});
+    if let Some(remote) = &providers.musicbrainz
+        && (enabled.contains(&MUSICBRAINZ) || album && id.is_none())
+    {
+        brainz = match (album, id) {
+            (true, _) => musicbrainz_album(remote, release, id).await?,
+            (false, Some(id)) => musicbrainz_artist(remote, id).await?,
+            (false, None) => json!({}),
+        };
+    }
+    let key = if album {
+        "MusicBrainzReleaseGroup"
+    } else {
+        "MusicBrainzArtist"
+    };
+    let group = id
+        .map(String::from)
+        .or_else(|| mbid(brainz["ProviderIds"][key].as_str()));
+    let mut audiodb = json!({});
+    let mut pending = Vec::new();
+    if let (Some(remote), Some(group)) = (&providers.audiodb, &group) {
+        let images = options::image_fetcher(library.as_ref(), AUDIODB);
+        if images || enabled.contains(&AUDIODB) {
+            (audiodb, pending) = audiodb_details(remote, album, group, language).await?;
+        }
+        pending.retain(|image| {
+            images
+                && image["Type"]
+                    .as_str()
+                    .is_some_and(|image| options::image_enabled(library.as_ref(), kind, image))
+        });
+    }
+    let mut update = json!({});
+    for name in enabled {
+        fill(
+            &mut update,
+            if name == MUSICBRAINZ {
+                &brainz
+            } else {
+                &audiodb
+            },
+        );
+    }
+    Ok((update, pending))
+}
+
+/// The names of MusicBrainz genres or tags, most votes first.
+fn voted(list: &Value) -> Option<Vec<String>> {
+    let mut entries: Vec<(i64, String)> = list
+        .as_array()?
+        .iter()
+        .filter_map(|entry| Some((entry["count"].as_i64().unwrap_or(0), text(entry, "name")?)))
+        .collect();
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    let names: Vec<String> = entries.into_iter().map(|(_, name)| name).collect();
+    (!names.is_empty()).then_some(names)
+}
+
+/// MusicBrainz details of an album: the release group's first release date, else the
+/// release's date, the group's genres and tags, else the release's, and the release's labels.
+async fn musicbrainz_album(
+    remote: &Remote,
+    release: Option<&str>,
+    group: Option<&str>,
+) -> ApiResult<Value> {
+    let found_release = match release {
+        Some(id) => {
+            let include = [("inc", "artists labels release-groups genres tags")];
+            found(ws(remote, &format!("release/{id}"), &include).await)?
+        }
+        None => None,
+    };
+    let group = group.map(String::from).or_else(|| {
+        let release = found_release.as_ref()?;
+        mbid(release["release-group"]["id"].as_str())
+    });
+    let found_group = match &group {
+        Some(id) => {
+            let include = [("inc", "artists genres tags")];
+            found(ws(remote, &format!("release-group/{id}"), &include).await)?
+        }
+        None => None,
+    };
+    if found_release.is_none() && found_group.is_none() {
+        return Ok(json!({}));
+    }
+    let mut update = json!({});
+    if let Some(id) = release {
+        update["ProviderIds"]["MusicBrainzAlbum"] = json!(id);
+    }
+    if let Some(id) = &group {
+        update["ProviderIds"]["MusicBrainzReleaseGroup"] = json!(id);
+    }
+    let first = found_group
+        .as_ref()
+        .and_then(|group| text(group, "first-release-date"));
+    let date = first.or_else(|| text(found_release.as_ref()?, "date"));
+    dated(&mut update, date.as_deref());
+    for (key, field) in [("genres", "Genres"), ("tags", "Tags")] {
+        let source = found_group
+            .as_ref()
+            .filter(|group| group.get(key).is_some())
+            .or(found_release.as_ref());
+        if let Some(names) = source.and_then(|source| voted(&source[key])) {
+            update[field] = json!(names);
+        }
+    }
+    let mut labels: Vec<String> = Vec::new();
+    for info in found_release
+        .as_ref()
+        .and_then(|release| release["label-info"].as_array())
+        .into_iter()
+        .flatten()
+    {
+        if let Some(name) = text(&info["label"], "name")
+            && !labels
+                .iter()
+                .any(|seen| seen.to_lowercase() == name.to_lowercase())
+        {
+            labels.push(name);
+        }
+    }
+    if !labels.is_empty() {
+        let studios: Vec<Value> = labels
+            .iter()
+            .map(|name| json!({"Name":name,"Id":metadata::facet_id("Studio", name)}))
+            .collect();
+        update["Studios"] = json!(studios);
+    }
+    Ok(update)
+}
+
+/// MusicBrainz details of an artist: its life span, area or country, genres and tags.
+async fn musicbrainz_artist(remote: &Remote, id: &str) -> ApiResult<Value> {
+    let include = [("inc", "genres tags")];
+    let Some(artist) = found(ws(remote, &format!("artist/{id}"), &include).await)? else {
+        return Ok(json!({}));
+    };
+    let id = mbid(artist["id"].as_str()).unwrap_or_else(|| id.to_owned());
+    let mut update = json!({"ProviderIds":{"MusicBrainzArtist":id}});
+    let span = &artist["life-span"];
+    dated(&mut update, span["begin"].as_str());
+    if let Some((_, end)) = date(span["end"].as_str()) {
+        update["EndDate"] = json!(end);
+    }
+    if let Some(place) = text(&artist["area"], "name").or_else(|| text(&artist, "country")) {
+        update["ProductionLocations"] = json!([place]);
+    }
+    for (key, field) in [("genres", "Genres"), ("tags", "Tags")] {
+        if let Some(names) = voted(&artist[key]) {
+            update[field] = json!(names);
+        }
+    }
+    Ok(update)
+}
+
 /// TheAudioDB ids, overview, year and queued images for an artist or album with the
 /// MusicBrainz artist or release group id `id`.
-async fn describe(
-    providers: &Providers,
+async fn audiodb_details(
+    remote: &Remote,
     album: bool,
     id: &str,
     language: &str,
 ) -> ApiResult<(Value, Vec<Value>)> {
     let mut update = json!({});
     let mut pending = Vec::new();
-    let Some(remote) = &providers.audiodb else {
-        return Ok((update, pending));
-    };
     let Some(found) = audiodb_record(remote, album, id).await? else {
         return Ok((update, pending));
     };
@@ -317,25 +515,27 @@ async fn musicbrainz_search(remote: &Remote, entity: &str, query: &str) -> ApiRe
     .await
 }
 
-/// A MusicBrainz date, `2019-03-01`, `2019-03` or `2019`, as `ProductionYear` and
-/// `PremiereDate`.
-fn dated(hit: &mut Value, date: Option<&str>) {
-    let Some(date) = date else {
-        return;
-    };
-    let mut parts = date.splitn(3, '-').map(|part| part.parse::<u32>().ok());
+/// A MusicBrainz date, `2019-03-01`, `2019-03` or `2019`, as its year and the nearest day in
+/// Jellyfin's date format.
+fn date(text: Option<&str>) -> Option<(u32, String)> {
+    let mut parts = text?.splitn(3, '-').map(|part| part.parse::<u32>().ok());
     let (Some(Some(year)), month, day) = (parts.next(), parts.next(), parts.next()) else {
-        return;
+        return None;
     };
-    let Some(date) = chrono::NaiveDate::from_ymd_opt(
+    let date = chrono::NaiveDate::from_ymd_opt(
         year as i32,
         month.unwrap_or(Some(1)).unwrap_or(0),
         day.unwrap_or(Some(1)).unwrap_or(0),
-    ) else {
-        return;
-    };
-    hit["ProductionYear"] = json!(year);
-    hit["PremiereDate"] = json!(format!("{date}T00:00:00.0000000Z"));
+    )?;
+    Some((year, format!("{date}T00:00:00.0000000Z")))
+}
+
+/// Sets `ProductionYear` and `PremiereDate` from a MusicBrainz date.
+fn dated(hit: &mut Value, text: Option<&str>) {
+    if let Some((year, date)) = date(text) {
+        hit["ProductionYear"] = json!(year);
+        hit["PremiereDate"] = json!(date);
+    }
 }
 
 /// A MusicBrainz artist in the shape of Jellyfin's `RemoteSearchResult`.
@@ -648,7 +848,8 @@ const MUSIC_IDS: [&str; 6] = [
 ];
 
 /// Applies a MusicBrainz or TheAudioDB search result to an artist or album: its provider ids
-/// replace the stored ones and TheAudioDB data replaces the stored details, except locked fields.
+/// replace the stored ones and fresh provider details replace the stored ones, except locked
+/// fields.
 pub(super) async fn apply(
     app: &App,
     entity: &Entity,
@@ -673,30 +874,18 @@ pub(super) async fn apply(
     if ids == json!({}) {
         return Err(INVALID);
     }
-    let providers = &app.providers;
     let key = if album {
         "MusicBrainzReleaseGroup"
     } else {
         "MusicBrainzArtist"
     };
-    let mut id = mbid(ids[key].as_str());
-    if id.is_none()
-        && let (Some(release), Some(remote)) = (
-            mbid(ids["MusicBrainzAlbum"].as_str()),
-            &providers.musicbrainz,
-        )
-    {
-        let path = format!("release/{release}");
-        let data = ws(remote, &path, &[("inc", "release-groups")]).await?;
-        id = mbid(data["release-group"]["id"].as_str());
-        if let Some(group) = &id {
-            ids[key] = json!(group);
-        }
-    }
+    let id = mbid(ids[key].as_str());
+    let release = mbid(ids["MusicBrainzAlbum"].as_str()).filter(|_| album);
     let language = language(&mut *app.db.acquire().await?).await?;
-    let (update, pending) = match &id {
-        Some(id) => describe(providers, album, id, &language).await?,
-        None => (json!({}), Vec::new()),
+    let (update, pending) = if id.is_some() || release.is_some() {
+        describe(app, album, id.as_deref(), release.as_deref(), &language).await?
+    } else {
+        (json!({}), Vec::new())
     };
     let tagged: Option<SubjectRow> =
         sqlx::query_as(&format!("SELECT * FROM ({SUBJECTS}) WHERE id=? LIMIT 1"))

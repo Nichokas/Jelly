@@ -66,7 +66,9 @@ async fn thumb(remote: &Remote, name: &str) -> ApiResult<Option<String>> {
         }))
 }
 
-/// Queues a thumbnail for each studio checked for the first time.
+/// Queues a thumbnail for each studio checked for the first time. When the list is
+/// unavailable, as when the repository answers 404, the studios stay unchecked for the next
+/// run and the other providers still run, as each Jellyfin refresh retries the list.
 pub(super) async fn fill_gaps(app: &App, remote: &Remote) -> ApiResult<()> {
     let studios: Vec<(String, String)> = sqlx::query_as(
         "SELECT entity_id,min(name) FROM facets WHERE kind='Studio'
@@ -76,6 +78,13 @@ pub(super) async fn fill_gaps(app: &App, remote: &Remote) -> ApiResult<()> {
     .bind(CHECK)
     .fetch_all(&app.db)
     .await?;
+    if studios.is_empty() {
+        return Ok(());
+    }
+    if let Err(error) = folders(remote).await {
+        eprintln!("{NAME} list unavailable: {}", error.0);
+        return Ok(());
+    }
     for (id, name) in studios {
         let url = thumb(remote, &name).await?;
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;

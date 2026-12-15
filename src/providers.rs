@@ -9,8 +9,11 @@
 mod itunes;
 mod music;
 mod omdb;
+mod options;
+mod people;
 mod remote;
 mod search;
+mod similar;
 mod studios;
 
 use crate::{ApiError, ApiResult, App, editor::Record, metadata, tmdb};
@@ -28,8 +31,11 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-pub(crate) use music::similar_artists;
+pub(crate) use options::{
+    available as available_type_options, store as store_type_options, stored as type_options,
+};
 pub(crate) use remote::{Picture, Remote};
+pub(crate) use similar::similar;
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
 
@@ -54,6 +60,8 @@ CREATE TABLE IF NOT EXISTS provider_checks(
     fingerprint TEXT NOT NULL,
     PRIMARY KEY(owner, provider)
 );
+-- Music lookups before MusicBrainz details were checked under this name.
+DELETE FROM provider_checks WHERE provider='music';
 DROP VIEW IF EXISTS catalog_images;
 CREATE VIEW catalog_images AS
     SELECT owner,image_type,path,tag,size,1 AS downloaded FROM downloaded_images
@@ -78,7 +86,8 @@ pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
             .execute(&mut *db)
             .await?;
     }
-    sqlx::raw_sql(SCHEMA).execute(db).await?;
+    sqlx::raw_sql(SCHEMA).execute(&mut *db).await?;
+    sqlx::raw_sql(options::SCHEMA).execute(db).await?;
     Ok(())
 }
 
@@ -133,7 +142,7 @@ async fn run(app: &App) -> ApiResult<()> {
         studios::fill_gaps(app, remote).await?;
     }
     if providers.musicbrainz.is_some() || providers.audiodb.is_some() {
-        music::fill_gaps(app, providers).await?;
+        music::fill_gaps(app).await?;
     }
     download_pending(app).await
 }
@@ -532,12 +541,17 @@ async fn list(
             continue;
         }
         let found = match name {
-            tmdb::PROVIDER => tmdb::remote_images(&app, &target, &query).await?,
-            omdb::NAME => omdb::images(&app, &target).await?,
-            music::AUDIODB => music::images(&app, &target).await?,
-            studios::NAME => studios::images(&app, &target).await?,
-            _ => Vec::new(),
+            tmdb::PROVIDER => tmdb::remote_images(&app, &target, &query).await,
+            omdb::NAME => omdb::images(&app, &target).await,
+            music::AUDIODB => music::images(&app, &target).await,
+            studios::NAME => studios::images(&app, &target).await,
+            _ => Ok(Vec::new()),
         };
+        // As in Jellyfin, a failing provider lists no images and leaves the others'.
+        let found = found.unwrap_or_else(|error| {
+            eprintln!("{name} images failed: {}", error.0);
+            Vec::new()
+        });
         images.extend(
             found
                 .into_iter()
