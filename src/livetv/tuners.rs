@@ -377,9 +377,13 @@ fn host_input(body: Map<String, Value>) -> ApiResult<Host> {
             continue;
         }
         let mut chars = key.chars();
-        let key = match chars.next() {
+        let key: String = match chars.next() {
             Some(first) => first.to_uppercase().chain(chars).collect(),
             None => continue,
+        };
+        let value = match key.as_str() {
+            "TunerCount" | "FallbackMaxStreamingBitrate" => crate::json::number(value),
+            _ => value,
         };
         fields.insert(key, value);
     }

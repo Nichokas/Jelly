@@ -72,8 +72,8 @@ def run(check, directory):
             assert track['IsTextSubtitleStream'] and track['SupportsExternalStream']
             assert track['DeliveryMethod'] == 'External' and track['IsExternalUrl'] is False
             assert track['DeliveryUrl'] == f"{base}{track['Index']}/Stream.vtt"
-        assert eng['DisplayTitle'] == 'eng - Default - SUBRIP'
-        assert spa['DisplayTitle'] == 'Signs - Forced - ASS'
+        assert eng['DisplayTitle'] == 'English - Default - SUBRIP'
+        assert spa['DisplayTitle'] == 'Signs - Spanish - Forced - ASS'
         assert fre['DeliveryUrl'] == base + '3/Stream.vtt'
         playback = get(f'/Items/{video}/PlaybackInfo')['MediaSources'][0]['MediaStreams']
         assert playback == tracks == get(f'/Items/{video}')['MediaStreams']

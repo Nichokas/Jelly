@@ -43,8 +43,10 @@ struct Folder {
     paths: DbJson<Vec<String>>,
 }
 
+/// Jellyfin Web sends every `LibraryOptions` field. Jelly reads the fields below and keeps the
+/// rest, so the library dialog shows what was saved.
 #[derive(Deserialize, Serialize, Default)]
-#[serde(default, rename_all = "PascalCase", deny_unknown_fields)]
+#[serde(default, rename_all = "PascalCase")]
 struct Options {
     #[serde(alias = "enabled", skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
@@ -60,6 +62,8 @@ struct Options {
     /// Stored by the providers, which read the built-in libraries' options.
     #[serde(alias = "typeOptions", skip_serializing)]
     type_options: Option<Value>,
+    #[serde(flatten)]
+    other: serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +119,18 @@ pub(crate) async fn detail(app: &App, id: &str) -> ApiResult<Option<Value>> {
     Ok(folder.map(|f| f.view(app)))
 }
 
+/// Tracks in the enabled music or mixed library `parent`, as a subquery of item IDs.
+pub(crate) fn push_tracks(sql: &mut QueryBuilder<'static, Sqlite>, parent: &str) {
+    sql.push(
+        "SELECT i.id FROM virtual_folders f JOIN json_each(f.paths) p
+         JOIN items i ON instr(i.path,p.value || '/')=1
+         WHERE f.options->>'Enabled'=1 AND f.kind IN ('music','unknown') AND f.id=",
+    )
+    .push_bind(parent.to_owned());
+}
+
+/// Entries in the library `parent`: its videos and tracks, their series and seasons, and the
+/// albums, artists and genres of its tracks.
 pub(crate) fn include_members(
     sql: &mut QueryBuilder<'static, Sqlite>,
     parent: &str,
@@ -144,7 +160,11 @@ pub(crate) fn include_members(
     } else {
         sql.push(" WHERE kind!='Episode'");
     }
-    sql.push(")");
+    sql.push(
+        " UNION ALL SELECT g.value FROM music_tracks t JOIN matched ON matched.id=t.item_id
+        JOIN json_each(json_array(t.album_id,t.artist_id,t.album_artist_id,t.genre_id)) g
+        WHERE g.value IS NOT NULL)",
+    );
 }
 
 async fn physical(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<PathBuf>>> {
@@ -295,16 +315,23 @@ async fn create(
             .map(|p| p.path),
     );
     let paths = locations(&app, paths)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let types = options.type_options.take();
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     check_write(
         sqlx::query("INSERT INTO virtual_folders(id,name,kind,options,paths) VALUES(?,?,?,?,?)")
-            .bind(Uuid::new_v4().simple().to_string())
+            .bind(&id)
             .bind(name(title)?)
             .bind(kind)
             .bind(DbJson(options))
             .bind(DbJson(paths))
-            .execute(&app.db)
+            .execute(&mut *tx)
             .await,
     )?;
+    if let Some(types) = types {
+        crate::providers::store_type_options(&mut tx, &id, &types).await?;
+    }
+    tx.commit().await?;
     changed(app, refresh).await
 }
 

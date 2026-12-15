@@ -16,7 +16,8 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-STREAM_PORT = int(os.environ.get('JFRS_DVR_STREAM_PORT', '18201'))
+# 0 picks a free loopback port, so concurrent suite runs don't collide.
+STREAM_PORT = int(os.environ.get('JFRS_DVR_STREAM_PORT', '0'))
 SECOND = timedelta(seconds=1)
 
 
@@ -112,7 +113,7 @@ def run(check, directory):
     source = directory / 'clip.ts'
     clip(source)
     server, hits = stream_server(source)
-    base = f'http://127.0.0.1:{STREAM_PORT}'
+    base = f'http://127.0.0.1:{server.server_address[1]}'
     (folder / 'dvr.m3u').write_text(f'#EXTM3U\n#EXTINF:-1 tvg-id="one",DVR One\n{base}/one.ts\n'
                                     f'#EXTINF:-1 tvg-id="two",DVR Two\n{base}/two.ts\n')
     guide = folder / 'guide.xml'

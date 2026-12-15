@@ -31,21 +31,7 @@ pub fn is_text(codec: &str) -> bool {
 pub fn describe(item_id: Option<&str>, track: &mut Value) {
     let codec = track["Codec"].as_str().unwrap_or_default().to_owned();
     let text = is_text(&codec);
-    let mut title = vec![
-        track["Title"]
-            .as_str()
-            .or(track["Language"].as_str())
-            .unwrap_or("Und")
-            .to_owned(),
-    ];
-    if track["IsDefault"] == true {
-        title.push("Default".into());
-    }
-    if track["IsForced"] == true {
-        title.push("Forced".into());
-    }
-    title.push(codec.to_ascii_uppercase());
-    track["DisplayTitle"] = json!(title.join(" - "));
+    track["DisplayTitle"] = json!(crate::streams::display_title(track));
     track["IsTextSubtitleStream"] = json!(text);
     track["SupportsExternalStream"] = json!(text && item_id.is_some());
     if let (true, Some(id), Some(index)) = (text, item_id, track["Index"].as_u64()) {
@@ -200,7 +186,7 @@ mod tests {
             text["DeliveryUrl"],
             "/Videos/abc/abc/Subtitles/2/Stream.vtt"
         );
-        assert_eq!(text["DisplayTitle"], "eng - Default - SUBRIP");
+        assert_eq!(text["DisplayTitle"], "English - Default - SUBRIP");
         assert_eq!(text["IsTextSubtitleStream"], true);
         let mut image = json!({"Type":"Subtitle","Index":3,"Codec":"hdmv_pgs_subtitle"});
         describe(Some("abc"), &mut image);

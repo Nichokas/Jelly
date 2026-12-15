@@ -57,8 +57,13 @@ def run(check, directory):
         second.mkdir()
         (second / 'Other.mp4').hardlink_to(movie)
         add = virtual + '?' + urlencode(dict(name='Recent', collectionType='movies', paths=sub))
-        check.request(address, add, admin, data={'LibraryOptions': {'Enabled': True}}, status=204)
+        # Jellyfin Web sends every LibraryOptions field; the unread ones are kept for the next edit.
+        web_options = {'Enabled': True, 'EnableRealtimeMonitor': False, 'SaveLocalMetadata': False,
+                       'TypeOptions': [{'Type': 'Movie', 'MetadataFetchers': [], 'ImageFetchers': []}]}
+        check.request(address, add, admin, data={'LibraryOptions': web_options}, status=204)
         created, = [f for f in get(virtual) if f['Name'] == 'Recent']
+        assert created['LibraryOptions']['TypeOptions'] == web_options['TypeOptions']
+        assert created['LibraryOptions']['EnableRealtimeMonitor'] is False
         ident = created['ItemId']
         assert created['LibraryOptions']['PathInfos'] == [{'Path': str(sub)}]
         assert get('/Items/' + ident)['Name'] == 'Recent'

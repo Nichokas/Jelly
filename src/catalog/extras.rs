@@ -192,6 +192,7 @@ async fn related(
     } else if parents.is_none()
         && collections::detail(&app, &user, &id).await?.is_none()
         && playlists::detail(&app, &user, &id).await?.is_none()
+        && super::music::detail(&app, &user, &id).await?.is_none()
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }

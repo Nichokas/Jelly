@@ -341,6 +341,7 @@ impl Item {
                     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
             );
         }
+        crate::streams::label(&mut streams);
         let audio = streams
             .iter()
             .find(|stream| stream["Type"] == "Audio")
@@ -1515,6 +1516,9 @@ async fn detail(
             }
             if let Some(group) = music::detail(&app, &user, &id).await? {
                 return Ok(group);
+            }
+            if let Some(entry) = crate::livetv::item(&app, &user, &id).await? {
+                return Ok(Json(entry));
             }
             return facets::by_id(&app, &id).await;
         }

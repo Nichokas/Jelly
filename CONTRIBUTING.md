@@ -66,4 +66,6 @@ JFRS_WEB=/path/to/jellyfin-web python scripts/web_smoke.py
 
 The browser test signs in, searches for an episode by substring, loads a poster, checks the NFO title, plot and actor, and plays a movie and a selected episode. It checks that the video has dimensions, the playback clock advances, and a subtitle cue appears. It also opens a private playlist and a shared collection and checks the movie in each. Optional requests can still return 404. The test does not establish compatibility with other devices or codecs.
 
+To compare the same browser scenarios on Jelly and Jellyfin 12.4, point `JFRS_UPSTREAM` at the Jellyfin server binary and run `scripts/web_e2e.py` the same way. It runs in a new network namespace with only loopback, so Linux must allow unprivileged user namespaces. It writes a report per server and a diff to `$JF_SCRATCH/web-e2e`. The [findings](findings/web_e2e.md) list the remaining differences.
+
 For performance changes, include the hardware limits, library size, sample count, and spread. See the [benchmark procedure](benchmarks/README.md#reproduce).

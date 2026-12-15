@@ -159,6 +159,23 @@ async fn list(
     Extension(kind): Extension<&'static str>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    // A favorite genre, studio or person is one the user marked, not one of a favorite item.
+    // Jelly stores favorites for library items only, so none of these is ever a favorite.
+    let favorite = query
+        .is_favorite
+        .take()
+        .or(contains(&query.filters, "IsFavorite").then_some(true));
+    query.filters = query
+        .filters
+        .split(',')
+        .filter(|filter| !filter.trim().eq_ignore_ascii_case("IsFavorite"))
+        .collect::<Vec<_>>()
+        .join(",");
+    if favorite == Some(true) {
+        return Ok(Json(
+            json!({"Items":[],"StartIndex":query.start_index,"TotalRecordCount":0}),
+        ));
+    }
     let search = std::mem::take(&mut query.search_term);
     query.recursive = true;
     if !query.appears_in_item_id.is_empty() {

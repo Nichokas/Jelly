@@ -180,6 +180,16 @@ fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
     let invalid = || ApiError(StatusCode::BAD_REQUEST);
     let mut changed = false;
     for (key, field) in update.as_object().ok_or_else(invalid)? {
+        let numeric;
+        let field = if matches!(
+            key.as_str(),
+            "ProductionYear" | "CriticRating" | "CommunityRating"
+        ) {
+            numeric = crate::json::number(field.clone());
+            &numeric
+        } else {
+            field
+        };
         let valid = match key.as_str() {
             "Name" | "OriginalTitle" | "OfficialRating" | "CustomRating" => valid_text(field),
             "PreferredMetadataLanguage" | "PreferredMetadataCountryCode" => {

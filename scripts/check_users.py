@@ -137,6 +137,9 @@ def run(check, directory):
         request(address, '/Sessions/Logout', tablet, method='POST', status=204)
         sign_in(address, 'alice', alice_password, 'laptop')
         policy(address, admin, alice_id, {'PasswordResetProviderId': 'Default'}, status=400)
+        # Jellyfin Web saves an empty provider when GET /Auth/PasswordResetProviders lists none.
+        policy(address, admin, alice_id, {'PasswordResetProviderId': ''})
+        assert request(address, f'/Users/{alice_id}', admin)['Policy']['PasswordResetProviderId'] == 'Disabled'
         policy(address, admin, alice_id, {'MaxActiveSessions': 0, 'BlockedTags': [], 'EnableLiveTvAccess': False})
         policy(address, admin, alice_id, {'EnableContentDownloading': True, 'IsHidden': False})
         assert me(address, alice)['Policy']['EnableContentDownloading'] is True

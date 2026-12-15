@@ -65,9 +65,12 @@ def run(check, directory):
 
     with check.server(directory, password) as (address, _):
         token = check.login(address, password)
-        for path in ['/Plugins', pages, config, version + '/Image']:
+        for path in ['/Plugins', pages, config]:
             check.request(address, path, status=401)
             get(path, status=403)
+        # Jellyfin Web shows plugin images with plain <img> elements, so they need no credentials.
+        assert check.request(address, version + '/Image')[1] == image.read_bytes()
+        check.request(address, '/Plugins/' + uuid4().hex + '/1.0/Image', status=404)
         get(config, data={}, status=403)
         get(version + '/Disable', method='POST', status=403)
         registry.unlink()
