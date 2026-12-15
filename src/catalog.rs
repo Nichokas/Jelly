@@ -341,15 +341,26 @@ impl Item {
                     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
             );
         }
+        streams.iter_mut().for_each(complete_stream);
         let audio = streams
             .iter()
             .find(|stream| stream["Type"] == "Audio")
             .map(|stream| &stream["Index"]);
+        let bitrate = self
+            .duration_ticks
+            .filter(|ticks| *ticks > 0)
+            .map(|ticks| i128::from(self.size) * 80_000_000 / i128::from(ticks))
+            .and_then(|bitrate| i32::try_from(bitrate).ok());
         let mut source = json!({"Id":self.id, "Name":self.name, "Protocol":"File", "Type":"Default",
             "Container":self.container, "Size":self.size, "RunTimeTicks":self.duration_ticks,
-            "IsRemote":false,"SupportsDirectPlay":true,"SupportsDirectStream":false,
-            "SupportsTranscoding":false,"DefaultAudioStreamIndex":audio,"MediaStreams":streams,
-            "MediaAttachments":attachments,"RequiredHttpHeaders":{},"Formats":[]});
+            "Bitrate":bitrate, "IsRemote":false, "SupportsDirectPlay":true,
+            "SupportsDirectStream":true, "SupportsTranscoding":true,
+            "TranscodingSubProtocol":"http", "UseMostCompatibleTranscodingProfile":false,
+            "ReadAtNativeFramerate":false, "IgnoreDts":false, "IgnoreIndex":false,
+            "GenPtsInput":false, "IsInfiniteStream":false, "RequiresOpening":false,
+            "RequiresClosing":false, "RequiresLooping":false, "SupportsProbing":true,
+            "HasSegments":false, "DefaultAudioStreamIndex":audio, "MediaStreams":streams,
+            "MediaAttachments":attachments, "RequiredHttpHeaders":{}, "Formats":[]});
         if self.media_type() == "Video" {
             source["VideoType"] = json!("VideoFile");
         }
@@ -436,6 +447,36 @@ impl Item {
             }
         }
         Ok(dto)
+    }
+}
+
+/// Fills the `MediaStream` fields Jellyfin always sends, which the Kotlin SDK requires. Streams
+/// are stored as the scan described them, so older rows lack the newer fields.
+fn complete_stream(stream: &mut Value) {
+    for key in [
+        "IsOriginal",
+        "IsTextSubtitleStream",
+        "SupportsExternalStream",
+    ] {
+        if stream.get(key).is_none_or(Value::is_null) {
+            stream[key] = json!(false);
+        }
+    }
+    if stream["Type"] != "Video" {
+        stream["VideoRange"] = json!("Unknown");
+        stream["VideoRangeType"] = json!("Unknown");
+    } else if stream["BitDepth"].is_null() {
+        // ffprobe leaves bits_per_raw_sample out for many codecs; Jellyfin reads the pixel format.
+        let format = stream["PixelFormat"].as_str().unwrap_or_default();
+        if !format.is_empty() {
+            let depth = ["16", "14", "12", "10"]
+                .into_iter()
+                .find(|bits| {
+                    format.ends_with(&format!("{bits}le")) || format.ends_with(&format!("{bits}be"))
+                })
+                .map_or(8, |bits| bits.parse::<i32>().unwrap_or(8));
+            stream["BitDepth"] = json!(depth);
+        }
     }
 }
 

@@ -62,6 +62,22 @@ def run(check, directory):
                                                'EnableMediaConversion', 'EnableSyncTranscoding'))
             assert policy['ForceRemoteSourceTranscoding'] is False
 
+        # B2: the Kotlin SDK requires these MediaSourceInfo and MediaStream fields.
+        film = get('/Items?recursive=true&includeItemTypes=Movie&fields=MediaSources')['Items'][0]
+        played = get(f'/Items/{film["Id"]}/PlaybackInfo', data={'DeviceProfile': {
+            'DirectPlayProfiles': [{'Container': 'mp4', 'Type': 'Video'}]}})
+        for source in (film['MediaSources'][0], played['MediaSources'][0]):
+            for key in ('ReadAtNativeFramerate', 'IgnoreDts', 'IgnoreIndex', 'GenPtsInput', 'IsInfiniteStream',
+                        'RequiresOpening', 'RequiresClosing', 'RequiresLooping', 'HasSegments'):
+                assert source[key] is False, key
+            assert source['SupportsProbing'] and source['TranscodingSubProtocol'] == 'http'
+            assert source['SupportsDirectPlay'] and source['SupportsDirectStream'], source
+            for stream in source['MediaStreams']:
+                assert stream['IsOriginal'] is False and stream['IsTextSubtitleStream'] is False
+                assert stream['SupportsExternalStream'] is False
+            video = next(s for s in source['MediaStreams'] if s['Type'] == 'Video')
+            assert video['BitDepth'] == 8, video
+
         # B4: Kodi probes and validates the server with lower-case paths.
         status, info = raw(address, 'GET', '/system/info/public')
         assert status == 200 and info['Id'], (status, info)

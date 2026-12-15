@@ -316,6 +316,8 @@ async fn negotiate(
         return Ok(None);
     }
     source["SupportsDirectPlay"] = json!(direct);
+    // Like Jellyfin, a file the device plays as it is could also be remuxed unchanged.
+    source["SupportsDirectStream"] = json!(direct);
     source["SupportsTranscoding"] = json!(convert);
     if direct && burn {
         let selected = source["DefaultSubtitleStreamIndex"].clone();
