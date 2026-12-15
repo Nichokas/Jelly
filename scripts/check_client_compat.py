@@ -175,4 +175,9 @@ def run(check, directory):
         assert get(f'/Items/{series}')['UserData']['UnplayedItemCount'] == 1
         assert get(f'/Shows/{series}/Seasons')['Items'][0]['UserData']['UnplayedItemCount'] == 1
         get(f'/UserPlayedItems/{episode["Id"]}', method='DELETE')
+
+        # D4: Kodi's media folder list is the user's root folders, until a filter asks for items.
+        status, root = raw(address, 'GET', f'{legacy}/Items', token)
+        assert [i['Name'] for i in root['Items']] == ['Movies', 'TV Shows', 'Playlists'], root
+        assert {i['Type'] for i in get('/Items?includeItemTypes=Movie')['Items']} == {'Movie'}
     print('PASS: client compatibility')

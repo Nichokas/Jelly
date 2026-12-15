@@ -15,7 +15,7 @@ use crate::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{FromRequestParts, Path, Query, State},
+    extract::{FromRequestParts, Path, Query, RawQuery, State},
     http::StatusCode,
     routing::get,
 };
@@ -1450,17 +1450,55 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     ))
 }
 
+/// Whether a query has only paging, sorting and display parameters. Jellyfin answers such a
+/// query without `parentId` or `recursive` with the user's root folders, and searches every
+/// library as soon as any filter is set.
+fn only_display_options(query: Option<&str>) -> bool {
+    const DISPLAY: [&str; 14] = [
+        "startindex",
+        "limit",
+        "sortby",
+        "sortorder",
+        "fields",
+        "enableimages",
+        "enableuserdata",
+        "imagetypelimit",
+        "enableimagetypes",
+        "enabletotalrecordcount",
+        "userid",
+        "recursive",
+        "api_key",
+        "apikey",
+    ];
+    form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .all(|(key, _)| DISPLAY.contains(&key.to_ascii_lowercase().as_str()))
+}
+
 async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
+    RawQuery(raw): RawQuery,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
+    if query.parent_id.is_empty() && !query.recursive && only_display_options(raw.as_deref()) {
+        query.parent_id = ROOT.to_owned();
+    }
     if query.parent_id.replace('-', "") == ROOT {
         if let Some(id) = &query.user_id {
             check_legacy_user(&user, id)?;
         }
         if !query.recursive {
-            let items = folders(&app, &user).await?;
+            let mut items = folders(&app, &user).await?;
+            // The root also holds the playlists folder, which views show only once it has one.
+            if !items.iter().any(|item| item["Id"] == playlists::FOLDER) {
+                items.push(json!({
+                    "Name":"Playlists", "Id":playlists::FOLDER, "ServerId":app.server_id,
+                    "Type":"ManualPlaylistsFolder", "CollectionType":"playlists", "IsFolder":true,
+                    "MediaType":"Unknown", "DisplayPreferencesId":playlists::FOLDER,
+                    "ImageTags":{}, "BackdropImageTags":[], "ChildCount":0,
+                    "LocationType":"FileSystem"
+                }));
+            }
             let total = items.len();
             let page: Vec<_> = items
                 .into_iter()
@@ -1579,10 +1617,11 @@ async fn legacy_list(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(user_id): Path<String>,
+    raw: RawQuery,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
     check_legacy_user(&user, &user_id)?;
-    list(State(app), Extension(user), query).await
+    list(State(app), Extension(user), raw, query).await
 }
 
 async fn legacy_detail(

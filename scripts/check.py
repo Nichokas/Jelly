@@ -162,7 +162,8 @@ def search_check(address, token, tv):
 
     for filters in ['', '&includeItemTypes=Movie&includeItemTypes=Episode',
                     f'&parentId={tv}&recursive=true&mediaTypes=Video&sortOrder=Descending']:
-        catalog = get('/Items?limit=500' + filters)['Items']
+        # Without a filter, /Items lists the root folders, so read the catalog recursively.
+        catalog = get('/Items?limit=500' + (filters or '&recursive=true'))['Items']
         for term in ['a', 'il', 'piL', 'lot', '100%', '%_', '_"A', '"', '" OR *',
                      'éù.', 'ÉÙ.', '星の海', '***', 'sea', 'film', 'a+b']:
             key = normalize(term)
@@ -545,19 +546,21 @@ def check(directory):
         request(address, '/Sessions/Capabilities/Full', token, data={'PlayableMediaTypes': ['Video']}, status=204)
         assert request(address, '/Items/Filters', token)['Years'] == []
         assert len(request(address, '/Items/Latest', token)) == 2
-        page = request(address, '/Items?limit=1', token)
+        page = request(address, '/Items?recursive=true&limit=1', token)
         assert page['TotalRecordCount'] == 2 and len(page['Items']) == 1
-        assert request(address, '/Items?limit=0', token)['TotalRecordCount'] == 2
+        assert request(address, '/Items?recursive=true&limit=0', token)['TotalRecordCount'] == 2
         assert request(address, '/Items?searchTerm=%25', token)['TotalRecordCount'] == 2
         assert not request(address, '/Items?includeItemTypes=Series', token)['Items']
         request(address, '/Items?api_key=' + token, status=401)
         request(address, '/Items?ApiKey=' + token, status=401)
-        assert request(address, '/Items?startIndex=2', token)['Items'] == []
+        assert request(address, '/Items?recursive=true&startIndex=2', token)['Items'] == []
         views = request(address, '/UserViews', token)['Items']
         root = request(address, '/Items/Root?userId=' + user['Id'], token)
         assert root['IsFolder'] and root['ChildCount'] == len(views)
         assert request(address, '/Items/' + root['Id'], token) == root
-        assert request(address, '/Items?parentId=' + root['Id'], token)['Items'] == views
+        # The root also holds the playlists folder, which views list only once it has a playlist.
+        children = request(address, '/Items?parentId=' + root['Id'], token)['Items']
+        assert [item for item in children if item['Type'] != 'ManualPlaylistsFolder'] == views
         suggested = request(address, '/Items/Suggestions?type=Movie&type=Audio&mediaType=Video&enableTotalRecordCount=true', token)
         assert suggested['TotalRecordCount'] == 1 and suggested['Items'][0]['Type'] == 'Movie'
         assert not request(address, '/Items/Suggestions?type=Movie&startIndex=1', token)['Items']
@@ -648,7 +651,7 @@ def check(directory):
         audio.unlink()
         request(address, '/Library/Refresh', token, method='POST', status=403)
         request(address, '/Library/Refresh', other, method='POST', status=204)
-        assert request(address, '/Items', token)['TotalRecordCount'] == 1
+        assert request(address, '/Items?recursive=true', token)['TotalRecordCount'] == 1
         saved = movie.rename(directory / 'outside.mp4')
         movie.symlink_to(saved)
         request(address, url, token, status=404)
