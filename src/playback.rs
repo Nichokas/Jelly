@@ -255,12 +255,11 @@ async fn negotiate(
             .find(|profile| profile.producible())
             .map(Some),
     };
-    let convert = app.encoder.is_some()
+    let may_convert = app.encoder.is_some()
         && user.video_transcoding
         && item.media_type() == "Video"
-        && query.enable_transcoding.or(options.enable_transcoding) != Some(false)
-        && limit.is_none_or(|max| max >= 192_000)
-        && target.is_some();
+        && query.enable_transcoding.or(options.enable_transcoding) != Some(false);
+    let convert = may_convert && limit.is_none_or(|max| max >= 192_000) && target.is_some();
     if !valid {
         return Ok(None);
     }
@@ -318,7 +317,8 @@ async fn negotiate(
     source["SupportsDirectPlay"] = json!(direct);
     // Like Jellyfin, a file the device plays as it is could also be remuxed unchanged.
     source["SupportsDirectStream"] = json!(direct);
-    source["SupportsTranscoding"] = json!(convert);
+    // Jellyfin reports whether the account may convert, even for a file played as it is.
+    source["SupportsTranscoding"] = json!(convert || (direct && may_convert));
     if direct && burn {
         let selected = source["DefaultSubtitleStreamIndex"].clone();
         if let Some(track) = source["MediaStreams"]
