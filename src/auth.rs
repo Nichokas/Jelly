@@ -343,14 +343,22 @@ async fn preferences(
             .bind(&id)
             .fetch_optional(&app.db)
             .await?;
-    Ok(Json(match data {
-        Some(data) => {
-            serde_json::from_str(&data).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+    // Jellyfin stores these as typed columns, so a saved document never lacks them, and the
+    // Kotlin SDK requires them.
+    let mut preferences = json!({"Id":id,"Client":client.client,"CustomPrefs":{},
+        "SortBy":"SortName","SortOrder":"Ascending","RememberIndexing":false,
+        "RememberSorting":false,"PrimaryImageHeight":250,"PrimaryImageWidth":250,
+        "ScrollDirection":"Horizontal","ShowBackdrop":true,"ShowSidebar":false});
+    if let Some(data) = data {
+        let saved: serde_json::Map<String, Value> =
+            serde_json::from_str(&data).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        for (key, value) in saved {
+            if !value.is_null() || preferences.get(&key).is_none() {
+                preferences[key] = value;
+            }
         }
-        None => {
-            json!({"Id":id,"Client":client.client,"CustomPrefs":{},"SortBy":"SortName","SortOrder":"Ascending"})
-        }
-    }))
+    }
+    Ok(Json(preferences))
 }
 
 async fn save_preferences(

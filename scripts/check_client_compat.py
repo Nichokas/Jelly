@@ -211,4 +211,13 @@ def run(check, directory):
         assert [status for status, _ in results] == [200] * 5, results
         working = [b['AccessToken'] for _, b in results if raw(address, 'GET', '/Users/Me', b['AccessToken'])[0] == 200]
         assert len(working) == 1, working
+
+        # D10: the Kotlin SDK requires these display preference fields.
+        prefs = '/DisplayPreferences/usersettings?client=emby'
+        shown = get(prefs)
+        assert (shown['PrimaryImageHeight'], shown['ScrollDirection'], shown['ShowBackdrop']) == (250, 'Horizontal', True)
+        get(prefs, data={'CustomPrefs': {'homesection0': 'resume'}, 'ShowSidebar': True}, status=204)
+        saved = get(prefs)
+        assert saved['CustomPrefs'] == {'homesection0': 'resume'} and saved['ShowSidebar'] is True
+        assert saved['RememberSorting'] is False and saved['PrimaryImageWidth'] == 250
     print('PASS: client compatibility')
