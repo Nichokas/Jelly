@@ -120,7 +120,8 @@ def run(check, directory):
         detail = get(f'/LiveTv/Channels/{ids["Movie Max"]}')
         assert detail['Name'] == 'Movie Max' and detail['CurrentProgram']['Name'] == 'Big Film'
         get(f'/LiveTv/Channels/{uuid.uuid4().hex}', status=404)
-        get('/LiveTv/Channels/not-an-id', status=404)
+        # Jellyfin 12.4's GUID model binding rejects a malformed channel id.
+        get('/LiveTv/Channels/not-an-id', status=400)
 
         everything = get('/LiveTv/Programs')
         # The stale airing and the programme on an undeclared channel are dropped.

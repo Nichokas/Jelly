@@ -601,12 +601,8 @@ pub async fn require(
     if !download_denied && let Some(response) = crate::validation::validate_identifiers(&request) {
         return Ok(response);
     }
-    // A hidden parent answers like an unknown one, so the status reveals nothing.
     if let Some(parent) = crate::validation::checked_parent(&request)
-        && (!crate::catalog::known_parent(&app, &parent).await?
-            || crate::access::check(&app.db, user.hidden(), &parent.replace('-', ""))
-                .await
-                .is_err())
+        && !crate::catalog::known_parent(&app, &parent).await?
     {
         return Ok(crate::exception(StatusCode::BAD_REQUEST));
     }

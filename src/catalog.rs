@@ -228,6 +228,8 @@ async fn ignore_unknown_parent(app: &App, query: &mut Browse) -> ApiResult<()> {
 }
 
 /// Whether an ID names anything a list can sit below: a folder, view, item or entity.
+/// A parent hidden from the account still counts: its list is empty, like any list
+/// filtered by access, and reveals nothing about its contents.
 pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
     let id = id.replace('-', "").to_ascii_lowercase();
     if matches!(id.as_str(), ROOT | playlists::FOLDER | collections::FOLDER)
@@ -235,10 +237,13 @@ pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
     {
         return Ok(true);
     }
-    Ok(crate::environment::views(app)
-        .await?
-        .iter()
-        .any(|view| view["Id"] == id))
+    // A configured library stays a known parent while it is disabled.
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM virtual_folders WHERE id=?)")
+            .bind(&id)
+            .fetch_one(&app.db)
+            .await?,
+    )
 }
 
 async fn root(
