@@ -202,10 +202,17 @@ async fn media_folders(
     state: State<App>,
     user: Extension<User>,
 ) -> ApiResult<Json<Value>> {
-    views(state, user).await
+    views(state, user, Query(UserQuery::default())).await
 }
 
-async fn views(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<Json<Value>> {
+async fn views(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Query(query): Query<UserQuery>,
+) -> ApiResult<Json<Value>> {
+    if let Some(id) = &query.user_id {
+        check_legacy_user(&user, id)?;
+    }
     let views = folders(&app, &user).await?;
     Ok(Json(
         json!({"Items":views, "TotalRecordCount":views.len(), "StartIndex":0}),
@@ -215,7 +222,11 @@ async fn views(State(app): State<App>, Extension(user): Extension<User>) -> ApiR
 async fn grouping_options(
     State(app): State<App>,
     Extension(user): Extension<User>,
+    Query(query): Query<UserQuery>,
 ) -> ApiResult<Json<Vec<Value>>> {
+    if let Some(id) = &query.user_id {
+        check_legacy_user(&user, id)?;
+    }
     Ok(Json(
         folders(&app, &user)
             .await?
@@ -1517,13 +1528,17 @@ pub async fn user_data(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
+    Query(query): Query<UserQuery>,
 ) -> ApiResult<Json<Value>> {
+    if let Some(id) = &query.user_id {
+        check_legacy_user(&user, id)?;
+    }
     Ok(Json(find(&app, &user, &id).await?.user_data()))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct UserQuery {
+pub(crate) struct UserQuery {
     #[serde(alias = "UserId")]
     user_id: Option<String>,
     #[serde(alias = "Likes")]
@@ -1621,5 +1636,11 @@ async fn save_data(
     if result.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    user_data(State(app), Extension(user), Path(id)).await
+    user_data(
+        State(app),
+        Extension(user),
+        Path(id),
+        Query(UserQuery::default()),
+    )
+    .await
 }

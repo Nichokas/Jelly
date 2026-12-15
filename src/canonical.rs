@@ -2,6 +2,10 @@
 //! Jellyfin clients send `/system/info/public` and `Recursive=True`. Axum matches paths exactly
 //! and serde reads only `true` and `false`. This layer rewrites each request into the spelling
 //! Jelly registers before the router sees it.
+//!
+//! It also forwards the user routes Jellyfin 12.4 keeps for older clients but leaves out of its
+//! OpenAPI document, such as `/Users/{userId}/Views`, to the current route with a `userId`
+//! query parameter, as Jellyfin's own legacy actions do.
 
 use axum::{extract::Request, http::Uri, middleware::Next, response::Response};
 use std::sync::LazyLock;
@@ -58,12 +62,56 @@ impl Segment {
     }
 }
 
+/// Legacy user routes and the routes they forward to. Kodi and Infuse still call them.
+const LEGACY: [(&str, &str); 10] = [
+    ("/Users/{userId}/Views", "/UserViews"),
+    (
+        "/Users/{userId}/GroupingOptions",
+        "/UserViews/GroupingOptions",
+    ),
+    ("/Users/{userId}/Items/Latest", "/Items/Latest"),
+    ("/Users/{userId}/Items/Resume", "/UserItems/Resume"),
+    ("/Users/{userId}/Items/Root", "/Items/Root"),
+    ("/Users/{userId}/Suggestions", "/Items/Suggestions"),
+    (
+        "/Users/{userId}/FavoriteItems/{itemId}",
+        "/UserFavoriteItems/{itemId}",
+    ),
+    (
+        "/Users/{userId}/PlayedItems/{itemId}",
+        "/UserPlayedItems/{itemId}",
+    ),
+    (
+        "/Users/{userId}/Items/{itemId}/Rating",
+        "/UserItems/{itemId}/Rating",
+    ),
+    (
+        "/Users/{userId}/Items/{itemId}/UserData",
+        "/UserItems/{itemId}/UserData",
+    ),
+];
+
 static TABLE: LazyLock<Vec<Vec<Segment>>> = LazyLock::new(|| {
     TEMPLATES
         .iter()
+        .chain(LEGACY.iter().map(|(legacy, _)| legacy))
         .map(|template| template.split('/').skip(1).map(Segment::new).collect())
         .collect()
 });
+
+/// The current route and user id for a legacy user route, given its canonical spelling.
+fn forward(path: &str) -> Option<(String, &str)> {
+    let rest = path.strip_prefix("/Users/")?;
+    let (user, rest) = rest.split_once('/')?;
+    LEGACY.iter().find_map(|(legacy, current)| {
+        let pattern = legacy.strip_prefix("/Users/{userId}/")?;
+        let item = match pattern.split_once("{itemId}") {
+            None => (rest == pattern).then_some("")?,
+            Some((before, after)) => rest.strip_prefix(before)?.strip_suffix(after)?,
+        };
+        (!item.contains('/')).then(|| (current.replace("{itemId}", item), user))
+    })
+}
 
 fn matches(template: &[Segment], parts: &[&str]) -> bool {
     match template.last() {
@@ -129,10 +177,29 @@ fn canonical_query(query: &str) -> Option<String> {
     changed.then(|| pairs.join("&"))
 }
 
+/// `query` with any `userId` parameter replaced by `user`.
+fn with_user(query: Option<&str>, user: &str) -> String {
+    let mut pairs: Vec<&str> = query
+        .into_iter()
+        .flat_map(|query| query.split('&'))
+        .filter(|pair| {
+            let key = pair.split_once('=').map_or(*pair, |(key, _)| key);
+            !pair.is_empty() && !key.eq_ignore_ascii_case("userId")
+        })
+        .collect();
+    let user = format!("userId={user}");
+    pairs.push(&user);
+    pairs.join("&")
+}
+
 pub async fn rewrite(mut request: Request, next: Next) -> Response {
     let uri = request.uri();
-    let path = canonical_path(uri.path());
-    let query = uri.query().and_then(canonical_query);
+    let mut path = canonical_path(uri.path());
+    let mut query = uri.query().and_then(canonical_query);
+    if let Some((current, user)) = forward(path.as_deref().unwrap_or(uri.path())) {
+        query = Some(with_user(query.as_deref().or(uri.query()), user));
+        path = Some(current);
+    }
     if path.is_some() || query.is_some() {
         let path = path.as_deref().unwrap_or(uri.path());
         let target = match query.as_deref().or(uri.query()) {
@@ -179,6 +246,34 @@ mod tests {
         ] {
             assert_eq!(canonical_path(request).as_deref(), expected, "{request}");
         }
+    }
+
+    #[test]
+    fn legacy_user_routes_forward() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let route = |path: &str| {
+            let canonical = canonical_path(path).unwrap_or_else(|| path.to_owned());
+            forward(&canonical).map(|(path, user)| (path, user.to_owned()))
+        };
+        assert_eq!(
+            route("/users/u1/views"),
+            Some(("/UserViews".to_owned(), "u1".to_owned()))
+        );
+        assert_eq!(
+            route(&format!("/Users/u1/PlayedItems/{id}")),
+            Some((format!("/UserPlayedItems/{id}"), "u1".to_owned()))
+        );
+        assert_eq!(
+            route(&format!("/Users/u1/Items/{id}/UserData")),
+            Some((format!("/UserItems/{id}/UserData"), "u1".to_owned()))
+        );
+        assert_eq!(route("/Users/u1/Items/Latest").unwrap().0, "/Items/Latest");
+        assert_eq!(route(&format!("/Users/u1/Items/{id}")), None);
+        assert_eq!(route("/Users/u1/Items"), None);
+        assert_eq!(
+            with_user(Some("UserId=other&limit=2"), "u1"),
+            "limit=2&userId=u1"
+        );
     }
 
     #[test]

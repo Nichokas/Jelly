@@ -595,5 +595,11 @@ async fn mark(
         update = update.bind(date);
     }
     update.execute(&app.db).await?;
-    catalog::user_data(State(app), Extension(user), Path(id)).await
+    catalog::user_data(
+        State(app),
+        Extension(user),
+        Path(id),
+        Query(catalog::UserQuery::default()),
+    )
+    .await
 }

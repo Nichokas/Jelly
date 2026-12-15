@@ -94,4 +94,23 @@ def run(check, directory):
             assert status == 200 and page['Items'], (path, status, page)
         assert raw(address, 'GET', f'/Users/{user}/Items?Recursive=TRUE&IncludeItemTypes=Episode',
                    token)[1]['TotalRecordCount'] == 2
+
+        # B5, D3: Kodi and Infuse call the legacy user routes Jellyfin 12.4 still serves.
+        legacy = f'/Users/{user}'
+        status, views = raw(address, 'GET', legacy + '/Views', token)
+        assert status == 200 and views == get('/UserViews'), (status, views)
+        assert raw(address, 'GET', f'/users/{user}/views', token)[1] == views
+        assert raw(address, 'GET', '/Users/00000000000000000000000000000001/Views', token)[0] == 404
+        assert raw(address, 'GET', legacy + '/GroupingOptions', token)[1] == get('/UserViews/GroupingOptions')
+        assert raw(address, 'GET', legacy + '/Items/Root', token)[1] == get('/Items/Root')
+        for path in ('/Items/Latest?limit=5', '/Items/Suggestions?limit=5'):
+            assert raw(address, 'GET', legacy + path.replace('/Items/Suggestions', '/Suggestions'), token)[1] \
+                == get(path), path
+        status, marked = raw(address, 'POST', f'{legacy}/PlayedItems/{film["Id"]}', token)
+        assert status == 200 and marked['Played'], (status, marked)
+        assert raw(address, 'GET', f'{legacy}/Items/{film["Id"]}/UserData', token)[1]['Played']
+        assert raw(address, 'DELETE', f'{legacy}/PlayedItems/{film["Id"]}', token)[0] == 200
+        assert not get(f'/UserItems/{film["Id"]}/UserData')['Played']
+        assert raw(address, 'POST', f'{legacy}/FavoriteItems/{film["Id"]}', token)[1]['IsFavorite']
+        assert raw(address, 'GET', legacy + '/Items/Resume', token)[1] == get('/UserItems/Resume')
     print('PASS: client compatibility')
