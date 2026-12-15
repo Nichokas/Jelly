@@ -1437,14 +1437,16 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     }
     let mut rows = sql.build_query_as::<Item>().fetch_all(&mut *tx).await?;
     music::attach(&mut tx, user, rows.iter_mut()).await?;
-    let total: i64 = if query.enable_total_record_count == Some(false) {
-        0
-    } else if let Some(total) = anchored_total {
+    // Jellyfin reports the real count even when the client turns it off. A page that holds
+    // every match tells it for free; only the extra count query is skipped.
+    let total: i64 = if let Some(total) = anchored_total {
         total
     } else if matches!(page, Page::Latest)
         || (query.start_index == 0 && rows.len() < limit as usize)
     {
         rows.len() as i64
+    } else if query.enable_total_record_count == Some(false) {
+        0
     } else {
         filtered(&query, &page, user, Projection::Count)
             .build_query_scalar()

@@ -245,4 +245,7 @@ def run(check, directory):
         # Kodi lists items by id and expects them in that order; Jellyfin keeps the order of Ids.
         order = [subtitled['Id'], film['Id']]
         assert [i['Id'] for i in get('/Items?ids=' + ','.join(order))['Items']] == order
+
+        # C4: Jellyfin reports the count even when the client turns it off.
+        assert get('/Items?recursive=true&includeItemTypes=Movie&enableTotalRecordCount=false')['TotalRecordCount'] == 2
     print('PASS: client compatibility')
