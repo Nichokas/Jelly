@@ -220,4 +220,17 @@ def run(check, directory):
         saved = get(prefs)
         assert saved['CustomPrefs'] == {'homesection0': 'resume'} and saved['ShowSidebar'] is True
         assert saved['RememberSorting'] is False and saved['PrimaryImageWidth'] == 250
+
+        # D1, coalescing: changes within half a second go out as one UserDataChanged with the latest state.
+        socket = WebSocket(address, '/socket', {'Authorization': f'MediaBrowser Client="compat", Device="check", '
+                                                                   f'DeviceId="compat", Version="1.0", Token="{token}"'})
+        get(f'/UserPlayedItems/{film["Id"]}', method='POST')
+        get(f'/UserFavoriteItems/{film["Id"]}', method='POST')
+        time.sleep(2)
+        socket.close()
+        changed = [entry for _, m in socket.messages if m.get('MessageType') == 'UserDataChanged'
+                   for entry in m['Data']['UserDataList'] if entry['ItemId'] == film['Id']]
+        assert len(changed) == 1 and changed[0]['Played'] and changed[0]['IsFavorite'], changed
+        get(f'/UserPlayedItems/{film["Id"]}', method='DELETE')
+        get(f'/UserFavoriteItems/{film["Id"]}', method='DELETE')
     print('PASS: client compatibility')

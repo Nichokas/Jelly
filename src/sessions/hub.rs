@@ -131,6 +131,8 @@ struct State {
     sessions: HashMap<String, Live>,
     sockets: usize,
     next: u64,
+    /// Items whose user data changed, by user, and when to announce them.
+    user_data: HashMap<String, (Vec<String>, tokio::time::Instant)>,
 }
 
 impl State {
@@ -150,6 +152,45 @@ impl Hub {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Records a user data change due at `due`. Returns true when nothing was pending for the
+    /// user, so the caller starts the task that announces it.
+    pub(super) fn queue_user_data(
+        &self,
+        user: &str,
+        item: &str,
+        due: tokio::time::Instant,
+    ) -> bool {
+        let mut state = self.state();
+        match state.user_data.get_mut(user) {
+            Some((items, deadline)) => {
+                if !items.iter().any(|seen| seen == item) {
+                    items.push(item.to_owned());
+                }
+                *deadline = due;
+                false
+            }
+            None => {
+                state
+                    .user_data
+                    .insert(user.to_owned(), (vec![item.to_owned()], due));
+                true
+            }
+        }
+    }
+
+    /// When the pending changes of `user` are due.
+    pub(super) fn user_data_due(&self, user: &str) -> Option<tokio::time::Instant> {
+        self.state().user_data.get(user).map(|(_, due)| *due)
+    }
+
+    pub(super) fn take_user_data(&self, user: &str) -> Vec<String> {
+        self.state()
+            .user_data
+            .remove(user)
+            .map(|(items, _)| items)
+            .unwrap_or_default()
     }
 
     pub(super) fn full(&self) -> bool {

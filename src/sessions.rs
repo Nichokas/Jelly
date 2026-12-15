@@ -67,17 +67,43 @@ pub(crate) async fn send_event(
 
 /// Tells every session of `user` about the new user data of `item_id`, as Jellyfin's
 /// `UserDataChanged` does after playback starts or stops and after played, favorite or rating
-/// changes. Kodi records watched state and resume points from it.
+/// changes. Kodi records watched state and resume points from it. Like Jellyfin, changes that
+/// follow each other within half a second go out as one message with the latest state.
 pub(crate) async fn user_data_changed(app: &App, user: &User, item_id: &str) -> ApiResult<()> {
-    let Ok(item) = crate::catalog::find(app, user, item_id).await else {
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+    let item_id = item_id.replace('-', "");
+    let due = tokio::time::Instant::now() + QUIET;
+    if app.sessions.queue_user_data(&user.id, &item_id, due) {
+        let (app, user) = (app.clone(), user.clone());
+        tokio::spawn(async move {
+            while let Some(due) = app.sessions.user_data_due(&user.id) {
+                if tokio::time::Instant::now() >= due {
+                    break;
+                }
+                tokio::time::sleep_until(due).await;
+            }
+            let _ = announce_user_data(&app, &user).await;
+        });
+    }
+    Ok(())
+}
+
+async fn announce_user_data(app: &App, user: &User) -> ApiResult<()> {
+    let mut list = Vec::new();
+    for id in app.sessions.take_user_data(&user.id) {
+        if let Ok(item) = crate::catalog::find(app, user, &id).await {
+            list.push(item.user_data());
+        }
+    }
+    if list.is_empty() {
         return Ok(());
-    };
+    }
     let sessions: Vec<String> =
         sqlx::query_scalar("SELECT id FROM sessions WHERE user_id=? AND expires_at>unixepoch()")
             .bind(&user.id)
             .fetch_all(&app.db)
             .await?;
-    let data = json!({"UserId": user.id, "UserDataList": [item.user_data()]});
+    let data = json!({"UserId": user.id, "UserDataList": list});
     for session in sessions {
         send_event(app, &session, "UserDataChanged", data.clone()).await;
     }
