@@ -1,19 +1,21 @@
-//! Optional Apple Search API lookups. No TMDb token or automatic matching.
-use super::{Http, INVALID, UPSTREAM};
-use crate::{ApiResult, App};
-use axum::{Extension, Json, Router, routing::post};
+//! Apple Search API lookups, an opt-in extra. Jellyfin 12.4 ships no iTunes provider, so its
+//! results follow every core provider's.
+use crate::{ApiError, ApiResult, tmdb::Http};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
-use std::{env, net::SocketAddr, sync::Arc};
+use std::{env, net::SocketAddr};
 
-const NAME: &str = "iTunes";
+pub(super) const NAME: &str = "iTunes";
+const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
+const UPSTREAM: ApiError = ApiError(StatusCode::BAD_GATEWAY);
 
-struct Store {
+pub(crate) struct Store {
     host: String,
     http: Http,
 }
 
 impl Store {
-    fn configured() -> anyhow::Result<Option<Arc<Self>>> {
+    pub(super) fn configured() -> anyhow::Result<Option<Self>> {
         let host = if let Ok(gateway) = env::var("JFRS_ITUNES_GATEWAY") {
             let address: SocketAddr = gateway.parse()?;
             anyhow::ensure!(
@@ -26,61 +28,22 @@ impl Store {
         } else {
             return Ok(None);
         };
-        Ok(Some(Arc::new(Self {
+        Ok(Some(Self {
             host,
             http: Http::new()?,
-        })))
+        }))
     }
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Book,
     Album,
     Artist,
     Video,
 }
 
-pub(super) fn routes() -> Router<App> {
-    let store = Store::configured().unwrap_or_else(|error| {
-        eprintln!("iTunes search disabled: {error}");
-        None
-    });
-    Router::new()
-        .route(
-            "/Items/RemoteSearch/Book",
-            post(search).layer(Extension(Kind::Book)),
-        )
-        .route(
-            "/Items/RemoteSearch/MusicArtist",
-            post(search).layer(Extension(Kind::Artist)),
-        )
-        .route(
-            "/Items/RemoteSearch/MusicAlbum",
-            post(search).layer(Extension(Kind::Album)),
-        )
-        .route(
-            "/Items/RemoteSearch/MusicVideo",
-            post(search).layer(Extension(Kind::Video)),
-        )
-        .layer(Extension(store))
-}
-
-async fn search(
-    Extension(store): Extension<Option<Arc<Store>>>,
-    Extension(kind): Extension<Kind>,
-    Json(query): Json<Value>,
-) -> ApiResult<Json<Vec<Value>>> {
-    let Some(store) = store else {
-        return Ok(Json(vec![]));
-    };
-    if query["SearchProviderName"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case(NAME))
-    {
-        return Ok(Json(vec![]));
-    }
-    let info = &query["SearchInfo"];
+pub(super) async fn search(store: &Store, kind: Kind, info: &Value) -> ApiResult<Vec<Value>> {
     let country = info["MetadataCountryCode"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -138,15 +101,14 @@ async fn search(
     let data: Value = serde_json::from_slice(&body).map_err(|_| UPSTREAM)?;
     let rows = data["results"].as_array().ok_or(UPSTREAM)?;
     let year = info["Year"].as_i64();
-    Ok(Json(
-        rows.iter()
-            .filter_map(|row| result(kind, row, id))
-            .filter(|entry| {
-                year.zip(entry["ProductionYear"].as_i64())
-                    .is_none_or(|(wanted, actual)| actual == wanted)
-            })
-            .collect(),
-    ))
+    Ok(rows
+        .iter()
+        .filter_map(|row| result(kind, row, id))
+        .filter(|entry| {
+            year.zip(entry["ProductionYear"].as_i64())
+                .is_none_or(|(wanted, actual)| actual == wanted)
+        })
+        .collect())
 }
 
 fn result(kind: Kind, row: &Value, wanted: Option<u64>) -> Option<Value> {

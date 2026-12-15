@@ -388,8 +388,9 @@ pub(super) async fn attach<'a>(
         if let Some(found) = stored.get(item.id.as_str()) {
             for (key, value) in found.as_object().into_iter().flatten() {
                 if key == "ProviderIds" {
+                    // Applied or looked-up ids win over file tags, as in Jellyfin.
                     for (name, id) in value.as_object().into_iter().flatten() {
-                        ids.entry(name.clone()).or_insert_with(|| id.clone());
+                        ids.insert(name.clone(), id.clone());
                     }
                 } else if data.get(key).is_none() || key == "Overview" {
                     data[key] = value.clone();
@@ -477,10 +478,53 @@ pub(super) async fn related(
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
     let (id, kind) = lookup(app, user, id, kind, false).await?;
+    let ranked = if kind == ARTIST {
+        crate::providers::similar_artists(app, &id).await?
+    } else {
+        Vec::new()
+    };
     q.include_item_types = kind;
     q.exclude_item_ids = id.clone();
+    if ranked.is_empty() {
+        q.related = id;
+        return browse(app, user, q, Page::Library).await;
+    }
+    // ListenBrainz matches come first, most similar first, then the local matches.
+    let (start, limit) = (q.start_index as usize, q.limit);
+    q.start_index = 0;
+    q.limit = None;
+    let mut remote = q.clone();
+    remote.ids = ranked.join(",");
     q.related = id;
-    browse(app, user, q, Page::Library).await
+    let Json(mut found) = browse(app, user, remote, Page::Library).await?;
+    let Json(mut local) = browse(app, user, q, Page::Library).await?;
+    let mut items = std::mem::take(&mut found["Items"])
+        .as_array_mut()
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let rank = |item: &Value| {
+        let id = item["Id"].as_str().unwrap_or_default();
+        ranked.iter().position(|entry| entry == id)
+    };
+    items.sort_by_key(rank);
+    for item in std::mem::take(&mut local["Items"])
+        .as_array_mut()
+        .map(std::mem::take)
+        .unwrap_or_default()
+    {
+        if rank(&item).is_none() {
+            items.push(item);
+        }
+    }
+    let total = items.len();
+    let page: Vec<Value> = items
+        .into_iter()
+        .skip(start)
+        .take(limit.map_or(usize::MAX, |limit| limit as usize))
+        .collect();
+    Ok(Json(
+        json!({"Items":page,"TotalRecordCount":total,"StartIndex":start}),
+    ))
 }
 
 async fn mix(
