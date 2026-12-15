@@ -173,9 +173,10 @@ async fn segment(
         _ => return Err(missing),
     };
     let encodings = app.encoder.clone().ok_or(missing)?;
-    let owner = prepared
-        .params
-        .owner(&user, crate::auth::parameter(&headers, "DeviceId"));
+    let owner = prepared.params.owner(
+        &user,
+        crate::auth::parameter(&headers, "DeviceId").as_deref(),
+    );
     let job = encodings
         .job(
             &app,

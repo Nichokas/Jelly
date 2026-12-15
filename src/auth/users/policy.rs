@@ -120,6 +120,13 @@ impl Policy {
             "EnableAudioPlaybackTranscoding": self.audio_transcoding,
             "EnableVideoPlaybackTranscoding": self.video_transcoding,
             "EnableAllDevices": true, "EnableAllChannels": true, "EnableUserPreferenceAccess": true,
+            // Fixed values Jellyfin's defaults also report. The Kotlin SDK requires the flags.
+            "EnableRemoteControlOfOtherUsers": self.is_administrator(context),
+            "EnableSharedDeviceControl": true, "EnablePublicSharing": true,
+            "EnableMediaConversion": true, "EnableSyncTranscoding": true,
+            "ForceRemoteSourceTranscoding": false, "RemoteClientBitrateLimit": 0,
+            "AccessSchedules": [], "BlockedChannels": [], "BlockedMediaFolders": [],
+            "EnabledChannels": [], "EnabledDevices": [],
         })
     }
 

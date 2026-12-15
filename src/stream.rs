@@ -163,7 +163,10 @@ async fn stream(
             return Err(ApiError(StatusCode::FORBIDDEN));
         }
         let media = Media::load(&app, &id, None).await?;
-        let owner = params.owner(&user, crate::auth::parameter(&headers, "DeviceId"));
+        let owner = params.owner(
+            &user,
+            crate::auth::parameter(&headers, "DeviceId").as_deref(),
+        );
         return progressive(&app, owner, media, &params, output, method).await;
     }
     if resource != "stream"

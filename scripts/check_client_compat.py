@@ -45,6 +45,23 @@ def run(check, directory):
 
         user = get('/Users/Me')['Id']
 
+        # B1: the Kotlin SDK cannot decode a sign-in without these fields.
+        signed_in = check.request(address, '/Users/AuthenticateByName', data={'Username': 'viewer', 'Pw': password},
+                                  Authorization='MediaBrowser Client="Android%20TV", Device="TV", '
+                                                'DeviceId="compat-tv", Version="0.19.4"')
+        session = signed_in['SessionInfo']
+        for key in ('HasCustomDeviceName', 'LastPlaybackCheckIn', 'SupportsMediaControl', 'SupportsRemoteControl',
+                    'PlayState', 'Capabilities', 'NowPlayingQueue'):
+            assert key in session, (key, session)
+        assert session['DeviceId'] == 'compat-tv' and session['UserId'] == signed_in['User']['Id']
+        assert session['Client'] == 'Android TV', session['Client']
+        assert {session['Id']} == {s['Id'] for s in get('/Sessions?deviceId=compat-tv')}
+        for policy in (signed_in['User']['Policy'], get('/Users/Me')['Policy']):
+            assert policy['EnableRemoteControlOfOtherUsers'] is False and policy['RemoteClientBitrateLimit'] == 0
+            assert all(policy[key] for key in ('EnableSharedDeviceControl', 'EnablePublicSharing',
+                                               'EnableMediaConversion', 'EnableSyncTranscoding'))
+            assert policy['ForceRemoteSourceTranscoding'] is False
+
         # B4: Kodi probes and validates the server with lower-case paths.
         status, info = raw(address, 'GET', '/system/info/public')
         assert status == 200 and info['Id'], (status, info)

@@ -156,7 +156,7 @@ async fn info(
     let options = body.unwrap_or_default().0;
     let client = Client {
         session: Uuid::new_v4().simple().to_string(),
-        device: crate::auth::parameter(&headers, "DeviceId").map(str::to_owned),
+        device: crate::auth::parameter(&headers, "DeviceId").map(std::borrow::Cow::into_owned),
         token: token.map(|Extension(token)| token.0),
     };
     let selected = query

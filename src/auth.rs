@@ -72,7 +72,6 @@ struct Grant {
     session_id: String,
     token: String,
     image_key: String,
-    device_id: String,
 }
 
 /// Password and Quick Connect sign-ins count existing sessions before device
@@ -149,17 +148,15 @@ async fn grant(
         session_id,
         token,
         image_key,
-        device_id,
     })
 }
 
-fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
+async fn authentication(app: &App, grant: Grant) -> ApiResult<Response> {
     let Grant {
         account,
         session_id,
         token,
         image_key,
-        device_id,
     } = grant;
     let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
         (
@@ -173,16 +170,9 @@ fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
         "User": account.dto(app),
         "AccessToken": token,
         "ServerId": app.server_id,
-        "SessionInfo": {
-            "Id": session_id, "UserId": account.id, "UserName": account.name,
-            "ServerId": app.server_id, "IsActive": true,
-            "Client": client.client, "DeviceName": client.device, "DeviceId": device_id,
-            "ApplicationVersion": client.version,
-            "LastActivityDate": chrono::Utc::now().to_rfc3339(),
-            "PlayableMediaTypes": ["Audio", "Video"], "SupportedCommands": [], "AdditionalUsers": []
-        }
+        "SessionInfo": crate::sessions::info(app, &session_id).await?,
     }));
-    (cookies, payload).into_response()
+    Ok((cookies, payload).into_response())
 }
 
 #[derive(Deserialize)]
@@ -383,7 +373,12 @@ async fn save_preferences(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(crate) fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Option<&'header str> {
+/// A field of the `MediaBrowser` authorization header, URL-decoded as Jellyfin decodes it, so
+/// `Client="Android%20TV"` names the client `Android TV`.
+pub(crate) fn parameter<'header>(
+    headers: &'header HeaderMap,
+    key: &str,
+) -> Option<std::borrow::Cow<'header, str>> {
     ["authorization", "x-emby-authorization"]
         .into_iter()
         .find_map(|header| {
@@ -402,7 +397,17 @@ pub(crate) fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Opti
                 .find_map(|field| {
                     let (name, value) = field.split_once('=')?;
                     let value = value.trim().trim_matches('"');
-                    (name.trim().eq_ignore_ascii_case(key) && !value.is_empty()).then_some(value)
+                    (name.trim().eq_ignore_ascii_case(key) && !value.is_empty()).then(|| {
+                        if value.contains(['%', '+']) {
+                            let spaced = value.replace('+', " ");
+                            percent_encoding::percent_decode_str(&spaced)
+                                .decode_utf8_lossy()
+                                .into_owned()
+                                .into()
+                        } else {
+                            value.into()
+                        }
+                    })
                 })
         })
 }
@@ -453,7 +458,7 @@ async fn login(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(authentication(&app, grant, &client))
+    authentication(&app, grant).await
 }
 
 /// The access token that authenticated a request, for URLs that must carry it.
@@ -538,9 +543,10 @@ pub async fn require(
                         .to_str()
                         .ok()
                         .filter(|value| !value.is_empty())
+                        .map(Into::into)
                 })
         })
-        .map(|key| Credential::Token(key.to_owned()))
+        .map(|key| Credential::Token(key.into_owned()))
         .or_else(|| stream_key(&request))
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let token = match &credential {

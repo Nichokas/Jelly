@@ -1081,6 +1081,7 @@ dependencies = [
  "hyper-util",
  "image",
  "mime_guess",
+ "percent-encoding",
  "rand 0.8.8",
  "regex-lite",
  "reqwest",
