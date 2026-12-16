@@ -567,7 +567,14 @@ impl Item {
             .filter(|ticks| *ticks > 0)
             .map(|ticks| i128::from(self.size) * 80_000_000 / i128::from(ticks))
             .and_then(|bitrate| i32::try_from(bitrate).ok());
-        let mut source = json!({"Id":self.id, "Name":self.name, "Protocol":"File", "Type":"Default",
+        // Media source labels identify the file, independent of the edited title.
+        let source_name = self
+            .path
+            .as_deref()
+            .and_then(|path| std::path::Path::new(path).file_stem())
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(&self.name);
+        let mut source = json!({"Id":self.id, "Name":source_name, "Protocol":"File", "Type":"Default",
             "Container":self.container, "Size":self.size, "RunTimeTicks":self.duration_ticks,
             "Bitrate":bitrate, "IsRemote":false, "SupportsDirectPlay":true,
             "SupportsDirectStream":true, "SupportsTranscoding":true,
@@ -1577,10 +1584,6 @@ fn filtered(
         }
         Page::Episodes => {
             sql.push(" AND entry.kind='Episode'");
-            if query.is_missing == Some(true) {
-                // This catalog contains only episodes backed by a local file.
-                sql.push(" AND 0");
-            }
         }
         Page::Hints if query.include_media == Some(false) => {
             sql.push(" AND entry.kind IN ('MusicGenre','Genre','Studio')");
@@ -2187,13 +2190,27 @@ async fn list(
     browse(&app, &user, query, Page::Library).await
 }
 
+async fn tv_item_exists(app: &App, id: &str, kind: &str) -> ApiResult<bool> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM entries WHERE id=? AND kind=?)")
+            .bind(id.replace('-', "").to_ascii_lowercase())
+            .bind(kind)
+            .fetch_one(&app.db)
+            .await?;
+    Ok(exists)
+}
+
 async fn seasons(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    query.series_id = id;
+    if !tv_item_exists(&app, &id, "Series").await? {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    query.is_missing = None;
+    query.series_id = id.to_ascii_lowercase();
     browse(&app, &user, query, Page::Seasons).await
 }
 
@@ -2202,9 +2219,24 @@ async fn episodes(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     mut query: Browse,
-) -> ApiResult<Json<Value>> {
-    query.series_id = id;
-    browse(&app, &user, query, Page::Episodes).await
+) -> Reply<Json<Value>> {
+    if !tv_item_exists(&app, &id, "Series").await? {
+        return Err((StatusCode::NOT_FOUND, Json("Series not found")).into_response());
+    }
+    if !query.season_id.is_empty() {
+        if !tv_item_exists(&app, &query.season_id, "Season").await? {
+            let season = uuid::Uuid::parse_str(&query.season_id)
+                .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(format!("No season exists with Id {season}")),
+            )
+                .into_response());
+        }
+        query.season_id.make_ascii_lowercase();
+    }
+    query.series_id = id.to_ascii_lowercase();
+    Ok(browse(&app, &user, query, Page::Episodes).await?)
 }
 
 async fn hints(
@@ -2342,7 +2374,13 @@ async fn legacy_detail(
     Path((user_id, id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     check_legacy_user(&user, &user_id)?;
-    detail(State(app), Extension(user), Path(id)).await
+    detail(
+        State(app),
+        Extension(user),
+        Path(id),
+        Query(UserQuery::default()),
+    )
+    .await
 }
 
 async fn ancestors(
@@ -2417,7 +2455,13 @@ async fn detail(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
+    Query(query): Query<UserQuery>,
 ) -> ApiResult<Json<Value>> {
+    if let Some(target) = query.user_id
+        && unknown_user(&app, &user, &target).await?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
     if id.replace('-', "") == ROOT {
         return root_item(&app, &user).await;
     }

@@ -55,7 +55,7 @@ def run(check, directory):
         pc = devices['admin-pc']
         assert (pc['Name'], pc['AppName'], pc['AppVersion'], pc['LastUserName'], pc['LastUserId']) == (
             'admin-pc name', 'Phone App', '1.2', 'viewer', viewer_id)
-        assert pc['AccessToken'] is None and pc['DateLastActivity'] and pc['CustomName'] is None
+        assert pc['DateLastActivity'] and {'AccessToken', 'CustomName', 'IconUrl'}.isdisjoint(pc)
         phone = devices['guest-phone']
         assert phone['LastUserId'] == guest_id and phone['LastUserName'] == 'guest'
         assert phone['Capabilities']['PlayableMediaTypes'] == ['Video']

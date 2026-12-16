@@ -14,7 +14,7 @@ def run(check, directory):
     feed = media / '.jelly' / 'Channels.json'
     feed.parent.mkdir()
     password = secrets.token_urlsafe()
-    with check.server(directory, password) as (address, _):
+    with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
         token = check.login(address, password)
 
         def get(path, **options):
@@ -23,7 +23,10 @@ def run(check, directory):
         check.request(address, '/Channels', status=401)
         assert get('/Channels')['Items'] == []
         assert get('/Channels/Features') == []
-        assert not get('/Channels/Items/Latest')['Items']
+        latest = '/Channels/Items/Latest'
+        unknown = latest + '?userId=' + str(uuid4())
+        empty = {'Items': [], 'TotalRecordCount': 0, 'StartIndex': 0}
+        assert get(latest) == get(unknown) == empty
         entries = [
             {'Name': 'Family', 'Items': [film.name, 'Films/Zebra.mp4', 'gone.mp4', song.name]},
             {'Name': 'Short films', 'Items': ['Films/Zebra.mp4']},
@@ -56,8 +59,15 @@ def run(check, directory):
         get('/UserFavoriteItems/' + z['Id'], method='POST')
         favorite, = get(items + '?filters=IsFavorite')['Items']
         assert favorite['Id'] == z['Id']
-        latest = '/Channels/Items/Latest'
         assert get(latest)['TotalRecordCount'] == 2
+        assert get(unknown) == empty
+        reader = get('/Users/New', data={'Name': 'Reader', 'Password': password})
+        other = check.login(address, password, 'Reader')
+        get(latest + '?userId=' + reader['Id'], status=404)
+        check.request(address, unknown, other, status=404)
+        own = check.request(address, latest + '?userId=' + reader['Id'], other)
+        assert own['TotalRecordCount'] == 2
+        assert all(not video['UserData']['IsFavorite'] for video in own['Items'])
         selected, = get(latest + '?channelIds=' + second['Id'])['Items']
         assert selected['Id'] == z['Id'] and selected['ChannelId'] == second['Id']
         assert not get(latest + '?channelIds=' + uuid4().hex)['Items']

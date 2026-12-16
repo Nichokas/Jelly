@@ -106,6 +106,21 @@ def run(check, directory):
         )[1].decode()
         assert parse_cues(route_body) == absolute
 
+        # Jellyfin 12.4 accepts positive windows shorter than one millisecond.
+        # An explicit query value overrides the equivalent route parameter.
+        for path in (srt['DeliveryUrl'], srt['DeliveryUrl'].replace('/Stream.', '/0/Stream.')):
+            early = check.request(address, path + '?endPositionTicks=1', token)[1].decode()
+            assert early.startswith('WEBVTT') and not parse_cues(early)
+            assert parse_cues(check.request(address, path + '?endPositionTicks=0', token)[1].decode()) == expected(cues)
+            check.request(address, path + '?format=png', token, status=400)
+            unknown = '123e4567-e89b-12d3-a456-426614174000'
+            check.request(address, path + '?itemId=' + unknown, token, status=400)
+            check.request(address, path.replace(video['Id'], unknown, 1), token, status=400)
+            override = f"?itemId={video['Id']}&mediaSourceId={source['Id']}&index={vtt['Index']}&format=srt"
+            assert check.request(address, path + override, token)[1].decode() == stream(vtt, 'srt')
+        override = check.request(address, route_start + '?startPositionTicks=0', token)[1].decode()
+        assert parse_cues(override) == expected(cues)
+
         events = json.loads(stream(srt, 'js', clipped))['TrackEvents']
         assert events == [
             {'Id': '1', 'Text': 'Span', 'StartPositionTicks': 0, 'EndPositionTicks': 20_000_000},

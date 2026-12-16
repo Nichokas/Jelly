@@ -42,7 +42,7 @@ Set `JFRS_ADMIN=1` only for a trusted `JFRS_USER`. That account is then an admin
 
 The policy stores `IsAdministrator`, `IsDisabled`, `IsHidden`, `EnableContentDownloading`, `EnableAudioPlaybackTranscoding`, `EnableVideoPlaybackTranscoding`, `MaxActiveSessions`, the [library limits](#limit-library-access) and the [permissions](#account-permissions) per account. Every other policy field reports what Jelly does for all accounts. A policy update may repeat the reported value or send an empty value, such as `false`, `0`, `-1`, `null`, or an empty list. Any other value returns 400 and changes nothing. Jelly refuses device limits, channel limits, access schedules, remote bitrate limits, `EnableUserPreferenceAccess: false`, and password reset providers.
 
-Both conversion permissions default to true. The server still needs `JFRS_TRANSCODE=1` to run the encoder. The audio permission controls universal audio conversion. The video permission controls the whole video conversion job, including its audio track. Changing either permission takes effect on the next request and leaves direct play available.
+Both conversion permissions default to true. The server still needs `JFRS_TRANSCODE=1` to run the encoder. The audio permission controls progressive and universal audio conversion. The video permission controls the whole video conversion job, including its audio track. Changing either permission takes effect on the next request and leaves direct play available.
 
 A positive `MaxActiveSessions` caps password and Quick Connect sign-ins. Once the account reaches its limit, sign-in returns 403 even on the same device. Sign out or revoke a device to free a slot. Jelly counts unexpired user sessions across restarts and excludes application keys. Lowering the limit leaves existing sessions connected.
 
@@ -91,7 +91,11 @@ SyncPlay groups share a queue. Players report readiness, buffering, and latency 
 
 ## Playback and scanning
 
-Set `JFRS_TRANSCODE=1` to let FFmpeg convert video and universal audio. Conversions share `JFRS_TRANSCODE_LIMIT` slots, 2 by default. When an audio client cannot play the original track, `/Audio/{id}/universal` can convert to MP3, AAC in ADTS or fragmented MP4, and Opus in Ogg or WebM. Output is mono or stereo. The server can seek to `startTimeTicks` during conversion.
+Set `JFRS_TRANSCODE=1` to let FFmpeg convert video and audio. Conversions share `JFRS_TRANSCODE_LIMIT` slots, 2 by default. When an audio client cannot play the original track, `/Audio/{id}/universal` can convert to MP3, AAC in ADTS or fragmented MP4, and Opus in Ogg or WebM. Output is mono or stereo. The server can seek to `startTimeTicks` during conversion.
+
+For progressive playback, `/Audio/{id}/stream?static=false` defaults to AAC in ADTS. A client can request MP3 with `audioCodec=mp3` or AAC in MP4 with `container=mp4`. The MP4 and MPEG-TS containers use the same media types as Jellyfin 12.4 even for audio-only responses.
+
+On `/Videos/{id}/stream`, `static=false` selects MOV by default. Requesting `videoCodec=h264` selects MPEG-TS unless the client also specifies a container. With conversion enabled and permitted, an extensionless URL defaults to progressive conversion. Use `static=true` for original bytes and range requests. Plain URLs still serve the original file when conversion is unavailable.
 
 Playback info checks the selected audio track and the video against the device’s direct play profiles. Codec and container conditions can restrict resolution, frame rate, codec level, video range, audio channels and sample rate. Jelly identifies HLG and HDR10 from color transfer metadata. It does not distinguish Dolby Vision or HDR10+ enhancements. Some profile properties remain unsupported. The fallback encoder uses its own output settings.
 

@@ -223,7 +223,9 @@ async fn upcoming(
     Extension(user): Extension<User>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
+    if super::anonymous(&app, &user, &query).await? {
+        query.enable_user_data = Some(false);
+    } else if let Some(id) = &query.user_id {
         check_legacy_user(&user, id)?;
     }
     query.recursive = true;

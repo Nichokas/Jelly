@@ -686,12 +686,12 @@ if __name__ == '__main__':
     from importlib import import_module
 
     suites = """
-        api_keys attachments backup branding catalog_pages channels client_compat collections configuration
+        api_keys attachments audio_progressive backup branding catalog_pages channels client_compat collections configuration
         cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras
         file_libraries filter_combinations fonts guide_providers guide_times hierarchy hls image_edits images intro_skipper library_access lifecycle live_playback livetv localization lyrics media_ranges
-        metadata_providers music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
+        metadata_providers missing_ids music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
         remote_search remote_subtitles resume_sequences routing segments sessions subtitle_edits syncplay tasks tmdb
-        track_preferences transcoding_policy trickplay tuners unicode_search users versions view_preferences years
+        track_preferences transcoding_policy trickplay tuners unicode_search users versions video_progressive view_preferences years
     """.split()
     for name in suites:
         suite = import_module(f'check_{name}')

@@ -137,7 +137,21 @@ async fn stream(
         return Err(ApiError(StatusCode::FORBIDDEN).into());
     }
     use crate::transcode::{Media, Output, Params, progressive};
-    let params = Params(params);
+    let mut params = Params(params);
+    if params.get("LiveStreamId").is_some() {
+        return Err(crate::exception(StatusCode::NOT_FOUND));
+    }
+    static LEVEL: std::sync::LazyLock<regex_lite::Regex> =
+        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"^-?[0-9]+(?:\.[0-9]+)?$").unwrap());
+    if params
+        .get("Level")
+        .is_some_and(|level| !LEVEL.is_match(level))
+    {
+        return Err(crate::validation_problem(
+            "level",
+            r"The field level must match the regular expression '-?[0-9]+(?:\.[0-9]+)?'.".into(),
+        ));
+    }
     let id = crate::versions::resolve(&app, &id, params.get("MediaSourceId")).await?;
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT path, container FROM items WHERE id = ? AND kind = ?")
@@ -163,18 +177,69 @@ async fn stream(
         }));
     };
     let extension = resource.strip_prefix("stream.");
-    // Like Jellyfin, a request that is not `static` converts when it names another container
-    // or codecs. Plain requests for the original container still serve the file.
-    let convert = kind == "Movie"
-        && match params.get("static") {
-            Some(value) => !value.eq_ignore_ascii_case("true"),
-            None => {
-                extension.is_some_and(|ext| !ext.eq_ignore_ascii_case(&container))
-                    || params.get("VideoCodec").is_some()
-                    || params.get("AudioCodec").is_some()
-            }
+    let requested = params
+        .get("static")
+        .map(|v| !v.eq_ignore_ascii_case("true"));
+    // With conversion enabled, Jellyfin negotiates extensionless requests by
+    // default. Keep direct play available on servers and accounts without it.
+    let can_convert = app.encoder.is_some()
+        && if kind == "Movie" {
+            user.video_transcoding
+        } else {
+            user.audio_transcoding
         };
-    if let (true, Some(output)) = (convert, extension.and_then(Output::progressive)) {
+    let negotiate = resource == "stream"
+        && requested.unwrap_or_else(|| {
+            can_convert
+                || [
+                    "Container",
+                    "VideoCodec",
+                    "AudioCodec",
+                    "AudioSampleRate",
+                    "MaxAudioBitDepth",
+                    "AudioBitRate",
+                    "AudioChannels",
+                    "MaxAudioChannels",
+                    "TranscodingMaxAudioChannels",
+                    "Framerate",
+                    "MaxFramerate",
+                    "StartTimeTicks",
+                    "Width",
+                    "Height",
+                    "MaxWidth",
+                    "MaxHeight",
+                    "VideoBitRate",
+                    "MaxVideoBitDepth",
+                    "SubtitleMethod",
+                    "MaxStreamingBitrate",
+                ]
+                .iter()
+                .any(|name| params.get(name).is_some())
+        });
+    if negotiate && kind == "Audio" {
+        return Ok(universal::progressive(&app, &user, &id, &params, method).await?);
+    }
+    let output = if negotiate {
+        match params.get("Container") {
+            Some(name) => Some(Output::progressive(name).ok_or(ApiError(StatusCode::BAD_REQUEST))?),
+            None if params.get("VideoCodec").is_some() => Some(Output::Ts),
+            None => Some(Output::Mov),
+        }
+    } else if requested.unwrap_or_else(|| {
+        extension.is_some_and(|ext| !ext.eq_ignore_ascii_case(&container))
+            || params.get("VideoCodec").is_some()
+            || params.get("AudioCodec").is_some()
+    }) {
+        extension.and_then(Output::progressive)
+    } else {
+        None
+    };
+    if kind == "Movie"
+        && let Some(output) = output
+    {
+        if negotiate && params.get("VideoCodec").is_none() {
+            params.0.push(("VideoCodec".into(), "copy".into()));
+        }
         if !user.video_transcoding {
             return Err(ApiError(StatusCode::FORBIDDEN).into());
         }

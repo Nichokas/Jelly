@@ -95,15 +95,19 @@ struct Device {
 }
 
 impl Device {
-    /// Tokens are stored hashed, so `AccessToken` is always null.
+    /// Device listings never include a token or an unset custom name.
     fn dto(self) -> Value {
-        json!({
-            "Name": self.device_name, "CustomName": self.custom_name, "AccessToken": null,
+        let mut device = json!({
+            "Name": self.device_name,
             "Id": self.id, "LastUserName": self.user_name, "AppName": self.client,
             "AppVersion": self.version, "LastUserId": self.user_id,
             "DateLastActivity": timestamp(self.last_activity),
-            "Capabilities": capabilities(self.capabilities.as_deref()), "IconUrl": null,
-        })
+            "Capabilities": capabilities(self.capabilities.as_deref()),
+        });
+        if let Some(name) = self.custom_name {
+            device["CustomName"] = json!(name);
+        }
+        device
     }
 }
 

@@ -9,7 +9,7 @@ use axum::{
 use serde_json::Value;
 use tokio::task;
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Limits {
     #[serde(alias = "MediaSourceId")]
@@ -47,6 +47,75 @@ struct Track {
     streams: String,
 }
 
+async fn load(app: &App, id: &str) -> ApiResult<(Track, Value)> {
+    let track: Track = sqlx::query_as(
+        "SELECT path,container,size,duration_ticks,streams FROM items WHERE id=? AND kind='Audio'",
+    )
+    .bind(id.replace('-', ""))
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let streams: Vec<Value> = serde_json::from_str(&track.streams)
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let audio = streams
+        .into_iter()
+        .find(|s| s["Type"] == "Audio")
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+
+    Ok((track, audio))
+}
+
+// Unlike /universal, a progressive conversion selects the requested output
+// directly. Jellyfin defaults to AAC in ADTS when no output was specified.
+pub(super) async fn progressive(
+    app: &App,
+    user: &crate::auth::User,
+    id: &str,
+    params: &crate::transcode::Params,
+    method: Method,
+) -> ApiResult<Response> {
+    if !user.can_play() || !user.audio_transcoding {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    let encoder = app.encoder.clone().ok_or(UNSUPPORTED)?;
+    let (track, audio) = load(app, id).await?;
+    let container = params.get("Container").map(str::to_owned);
+    let container = container.or_else(|| params.get("AudioCodec").is_none().then(|| "aac".into()));
+    let channels = [
+        params.number::<u32>("AudioChannels")?,
+        params.number("MaxAudioChannels")?,
+        params.number("TranscodingMaxAudioChannels")?,
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    let limits = Limits {
+        audio_codec: params.get("AudioCodec").map(str::to_owned),
+        transcoding_container: container,
+        max_audio_channels: channels,
+        audio_bit_rate: params
+            .number::<u64>("AudioBitRate")?
+            .filter(|rate| *rate >= 8000)
+            .or(Some(128000)),
+        start_time_ticks: params.number("StartTimeTicks")?,
+        enable_audio_vbr_encoding: params
+            .get("EnableAudioVbrEncoding")
+            .map(|value| value.eq_ignore_ascii_case("true")),
+        ..Limits::default()
+    };
+    let formats = if limits.transcoding_container.is_some() {
+        PROGRESSIVE_FORMATS
+    } else {
+        &[]
+    };
+    let plan = Plan::new(&limits, &[], &audio, track.duration_ticks, formats)?;
+    let dir = app.media_dir.clone();
+    let (file, _) = task::spawn_blocking(move || open_media(&dir, &track.path))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    encode(encoder, file, method, plan).await
+}
+
 pub(super) async fn stream(
     State(app): State<App>,
     Extension(user): Extension<crate::auth::User>,
@@ -67,20 +136,7 @@ pub(super) async fn stream(
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    let track: Track = sqlx::query_as(
-        "SELECT path,container,size,duration_ticks,streams FROM items WHERE id=? AND kind='Audio'",
-    )
-    .bind(id)
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let streams: Vec<Value> = serde_json::from_str(&track.streams)
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    let audio = streams
-        .iter()
-        .find(|s| s["Type"] == "Audio")
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-
+    let (track, audio) = load(&app, &id).await?;
     let compatible = accepts_container(
         &parameters,
         &track.container,
@@ -111,7 +167,7 @@ pub(super) async fn stream(
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
     if convert {
         let encoder = app.encoder.clone().ok_or(UNSUPPORTED)?;
-        let plan = Plan::new(&limits, &parameters, audio, track.duration_ticks)?;
+        let plan = Plan::new(&limits, &parameters, &audio, track.duration_ticks, &[])?;
         return encode(encoder, file, method, plan).await;
     }
     send_file(
@@ -153,6 +209,25 @@ struct Format {
     muxer: &'static str,
     mime: &'static str,
 }
+
+// The audio stream route uses the container MIME for these two muxers.
+// /universal continues to advertise audio/mp4 for its audio-only MP4 profile.
+const PROGRESSIVE_FORMATS: &[Format] = &[
+    Format {
+        containers: &["mp4"],
+        codec: "aac",
+        encoder: "aac",
+        muxer: "mp4",
+        mime: "video/mp4",
+    },
+    Format {
+        containers: &["ts", "mpegts"],
+        codec: "aac",
+        encoder: "aac",
+        muxer: "mpegts",
+        mime: "video/mp2t",
+    },
+];
 
 const FORMATS: &[Format] = &[
     Format {
@@ -207,6 +282,7 @@ impl Plan {
         parameters: &[(String, String)],
         audio: &Value,
         duration: Option<i64>,
+        additional: &'static [Format],
     ) -> ApiResult<Self> {
         if limits
             .transcoding_protocol
@@ -225,8 +301,9 @@ impl Plan {
             .as_deref()
             .filter(|s| !s.is_empty());
         let codecs = limits.audio_codec.as_deref().filter(|s| !s.is_empty());
-        let format = FORMATS
+        let format = additional
             .iter()
+            .chain(FORMATS)
             .find(|f| {
                 let supported = f.containers.iter().any(|container| match output {
                     Some(list) => list

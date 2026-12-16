@@ -14,12 +14,13 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | December 16 wizard, playback settings and image editor | 1,789 | 71.53% | 712 | 320 |
 | December 16 search hints, music ordering and TV lineups | 1,798 | 71.89% | 703 | 311 |
 | December 16 recursive browsing, collections and latest media | 1,908 | 76.29% | 593 | 201 |
+| December 16 progressive playback, subtitles and ID handling | 2,063 | 82.49% | 438 | 121 |
 
-The largest remaining groups outside the allowlist are content negotiation (40), unknown IDs (30), response field differences (22) and repeated differences inherited from a baseline request (22). The comparison covers 2,501 cases. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method.
+The 155 additional matches use the same cases and allowlist as the previous run. Progressive audio and video now negotiate output containers when an encoder is available. The regression checks inspect the resulting media with ffprobe. The largest remaining groups outside the allowlist are differences inherited from a baseline request (22), default list scope (21), response content (16) and response fields (15). The comparison covers 2,501 cases. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method.
 
 The reference server once reported successful collection creation but returned no members. That run matched 1,863 cases. The harness now waits up to 15 seconds for the reference collection to contain both requested movies before comparing responses. A timeout stops the run. This readiness check changes neither the 2,501 cases nor the allowlist.
 
-Two consecutive runs produced the same set of 593 differing case IDs. The latest run has ten differences for `GetItems`. Six concern individual filters, three concern projected genre items and one concerns the scope of a recursive library request. All measured `GetItemCollections` cases matched.
+Two consecutive runs produced the same set of 593 differing case IDs. The recursive browsing run had ten differences for `GetItems`. Six concern individual filters, three concern projected genre items and one concerns the scope of a recursive library request. All measured `GetItemCollections` cases matched.
 
 Before the recursive browsing change, 91 of the 96 differences for `GetItems` first appeared in the total count. The report includes `page_types` for these differences. It counts the types on the returned page, which can be shorter than the full result.
 

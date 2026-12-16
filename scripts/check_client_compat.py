@@ -224,6 +224,9 @@ def run(check, directory):
         prefs = '/DisplayPreferences/usersettings?client=emby'
         shown = get(prefs)
         assert (shown['PrimaryImageHeight'], shown['ScrollDirection'], shown['ShowBackdrop']) == (250, 'Horizontal', True)
+        assert shown['CustomPrefs'] == {
+            'chromecastVersion': 'stable', 'skipForwardLength': '30000', 'skipBackLength': '10000',
+            'enableNextVideoInfoOverlay': 'False', 'tvhome': None, 'dashboardTheme': None}
         get(prefs, data={'CustomPrefs': {'homesection0': 'resume'}, 'ShowSidebar': True}, status=204)
         saved = get(prefs)
         assert saved['CustomPrefs'] == {'homesection0': 'resume'} and saved['ShowSidebar'] is True

@@ -148,6 +148,7 @@ pub enum Output {
     Ts,
     Fmp4,
     Mp4,
+    Mov,
     Mkv,
 }
 
@@ -156,6 +157,7 @@ impl Output {
         match container.to_ascii_lowercase().as_str() {
             "ts" | "mpegts" => Some(Self::Ts),
             "mp4" => Some(Self::Mp4),
+            "mov" => Some(Self::Mov),
             "mkv" => Some(Self::Mkv),
             _ => None,
         }
@@ -173,6 +175,7 @@ impl Output {
         match self {
             Self::Ts => "ts",
             Self::Fmp4 | Self::Mp4 => "mp4",
+            Self::Mov => "mov",
             Self::Mkv => "mkv",
         }
     }
@@ -181,6 +184,7 @@ impl Output {
         match self {
             Self::Ts => "video/mp2t",
             Self::Fmp4 | Self::Mp4 => "video/mp4",
+            Self::Mov => "video/quicktime",
             Self::Mkv => "video/x-matroska",
         }
     }
@@ -188,7 +192,7 @@ impl Output {
     fn carries_video(self, codec: &str) -> bool {
         match self {
             Self::Ts => matches!(codec, "h264" | "hevc" | "mpeg2video"),
-            Self::Fmp4 | Self::Mp4 => matches!(codec, "h264" | "hevc" | "av1"),
+            Self::Fmp4 | Self::Mp4 | Self::Mov => matches!(codec, "h264" | "hevc" | "av1"),
             Self::Mkv => true,
         }
     }
@@ -196,6 +200,7 @@ impl Output {
     fn carries_audio(self, codec: &str) -> bool {
         match self {
             Self::Ts => matches!(codec, "aac" | "mp3" | "ac3" | "eac3"),
+            Self::Mov => matches!(codec, "aac" | "mp3" | "ac3" | "alac"),
             Self::Fmp4 | Self::Mp4 => {
                 matches!(
                     codec,
@@ -769,9 +774,12 @@ pub async fn progressive(
             "-movflags",
             "frag_keyframe+empty_moov+default_base_moof",
             "-f",
-            "mp4",
+            output.extension(),
         ]),
     };
+    if output == Output::Mp4 {
+        command.args(["-brand", "isom"]);
+    }
     command.arg("pipe:1");
     let mut child = command
         .spawn()

@@ -171,7 +171,11 @@ async fn related(
     Path(id): Path<String>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(requested) = &query.user_id {
+    let anonymous = matches!(
+        group,
+        Group::Songs | Group::Videos | Group::Themes | Group::Parts
+    ) && super::anonymous(&app, &user, &query).await?;
+    if !anonymous && let Some(requested) = &query.user_id {
         check_legacy_user(&user, requested)?;
     }
     let id = id.replace('-', "").to_ascii_lowercase();
@@ -226,6 +230,11 @@ async fn related(
         .map(|item| item.dto(&app, &user, "*"))
         .collect::<ApiResult<Vec<_>>>()?;
     artwork::attach(&app, &mut items).await?;
+    if anonymous {
+        for item in &mut items {
+            super::strip_user_fields(item);
+        }
+    }
     let theme = |kind: &str| {
         let mut owner = id.as_str();
         let mut selected = Vec::new();

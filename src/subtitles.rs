@@ -118,12 +118,29 @@ pub struct Track {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Timing {
-    start_position_ticks: u64,
+    #[serde(alias = "StartPositionTicks")]
+    start_position_ticks: Option<u64>,
+    #[serde(alias = "EndPositionTicks")]
     end_position_ticks: Option<u64>,
+    #[serde(alias = "CopyTimestamps")]
     copy_timestamps: bool,
+    #[serde(alias = "AddVttTimeMap")]
     add_vtt_time_map: bool,
     #[serde(alias = "SegmentLength")]
     segment_length: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamQuery {
+    #[serde(alias = "ItemId")]
+    item_id: Option<String>,
+    #[serde(alias = "MediaSourceId")]
+    media_source_id: Option<String>,
+    #[serde(alias = "Index")]
+    index: Option<u32>,
+    #[serde(alias = "Format")]
+    format: Option<String>,
 }
 
 fn milliseconds(value: &str) -> Option<u64> {
@@ -175,13 +192,19 @@ fn strip_font(line: &str) -> std::borrow::Cow<'_, str> {
 
 fn convert(text: &str, format: &str, timing: Timing) -> ApiResult<String> {
     let vtt = format == "vtt";
-    let start = timing.start_position_ticks / 10000;
-    let end = timing
-        .end_position_ticks
-        .map_or(u64::MAX, |ticks| ticks / 10000);
-    if end <= start {
+    let start_ticks = timing.start_position_ticks.unwrap_or_default();
+    let end_ticks = timing.end_position_ticks.filter(|&end| end != 0);
+    if end_ticks.is_some_and(|end| end <= start_ticks) {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
+    let start = start_ticks / 10000;
+    // Select cues before rounding. A positive sub-millisecond interval can
+    // include a cue at zero even though both endpoints print as 00:00:00.000.
+    let end = end_ticks.map_or(u64::MAX, |ticks| ticks.div_ceil(10000));
+    let clip_end = end_ticks
+        .map(|ticks| ticks / 10000)
+        .filter(|&ms| ms > start)
+        .unwrap_or(u64::MAX);
     let offset = if timing.copy_timestamps { 0 } else { start };
     let mut output = String::new();
     if format == "js" {
@@ -216,7 +239,7 @@ fn convert(text: &str, format: &str, timing: Timing) -> ApiResult<String> {
         }
         count += 1;
         let from = from.max(start) - offset;
-        let to = to.min(end) - offset;
+        let to = to.min(clip_end) - offset;
         if format == "js" {
             if count > 1 {
                 output.push(',');
@@ -331,7 +354,7 @@ pub(crate) async fn srt(app: &App, id: &str, index: u32, start_ticks: u64) -> Ap
         &text,
         "srt",
         Timing {
-            start_position_ticks: start_ticks,
+            start_position_ticks: Some(start_ticks),
             ..Timing::default()
         },
     )
@@ -341,29 +364,56 @@ pub async fn stream(
     State(app): State<App>,
     Path(track): Path<Track>,
     Query(mut timing): Query<Timing>,
+    Query(query): Query<StreamQuery>,
 ) -> ApiResult<Response> {
-    let id = track.item.replace('-', "");
+    let id = track.item.replace('-', "").to_ascii_lowercase();
     let resource = track.resource.to_ascii_lowercase();
-    if track.source.replace('-', "") != id {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
     if resource == "subtitles.m3u8" && track.start.is_none() {
+        if !track.source.replace('-', "").eq_ignore_ascii_case(&id) {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        }
         let Some(length) = timing.segment_length else {
             return Ok(crate::required_error("segmentLength"));
         };
         return playlist(&app, &id, track.index, Some(length)).await;
     }
-    let format = resource.strip_prefix("stream.").unwrap_or("");
+    let Some(route_format) = resource.strip_prefix("stream.") else {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    };
+    // Access checks ran on the route item. Never redirect to another item
+    // supplied in the query string.
+    if query
+        .item_id
+        .is_some_and(|item| !item.replace('-', "").eq_ignore_ascii_case(&id))
+    {
+        return Ok(crate::exception(StatusCode::BAD_REQUEST));
+    }
+    let source = query.media_source_id.unwrap_or(track.source);
+    if !source.replace('-', "").eq_ignore_ascii_case(&id) {
+        let video: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM items WHERE id=? AND kind='Movie')")
+                .bind(&id)
+                .fetch_one(&app.db)
+                .await?;
+        return if video {
+            Err(ApiError(StatusCode::NOT_FOUND))
+        } else {
+            Ok(crate::exception(StatusCode::BAD_REQUEST))
+        };
+    }
+    let override_format = query.format.map(|f| f.to_ascii_lowercase());
+    let format = override_format.as_deref().unwrap_or(route_format);
     let mime = match format {
         "vtt" => "text/vtt; charset=utf-8",
         "srt" | "js" => "text/plain; charset=utf-8",
+        _ if override_format.is_some() => return Ok(crate::exception(StatusCode::BAD_REQUEST)),
         _ => return Err(ApiError(StatusCode::NOT_FOUND)),
     };
-    let (codec, mut text) = load(&app, &id, track.index).await?;
+    let (codec, mut text) = load(&app, &id, query.index.unwrap_or(track.index)).await?;
     let same_format = codec.eq_ignore_ascii_case(format);
-    timing.start_position_ticks = track.start.unwrap_or(timing.start_position_ticks);
+    timing.start_position_ticks = timing.start_position_ticks.or(track.start);
     if !same_format
-        || timing.start_position_ticks != 0
+        || timing.start_position_ticks.unwrap_or_default() != 0
         || timing.end_position_ticks.is_some()
         || timing.add_vtt_time_map
     {

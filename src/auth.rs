@@ -351,7 +351,10 @@ async fn preferences(
             .await?;
     // Jellyfin stores these as typed columns, so a saved document never lacks them, and the
     // Kotlin SDK requires them.
-    let mut preferences = json!({"Id":id,"Client":client.client,"CustomPrefs":{},
+    let mut preferences = json!({"Id":id,"Client":client.client,
+        "CustomPrefs":{"chromecastVersion":"stable","skipForwardLength":"30000",
+            "skipBackLength":"10000","enableNextVideoInfoOverlay":"False",
+            "tvhome":null,"dashboardTheme":null},
         "SortBy":"SortName","SortOrder":"Ascending","RememberIndexing":false,
         "RememberSorting":false,"PrimaryImageHeight":250,"PrimaryImageWidth":250,
         "ScrollDirection":"Horizontal","ShowBackdrop":true,"ShowSidebar":false});
@@ -722,12 +725,24 @@ pub async fn require(
     {
         return Ok(crate::exception(StatusCode::BAD_REQUEST));
     }
-    // `/Items` looks the requested user up first and throws when there is none.
-    if request.uri().path().eq_ignore_ascii_case("/Items")
+    // These controllers throw before producing a DTO for a missing account.
+    // Other endpoints can return a public projection without user data.
+    if request.method() == axum::http::Method::GET
         && let Some(id) = crate::validation::query_value(&request, "userId")
-        && crate::catalog::unknown_user(&app, &user, &id).await?
     {
-        return Ok(crate::exception(StatusCode::NOT_FOUND));
+        let status = match path.to_ascii_lowercase().as_str() {
+            "/items" | "/devices" | "/userviews" => Some(StatusCode::NOT_FOUND),
+            "/movies/recommendations" | "/years" => Some(StatusCode::BAD_REQUEST),
+            audio if audio.starts_with("/audio/") && audio.ends_with("/universal") => {
+                Some(StatusCode::NOT_FOUND)
+            }
+            _ => None,
+        };
+        if let Some(status) = status
+            && crate::catalog::unknown_user(&app, &user, &id).await?
+        {
+            return Ok(crate::exception(status));
+        }
     }
     request.extensions_mut().insert(user);
     if let Some(token) = token {

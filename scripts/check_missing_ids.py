@@ -1,0 +1,44 @@
+"""Jellyfin 12.4 distinguishes missing IDs from empty filtered pages."""
+import secrets
+from uuid import uuid4
+
+from diff_params import create_fixture
+
+
+def run(check, directory):
+    create_fixture(directory)
+    password = secrets.token_urlsafe()
+    with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        token = check.login(address, password)
+
+        def get(path, status=200):
+            return check.request(address, path, token, status=status)
+
+        ids = {r['Name']: r['Id'] for r in get('/Items?recursive=true')['Items']}
+        movie = ids['Alpha River']
+        series = ids['The Pilots']
+        song = ids['First Song']
+        for title, label in [('Alpha River', 'Alpha River (2024)'), ('First Song', '01 - First Song'),
+                             ('Pilot', 'The Pilots - S01E01 - Pilot')]:
+            detail = get('/Items/' + ids[title])
+            assert detail['Name'] == title and detail['MediaSources'][0]['Name'] == label, detail['Name']
+        missing = str(uuid4())
+        query = '?userId=' + missing
+        for path in ('/Devices', '/UserViews', f'/Items/{movie}', f'/Audio/{song}/universal'):
+            get(path + query, 404)
+        for path in ('/Movies/Recommendations', '/Years'):
+            get(path + query, 400)
+        for path in ('/Shows/Upcoming', f'/Items/{movie}/ThemeSongs', f'/Items/{movie}/ThemeVideos',
+                     f'/Videos/{movie}/AdditionalParts'):
+            assert get(path + query)['Items'] == []
+        assert get(f'/Items/{movie}/ThemeMedia' + query)['ThemeSongsResult']['Items'] == []
+        year = get('/Years/2024' + query)
+        assert year['Name'] == '2024' and 'UserData' not in year
+        for wrong in (missing, movie):
+            get(f'/Shows/{wrong}/Seasons', 404)
+            assert get(f'/Shows/{wrong}/Episodes', 404) == 'Series not found'
+            get(f'/Shows/{series}/Episodes?seasonId={wrong}', 404)
+        assert get(f'/Shows/{series}/Seasons?isMissing=true')['TotalRecordCount'] == 2
+        assert get(f'/Shows/{series}/Episodes?season=999')['Items'] == []
+        assert get(f'/Shows/{series}/Episodes?seasonId=' + ids['Season 1'])['TotalRecordCount'] == 2
+    print('PASS: missing users, wrong series and season IDs, empty episode filters')

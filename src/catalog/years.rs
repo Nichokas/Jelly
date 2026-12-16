@@ -129,7 +129,8 @@ async fn detail(
     Path(year): Path<i32>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
+    let anonymous = super::anonymous(&app, &user, &query).await?;
+    if !anonymous && let Some(id) = &query.user_id {
         check_legacy_user(&user, id)?;
     }
     let exists: bool = sqlx::query_scalar(
@@ -145,5 +146,8 @@ async fn detail(
     }
     let mut item = dto(&app, year, true, true);
     super::facets::complete_detail(&app, &user, &mut item).await?;
+    if anonymous {
+        super::strip_user_fields(&mut item);
+    }
     Ok(Json(item))
 }

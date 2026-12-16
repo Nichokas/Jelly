@@ -1,0 +1,67 @@
+"""Check the extensionless audio stream route with the formats served by Jellyfin 12.4."""
+import http.client
+import secrets
+import subprocess
+import sys
+from contextlib import closing
+
+from check_music import probe
+
+
+def run(check, directory):
+    if sys.platform != 'linux':
+        return
+    _, source = check.fixture(directory / 'media')
+    password = secrets.token_urlsafe()
+    with check.server(directory, password, transcode=True, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        admin = check.login(address, password)
+        track, = check.request(address, '/Items?includeItemTypes=Audio', admin)['Items']
+        path = f"/Audio/{track['Id']}/stream"
+
+        def get(query, **options):
+            return check.request(address, path + '?' + query, admin, **options)
+
+        assert get('static=true&audioCodec=aac')[1] == source.read_bytes()
+        for query, mime, codec in [
+            ('', 'audio/aac', 'aac'),
+            ('static=false', 'audio/aac', 'aac'),
+            ('audioSampleRate=1', 'audio/aac', 'aac'),
+            ('audioBitRate=1', 'audio/aac', 'aac'),
+            ('audioCodec=aac', 'audio/aac', 'aac'),
+            ('audioCodec=mp3', 'audio/mpeg', 'mp3'),
+            ('container=mp3', 'audio/mpeg', 'mp3'),
+            ('container=m4a', 'audio/mp4', 'aac'),
+        ]:
+            headers, empty = get(query, method='HEAD')
+            assert not empty and headers.get_content_type() == mime, query
+            headers, data = get(query)
+            assert headers.get_content_type() == mime and data, query
+            audio = probe(data)
+            assert (audio['codec_name'], audio['sample_rate'], audio['channels']) == (codec, '44100', 1), query
+        # Jellyfin serves audio-only MP4 and MPEG-TS with video MIME types.
+        # The OpenAPI response for this route declares only audio/*.
+        for container, mime in [('mp4', 'video/mp4'), ('ts', 'video/mp2t')]:
+            with closing(http.client.HTTPConnection(address, timeout=15)) as client:
+                client.request('GET', path + '?container=' + container, headers={'X-Emby-Token': admin})
+                response = client.getresponse()
+                assert response.status == 200 and response.headers.get_content_type() == mime
+                data = response.read()
+                assert probe(data)['codec_name'] == 'aac'
+                if container == 'mp4':
+                    assert data[4:8] == b'ftyp'
+                else:
+                    assert data[0] == data[188] == 0x47
+
+        _, data = get('audioCodec=mp3&audioBitRate=64000&startTimeTicks=10000000')
+        assert int(probe(data)['bit_rate']) == 64000
+        samples = subprocess.check_output(['ffmpeg', '-nostdin', '-v', 'error', '-i', 'pipe:0',
+                                           '-f', 's16le', 'pipe:1'], input=data)
+        assert 0.95 < len(samples) / (2 * 44100) < 1.15
+        guest_pw = secrets.token_urlsafe()
+        guest = check.request(address, '/Users/New', admin, data={'Name': 'guest', 'Password': guest_pw})
+        check.request(address, f"/Users/{guest['Id']}/Policy", admin,
+                      data={'EnableAudioPlaybackTranscoding': False}, status=204)
+        token = check.login(address, guest_pw, 'guest')
+        check.request(address, path + '?audioCodec=aac', token, status=403)
+        assert check.request(address, path + '?static=true', token)[1] == source.read_bytes()
+    print('PASS: progressive AAC, MP3, MP4 and MPEG-TS audio, seeking and per-user transcoding rights')

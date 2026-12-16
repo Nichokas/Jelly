@@ -185,6 +185,10 @@ async fn latest(
     Query(parameters): Query<Vec<(String, String)>>,
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
+    // An admin querying a missing user has no channel history to display.
+    if super::anonymous(&app, &user, &q).await? {
+        return Ok(super::no_items());
+    }
     let ids: HashSet<_> = parameters
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("channelIds"))

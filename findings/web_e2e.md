@@ -14,6 +14,10 @@ uv run --no-project --python 3.12 --with playwright python scripts/web_e2e.py
 
 `--targets jelly` reruns one server and `--diff` rewrites `diff.md` from saved reports. Intro Skipper runs on Jelly only, because the upstream plugin cannot be installed offline.
 
+## December 16 progressive playback retest
+
+Jelly passed all 45 scenarios in Chromium after the progressive audio, video, subtitle timing and user preference changes. This run used `--targets jelly`. The separate server comparison below remains the reference for HTTP differences.
+
 ## December 16 library and repository integration
 
 Jelly passed **45 of 45** scenarios with the updated checks. Jellyfin passed all 44 applicable scenarios and skipped the offline Intro Skipper test. Passing a scenario means the tested user action worked. Four requests still differed in HTTP status. Jelly returned 401 on some calls to `/Library/VirtualFolders`, `/SyncPlay/List` and `/UserViews`. The initial user policy POST returned 400 for a channel restriction. The subsequent library and parental controls saved successfully.
