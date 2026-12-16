@@ -38,6 +38,7 @@ pub(super) struct Account {
     #[sqlx(flatten)]
     policy: Policy,
     configuration: String,
+    last_login: Option<i64>,
     last_activity: Option<i64>,
     image_tag: Option<String>,
 }
@@ -60,7 +61,7 @@ fn policy_columns() -> impl Iterator<Item = &'static str> {
 
 static ACCOUNT: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT id, name, environment, {}, configuration,
+        "SELECT id, name, environment, {}, configuration, last_login,
         (SELECT MAX(last_activity) FROM sessions WHERE user_id = users.id) AS last_activity,
         (SELECT tag FROM user_images WHERE user_id = users.id) AS image_tag
         FROM users",
@@ -78,6 +79,7 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
         ("video_transcoding", "INTEGER NOT NULL DEFAULT 1"),
         ("max_active_sessions", "INTEGER NOT NULL DEFAULT 0"),
         ("environment", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_login", "INTEGER"),
         ("configuration", "TEXT NOT NULL DEFAULT '{}'"),
     ]
     .into_iter()
@@ -149,16 +151,25 @@ impl Account {
     }
 
     fn public_dto(&self, app: &App) -> Value {
-        json!({
+        let mut dto = json!({
             "Id": self.id, "Name": self.name, "ServerId": app.server_id,
-            "PrimaryImageTag": self.image_tag, "HasPassword": true, "HasConfiguredPassword": true,
+            "HasPassword": true, "HasConfiguredPassword": true,
             "HasConfiguredEasyPassword": false, "EnableAutoLogin": false,
-        })
+        });
+        if let Some(tag) = &self.image_tag {
+            dto["PrimaryImageTag"] = json!(tag);
+        }
+        dto
     }
 
     pub(super) fn dto(&self, app: &App) -> Value {
         let mut dto = self.public_dto(app);
-        dto["LastActivityDate"] = json!(super::devices::timestamp(self.last_activity));
+        if let Some(date) = super::devices::timestamp(self.last_login) {
+            dto["LastLoginDate"] = json!(date);
+        }
+        if let Some(date) = super::devices::timestamp(self.last_activity.max(self.last_login)) {
+            dto["LastActivityDate"] = json!(date);
+        }
         dto["Configuration"] = configuration::dto(&self.configuration);
         dto["Policy"] = self.policy.dto(self.context(app));
         dto

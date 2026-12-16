@@ -73,7 +73,19 @@ pub(super) async fn known(app: &App, id: &str) -> ApiResult<bool> {
 pub(super) async fn prepare(app: &App, user: &User, q: &mut Browse) -> ApiResult<()> {
     let parent = q.parent_id.replace('-', "").to_ascii_lowercase();
     if !parent.is_empty() {
-        if parent.as_bytes().get(12) == Some(&b'5')
+        if q.recursive
+            && matches!(parent.as_str(), MOVIES | MUSIC | TV)
+            && q.allows_type("Folder")
+            && (q.media_types.is_empty() || contains(&q.media_types, "Unknown"))
+        {
+            q.hierarchy.nodes = roots(app, Some(user))
+                .await?
+                .into_iter()
+                .filter(|node| node["parent"] == parent)
+                .collect();
+            q.hierarchy.music =
+                parent == MUSIC && !q.hierarchy.nodes.is_empty() && q.include_item_types.is_empty();
+        } else if parent.as_bytes().get(12) == Some(&b'5')
             && !matches!(parent.as_str(), MOVIES | MUSIC | TV)
             && let Some(node) = roots(app, Some(user))
                 .await?
@@ -221,6 +233,50 @@ pub(super) async fn hydrate(
                 row.episode_counts = Some((n, played));
                 row.played = n == played;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Project genres once per page, in order of first appearance among visible tracks.
+pub(super) async fn playlist_genres(
+    db: &mut sqlx::SqliteConnection,
+    user: &User,
+    items: &mut [Value],
+) -> ApiResult<()> {
+    let ids: Vec<_> = items
+        .iter()
+        .filter(|i| i["Type"] == "Playlist")
+        .map(|i| &i["Id"])
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut sql = sqlx::QueryBuilder::new(
+        "SELECT p.playlist_id, m.genre FROM playlist_entries p
+        JOIN music_tracks m ON m.item_id=p.item_id
+        WHERE m.genre_id IS NOT NULL AND p.playlist_id IN (SELECT value FROM json_each(",
+    );
+    sql.push_bind(json!(ids).to_string()).push("))");
+    crate::access::restrict(&mut sql, user.hidden(), "p.item_id");
+    sql.push(" GROUP BY p.playlist_id,m.genre_id ORDER BY min(p.ordinal)");
+    let mut genres = std::collections::HashMap::<String, Vec<Value>>::new();
+    for (playlist, name) in sql
+        .build_query_as::<(String, String)>()
+        .fetch_all(db)
+        .await?
+    {
+        // Playlists link to /Genres, while their tracks link to /MusicGenres.
+        let id = crate::metadata::facet_id("Genre", &name);
+        genres
+            .entry(playlist)
+            .or_default()
+            .push(json!({"Name":name,"Id":id}));
+    }
+    for item in items {
+        if let Some(values) = genres.remove(item["Id"].as_str().unwrap_or_default()) {
+            item["Genres"] = values.iter().map(|g| g["Name"].clone()).collect();
+            item["GenreItems"] = Value::Array(values);
         }
     }
     Ok(())

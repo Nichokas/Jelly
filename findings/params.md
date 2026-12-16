@@ -15,8 +15,13 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | December 16 search hints, music ordering and TV lineups | 1,798 | 71.89% | 703 | 311 |
 | December 16 recursive browsing, collections and latest media | 1,908 | 76.29% | 593 | 201 |
 | December 16 progressive playback, subtitles and ID handling | 2,063 | 82.49% | 438 | 121 |
+| December 16 catalog filters, similar items and sessions | 2,090 | 83.57% | 411 | 94 |
 
-The 155 additional matches use the same cases and allowlist as the previous run. Progressive audio and video now negotiate output containers when an encoder is available. The regression checks inspect the resulting media with ffprobe. The largest remaining groups outside the allowlist are differences inherited from a baseline request (22), default list scope (21), response content (16) and response fields (15). The comparison covers 2,501 cases. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method.
+The two latest runs added 182 matches with the same 2,501 cases and the same allowlist. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method. Progressive audio and video now negotiate output containers when an encoder is available. The regression checks inspect the resulting media with ffprobe.
+
+All 266 `GetItems` cases matched. The [hierarchy check](../scripts/check_hierarchy.py) covers recursive view scope, parental ratings, premiere dates and video resolution classes. For the same genre name, a playlist links to the general genre ID and its tracks link to the music genre ID. The [similarity check](../scripts/check_similar_types.py) compares 48 combinations of six routes and eight item IDs, including one missing ID. All six routes use the actual seed type.
+
+The largest remaining groups outside the allowlist are suggestions (9), activity log entries (8), remote images (7) and scheduled tasks (5). Of the 317 differences covered by the allowlist, 225 came from the reference trailer controller returning HTTP 500 and 46 from year queries. All 317 still count against the reported match rate. The fixture cannot establish behavior for every plugin, library or client.
 
 The reference server once reported successful collection creation but returned no members. That run matched 1,863 cases. The harness now waits up to 15 seconds for the reference collection to contain both requested movies before comparing responses. A timeout stops the run. This readiness check changes neither the 2,501 cases nor the allowlist.
 

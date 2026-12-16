@@ -14,6 +14,10 @@ uv run --no-project --python 3.12 --with playwright python scripts/web_e2e.py
 
 `--targets jelly` reruns one server and `--diff` rewrites `diff.md` from saved reports. Intro Skipper runs on Jelly only, because the upstream plugin cannot be installed offline.
 
+## December 16 catalog and session retest
+
+Jelly passed all 45 scenarios after the catalog, similarity and session updates. After adding the client address to sign-in responses, a focused run on the final binary passed all five scenarios it ran. These covered the setup wizard, password sign-in, library creation and scan, Quick Connect and sign-out.
+
 ## December 16 progressive playback retest
 
 Jelly passed all 45 scenarios in Chromium after the progressive audio, video, subtitle timing and user preference changes. This run used `--targets jelly`. The separate server comparison below remains the reference for HTTP differences.

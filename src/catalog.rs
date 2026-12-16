@@ -370,6 +370,7 @@ async fn grouping_options(
         folders(&app, &user)
             .await?
             .into_iter()
+            .filter(|view| matches!(view["CollectionType"].as_str(), Some("movies" | "tvshows")))
             .map(|view| json!({"Id":view["Id"], "Name":view["Name"]}))
             .collect(),
     ))
@@ -917,6 +918,16 @@ struct Browse {
     has_tvdb_id: Option<bool>,
     #[serde(alias = "HasOfficialRating")]
     has_official_rating: Option<bool>,
+    #[serde(alias = "HasParentalRating")]
+    has_parental_rating: Option<bool>,
+    #[serde(alias = "MinOfficialRating")]
+    min_official_rating: String,
+    #[serde(alias = "MaxOfficialRating")]
+    max_official_rating: String,
+    #[serde(skip)]
+    excluded_ratings: Vec<String>,
+    #[serde(alias = "VideoTypes")]
+    video_types: String,
     #[serde(alias = "MinCommunityRating")]
     min_community_rating: Option<f64>,
     #[serde(alias = "MinPremiereDate")]
@@ -1471,7 +1482,7 @@ fn filtered(
     }
     extras::restrict(&mut sql, query);
     facets::restrict(&mut sql, query);
-    item_filters::restrict(&mut sql, query);
+    item_filters::restrict(&mut sql, query, groups);
     music::restrict(&mut sql, query, groups);
     if let Some(value) = query.has_subtitles {
         sql.push(" AND (")
@@ -1535,7 +1546,7 @@ fn filtered(
     match parent.as_str() {
         "" => (),
         TV if recursive => {
-            sql.push(" AND entry.kind IN ('Series','Season','Episode')");
+            sql.push(" AND entry.kind IN ('Series','Season','Episode','Folder')");
         }
         MOVIES | MUSIC | TV => {
             sql.push(" AND entry.parent_id=").push_bind(parent);
@@ -1806,6 +1817,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     {
         return Ok(Json(result));
     }
+    item_filters::resolve_ratings(app, &mut query).await?;
     let term = search_key(&query.search_term);
     query.search_term = term;
     let adjacent = matches!(page, Page::Episodes | Page::Seasons | Page::Library)
@@ -1946,6 +1958,9 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
     collections::attach(&mut tx, app, user, &query.fields, &mut items).await?;
+    if contains(&query.fields, "Genres") {
+        hierarchy::playlist_genres(&mut tx, user, &mut items).await?;
+    }
     tx.commit().await?;
     for item in &mut items {
         if item["Type"] == "Playlist"
@@ -2055,6 +2070,7 @@ fn lists_root(uri: &axum::http::Uri, query: &Browse) -> bool {
             value.trim().is_empty()
                 || ROOT_LISTING_KEYS.contains(&key.as_str())
                 || (key == "includeitemtypes" && !known(&ITEM_KINDS))
+                || (key == "videotypes" && !known(&["VideoFile", "Iso", "Dvd", "BluRay"]))
                 || (key == "filters" && !known(&ITEM_FILTERS))
         })
 }

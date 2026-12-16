@@ -27,11 +27,6 @@ pub(super) fn routes() -> Router<App> {
         .route("/MusicGenres", get(list).layer(Extension(GENRE)))
         .route("/Artists/{name}", get(named).layer(Extension(ARTIST)))
         .route("/MusicGenres/{name}", get(named).layer(Extension(GENRE)))
-        .route(
-            "/Artists/{id}/Similar",
-            get(similar).layer(Extension(ARTIST)),
-        )
-        .route("/Albums/{id}/Similar", get(similar).layer(Extension(ALBUM)))
         .route("/Artists/{id}/InstantMix", get(mix))
         .route("/Albums/{id}/InstantMix", get(mix))
         .route("/Songs/{id}/InstantMix", get(mix))
@@ -594,27 +589,13 @@ fn complete_detail(item: &mut Value) {
     }
 }
 
-async fn similar(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Extension(kind): Extension<&'static str>,
-    Path(id): Path<String>,
-    q: Browse,
-) -> ApiResult<Json<Value>> {
-    if anonymous(&app, &user, &q).await? {
-        return Ok(no_items());
-    }
-    related(&app, &user, &id, kind, q).await
-}
-
 pub(super) async fn related(
     app: &App,
     user: &User,
     id: &str,
-    kind: &str,
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
-    let (id, kind) = lookup(app, user, id, kind, false).await?;
+    let (id, kind) = lookup(app, user, id, "", false).await?;
     let artist = kind == ARTIST;
     q.include_item_types = kind;
     q.exclude_item_ids = id.clone();

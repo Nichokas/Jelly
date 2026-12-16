@@ -95,7 +95,7 @@ impl Policy {
 
     pub fn dto(&self, context: Context) -> Value {
         let (limits, grants) = (&self.limits, &self.grants);
-        json!({
+        let mut dto = json!({
             "IsAdministrator": self.is_administrator(context), "IsHidden": self.hidden,
             "IsDisabled": self.disabled, "MaxActiveSessions": self.max_active_sessions,
             "EnableContentDownloading": self.can_download(context),
@@ -111,8 +111,6 @@ impl Policy {
             "EnableContentDeletionFromFolders": grants.deletion_folders,
             "SyncPlayAccess": grants.sync_play,
             "EnableAllFolders": limits.all_folders, "EnabledFolders": limits.enabled_folders,
-            "MaxParentalRating": limits.max_parental_rating,
-            "MaxParentalSubRating": limits.max_parental_sub_rating,
             "BlockUnratedItems": limits.block_unrated_items,
             "BlockedTags": limits.blocked_tags, "AllowedTags": limits.allowed_tags,
             "LoginAttemptsBeforeLockout": self.login_attempts,
@@ -127,7 +125,14 @@ impl Policy {
             "ForceRemoteSourceTranscoding": false, "RemoteClientBitrateLimit": 0,
             "AccessSchedules": [], "BlockedChannels": [], "BlockedMediaFolders": [],
             "EnabledChannels": [], "EnabledDevices": [],
-        })
+        });
+        if let Some(max) = limits.max_parental_rating {
+            dto["MaxParentalRating"] = json!(max);
+        }
+        if let Some(sub) = limits.max_parental_sub_rating {
+            dto["MaxParentalSubRating"] = json!(sub);
+        }
+        dto
     }
 
     /// Reads the requested policy from a `UserPolicy` body. `IsAdministrator` comes back as the

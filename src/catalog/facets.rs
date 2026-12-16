@@ -30,6 +30,10 @@ pub(super) fn routes() -> Router<App> {
             );
     }
     router
+        // All six aliases select candidates from the actual seed type.
+        .route("/Albums/{id}/Similar", get(similar))
+        .route("/Artists/{id}/Similar", get(similar))
+        .route("/Trailers/{id}/Similar", get(similar))
         .route("/Items/{id}/Similar", get(similar))
         .route("/Movies/{id}/Similar", get(similar))
         .route("/Shows/{id}/Similar", get(similar))
@@ -521,7 +525,7 @@ async fn similar(
             if let Some(found) = super::collections::similar(&app, &user, &id, &query).await? {
                 return Ok(found);
             }
-            return super::music::related(&app, &user, &id, "", query).await;
+            return super::music::related(&app, &user, &id, query).await;
         }
         Err(e) => return Err(e),
     };

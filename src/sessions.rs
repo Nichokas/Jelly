@@ -577,13 +577,20 @@ pub async fn sign_in_info(
     app: &App,
     tx: &mut sqlx::SqliteConnection,
     session_id: &str,
+    remote: std::net::IpAddr,
 ) -> ApiResult<Value> {
     let row: Row = sqlx::query_as(&format!("{ROWS} AND s.id = ?"))
         .bind(session_id)
         .fetch_one(tx)
         .await?;
-    let capabilities = Capabilities::stored(row.capabilities.as_deref());
-    dto(app, row, offline(), capabilities).await
+    let mut capabilities = Capabilities::stored(row.capabilities.as_deref());
+    // Sign-in advertises the defaults. /Sessions lists reported types only.
+    if row.capabilities.is_none() {
+        capabilities.playable_media_types = vec!["Video", "Audio"];
+    }
+    let mut view = offline();
+    view.activity.remote = Some(remote);
+    dto(app, row, view, capabilities).await
 }
 
 /// Sessions `user` may see, newest activity first, as `SessionInfoDto`.
@@ -647,7 +654,7 @@ async fn dto(app: &App, row: Row, view: View, capabilities: Capabilities) -> Api
         "Id": row.id, "UserId": row.user_id, "UserName": row.user_name,
         "ServerId": app.server_id, "Client": row.client,
         "DeviceId": row.device_id, "HasCustomDeviceName": row.custom_name.is_some(),
-        "DeviceName": row.custom_name.or(row.device_name), "DeviceType": null,
+        "DeviceName": row.custom_name.or(row.device_name),
         "ApplicationVersion": row.version,
         "RemoteEndPoint": activity.remote.map(|ip| ip.to_string()),
         "LastActivityDate": timestamp(row.last_activity.or(Some(0))),
@@ -664,6 +671,15 @@ async fn dto(app: &App, row: Row, view: View, capabilities: Capabilities) -> Api
         "NowPlayingQueue": activity.playing.as_ref().map_or(json!([]), |playing| json!(playing.queue)),
         "PlaylistItemId": activity.playing.as_ref().and_then(|playing| playing.playlist_item_id.as_ref()),
     });
+    // Jellyfin omits unset optional properties from each session object.
+    for key in ["Capabilities", "PlayState"] {
+        if let Some(fields) = dto[key].as_object_mut() {
+            fields.retain(|_, value| !value.is_null());
+        }
+    }
+    dto.as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
     if let Some(item) = playing {
         dto["NowPlayingItem"] = item;
     }

@@ -1,5 +1,8 @@
 """Verify recursive browsing against the Jellyfin 12.4 differential fixture."""
 import secrets
+import subprocess
+import tempfile
+from pathlib import Path
 
 from diff_params import create_fixture
 
@@ -60,6 +63,16 @@ def run(check, directory):
                                         'Diff Collection', 'Feature', 'movies'}),
             ('isPlayed=true', {'collections', 'Playlists'}),
             ('isMissing=true', set()),
+            ('hasParentalRating=false', set(expected) - {'Alpha River', 'Beta Crossing', 'Feature', 'Diff Collection'}),
+            ('minOfficialRating=PG', set(expected) - {'Beta Crossing'}),
+            ('recursive=true&maxOfficialRating=PG', set(expected) - {'Feature'}),
+            ('minOfficialRating=X', set(expected) - {'Alpha River', 'Beta Crossing', 'Feature', 'Diff Collection'}),
+            ('is4K=false', set()),
+            ('is4K=true', set()),
+            ('isUnaired=false', {'First Song', 'Second Song', 'Finale', 'Example Album', 'Alpha River',
+                                 'Beta Crossing', 'Feature', 'Diff Collection'}),
+            ('maxPremiereDate=2024-01-01T00:00:00Z', {'First Song', 'Second Song', 'Finale', 'Example Album',
+                                                       'Beta Crossing', 'Feature', 'Diff Collection'}),
             ('artists=Example%20Artist', {'First Song', 'Second Song', 'Finale', 'Example Album'}),
             ('albums=Example%20Album', {'First Song', 'Second Song', 'Finale'}),
             ('nameStartsWithOrGreater=A', set(expected[8:])),
@@ -75,6 +88,11 @@ def run(check, directory):
             assert {r['Name'] for r in result['Items']} == wanted, query
         collection = next(r for r in page('recursive=true&fields=Genres')['Items'] if r['Type'] == 'BoxSet')
         assert collection['GenreItems'] == box['GenreItems']
+        projected = {r['Name']: r for r in page('recursive=true&fields=Overview,Genres')['Items']}
+        assert projected['Diff Playlist']['Genres'] == ['Soundtrack']
+        genre = get('/Genres/Soundtrack')
+        assert projected['Diff Playlist']['GenreItems'] == [{'Name': 'Soundtrack', 'Id': genre['Id']}]
+        assert projected['First Song']['GenreItems'][0]['Id'] == get('/MusicGenres/Soundtrack')['Id']
         cards = get('/Items/Latest')
         assert [row['Name'] for row in cards] == [
             'Example Album', 'Gamma Lake', 'Feature', 'Beta Crossing', 'Alpha River', 'The Pilots']
@@ -82,6 +100,11 @@ def run(check, directory):
         songs = get('/Items/Latest?groupItems=false&includeItemTypes=Audio')
         assert {row['Name'] for row in songs} == {'First Song', 'Second Song', 'Finale'}
         views = {row['Name']: row['Id'] for row in get('/UserViews')['Items']}
+        assert [r['Name'] for r in get('/UserViews/GroupingOptions')] == ['Movies', 'TV Shows']
+        for view, folder, count in [('Movies', 'movies', 5), ('Music', 'music', 6), ('TV Shows', 'tv', 7)]:
+            result = page('recursive=true&parentId=' + views[view])
+            assert result['TotalRecordCount'] == count, (view, result['TotalRecordCount'])
+            assert ids[folder] in {item['Id'] for item in result['Items']}
         pw = secrets.token_urlsafe()
         reader = get('/Users/New', data={'Name': 'Reader', 'Password': pw})
         guest = check.login(address, pw, 'Reader')
@@ -98,3 +121,21 @@ def run(check, directory):
         assert page('recursive=true&parentId=' + ids['tv'])['TotalRecordCount'] == 0
         get('/Items/' + ids['tv'], status=404)
     print('PASS: recursive library folders, filters, pagination and latest albums')
+
+    # One frame per class keeps this probe cheap, including the UHD file.
+    with tempfile.TemporaryDirectory() as root:
+        library = Path(root) / 'media' / 'movies'
+        library.mkdir(parents=True)
+        for width in (320, 1920, 3840):
+            subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
+                            f'color=size={width}x{width * 9 // 16}', '-frames:v', '1', '-c:v', 'libx264',
+                            '-preset', 'ultrafast', str(library / f'Test{width}.mp4')], check=True)
+        with check.server(Path(root), password) as (address, _):
+            token = check.login(address, password)
+            for query, names in [('is4K=true', {'movies', 'Test3840'}), ('is4K=false', set()),
+                                 ('isHd=true', {'movies', 'Test1920'}), ('isHd=false', {'movies', 'Test320'}),
+                                 ('videoTypes=VideoFile', {'movies', 'Test320', 'Test1920', 'Test3840'}),
+                                 ('videoTypes=Iso', set())]:
+                result = check.request(address, '/Items?recursive=true&' + query, token)
+                assert {item['Name'] for item in result['Items']} == names, (query, result)
+    print('PASS: SD, HD and UHD classes and video file grouping')

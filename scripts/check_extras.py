@@ -93,7 +93,7 @@ def run(check, directory):
         mixed = get('/Items?includeItemTypes=Movie&includeItemTypes=Trailer')['Items']
         assert {row['Id'] for row in mixed} == {row['Id'] for row in movies + trailers}
         similar = get('/Trailers/' + trailers[0]['Id'] + '/Similar')
-        assert [row['Id'] for row in similar['Items']] == [trailers[1]['Id']]
+        assert similar == {'Items': [], 'StartIndex': 0, 'TotalRecordCount': 0}
         filtered = get('/Trailers?excludeItemIds=' + trailers[0]['Id'])
         assert filtered['TotalRecordCount'] == 1 and filtered['Items'][0]['Id'] == trailers[1]['Id']
         compact = get('/Trailers?enableUserData=false&enableTotalRecordCount=false')

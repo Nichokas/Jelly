@@ -365,7 +365,7 @@ As in Jellyfin 12.4, each library's `TypeOptions` choose providers for an item t
 | `SimilarItemProviders`, `SimilarItemProviderOrder` for `Movie` and `Series` | `Local Genre/Tag` | Add `TheMovieDb` to rank TMDb recommendations with local matches. |
 | `SimilarItemProviders`, `SimilarItemProviderOrder` for `MusicArtist` | `Local Genre/Tag` | Add `ListenBrainz` to rank ListenBrainz similar artists with local matches. |
 
-Local similarity always applies. Similar item lists mix the providers in the configured order, as Jellyfin scores them: the first three results of each provider come first, then the rest alternate by position. TMDb recommendations are kept in memory for 90 days. Jellyfin 12.4 applies music library options only to artists with their own folder. Jelly applies them to every artist, because artists come from tags.
+The six similarity routes for items, movies, shows, artists, albums and trailers use the type of the requested item to choose recommendations. For example, the album route returns similar movies when given a movie ID. Local similarity always applies. Similar item lists mix the providers in the configured order, as Jellyfin scores them: the first three results of each provider come first, then the rest alternate by position. TMDb recommendations are kept in memory for 90 days. Jellyfin 12.4 applies music library options only to artists with their own folder. Jelly applies them to every artist, because artists come from tags.
 
 Jelly reads MusicBrainz IDs from audio tags during scans, as Jellyfin does. Songs show `MusicBrainzArtist`, `MusicBrainzAlbumArtist`, `MusicBrainzAlbum`, `MusicBrainzReleaseGroup`, `MusicBrainzTrack` and `MusicBrainzRecording`. Artists and albums inherit the matching IDs. Files scanned by an earlier version are probed once more to read them.
 
@@ -421,5 +421,9 @@ Jelly accepts TTF, OTF, WOFF, and WOFF2 files, matched by extension in any case.
 `/Items` and `/Search/Hints` share the same title index. The scanner normalizes case, accents, and separators. SQLite FTS5 indexes overlapping three-character sequences. Shorter queries check normalized strings directly. Punctuation alone produces an empty search, not a wildcard expression. Prefix matches rank first. Default sorting ignores the leading English articles `a`, `an`, and `the`.
 
 When `includeItemTypes=Movie` and a nonempty search term have an explicit positive `limit`, Jelly bounds results to three times the limit before applying `startIndex`. This matches the six one-item pages tested for `river` on Jellyfin 12.4. Rankings can still differ for short queries such as `i`. Ordinary browsing counts all matches.
+
+Recursive browsing of a Movies, Music or TV Shows view includes its physical directory when Jelly can identify one. Browsing the directory itself returns only its contents. The grouping options list contains movie and TV libraries. Music playlists inherit genres from tracks the viewer can access.
+
+The `isHd` filter selects HD or SD video. Use `is4K=true` for UHD. Jellyfin 12.4 returned no rows for `is4K=false` in a library with all three resolutions, and Jelly follows that behavior. Premiere date filters use the earliest visible premiere for a collection and January 1 of the earliest tagged year for an album. A missing date passes neither bound.
 
 `OrderedViews` places the specified library IDs first. Other views follow in name order. `HidePlayedInLatest` hides played titles unless the query overrides `isPlayed`. `LatestItemsExcludes` filters the built-in Movies, Music and TV Shows views before limiting the global latest list. Explicit parent queries use the requested library.

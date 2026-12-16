@@ -68,7 +68,7 @@ impl ClientInfo {
 
 /// A freshly opened session and the only copies of its secrets.
 struct Grant {
-    account: users::Account,
+    user_id: String,
     session_id: String,
     token: String,
     image_key: String,
@@ -133,10 +133,7 @@ async fn grant(
     .bind(password_hash)
     .fetch_optional(&mut *tx)
     .await?;
-    opened.ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-    let account = users::load(&mut *tx, user_id)
-        .await?
-        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    let user_id = opened.ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let image_key = Uuid::new_v4().simple().to_string();
     sqlx::query("INSERT INTO image_access VALUES (?,?)")
         .bind(Sha256::digest(&image_key).to_vec())
@@ -144,22 +141,36 @@ async fn grant(
         .execute(&mut *tx)
         .await?;
     Ok(Grant {
-        account,
+        user_id,
         session_id,
         token,
         image_key,
     })
 }
 
-async fn authentication(app: &App, grant: Grant, tx: &mut SqliteConnection) -> ApiResult<Response> {
+async fn authentication(
+    app: &App,
+    grant: Grant,
+    peer: SocketAddr,
+    tx: &mut SqliteConnection,
+) -> ApiResult<Response> {
     let Grant {
-        account,
+        user_id,
         session_id,
         token,
         image_key,
     } = grant;
+    // API key creation also opens a session, but only interactive sign-ins reach here.
+    sqlx::query("UPDATE users SET last_login = (SELECT last_activity FROM sessions WHERE id = ?) WHERE id = ?")
+        .bind(&session_id)
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    let account = users::load(&mut *tx, &user_id)
+        .await?
+        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     // Another sign-in on this device can replace the session as soon as we commit.
-    let session_info = crate::sessions::sign_in_info(app, tx, &session_id).await?;
+    let session_info = crate::sessions::sign_in_info(app, tx, &session_id, peer.ip()).await?;
     let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
         (
             header::SET_COOKIE,
@@ -479,7 +490,7 @@ async fn login(
         .bind(&id)
         .execute(&mut *tx)
         .await?;
-    let response = authentication(&app, grant, &mut tx).await?;
+    let response = authentication(&app, grant, peer, &mut tx).await?;
     tx.commit().await?;
     Ok(response)
 }

@@ -583,7 +583,7 @@ def check(directory):
         assert not request(address, '/Items/Suggestions?type=Movie&startIndex=1', token)['Items']
         request(address, '/Library/MediaFolders', token, status=403)  # administrators only, as in Jellyfin 12.4
         assert request(address, '/UserViews/GroupingOptions', token) == [
-            {'Name': view['Name'], 'Id': view['Id']} for view in views]
+            {'Name': view['Name'], 'Id': view['Id']} for view in views if view['CollectionType'] in ('movies', 'tvshows')]
         folder = next(view['Id'] for view in views if view['CollectionType'] == 'movies')
         result = request(address, f'/Items?parentId={folder}&searchTerm=FILM', token)
         assert result['TotalRecordCount'] == 1
@@ -690,7 +690,7 @@ if __name__ == '__main__':
         cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras
         file_libraries filter_combinations fonts guide_providers guide_times hierarchy hls image_edits images intro_skipper library_access lifecycle live_playback livetv localization lyrics media_ranges
         metadata_providers missing_ids music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
-        remote_search remote_subtitles resume_sequences routing segments sessions subtitle_edits syncplay tasks tmdb
+        remote_search remote_subtitles resume_sequences routing segments sessions similar_types subtitle_edits syncplay tasks tmdb
         track_preferences transcoding_policy trickplay tuners unicode_search users versions video_progressive view_preferences years
     """.split()
     for name in suites:

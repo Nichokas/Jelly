@@ -10,7 +10,7 @@ use crate::{ApiError, ApiResult, App};
 use axum::{
     Extension, Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
     response::Response,
     routing::{get, post},
@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
@@ -306,7 +307,12 @@ struct QuickConnectDto {
     secret: String,
 }
 
-async fn redeem(State(app): State<App>, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+async fn redeem(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
     enabled(StatusCode::UNAUTHORIZED)?;
     let dto: QuickConnectDto =
         serde_json::from_slice(&body).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
@@ -336,7 +342,7 @@ async fn redeem(State(app): State<App>, headers: HeaderMap, body: Bytes) -> ApiR
     };
     super::check_session_limit(&mut tx, &user_id).await?;
     let grant = grant(&mut tx, &user_id, &info, None).await?;
-    let response = authentication(&app, grant, &mut tx).await?;
+    let response = authentication(&app, grant, peer, &mut tx).await?;
     tx.commit().await?;
     Ok(response)
 }
