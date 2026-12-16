@@ -74,10 +74,9 @@ pub(super) fn restrict(sql: &mut QueryBuilder<'static, Sqlite>, query: &Browse) 
             sql.push(" AND (")
                 .push(super::FAMILY_MATCH)
                 .push("SELECT owner FROM extras WHERE ")
-                .push(condition)
-                .push(super::FAMILY_END)
-                .push(")=")
-                .push_bind(wanted);
+                .push(condition);
+            super::hierarchy::media_family_end(sql, query);
+            sql.push(")=").push_bind(wanted);
         }
     }
 }

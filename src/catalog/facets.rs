@@ -88,7 +88,8 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
             sql.push(" AND ");
         }
         let family = kind == "OfficialRating";
-        sql.push(if family {
+        let sets = matches!(kind, "Genre" | "Studio") && !query.hierarchy.nodes.is_empty();
+        sql.push(if family || sets {
             super::FAMILY_MATCH
         } else {
             "entry.id IN ("
@@ -106,10 +107,17 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         if kind == "Person" {
             person_types(sql, query);
         }
+        sql.push(if family {
+            super::hierarchy::family_end(query)
+        } else if sets {
+            ") SELECT id FROM matched UNION ALL SELECT collection_id FROM collection_items
+                WHERE entry_id IN matched AND entry_id IN visible_entries)"
+        } else {
+            ")"
+        });
         if tagged {
             sql.push(")");
         }
-        sql.push(if family { super::FAMILY_END } else { ")" });
     }
 }
 

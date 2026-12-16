@@ -68,7 +68,7 @@ enum Access {
     Owner,
 }
 
-const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit FROM playlists p
+pub(super) const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit FROM playlists p
     LEFT JOIN playlist_users u ON p.id=u.playlist_id AND u.user_id=?1
     WHERE (p.owner_id=?1 OR p.is_public OR u.user_id IS NOT NULL)";
 

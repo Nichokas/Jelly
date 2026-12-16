@@ -4,7 +4,9 @@ mod discovery;
 mod extras;
 mod facets;
 pub(crate) mod files;
+mod hierarchy;
 mod item_filters;
+mod latest;
 mod music;
 mod next_up;
 mod playlists;
@@ -259,6 +261,7 @@ pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
     let id = id.replace('-', "").to_ascii_lowercase();
     if matches!(id.as_str(), ROOT | playlists::FOLDER | collections::FOLDER)
         || artwork::owner_name(app, &id).await?.is_some()
+        || hierarchy::known(app, &id).await?
     {
         return Ok(true);
     }
@@ -497,6 +500,8 @@ pub struct Item {
     episode_counts: Option<(i64, i64)>,
     #[sqlx(default)]
     latest_count: Option<i64>,
+    #[sqlx(default)]
+    latest_parent: Option<String>,
     width: Option<i64>,
     height: Option<i64>,
     sort_name: String,
@@ -680,6 +685,12 @@ impl Item {
         if let Some(duration) = self.duration_ticks {
             dto["RunTimeTicks"] = json!(duration);
         }
+        if self.kind == "ManualPlaylistsFolder" {
+            dto["CollectionType"] = json!("playlists");
+        }
+        if self.kind == "BoxSet" {
+            dto["DisplayOrder"] = json!("PremiereDate");
+        }
         if self.kind == "Series" {
             dto["AirDays"] = json!([]);
         }
@@ -773,7 +784,7 @@ impl Item {
             extras::describe(&mut dto, kind);
         }
         if let Some(count) = self.child_count {
-            if detailed || contains(fields, "ChildCount") {
+            if self.kind == "Playlist" || detailed || contains(fields, "ChildCount") {
                 dto["ChildCount"] = json!(count);
             } else if let Some(episodes) = self.latest_count {
                 dto["ChildCount"] = json!(episodes);
@@ -864,6 +875,8 @@ fn contains(values: &str, value: &str) -> bool {
 #[serde(default, rename_all = "camelCase")]
 struct Browse {
     #[serde(skip)]
+    hierarchy: hierarchy::Hierarchy,
+    #[serde(skip)]
     album_artists_only: bool,
     #[serde(alias = "IsHd")]
     is_hd: Option<bool>,
@@ -911,6 +924,10 @@ struct Browse {
     image_types: String,
     #[serde(alias = "MinWidth")]
     min_width: Option<i64>,
+    #[serde(alias = "MaxWidth")]
+    max_width: Option<i64>,
+    #[serde(alias = "MaxHeight")]
+    max_height: Option<i64>,
     #[serde(alias = "MinHeight")]
     min_height: Option<i64>,
     #[serde(skip)]
@@ -1082,6 +1099,13 @@ impl Browse {
                     entry.sort_name FROM music_tracks WHERE item_id=entry.id)"
             }
             // Jellyfin sorts an episode as "season - episode - name", padded.
+            "sortname" | "" if !self.hierarchy.nodes.is_empty() || self.hierarchy.music => {
+                "CASE entry.kind WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
+                WHEN 'Season' THEN printf('%04d',entry.season_number)
+                WHEN 'Audio' THEN coalesce((SELECT CASE WHEN disc IS NULL THEN '' ELSE printf('%04d - ',disc) END ||
+                CASE WHEN track IS NULL THEN '' ELSE printf('%04d - ',track) END FROM music_tracks WHERE item_id=entry.id),'')||entry.sort_name
+                ELSE entry.sort_name END"
+            }
             _ if self.sort_by.is_empty() => {
                 "CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',
                     coalesce(entry.season_number,0),coalesce(entry.episode_number,0)) || entry.sort_name
@@ -1235,7 +1259,8 @@ enum Page {
 const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
-    CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id) END child_count,
+    CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id)
+    WHEN entry.kind IN ('Playlist','ManualPlaylistsFolder','BoxSet','Folder') THEN 0 END child_count,
     items.mtime_ns,
     (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
@@ -1366,8 +1391,9 @@ fn filtered(
         });
         sql.push(metadata).push(streams);
         if grouped {
-            sql.push(", count(*) OVER family AS latest_count,
-                row_number() OVER (family ORDER BY items.added DESC,items.mtime_ns DESC,entry.id) AS latest_rank");
+            sql.push(", ").push(latest::PARENT).push(" AS latest_parent, count(*) OVER family AS latest_count,
+                row_number() OVER (family ORDER BY items.added DESC,items.mtime_ns DESC,entry.season_number DESC,
+                    entry.episode_number DESC,entry.sort_name DESC,entry.id) AS latest_rank");
         }
     }
     let resume = matches!(page, Page::Resume) || contains(&query.filters, "IsResumable");
@@ -1430,6 +1456,12 @@ fn filtered(
     }
     sql.push(" WHERE entry.id NOT IN (SELECT alternate FROM video_versions)");
     crate::access::restrict(&mut sql, user.hidden(), "entry.id");
+    if contains(&query.filters, "IsFolder") {
+        sql.push(" AND entry.kind NOT IN ('Movie','Audio','Episode')");
+    }
+    if contains(&query.filters, "IsNotFolder") {
+        sql.push(" AND entry.kind IN ('Movie','Audio','Episode')");
+    }
     extras::restrict(&mut sql, query);
     facets::restrict(&mut sql, query);
     item_filters::restrict(&mut sql, query);
@@ -1438,7 +1470,7 @@ fn filtered(
         sql.push(" AND (")
             .push(FAMILY_MATCH)
             .push("SELECT owner FROM track_languages WHERE kind='Subtitle'")
-            .push(FAMILY_END)
+            .push(hierarchy::family_end(query))
             .push(")=")
             .push_bind(value);
     }
@@ -1456,7 +1488,7 @@ fn filtered(
             for language in languages.split(',') {
                 params.push_bind(language.trim().to_owned());
             }
-            sql.push(")").push(FAMILY_END);
+            sql.push(")").push(hierarchy::family_end(query));
         }
     }
     if resume {
@@ -1475,11 +1507,19 @@ fn filtered(
         sql.push(" AND coalesce(favorite,0)=").push_bind(value);
     }
     if let Some(value) = played {
+        let leaf = if query.hierarchy.nodes.is_empty() {
+            "coalesce(progress.played,0)"
+        } else {
+            // The organizational containers have no direct playable children.
+            "CASE WHEN entry.kind='ManualPlaylistsFolder' OR (entry.kind='Folder'
+                AND entry.parent_id IN (SELECT parent_id FROM catalog WHERE kind='BoxSet'))
+                THEN 1 ELSE coalesce(progress.played,0) END"
+        };
         episode_state(
             &mut sql,
             user,
             "coalesce(min(coalesce(p.played,0)),0)",
-            "coalesce(progress.played,0)",
+            leaf,
         );
         sql.push("=").push_bind(value);
     }
@@ -1570,7 +1610,14 @@ fn filtered(
             (&query.name_less_than, "<"),
         ] {
             if !value.is_empty() {
-                sql.push(" AND entry.name COLLATE NOCASE ")
+                let name = if query.hierarchy.nodes.is_empty() {
+                    "entry.name"
+                } else {
+                    query.sort_column("sortname")
+                };
+                sql.push(" AND ")
+                    .push(name)
+                    .push(" COLLATE NOCASE ")
                     .push(op)
                     .push_bind(value.clone());
             }
@@ -1612,7 +1659,9 @@ fn filtered(
         facets::in_list(&mut sql, values, ',', true);
     }
     if grouped {
-        sql.push(" WINDOW family AS (PARTITION BY CASE WHEN entry.kind='Episode' THEN coalesce(entry.series_id,entry.id) ELSE entry.id END)) WHERE latest_rank=1");
+        sql.push(" WINDOW family AS (PARTITION BY coalesce(")
+            .push(latest::PARENT)
+            .push(", entry.id))) WHERE latest_rank=1");
     }
     sql
 }
@@ -1773,8 +1822,8 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     let sort = match page {
         Page::Similar { .. } => "related.score DESC,entry.sort_name",
         // A first scan indexes every file in the same second; the file time breaks the tie.
-        Page::Latest if query.group_items != Some(false) => "added DESC, mtime_ns DESC",
-        Page::Latest => "added DESC, items.mtime_ns DESC",
+        Page::Latest if query.group_items != Some(false) => latest::ORDER,
+        Page::Latest => latest::LEAF_ORDER,
         Page::Resume => "last_played DESC",
         Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
         Page::Hints => "entry.sort_name",
@@ -1864,39 +1913,14 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             .push_bind(query.start_index);
     }
     let mut rows = sql.build_query_as::<Item>().fetch_all(&mut *tx).await?;
-    // Group before paging, then load the visible series cards in the same snapshot.
     if matches!(page, Page::Latest) && query.group_items != Some(false) {
-        let ids: Vec<_> = rows
-            .iter()
-            .filter(|row| row.latest_count > Some(1))
-            .filter_map(|row| row.series_id.as_deref())
-            .collect();
-        if !ids.is_empty() {
-            let parents = Browse {
-                fields: query.fields.clone(),
-                ids: ids.join(","),
-                include_item_types: "Series".into(),
-                recursive: true,
-                ..Browse::default()
-            };
-            let mut series: std::collections::HashMap<_, _> =
-                filtered(&parents, &Page::Library, user, Projection::Items)
-                    .build_query_as::<Item>()
-                    .fetch_all(&mut *tx)
-                    .await?
-                    .into_iter()
-                    .map(|row| (row.id.clone(), row))
-                    .collect();
-            for row in &mut rows {
-                if let Some(mut parent) = row.series_id.as_ref().and_then(|id| series.remove(id)) {
-                    parent.latest_count = row.latest_count;
-                    *row = parent;
-                }
-            }
-        }
+        latest::hydrate(&mut tx, user, &query, &mut rows).await?;
     }
     music::attach(&mut tx, user, rows.iter_mut()).await?;
     episode_counts(&mut tx, user, &mut rows).await?;
+    if !query.hierarchy.nodes.is_empty() {
+        hierarchy::hydrate(&mut tx, user, &mut rows).await?;
+    }
     // Jellyfin reports the real count even when the client turns it off. A page that holds
     // every match tells it for free; only the extra count query is skipped.
     let total: i64 = if let Some(total) = anchored_total {
@@ -1914,11 +1938,19 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             .await?
     };
     let total = window.map_or(total, |end| total.min(i64::from(end)));
-    tx.commit().await?;
     let mut items: Vec<Value> = rows
         .iter()
         .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
+    collections::attach(&mut tx, app, user, &query.fields, &mut items).await?;
+    tx.commit().await?;
+    for item in &mut items {
+        if item["Type"] == "Playlist"
+            && let Some(node) = query.hierarchy.nodes.iter().find(|n| n["id"] == item["Id"])
+        {
+            item["MediaType"] = node["media"].clone();
+        }
+    }
     crate::versions::attach(app, user, &mut items).await?;
     if contains(&query.fields, "LocalTrailerCount") {
         for item in &mut items {
@@ -2141,6 +2173,7 @@ async fn list(
         }
         query.parent_id.clear();
     }
+    hierarchy::prepare(&app, &user, &mut query).await?;
     if query.include_item_types.eq_ignore_ascii_case("Playlist")
         || query.parent_id.replace('-', "") == playlists::FOLDER
     {
@@ -2401,6 +2434,9 @@ async fn detail(
     let mut item = match find(&app, &user, &id).await {
         Ok(item) => item.dto(&app, &user, "*")?,
         Err(ApiError(StatusCode::NOT_FOUND)) => {
+            if let Some(folder) = hierarchy::detail(&app, &user, &id).await? {
+                return Ok(Json(folder));
+            }
             if let Some(file) = files::get(&app, &user, &id).await? {
                 return Ok(Json(file.dto(&app)));
             }

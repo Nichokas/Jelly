@@ -15,6 +15,7 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
     // Filters that only Live TV programs, placeholders, locked or unaired items satisfy.
     let nothing = [
         query.is_4k,
+        query.is_missing,
         query.is_3d,
         query.is_locked,
         query.is_place_holder,
@@ -30,10 +31,25 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         sql.push(" AND 0");
     }
     if let Some(hd) = query.is_hd {
-        sql.push(" AND (entry.id IN (SELECT id FROM (")
+        sql.push(" AND ")
+            .push(super::FAMILY_MATCH)
+            .push("SELECT id FROM (")
             .push(VIDEO)
-            .push(") WHERE width>=1260 OR height>=700))=")
+            .push(") WHERE (width>=1260 OR height>=700)=")
             .push_bind(hd);
+        super::hierarchy::media_family_end(sql, query);
+    }
+    // A missing video dimension is below any nonnegative upper bound.
+    for (bound, column) in [(query.max_width, "width"), (query.max_height, "height")] {
+        if let Some(bound) = bound {
+            sql.push(" AND entry.id NOT IN (SELECT id FROM (")
+                .push(VIDEO)
+                .push(") WHERE ")
+                .push(column)
+                .push(">")
+                .push_bind(bound)
+                .push(")");
+        }
     }
     for (bound, column) in [(query.min_width, "width"), (query.min_height, "height")] {
         if let Some(bound) = bound {
@@ -60,11 +76,12 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         }
     }
     if let Some(wanted) = query.has_official_rating {
-        sql.push(
-            " AND (entry.id IN (SELECT owner FROM metadata
-             WHERE coalesce(summary->>'OfficialRating','')<>''))=",
-        )
-        .push_bind(wanted);
+        sql.push(" AND (")
+            .push(super::FAMILY_MATCH)
+            .push("SELECT owner FROM metadata WHERE coalesce(summary->>'OfficialRating','')<>''")
+            .push(super::hierarchy::family_end(query))
+            .push(")=")
+            .push_bind(wanted);
     }
     if let Some(rating) = query.min_community_rating {
         sql.push(

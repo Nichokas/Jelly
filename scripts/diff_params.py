@@ -1073,6 +1073,23 @@ def provision_shared_state(upstream_server: Server, jelly: Server) -> dict[str, 
     for server, response in zip((upstream_server, jelly), created):
         if response.status == 200 and isinstance(response.json, dict):
             add_reverse(server, 'collection', response.json.get('Id'))
+
+    # The reference server can report successful creation before indexing
+    # the links. An empty reference collection changes many unrelated filters.
+    # Check only fixture readiness here. Jelly's responses are still measured.
+    collection = upstream_server.tokens.get('collection')
+    if collection:
+        expected = {upstream_server.tokens[key] for key in ('movie', 'feature')}
+        deadline = time.monotonic() + 15
+        while True:
+            response = upstream_server.request('GET', '/Items', [('parentId', collection)])
+            if response.status == 200 and isinstance(response.json, dict):
+                found = {item['Id'] for item in response.json.get('Items', [])}
+                if found == expected:
+                    break
+            if time.monotonic() >= deadline:
+                raise RuntimeError('reference collection did not contain both fixture movies')
+            time.sleep(0.25)
     return results
 
 

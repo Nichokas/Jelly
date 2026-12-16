@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 def run(check, directory):
     request = check.request
     movie, audio = check.fixture(directory / 'media')
+    movie.with_suffix('.nfo').write_text('<movie><title>A film</title><mpaa>PG</mpaa></movie>')
     media = {path: path.read_bytes() for path in (movie, audio)}
     password = secrets.token_urlsafe()
     settings = {'JFRS_ADMIN': '1'}
@@ -76,7 +77,31 @@ def run(check, directory):
         # Which collections hold an item.
         holding = request(address, f'/Items/{film}/Collections', viewer)
         assert holding['TotalRecordCount'] == 1 and holding['Items'][0]['Id'] == box
-        assert holding['Items'][0] == header
+        # Jellyfin 12.4 returns a projection, not the full detail page.
+        route = f'/Items/{film}/Collections'
+        summary, = holding['Items']
+        assert summary == {
+            'Name': 'Soundtrack', 'Id': box, 'ServerId': header['ServerId'], 'OfficialRating': 'PG',
+            'ChannelId': None, 'IsFolder': True, 'Type': 'BoxSet', 'DisplayOrder': 'PremiereDate',
+            'ImageTags': {}, 'BackdropImageTags': [], 'ImageBlurHashes': {},
+            'LocationType': 'FileSystem', 'MediaType': 'Unknown',
+            'UserData': {'PlayedPercentage': 0, 'UnplayedItemCount': 2, 'PlaybackPositionTicks': 0,
+                         'PlayCount': 0, 'IsFavorite': False, 'Played': False, 'ItemId': box, 'Key': str(UUID(box))},
+        }, summary
+        extra = request(address, route + '?fields=Overview,Genres&fields=ChildCount,CanDelete', viewer)
+        assert extra['Items'] == [dict(summary, Genres=[], GenreItems=[], ChildCount=2, CanDelete=False)]
+        assert request(address, route + '?limit=0', viewer) == {'Items': [], 'TotalRecordCount': 1, 'StartIndex': 0}
+        viewer_id = request(address, '/Users/Me', viewer)['Id']
+        request(address, route + '?userId=' + missing, editor, status=401)
+        request(address, '/UserPlayedItems/' + film, viewer, method='POST')
+        progress = request(address, route + '?userId=' + viewer_id, editor)['Items'][0]['UserData']
+        assert progress == dict(summary['UserData'], PlayedPercentage=50, UnplayedItemCount=1)
+        assert request(address, route, editor)['Items'][0]['UserData'] == summary['UserData']
+        request(address, '/UserPlayedItems/' + track, viewer, method='POST')
+        finished = request(address, route, viewer)['Items'][0]['UserData']
+        assert finished == dict(progress, PlayedPercentage=100, UnplayedItemCount=0, Played=True)
+        for item in [film, track]:
+            request(address, '/UserPlayedItems/' + item, viewer, method='DELETE')
         request(address, f'/Items/{missing}/Collections', viewer, status=404)
         request(address, f'/Items/{film}/Collections?userId={missing}', viewer, status=403)
         # A BoxSet is never a member of a collection, and unrelated BoxSets are not similar.
@@ -115,6 +140,9 @@ def run(check, directory):
             list(pool.map(add, [film, track, film, track]))
         assert ids(f'/Items?parentId={empty}') == sorted([film, track])
         assert ids(f'/Items/{film}/Collections', viewer) == sorted([box, empty])
+        page = request(address, route + '?startIndex=1&limit=1', viewer)
+        assert page['TotalRecordCount'] == 2 and page['StartIndex'] == 1
+        assert [item['Id'] for item in page['Items']] == [box]
         # BoxSets that share members are similar to each other.
         assert ids(f'/Items/{box}/Similar', viewer) == [empty]
         assert ids(f'/Items/{empty}/Similar?limit=12', viewer) == [box]

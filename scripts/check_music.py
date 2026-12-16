@@ -1,5 +1,7 @@
 """Check tagged music browsing, filters, search, playback, years, artwork and instant mixes."""
+import http.client
 import json
+from contextlib import closing
 import secrets
 import subprocess
 import sys
@@ -58,6 +60,7 @@ def run(check, directory):
         theme, = get(f'/Items/{film_id}/ThemeSongs')['Items']
         assert theme['ExtraType'] == 'ThemeSong'
         for route in ('/Artists', '/Artists/AlbumArtists'):
+            assert get(route + '?minCommunityRating=10') == get(route)
             page = get(route + '?enableTotalRecordCount=false')
             assert page['Items'] == get(route)['Items'] and page['TotalRecordCount'] == 0
         artists = items('/Artists', 'MusicArtist')
@@ -65,6 +68,16 @@ def run(check, directory):
         assert items('/Artists/AlbumArtists', 'MusicArtist') == {
             name: artists[name] for name in ['Blue Sky', 'Cloud']}
         assert items('/Items?includeItemTypes=MusicArtist', 'MusicArtist') == artists
+        assert not get('/Items?includeItemTypes=MusicArtist&minCommunityRating=10')['Items']
+        # The bare /MusicGenres route is an extension outside the 12.4 contract.
+        def genres(query):
+            with closing(http.client.HTTPConnection(address, timeout=10)) as client:
+                client.request('GET', '/MusicGenres' + query, headers={'X-Emby-Token': token})
+                response = client.getresponse()
+                assert response.status == 200
+                return json.load(response)['Items']
+
+        assert genres('?minCommunityRating=10') == genres('')
         artist = get('/Artists/Blue%20Sky')
         assert artist['Type'] == 'MusicArtist' and artist['Id'] == artists['Blue Sky']
         albums = items('/Items?includeItemTypes=MusicAlbum', 'MusicAlbum')

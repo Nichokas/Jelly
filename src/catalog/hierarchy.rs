@@ -1,0 +1,227 @@
+//! Extra folder rows returned by recursive library browsing. Root views are
+//! navigation links. Their underlying directories are separate catalog items.
+use super::{ApiResult, App, Browse, MOVIES, MUSIC, TV, User, collections, contains, playlists};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+#[derive(Clone, Default)]
+pub(super) struct Hierarchy {
+    pub nodes: Vec<Value>,
+    pub music: bool,
+}
+
+fn folder(name: &str, parent: &str) -> Value {
+    let id = Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("library-folder/{parent}/{name}").as_bytes(),
+    );
+    json!({"id":id.simple().to_string(),"name":name,"kind":"Folder","parent":parent})
+}
+
+async fn roots(app: &App, user: Option<&User>) -> ApiResult<Vec<Value>> {
+    // A mixed root with loose files has no separate library directories.
+    // Infer a directory only when the entire library has the same first
+    // component. A movie folder or a single show's directory is not a library.
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "WITH files AS (SELECT e.kind, substr(i.path,1,instr(i.path,'/')-1) dir,
+            length(i.path)-length(replace(i.path,'/','')) depth, e.series_id
+            FROM items i JOIN entries e ON e.id=i.id
+            WHERE i.id NOT IN (SELECT child FROM extras)
+            AND i.id NOT IN (SELECT alternate FROM video_versions)
+        ) SELECT kind,min(dir) FROM files
+        WHERE NOT EXISTS (SELECT 1 FROM files WHERE dir='')
+        GROUP BY kind HAVING min(dir)=max(dir)
+        AND (kind='Movie' AND (count(*)>1 OR min(depth)=1)
+            OR kind='Audio' AND min(depth)>=2
+            OR kind='Episode' AND (count(DISTINCT series_id)>1 OR max(depth)>=3))",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    let mut roots = Vec::new();
+    for (kind, name) in rows {
+        let parent = match kind.as_str() {
+            "Movie" => MOVIES,
+            "Audio" => MUSIC,
+            "Episode" => TV,
+            _ => continue,
+        };
+        if let Some(user) = user
+            && (!user.sees_folder(parent)
+                || (user.hidden().is_some()
+                    && super::library_children(app, user, parent).await? == 0))
+        {
+            continue;
+        }
+        roots.push(folder(&name, parent));
+    }
+    if user.is_none_or(|u| u.sees_folder(collections::FOLDER))
+        && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM collections)")
+            .fetch_one(&app.db)
+            .await?
+    {
+        roots.push(folder("collections", collections::FOLDER));
+    }
+    Ok(roots)
+}
+
+pub(super) async fn known(app: &App, id: &str) -> ApiResult<bool> {
+    // Folder identity is independent of the viewer. Apply access rules when browsing.
+    Ok(id.as_bytes().get(12) == Some(&b'5')
+        && roots(app, None).await?.iter().any(|n| n["id"] == id))
+}
+
+pub(super) async fn prepare(app: &App, user: &User, q: &mut Browse) -> ApiResult<()> {
+    let parent = q.parent_id.replace('-', "").to_ascii_lowercase();
+    if !parent.is_empty() {
+        if parent.as_bytes().get(12) == Some(&b'5')
+            && !matches!(parent.as_str(), MOVIES | MUSIC | TV)
+            && let Some(node) = roots(app, Some(user))
+                .await?
+                .iter()
+                .find(|n| n["id"] == parent)
+        {
+            q.parent_id = node["parent"].as_str().unwrap().into();
+            q.hierarchy.music =
+                q.parent_id == MUSIC && q.recursive && q.include_item_types.is_empty();
+        }
+        return Ok(());
+    }
+    if !q.include_item_types.is_empty()
+        && !["Folder", "Playlist", "ManualPlaylistsFolder", "BoxSet"]
+            .iter()
+            .any(|k| q.allows_type(k))
+    {
+        return Ok(());
+    }
+    let mut nodes = roots(app, Some(user)).await?;
+    q.hierarchy.music =
+        q.include_item_types.is_empty() && nodes.iter().any(|n| n["parent"] == MUSIC);
+    if user.sees_folder(collections::FOLDER) && q.allows_type("BoxSet") {
+        let rows: Vec<(String, String)> = sqlx::query_as("SELECT id,name FROM collections")
+            .fetch_all(&app.db)
+            .await?;
+        for (id, name) in rows {
+            nodes.push(json!({"id":id,"name":name,"kind":"BoxSet","parent":collections::FOLDER}));
+        }
+    }
+    if user.sees_folder(playlists::FOLDER) {
+        let rows: Vec<(String, String, String)> = sqlx::query_as(&format!(
+            "SELECT id,name,media_type FROM ({})",
+            playlists::VISIBLE
+        ))
+        .bind(&user.id)
+        .fetch_all(&app.db)
+        .await?;
+        if !rows.is_empty() {
+            nodes.push(json!({"id":playlists::FOLDER,"name":"Playlists","kind":"ManualPlaylistsFolder","parent":super::ROOT}));
+        }
+        for (id, name, media) in rows {
+            nodes.push(json!({"id":id,"name":name,"kind":"Playlist","parent":playlists::FOLDER,"media":media}));
+        }
+    }
+    nodes.retain(|n| {
+        q.allows_type(n["kind"].as_str().unwrap())
+            && (q.media_types.is_empty()
+                || contains(&q.media_types, n["media"].as_str().unwrap_or("Unknown")))
+    });
+    q.hierarchy.nodes = nodes;
+    Ok(())
+}
+
+pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> {
+    if id.as_bytes().get(12) != Some(&b'5') {
+        return Ok(None);
+    }
+    Ok(roots(app, Some(user))
+        .await?
+        .into_iter()
+        .find(|n| n["id"] == id)
+        .map(|n| {
+            json!({
+                "Id":id,"Name":n["name"],"ParentId":n["parent"],"ServerId":app.server_id,
+                "Type":"Folder","IsFolder":true,"MediaType":"Unknown","LocationType":"FileSystem",
+                "UserData":super::blank_user_data(id),"ImageTags":{},"BackdropImageTags":[]
+            })
+        }))
+}
+
+// Folder-level filters use the same visible descendants as the list. A
+// collection may contain a movie as well as an entire series.
+pub(super) fn family_end(q: &Browse) -> &'static str {
+    if q.hierarchy.nodes.is_empty() {
+        return super::FAMILY_END;
+    }
+    ") , matches(id) AS (
+        SELECT id FROM matched WHERE id IN visible_entries
+        UNION SELECT parent_id FROM entries WHERE kind='Episode' AND id IN matched AND id IN visible_entries
+        UNION SELECT series_id FROM entries WHERE kind IN ('Episode','Season') AND id IN matched
+            AND id IN visible_entries AND series_id IS NOT NULL
+    ), sets(id) AS (SELECT collection_id FROM collection_items WHERE entry_id IN matches)
+    SELECT id FROM matches
+    UNION ALL SELECT id FROM sets
+    UNION ALL SELECT id FROM catalog WHERE kind='Folder' AND parent_id IN
+        (SELECT parent_id FROM catalog WHERE id IN matches OR id IN sets)
+    UNION ALL SELECT id FROM members WHERE item_id IN matches AND kind IN ('MusicAlbum','MusicArtist'))"
+}
+
+// Media properties such as resolution and trailers propagate to sets and
+// physical media folders, but not to the directory holding the sets.
+pub(super) fn media_family_end(sql: &mut sqlx::QueryBuilder<'static, sqlx::Sqlite>, q: &Browse) {
+    sql.push(family_end(q));
+    if !q.hierarchy.nodes.is_empty() {
+        sql.push(" AND NOT (entry.kind='Folder' AND entry.parent_id=")
+            .push_bind(collections::FOLDER)
+            .push(")");
+    }
+}
+
+// Project visible leaf counts onto the current page. The collection directory
+// counts a title once even when it belongs to several collections.
+pub(super) async fn hydrate(
+    db: &mut sqlx::SqliteConnection,
+    user: &User,
+    rows: &mut [super::Item],
+) -> ApiResult<()> {
+    let page: Vec<_> = rows
+        .iter()
+        .filter(|r| matches!(r.kind.as_str(), "Folder" | "Playlist"))
+        .map(|r| json!({"id":r.id,"kind":r.kind,"parent":r.parent_id}))
+        .collect();
+    if page.is_empty() {
+        return Ok(());
+    }
+    let mut sql = sqlx::QueryBuilder::new(
+        "WITH page AS (
+        SELECT value->>'id' id,value->>'kind' kind,value->>'parent' parent FROM json_each(",
+    );
+    sql.push_bind(json!(page).to_string()).push(")), leaves(id,item) AS (
+        SELECT p.id,e.id FROM page p JOIN entries e ON e.kind=CASE p.parent WHEN ")
+        .push_bind(MOVIES).push(" THEN 'Movie' WHEN ").push_bind(MUSIC).push(" THEN 'Audio' WHEN ")
+        .push_bind(TV).push(" THEN 'Episode' END WHERE p.kind='Folder'
+        UNION SELECT p.id,c.entry_id FROM page p JOIN collection_items c
+            ON p.parent=").push_bind(collections::FOLDER).push("
+        UNION ALL SELECT p.id,pe.item_id FROM page p JOIN playlist_entries pe ON p.id=pe.playlist_id)
+        SELECT l.id,count(*),count(*) FILTER (WHERE pr.played)
+        FROM leaves l LEFT JOIN progress pr ON pr.item_id=l.item AND pr.user_id=")
+        .push_bind(&user.id).push(" WHERE l.item NOT IN (SELECT child FROM extras)
+            AND l.item NOT IN (SELECT alternate FROM video_versions)");
+    crate::access::restrict(&mut sql, user.hidden(), "l.item");
+    sql.push(" GROUP BY l.id");
+    let counts: std::collections::HashMap<_, _> = sql
+        .build_query_as::<(String, i64, i64)>()
+        .fetch_all(db)
+        .await?
+        .into_iter()
+        .map(|(id, n, played)| (id, (n, played)))
+        .collect();
+    for row in rows {
+        if let Some(&(n, played)) = counts.get(&row.id) {
+            row.child_count = Some(n);
+            if row.kind != "Playlist" {
+                row.episode_counts = Some((n, played));
+                row.played = n == played;
+            }
+        }
+    }
+    Ok(())
+}

@@ -73,6 +73,9 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
     if !matches!(page, Page::Library | Page::Hints | Page::Latest) {
         return false;
     }
+    if !q.hierarchy.nodes.is_empty() || q.hierarchy.music {
+        return true;
+    }
     if !q.include_item_types.is_empty() {
         return [ARTIST, ALBUM, GENRE]
             .iter()
@@ -83,6 +86,11 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
 
 pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
     members(sql, user);
+    if !q.hierarchy.nodes.is_empty() {
+        sql.push(", visible_entries(id) AS (SELECT id FROM entries WHERE id NOT IN (SELECT child FROM extras)");
+        crate::access::restrict(sql, user.hidden(), "id");
+        sql.push(")");
+    }
     sql.push(", catalog AS (
         SELECT rowid,id,name,search_name,joined_name,sort_name,kind,parent_id,series_id,season_number,episode_number FROM entries
         UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,lower(min(name)),kind,")
@@ -90,13 +98,27 @@ pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
     let mut types = sql.separated(",");
     for kind in [ARTIST, ALBUM, GENRE] {
         if q.allows_type(kind)
+            && (!q.include_item_types.is_empty()
+                || !q.ids.is_empty()
+                || !q.search_term.is_empty()
+                || q.hierarchy.music && kind != GENRE)
+            && (q.media_types.is_empty() || super::contains(&q.media_types, "Unknown"))
             && !(kind == ARTIST && q.include_artists == Some(false))
             && !(kind == GENRE && q.include_genres == Some(false))
         {
             types.push_bind(kind);
         }
     }
-    sql.push(") GROUP BY id) ");
+    sql.push(") GROUP BY id");
+    if !q.hierarchy.nodes.is_empty() {
+        sql.push(
+            " UNION ALL SELECT NULL,value->>'id',value->>'name',lower(value->>'name'),NULL,
+            lower(value->>'name'),value->>'kind',value->>'parent',NULL,NULL,NULL FROM json_each(",
+        )
+        .push_bind(json!(q.hierarchy.nodes).to_string())
+        .push(")");
+    }
+    sql.push(") ");
 }
 
 // Tracks inside a disc folder such as `Disc 2` sit under the album folder only indirectly, and
@@ -176,7 +198,9 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         "SELECT m.item_id FROM music_tracks m WHERE m.item_id NOT IN (SELECT child FROM extras) AND "
     };
     if !excluded.is_empty() {
-        push_in(sql.push(" AND NOT "), "entry.id", &excluded);
+        sql.push(" AND (entry.kind!='MusicArtist' OR NOT ");
+        push_in(sql, "entry.id", &excluded);
+        sql.push(")");
         sql.push(" AND entry.id NOT IN (").push(tracks).push("(");
         push_in(sql, "m.artist_id", &excluded);
         push_in(sql.push(" OR "), "m.album_artist_id", &excluded);
@@ -191,6 +215,12 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     let music_only = artist_filters.iter().any(|(_, v)| !v.is_empty())
         || q.album_artists_only
         || !q.related.is_empty();
+    if music_only && q.include_item_types.is_empty() && q.hierarchy.music {
+        sql.push(" AND entry.kind!='MusicArtist'");
+        if !q.albums.is_empty() || !guids(&q.album_ids).is_empty() {
+            sql.push(" AND entry.kind!='MusicAlbum'");
+        }
+    }
     if !music_only
         && !scoped
         && years.is_empty()
@@ -426,6 +456,9 @@ async fn list(
             json!({"Items":[],"TotalRecordCount":0,"StartIndex":q.start_index}),
         ));
     }
+    // Artist and genre endpoints accept the rating parameter but do not apply
+    // the /Items rating filter to these virtual entities.
+    q.min_community_rating = None;
     q.person.clear();
     q.person_ids.clear();
     q.album_artists_only = kind == "AlbumArtist";

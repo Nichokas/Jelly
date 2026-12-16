@@ -13,12 +13,19 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | Client and Instant Mix integration | 1,788 | 71.49% | 713 | 321 |
 | December 16 wizard, playback settings and image editor | 1,789 | 71.53% | 712 | 320 |
 | December 16 search hints, music ordering and TV lineups | 1,798 | 71.89% | 703 | 311 |
+| December 16 recursive browsing, collections and latest media | 1,908 | 76.29% | 593 | 201 |
 
-The largest remaining groups outside the allowlist are response content (53), filter behavior (51) and content negotiation (40). The comparison covers 2,501 cases. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method.
+The largest remaining groups outside the allowlist are content negotiation (40), unknown IDs (30), response field differences (22) and repeated differences inherited from a baseline request (22). The comparison covers 2,501 cases. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method.
 
-The December 16 run found 96 differences for `GetItems`. The first mismatch was the total count in 91 cases, the order in three and the item set in two. The report now includes `page_types` for these differences. It counts the types on the returned page, which can be shorter than the full result.
+The reference server once reported successful collection creation but returned no members. That run matched 1,863 cases. The harness now waits up to 15 seconds for the reference collection to contain both requested movies before comparing responses. A timeout stops the run. This readiness check changes neither the 2,501 cases nor the allowlist.
 
-For `GET /Items?recursive=true`, Jellyfin returned 22 rows and Jelly returned 13. Both returned the same counts for movies, episodes, seasons, series and audio tracks. The nine additional rows in Jellyfin were four folders, one collection, one playlist, the manual playlists folder, one album and one artist. The unfiltered root returned the same five views on both servers. This distinction also affects filters. For `hasSubtitles=true`, both servers returned the movie. Jellyfin also included its collection and two folders.
+Two consecutive runs produced the same set of 593 differing case IDs. The latest run has ten differences for `GetItems`. Six concern individual filters, three concern projected genre items and one concerns the scope of a recursive library request. All measured `GetItemCollections` cases matched.
+
+Before the recursive browsing change, 91 of the 96 differences for `GetItems` first appeared in the total count. The report includes `page_types` for these differences. It counts the types on the returned page, which can be shorter than the full result.
+
+The [hierarchy regression test](../scripts/check_hierarchy.py) uses the same media layout. Both servers now return 22 rows for `GET /Items?recursive=true`, up from 13 on Jelly. The additional rows are four directories, one collection, one playlist, the manual playlists folder, one album and one artist. The test checks each page of four, including the shorter last page. With `hasSubtitles=true`, the result includes the movie, its collection and two directories. A separate account can see only the five rows in the Movies library after restrictions are applied.
+
+For `/Items/Latest`, Jelly now ranks playable items and groups them before applying the page limit. The fixture yields one album, four movies and one series. Scoping to the Movies view still produces a different order for titles with equal timestamps. The comparison uses generated media and does not establish compatibility across all library layouts or clients.
 
 The rest of this document records the original run and its investigation. Some findings below have since been fixed.
 
