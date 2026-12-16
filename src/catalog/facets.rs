@@ -245,7 +245,7 @@ async fn list(
         } else {
             let search_low = search.to_ascii_lowercase();
             let starts_low = query.name_starts_with.to_ascii_lowercase();
-            let mut matched: Vec<&(String, String)> = all
+            let mut matched: Vec<&(Box<str>, Box<str>)> = all
                 .iter()
                 .filter(|(_, name)| {
                     (search_low.is_empty() || name.to_ascii_lowercase().contains(&search_low))

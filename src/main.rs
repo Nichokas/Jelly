@@ -169,9 +169,9 @@ async fn main() -> anyhow::Result<()> {
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .pragma("temp_store", "MEMORY")
-        .pragma("cache_size", "-4096")
-        .pragma("mmap_size", "67108864");
-    let pool_size = cache::effective_cpus().clamp(4, 8) as u32;
+        .pragma("cache_size", "-512")
+        .pragma("mmap_size", "0");
+    let pool_size = cache::effective_cpus().clamp(2, 4) as u32;
     let db = SqlitePoolOptions::new()
         .max_connections(pool_size)
         .connect_with(options)

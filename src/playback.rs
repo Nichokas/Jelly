@@ -16,8 +16,12 @@ use axum::{
 use rand::Rng;
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::SqlitePool;
+use sqlx::{Sqlite, SqlitePool, pool::PoolConnection};
+use std::{collections::HashMap, time::Duration};
 use tokio::sync::{mpsc, oneshot};
+
+const PROGRESS_BATCH_CAP: usize = 512;
+const PROGRESS_CONN_IDLE: Duration = Duration::from_millis(50);
 
 const PROGRESS_UPSERT_SQL: &str =
     "INSERT INTO progress(user_id,item_id,position,played,play_count,last_played)
@@ -37,103 +41,320 @@ struct ProgressWrite {
     reply: oneshot::Sender<Result<(), sqlx::Error>>,
 }
 
-/// Durable SQLite group-commit writer for `/Sessions/Playing*` progress reports.
-/// Coalesces concurrent in-flight writes into a single `BEGIN IMMEDIATE ... COMMIT`
-/// transaction and notifies callers only after the commit succeeds and the in-memory
-/// cache is updated in exact FIFO order.
+pub struct SaveDataOp {
+    pub user_id: String,
+    pub item_id: String,
+    pub rating: Option<f64>,
+    pub replace_rating: bool,
+    pub is_favorite: Option<bool>,
+    pub played: Option<bool>,
+    pub play_count: Option<i32>,
+    pub position: Option<i64>,
+    pub last_played: Option<String>,
+}
+
+enum ProgressOp {
+    Report(ProgressWrite),
+    Mark {
+        user_id: String,
+        item_id: String,
+        is_played: bool,
+        set: bool,
+        reply: oneshot::Sender<Result<bool, sqlx::Error>>,
+    },
+    SaveData {
+        op: SaveDataOp,
+        reply: oneshot::Sender<Result<bool, sqlx::Error>>,
+    },
+}
+
+/// Returns the indices in `batch` that must execute in SQLite to produce the
+/// exact same final row state (including `play_count` transitions) as executing
+/// every write sequentially.
+///
+/// When every write for a `(user_id, item_id)` in the batch has `finished == false`,
+/// only the last write for that key needs to hit SQLite (all earlier writes for that
+/// key would be immediately overwritten with zero `play_count` change). If any write
+/// for a key has `finished == true`, every write for that key is preserved in FIFO order.
+fn plan_batch_indices(batch: &[ProgressWrite]) -> Vec<usize> {
+    if batch.len() <= 1 {
+        return (0..batch.len()).collect();
+    }
+    let mut keys: HashMap<(&str, &str), (usize, bool)> =
+        HashMap::with_capacity(batch.len().min(64));
+    for (i, w) in batch.iter().enumerate() {
+        keys.entry((w.user_id.as_str(), w.item_id.as_str()))
+            .and_modify(|(last, any_finished)| {
+                *last = i;
+                *any_finished |= w.finished;
+            })
+            .or_insert((i, w.finished));
+    }
+    let mut indices = Vec::with_capacity(keys.len());
+    for (i, w) in batch.iter().enumerate() {
+        let &(last, any_finished) = &keys[&(w.user_id.as_str(), w.item_id.as_str())];
+        if any_finished || i == last {
+            indices.push(i);
+        }
+    }
+    indices
+}
+
+async fn execute_upsert(
+    conn: &mut PoolConnection<Sqlite>,
+    w: &ProgressWrite,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(PROGRESS_UPSERT_SQL)
+        .bind(&w.user_id)
+        .bind(&w.item_id)
+        .bind(w.position)
+        .bind(w.finished)
+        .bind(&w.now)
+        .execute(&mut **conn)
+        .await?;
+    Ok(())
+}
+
+/// Durable SQLite group-commit writer for all `progress` table mutations
+/// (`/Sessions/Playing*`, `/UserFavoriteItems`, `/UserPlayedItems`, and `/UserItems/*/UserData`).
+/// Keeps a dedicated SQLite connection pinned while active (for hot prepared statements
+/// and zero pool checkout contention), coalesces redundant non-finishing playback reports per
+/// `(user_id, item_id)` within each batch, commits multi-row batches in a single
+/// `BEGIN IMMEDIATE ... COMMIT` transaction, and publishes cache updates in exact FIFO order
+/// after durable commit so concurrent reports and manual edits can never contradict SQLite.
 #[derive(Clone)]
 pub struct ProgressWriter {
-    tx: mpsc::UnboundedSender<ProgressWrite>,
+    tx: mpsc::UnboundedSender<ProgressOp>,
+}
+
+async fn flush_reports(
+    db: &SqlitePool,
+    catalog: &CatalogCache,
+    pinned: &mut Option<PoolConnection<Sqlite>>,
+    batch: &mut Vec<ProgressWrite>,
+) {
+    if batch.is_empty() {
+        return;
+    }
+    let indices = plan_batch_indices(batch);
+    let committed = async {
+        if pinned.is_none() {
+            *pinned = Some(db.acquire().await?);
+        }
+        let conn = pinned.as_mut().unwrap();
+        if indices.len() == 1 {
+            execute_upsert(conn, &batch[indices[0]]).await
+        } else {
+            sqlx::query("BEGIN IMMEDIATE").execute(&mut **conn).await?;
+            for &idx in &indices {
+                if let Err(err) = execute_upsert(conn, &batch[idx]).await {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut **conn).await;
+                    return Err(err);
+                }
+            }
+            if let Err(err) = sqlx::query("COMMIT").execute(&mut **conn).await {
+                let _ = sqlx::query("ROLLBACK").execute(&mut **conn).await;
+                return Err(err);
+            }
+            Ok(())
+        }
+    }
+    .await;
+
+    if committed.is_ok() {
+        for &idx in &indices {
+            apply_cached_progress(catalog, &batch[idx]);
+        }
+        for w in batch.drain(..) {
+            let _ = w.reply.send(Ok(()));
+        }
+    } else {
+        *pinned = None;
+        for w in batch.drain(..) {
+            let res = sqlx::query(PROGRESS_UPSERT_SQL)
+                .bind(&w.user_id)
+                .bind(&w.item_id)
+                .bind(w.position)
+                .bind(w.finished)
+                .bind(&w.now)
+                .execute(db)
+                .await;
+            match res {
+                Ok(_) => {
+                    apply_cached_progress(catalog, &w);
+                    let _ = w.reply.send(Ok(()));
+                }
+                Err(err) => {
+                    let _ = w.reply.send(Err(err));
+                }
+            }
+        }
+    }
 }
 
 impl ProgressWriter {
     pub fn spawn(db: SqlitePool, catalog: CatalogCache) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<ProgressWrite>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<ProgressOp>();
         tokio::spawn(async move {
-            let mut batch: Vec<ProgressWrite> = Vec::with_capacity(64);
-            while let Some(first) = rx.recv().await {
-                batch.clear();
-                batch.push(first);
-                while batch.len() < 256 {
+            let mut pending: Vec<ProgressOp> = Vec::with_capacity(64);
+            let mut report_batch: Vec<ProgressWrite> = Vec::with_capacity(64);
+            let mut pinned: Option<PoolConnection<Sqlite>> = None;
+            loop {
+                let first = if pinned.is_some() {
+                    match tokio::time::timeout(PROGRESS_CONN_IDLE, rx.recv()).await {
+                        Ok(Some(first)) => first,
+                        Ok(None) => break,
+                        Err(_) => {
+                            pinned = None;
+                            match rx.recv().await {
+                                Some(first) => first,
+                                None => break,
+                            }
+                        }
+                    }
+                } else {
+                    match rx.recv().await {
+                        Some(first) => first,
+                        None => break,
+                    }
+                };
+
+                pending.clear();
+                pending.push(first);
+                while pending.len() < PROGRESS_BATCH_CAP {
                     match rx.try_recv() {
-                        Ok(w) => batch.push(w),
+                        Ok(op) => pending.push(op),
                         Err(_) => break,
                     }
                 }
-                if batch.len() == 1 {
-                    let w = batch.pop().unwrap();
-                    let res = sqlx::query(PROGRESS_UPSERT_SQL)
-                        .bind(&w.user_id)
-                        .bind(&w.item_id)
-                        .bind(w.position)
-                        .bind(w.finished)
-                        .bind(&w.now)
-                        .execute(&db)
-                        .await;
-                    match res {
-                        Ok(_) => {
-                            apply_cached_progress(&catalog, &w);
-                            let _ = w.reply.send(Ok(()));
-                        }
-                        Err(err) => {
-                            let _ = w.reply.send(Err(err));
-                        }
-                    }
-                    continue;
-                }
 
-                let committed = async {
-                    let mut conn = db.acquire().await?;
-                    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-                    for w in &batch {
-                        if let Err(err) = sqlx::query(PROGRESS_UPSERT_SQL)
-                            .bind(&w.user_id)
-                            .bind(&w.item_id)
-                            .bind(w.position)
-                            .bind(w.finished)
-                            .bind(&w.now)
-                            .execute(&mut *conn)
-                            .await
-                        {
-                            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                            return Err(err);
-                        }
-                    }
-                    if let Err(err) = sqlx::query("COMMIT").execute(&mut *conn).await {
-                        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-                        return Err(err);
-                    }
-                    Ok(())
-                }
-                .await;
-
-                if committed.is_ok() {
-                    for w in batch.drain(..) {
-                        apply_cached_progress(&catalog, &w);
-                        let _ = w.reply.send(Ok(()));
-                    }
-                } else {
-                    // Fallback: run individually so one failing row never poisons the rest.
-                    for w in batch.drain(..) {
-                        let res = sqlx::query(PROGRESS_UPSERT_SQL)
-                            .bind(&w.user_id)
-                            .bind(&w.item_id)
-                            .bind(w.position)
-                            .bind(w.finished)
-                            .bind(&w.now)
-                            .execute(&db)
+                for op in pending.drain(..) {
+                    match op {
+                        ProgressOp::Report(w) => report_batch.push(w),
+                        ProgressOp::Mark {
+                            user_id,
+                            item_id,
+                            is_played,
+                            set,
+                            reply,
+                        } => {
+                            flush_reports(&db, &catalog, &mut pinned, &mut report_batch).await;
+                            let statement = if is_played {
+                                "INSERT INTO progress(user_id,item_id,played,play_count) SELECT ?1,id,?2,?2 FROM items WHERE id=?3
+                                 ON CONFLICT(user_id,item_id) DO UPDATE SET position=0, played=excluded.played,
+                                 play_count=CASE WHEN excluded.played THEN max(1,progress.play_count) ELSE 0 END"
+                            } else {
+                                "INSERT INTO progress(user_id,item_id,favorite) SELECT ?,id,? FROM items WHERE id=?
+                                 ON CONFLICT(user_id,item_id) DO UPDATE SET favorite=excluded.favorite"
+                            };
+                            let res = async {
+                                if pinned.is_none() {
+                                    pinned = Some(db.acquire().await?);
+                                }
+                                let conn = pinned.as_mut().unwrap();
+                                sqlx::query(statement)
+                                    .bind(&user_id)
+                                    .bind(set)
+                                    .bind(&item_id)
+                                    .execute(&mut **conn)
+                                    .await
+                            }
                             .await;
-                        match res {
-                            Ok(_) => {
-                                apply_cached_progress(&catalog, &w);
-                                let _ = w.reply.send(Ok(()));
+                            match res {
+                                Ok(done) => {
+                                    let changed = done.rows_affected() > 0;
+                                    if changed {
+                                        catalog.update_progress(&user_id, &item_id, |entry| {
+                                            if is_played {
+                                                entry.position = 0;
+                                                entry.played = set;
+                                                entry.play_count =
+                                                    if set { entry.play_count.max(1) } else { 0 };
+                                            } else {
+                                                entry.favorite = set;
+                                            }
+                                        });
+                                    }
+                                    let _ = reply.send(Ok(changed));
+                                }
+                                Err(err) => {
+                                    pinned = None;
+                                    let _ = reply.send(Err(err));
+                                }
                             }
-                            Err(err) => {
-                                let _ = w.reply.send(Err(err));
+                        }
+                        ProgressOp::SaveData { op, reply } => {
+                            flush_reports(&db, &catalog, &mut pinned, &mut report_batch).await;
+                            let res = async {
+                                if pinned.is_none() {
+                                    pinned = Some(db.acquire().await?);
+                                }
+                                let conn = pinned.as_mut().unwrap();
+                                sqlx::query(
+                                    "INSERT INTO progress(user_id,item_id,rating,favorite,played,play_count,position,last_played)
+                                     SELECT ?1,id,?2,coalesce(?3,0),coalesce(?4,0),coalesce(?5,0),coalesce(?6,0),?7
+                                     FROM items WHERE id=?8
+                                     ON CONFLICT(user_id,item_id) DO UPDATE SET
+                                        rating=CASE WHEN ?9 THEN ?2 ELSE coalesce(?2,rating) END,
+                                        favorite=coalesce(?3,favorite), played=coalesce(?4,played),
+                                        play_count=coalesce(?5,play_count), position=coalesce(?6,position),
+                                        last_played=coalesce(?7,last_played)",
+                                )
+                                .bind(&op.user_id)
+                                .bind(op.rating)
+                                .bind(op.is_favorite)
+                                .bind(op.played)
+                                .bind(op.play_count)
+                                .bind(op.position)
+                                .bind(&op.last_played)
+                                .bind(&op.item_id)
+                                .bind(op.replace_rating)
+                                .execute(&mut **conn)
+                                .await
+                            }
+                            .await;
+                            match res {
+                                Ok(done) => {
+                                    let changed = done.rows_affected() > 0;
+                                    if changed {
+                                        catalog.update_progress(
+                                            &op.user_id,
+                                            &op.item_id,
+                                            |entry| {
+                                                if op.replace_rating {
+                                                    entry.rating = op.rating;
+                                                } else if let Some(r) = op.rating {
+                                                    entry.rating = Some(r);
+                                                }
+                                                if let Some(fav) = op.is_favorite {
+                                                    entry.favorite = fav;
+                                                }
+                                                if let Some(p) = op.played {
+                                                    entry.played = p;
+                                                }
+                                                if let Some(pc) = op.play_count {
+                                                    entry.play_count = i64::from(pc);
+                                                }
+                                                if let Some(pos) = op.position {
+                                                    entry.position = pos;
+                                                }
+                                                if let Some(lp) = op.last_played {
+                                                    entry.last_played = Some(lp);
+                                                }
+                                            },
+                                        );
+                                    }
+                                    let _ = reply.send(Ok(changed));
+                                }
+                                Err(err) => {
+                                    pinned = None;
+                                    let _ = reply.send(Err(err));
+                                }
                             }
                         }
                     }
                 }
+                flush_reports(&db, &catalog, &mut pinned, &mut report_batch).await;
             }
         });
         Self { tx }
@@ -149,14 +370,46 @@ impl ProgressWriter {
     ) -> ApiResult<()> {
         let (reply, rx) = oneshot::channel();
         self.tx
-            .send(ProgressWrite {
+            .send(ProgressOp::Report(ProgressWrite {
                 user_id,
                 item_id,
                 position,
                 finished,
                 now,
                 reply,
+            }))
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        rx.await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+            .map_err(ApiError::from)
+    }
+
+    pub async fn mark(
+        &self,
+        user_id: String,
+        item_id: String,
+        is_played: bool,
+        set: bool,
+    ) -> ApiResult<bool> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ProgressOp::Mark {
+                user_id,
+                item_id,
+                is_played,
+                set,
+                reply,
             })
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        rx.await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+            .map_err(ApiError::from)
+    }
+
+    pub async fn save_data(&self, op: SaveDataOp) -> ApiResult<bool> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ProgressOp::SaveData { op, reply })
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         rx.await
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
@@ -438,30 +691,201 @@ async fn mark(
     method: axum::http::Method,
 ) -> ApiResult<Response> {
     let set = method == axum::http::Method::POST;
-    let statement = match flag {
-        Flag::Favorite => "INSERT INTO progress(user_id,item_id,favorite) SELECT ?,id,? FROM items WHERE id=?
-            ON CONFLICT(user_id,item_id) DO UPDATE SET favorite=excluded.favorite",
-        Flag::Played => "INSERT INTO progress(user_id,item_id,played,play_count) SELECT ?1,id,?2,?2 FROM items WHERE id=?3
-            ON CONFLICT(user_id,item_id) DO UPDATE SET position=0, played=excluded.played,
-            play_count=CASE WHEN excluded.played THEN max(1,progress.play_count) ELSE 0 END",
-    };
     let clean_id = id.replace('-', "");
-    let changed = sqlx::query(statement)
-        .bind(&user.id)
-        .bind(set)
-        .bind(&clean_id)
-        .execute(&app.db)
+    app.progress_writer
+        .mark(user.id.clone(), clean_id, matches!(flag, Flag::Played), set)
         .await?;
-    if changed.rows_affected() > 0 {
-        app.catalog
-            .update_progress(&user.id, &clean_id, |entry| match flag {
-                Flag::Favorite => entry.favorite = set,
-                Flag::Played => {
-                    entry.position = 0;
-                    entry.played = set;
-                    entry.play_count = if set { entry.play_count.max(1) } else { 0 };
-                }
-            });
-    }
     catalog::user_data(State(app), Extension(user), Path(id)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    fn mk_write(user: &str, item: &str, position: i64, finished: bool) -> ProgressWrite {
+        let (reply, _rx) = oneshot::channel();
+        ProgressWrite {
+            user_id: user.into(),
+            item_id: item.into(),
+            position,
+            finished,
+            now: "2026-01-01T00:00:00Z".into(),
+            reply,
+        }
+    }
+
+    #[test]
+    fn coalesces_repeated_non_finishing_writes() {
+        let batch = vec![
+            mk_write("u1", "i1", 10, false),
+            mk_write("u1", "i1", 20, false),
+            mk_write("u1", "i1", 30, false),
+        ];
+        assert_eq!(plan_batch_indices(&batch), vec![2]);
+    }
+
+    #[test]
+    fn coalesces_independently_per_user_and_item() {
+        let batch = vec![
+            mk_write("u1", "i1", 10, false),
+            mk_write("u2", "i1", 100, false),
+            mk_write("u1", "i1", 20, false),
+            mk_write("u1", "i2", 5, false),
+            mk_write("u2", "i1", 200, false),
+        ];
+        assert_eq!(plan_batch_indices(&batch), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn preserves_fifo_order_when_any_write_for_key_is_finished() {
+        // Key (u1, i1) has false -> true -> false: all 3 must execute in order.
+        // Key (u2, i2) has false -> false: collapses to its last index (4).
+        let batch = vec![
+            mk_write("u1", "i1", 10, false),
+            mk_write("u2", "i2", 1, false),
+            mk_write("u1", "i1", 0, true),
+            mk_write("u1", "i1", 5, false),
+            mk_write("u2", "i2", 2, false),
+        ];
+        assert_eq!(plan_batch_indices(&batch), vec![0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn preserves_consecutive_true_writes() {
+        let batch = vec![mk_write("u1", "i1", 0, true), mk_write("u1", "i1", 0, true)];
+        assert_eq!(plan_batch_indices(&batch), vec![0, 1]);
+    }
+
+    #[tokio::test]
+    async fn writer_commits_coalesced_and_finished_transitions_accurately() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE progress (
+                user_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                position INTEGER NOT NULL DEFAULT 0,
+                played INTEGER NOT NULL DEFAULT 0,
+                play_count INTEGER NOT NULL DEFAULT 0,
+                favorite INTEGER NOT NULL DEFAULT 0,
+                last_played TEXT,
+                rating REAL,
+                PRIMARY KEY (user_id, item_id)
+            )",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let writer = ProgressWriter::spawn(db.clone(), CatalogCache::default());
+
+        // Fire a burst of non-finishing writes concurrently; last position must be durable.
+        let mut futs = Vec::new();
+        for pos in 1..=32 {
+            futs.push(writer.write(
+                "u1".into(),
+                "i1".into(),
+                pos * 1000,
+                false,
+                format!("2026-01-01T00:00:{pos:02}Z"),
+            ));
+        }
+        for fut in futs {
+            assert!(fut.await.is_ok());
+        }
+        let (pos, played, count): (i64, bool, i64) = sqlx::query_as(
+            "SELECT position, played, play_count FROM progress WHERE user_id='u1' AND item_id='i1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!((pos, played, count), (32_000, false, 0));
+
+        // Now queue false -> true -> false -> true in the same batch window.
+        let (r1, r2, r3, r4) = tokio::join!(
+            writer.write("u1".into(), "i1".into(), 100, false, "t1".into()),
+            writer.write("u1".into(), "i1".into(), 0, true, "t2".into()),
+            writer.write("u1".into(), "i1".into(), 200, false, "t3".into()),
+            writer.write("u1".into(), "i1".into(), 0, true, "t4".into()),
+        );
+        assert!(r1.is_ok());
+        assert!(r2.is_ok());
+        assert!(r3.is_ok());
+        assert!(r4.is_ok());
+
+        let (pos, played, count): (i64, bool, i64) = sqlx::query_as(
+            "SELECT position, played, play_count FROM progress WHERE user_id='u1' AND item_id='i1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!((pos, played, count), (0, true, 2));
+    }
+
+    #[tokio::test]
+    async fn writer_orders_overlapping_report_and_manual_mark_consistently() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (id TEXT PRIMARY KEY)")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO items(id) VALUES ('i1')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE progress (
+                user_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                position INTEGER NOT NULL DEFAULT 0,
+                played INTEGER NOT NULL DEFAULT 0,
+                play_count INTEGER NOT NULL DEFAULT 0,
+                favorite INTEGER NOT NULL DEFAULT 0,
+                last_played TEXT,
+                rating REAL,
+                PRIMARY KEY (user_id, item_id)
+            )",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+
+        let catalog = CatalogCache::default();
+        // Prime user progress cache so `update_progress` mutates it live.
+        assert!(catalog.user_progress(&db, "u1").await.is_ok());
+        let writer = ProgressWriter::spawn(db.clone(), catalog.clone());
+
+        // Overlap playback report followed by manual Played mark in the same queue window.
+        let (r1, r2) = tokio::join!(
+            writer.write("u1".into(), "i1".into(), 50_000, false, "t1".into()),
+            writer.mark("u1".into(), "i1".into(), true, true),
+        );
+        assert!(r1.is_ok());
+        assert!(r2.ok().unwrap());
+
+        let (db_pos, db_played, db_count): (i64, bool, i64) = sqlx::query_as(
+            "SELECT position, played, play_count FROM progress WHERE user_id='u1' AND item_id='i1'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        let cached = catalog
+            .with_user_progress(&db, "u1", |m| m.get("i1").cloned().unwrap())
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!((db_pos, db_played, db_count), (0, true, 1));
+        assert_eq!(
+            (cached.position, cached.played, cached.play_count),
+            (db_pos, db_played, db_count)
+        );
+    }
 }

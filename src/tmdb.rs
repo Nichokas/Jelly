@@ -64,11 +64,7 @@ impl Provider {
         })))
     }
 
-    async fn fetch(&self, request: RequestBuilder, limit: usize) -> ApiResult<Vec<u8>> {
-        let _slot = self
-            .slots
-            .try_acquire()
-            .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+    async fn fetch_unlocked(&self, request: RequestBuilder, limit: usize) -> ApiResult<Vec<u8>> {
         let mut response = request.send().await.map_err(|_| UPSTREAM)?;
         match response.status() {
             StatusCode::OK => (),
@@ -93,6 +89,14 @@ impl Provider {
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
+    }
+
+    async fn fetch(&self, request: RequestBuilder, limit: usize) -> ApiResult<Vec<u8>> {
+        let _slot = self
+            .slots
+            .try_acquire()
+            .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+        self.fetch_unlocked(request, limit).await
     }
 
     async fn api(&self, path: &str, params: &[(&str, &str)]) -> ApiResult<Value> {

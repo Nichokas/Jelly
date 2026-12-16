@@ -12,10 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::QueryBuilder;
 use std::collections::{HashMap, HashSet};
-use tokio::{
-    io::{AsyncReadExt, BufReader},
-    task,
-};
+use tokio::{io::AsyncReadExt, task};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
@@ -295,6 +292,12 @@ async fn serve(
         tag,
         size: length,
     } = picture;
+    struct LocalSource {
+        file: std::fs::File,
+        prefix: [u8; 16],
+        prefix_len: usize,
+    }
+
     const INLINE_IMAGE_LIMIT: u64 = 2 * 1024 * 1024;
     let (source, local, inline_bytes) = match &origin {
         Origin::Downloaded { path, .. } | Origin::Uploaded(path) => (
@@ -313,21 +316,17 @@ async fn serve(
                 && length <= INLINE_IMAGE_LIMIT
                 && !headers.contains_key(header::IF_NONE_MATCH)
                 && !has_variant_params;
-            let (source, file, bytes) = task::spawn_blocking(move || -> ApiResult<_> {
+            let (source, local_file, bytes) = task::spawn_blocking(move || -> ApiResult<_> {
                 use std::io::Read;
                 let (mut std_file, actual) = open_media_std(&media, &local_path)?;
                 if actual != length {
                     return Err(ApiError(StatusCode::NOT_FOUND));
                 }
                 if read_all {
-                    let mut buf = Vec::with_capacity(length as usize);
-                    (&mut std_file)
-                        .take(length)
-                        .read_to_end(&mut buf)
+                    let mut buf = vec![0u8; length as usize];
+                    std_file
+                        .read_exact(&mut buf)
                         .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-                    if buf.len() as u64 != length {
-                        return Err(ApiError(StatusCode::NOT_FOUND));
-                    }
                     let source =
                         image_format(&local_path, &buf).ok_or(ApiError(StatusCode::NOT_FOUND))?;
                     Ok((source, None, Some(buf)))
@@ -338,16 +337,20 @@ async fn serve(
                         .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
                     let source = image_format(&local_path, &prefix[..n])
                         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-                    use std::io::{Seek, SeekFrom};
-                    std_file
-                        .seek(SeekFrom::Start(0))
-                        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-                    Ok((source, Some(tokio::fs::File::from_std(std_file)), None))
+                    Ok((
+                        source,
+                        Some(LocalSource {
+                            file: std_file,
+                            prefix,
+                            prefix_len: n,
+                        }),
+                        None,
+                    ))
                 }
             })
             .await
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-            (source, file.map(BufReader::new), bytes)
+            (source, local_file, bytes)
         }
     };
     let variant = variants::Variant::new(&tag, source, query);
@@ -387,17 +390,23 @@ async fn serve(
         let input = async {
             if let Some(bytes) = inline_bytes {
                 Ok(bytes)
-            } else if let Some(reader) = local {
-                let mut bytes = Vec::with_capacity(length as usize);
-                reader
-                    .take(length)
-                    .read_to_end(&mut bytes)
-                    .await
-                    .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-                if bytes.len() as u64 != length {
-                    return Err(ApiError(StatusCode::NOT_FOUND));
-                }
-                Ok(bytes)
+            } else if let Some(mut local) = local {
+                task::spawn_blocking(move || -> ApiResult<Vec<u8>> {
+                    use std::io::Read;
+                    let total = length as usize;
+                    let mut bytes = vec![0u8; total];
+                    let prefix_len = local.prefix_len.min(total);
+                    bytes[..prefix_len].copy_from_slice(&local.prefix[..prefix_len]);
+                    if prefix_len < total {
+                        local
+                            .file
+                            .read_exact(&mut bytes[prefix_len..])
+                            .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+                    }
+                    Ok(bytes)
+                })
+                .await
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
             } else {
                 stored.await
             }
@@ -409,8 +418,21 @@ async fn serve(
             Body::empty()
         } else if let Some(bytes) = inline_bytes {
             Body::from(bytes)
-        } else if let Some(reader) = local {
-            Body::from_stream(ReaderStream::with_capacity(reader.take(length), 256 * 1024))
+        } else if let Some(mut local) = local {
+            let file = task::spawn_blocking(move || -> ApiResult<std::fs::File> {
+                use std::io::{Seek, SeekFrom};
+                local
+                    .file
+                    .seek(SeekFrom::Start(0))
+                    .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+                Ok(local.file)
+            })
+            .await
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+            Body::from_stream(ReaderStream::with_capacity(
+                tokio::fs::File::from_std(file).take(length),
+                256 * 1024,
+            ))
         } else {
             Body::from(stored.await?)
         };

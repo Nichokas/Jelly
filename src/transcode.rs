@@ -87,6 +87,10 @@ pub async fn encode(
             DEMUXERS,
             "-max_streams",
             "128",
+            "-probesize",
+            "1000000",
+            "-analyzeduration",
+            "1000000",
             "-threads",
             &decode_threads,
             "-filter_threads",
@@ -98,8 +102,8 @@ pub async fn encode(
             .arg(format!("{:.7}", ticks as f64 / 10_000_000.0));
     }
     command.args(["-i","/proc/self/fd/0","-map","0:V:0","-map","0:a:0?","-vf"])
-        .arg(format!("scale=w='min(iw,1920)':h='min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2"))
-        .args(["-c:v","libx264","-preset","veryfast","-threads",&encode_threads,"-pix_fmt","yuv420p","-b:v"])
+        .arg(format!("scale=w='min(iw,1920)':h='min(ih,{height})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear"))
+        .args(["-c:v","libx264","-preset","veryfast","-tune","zerolatency","-threads",&encode_threads,"-pix_fmt","yuv420p","-b:v"])
         .arg(bitrate.to_string())
         .args(["-c:a","aac","-ac","2","-b:a","128k","-muxdelay","0","-flush_packets","1","-f","mpegts","pipe:1"]);
     let mut process = command
@@ -109,7 +113,7 @@ pub async fn encode(
         .stdout
         .take()
         .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    let mut reader = ReaderStream::with_capacity(output, 256 * 1024);
+    let mut reader = ReaderStream::with_capacity(output, 64 * 1024);
     let first = timeout(Duration::from_secs(30), reader.next())
         .await
         .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT))?

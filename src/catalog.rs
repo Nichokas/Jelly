@@ -1029,27 +1029,31 @@ fn filtered(
 }
 
 fn has_any_facet(
+    snap: &CatalogSnapshot,
     entry: &CachedEntry,
     kind: &'static str,
     names: &str,
     ids: &str,
     delim: char,
 ) -> bool {
-    entry.facets.iter().any(|f| {
+    snap.entry_facet_ids(entry).iter().any(|&fid| {
+        let f = &snap.facet_pool[fid as usize];
         if f.kind != kind {
             return false;
         }
+        let fname = snap.str_span(f.name);
         let name_ok = names.is_empty()
             || names
                 .split(delim)
-                .any(|v| v.trim().eq_ignore_ascii_case(&f.name));
+                .any(|v| v.trim().eq_ignore_ascii_case(fname));
+        let feid = snap.str_span(f.entity_id);
         let id_ok = ids.is_empty()
             || ids.split([',', '|']).any(|v| {
                 let v = v.trim();
                 if v.contains('-') {
-                    v.replace('-', "").eq_ignore_ascii_case(&f.entity_id)
+                    v.replace('-', "").eq_ignore_ascii_case(feid)
                 } else {
-                    v.eq_ignore_ascii_case(&f.entity_id)
+                    v.eq_ignore_ascii_case(feid)
                 }
             });
         name_ok && id_ok
@@ -1087,9 +1091,8 @@ fn can_use_fast_catalog(snap: &CatalogSnapshot, query: &Browse, page: &Page) -> 
         let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
         if !matches!(parent.as_str(), MOVIES | MUSIC | TV) {
             let is_known_folder = snap
-                .by_id
                 .get(&parent)
-                .is_some_and(|&i| matches!(snap.entries[i].kind, "Series" | "Season"));
+                .is_some_and(|e| matches!(e.kind, "Series" | "Season"));
             if !is_known_folder {
                 return false;
             }
@@ -1148,7 +1151,7 @@ fn collect_fast_candidates(
     query: &Browse,
     page: &Page,
     progress: Option<&HashMap<String, ProgressEntry>>,
-) -> Vec<usize> {
+) -> Vec<u32> {
     let resume = matches!(page, Page::Resume) || contains(&query.filters, "IsResumable");
     let favorite = query
         .is_favorite
@@ -1180,8 +1183,8 @@ fn collect_fast_candidates(
     let mut already_studio = false;
     let mut already_person = false;
     let mut already_year = false;
-    let search_hits: Vec<usize>;
-    let base: &[usize] = if !query.search_term.is_empty()
+    let search_hits: Vec<u32>;
+    let base: &[u32] = if !query.search_term.is_empty()
         && series_id.is_empty()
         && season_id.is_empty()
         && query.person_ids.is_empty()
@@ -1195,15 +1198,15 @@ fn collect_fast_candidates(
             .search_spans
             .iter()
             .filter_map(|sp| {
-                let s = &blob[sp.start as usize..(sp.start + sp.len) as usize];
+                let s = &blob[sp.start as usize..sp.start as usize + sp.len as usize];
                 if bytes_contains(s, term) {
-                    return Some(sp.entry_idx as usize);
+                    return Some(sp.entry_idx);
                 }
                 if sp.joined_len > 0 {
-                    let j =
-                        &blob[sp.joined_start as usize..(sp.joined_start + sp.joined_len) as usize];
+                    let j = &blob[sp.joined_start as usize
+                        ..sp.joined_start as usize + sp.joined_len as usize];
                     if bytes_contains(j, term) {
-                        return Some(sp.entry_idx as usize);
+                        return Some(sp.entry_idx);
                     }
                 }
                 None
@@ -1211,57 +1214,36 @@ fn collect_fast_candidates(
             .collect();
         &search_hits
     } else if !series_id.is_empty() {
-        snap.by_series.get(&series_id).map_or(&[], Vec::as_slice)
+        snap.by_series
+            .get(series_id.as_str())
+            .map_or(&[], Vec::as_slice)
     } else if !season_id.is_empty() {
-        snap.by_parent.get(&season_id).map_or(&[], Vec::as_slice)
+        snap.by_parent
+            .get(season_id.as_str())
+            .map_or(&[], Vec::as_slice)
     } else if !query.person_ids.is_empty() && !query.person_ids.contains([',', '|']) {
         already_person = query.person.is_empty();
-        snap.facet_by_id
-            .get(&(
-                "Person",
-                query
-                    .person_ids
-                    .trim()
-                    .replace('-', "")
-                    .to_ascii_lowercase(),
-            ))
-            .map_or(&[], Vec::as_slice)
+        snap.facet_by_id_slice("Person", &query.person_ids)
     } else if !query.studio_ids.is_empty() && !query.studio_ids.contains([',', '|']) {
         already_studio = query.studios.is_empty();
-        snap.facet_by_id
-            .get(&(
-                "Studio",
-                query
-                    .studio_ids
-                    .trim()
-                    .replace('-', "")
-                    .to_ascii_lowercase(),
-            ))
-            .map_or(&[], Vec::as_slice)
+        snap.facet_by_id_slice("Studio", &query.studio_ids)
     } else if !query.genre_ids.is_empty() && !query.genre_ids.contains([',', '|']) {
         already_genre = query.genres.is_empty();
-        snap.facet_by_id
-            .get(&(
-                "Genre",
-                query.genre_ids.trim().replace('-', "").to_ascii_lowercase(),
-            ))
-            .map_or(&[], Vec::as_slice)
+        snap.facet_by_id_slice("Genre", &query.genre_ids)
     } else if !query.genres.is_empty() && !query.genres.contains('|') {
         already_genre = query.genre_ids.is_empty();
-        snap.facet_by_name
-            .get(&("Genre", query.genres.trim().to_ascii_lowercase()))
-            .map_or(&[], Vec::as_slice)
+        snap.facet_by_name_slice("Genre", &query.genres)
     } else if !query.years.is_empty() && !query.years.contains(',') {
         already_year = true;
-        snap.facet_by_name
-            .get(&("Year", query.years.trim().to_ascii_lowercase()))
-            .map_or(&[], Vec::as_slice)
+        snap.facet_by_name_slice("Year", &query.years)
     } else if matches!(page, Page::Latest) && parent.is_empty() {
         &snap.by_added_desc
     } else if parent == MOVIES {
         &snap.movies_by_sort
     } else if !parent.is_empty() && !(parent == TV && recursive) && !recursive {
-        snap.by_parent.get(&parent).map_or(&[], Vec::as_slice)
+        snap.by_parent
+            .get(parent.as_str())
+            .map_or(&[], Vec::as_slice)
     } else if query.include_item_types.eq_ignore_ascii_case("Movie")
         && query.exclude_item_types.is_empty()
     {
@@ -1287,7 +1269,7 @@ fn collect_fast_candidates(
 
     let mut out = Vec::with_capacity(base.len().min(256));
     for &idx in base {
-        let e = &snap.entries[idx];
+        let e = &snap.entries[idx as usize];
         if e.is_extra {
             continue;
         }
@@ -1313,26 +1295,26 @@ fn collect_fast_candidates(
                 }
             }
             MOVIES | MUSIC | TV => {
-                if e.raw_parent_id != parent {
+                if snap.raw_parent_id(e) != parent {
                     continue;
                 }
             }
             _ => {
-                let ok = e.raw_parent_id == parent
-                    || (recursive && e.series_id.as_deref() == Some(parent.as_str()));
+                let ok = snap.raw_parent_id(e) == parent
+                    || (recursive && snap.series_id(e) == Some(parent.as_str()));
                 if !ok {
                     continue;
                 }
             }
         }
-        if !series_id.is_empty() && e.series_id.as_deref() != Some(series_id.as_str()) {
+        if !series_id.is_empty() && snap.series_id(e) != Some(series_id.as_str()) {
             continue;
         }
-        if !season_id.is_empty() && e.raw_parent_id != season_id {
+        if !season_id.is_empty() && snap.raw_parent_id(e) != season_id {
             continue;
         }
         if let Some(s) = query.season
-            && e.season_number != Some(i64::from(s))
+            && e.season_number != i32::try_from(s).ok()
         {
             continue;
         }
@@ -1344,33 +1326,33 @@ fn collect_fast_candidates(
         // Facet filters
         if !already_genre
             && (!query.genres.is_empty() || !query.genre_ids.is_empty())
-            && !has_any_facet(e, "Genre", &query.genres, &query.genre_ids, '|')
+            && !has_any_facet(snap, e, "Genre", &query.genres, &query.genre_ids, '|')
         {
             continue;
         }
         if !already_studio
             && (!query.studios.is_empty() || !query.studio_ids.is_empty())
-            && !has_any_facet(e, "Studio", &query.studios, &query.studio_ids, '|')
+            && !has_any_facet(snap, e, "Studio", &query.studios, &query.studio_ids, '|')
         {
             continue;
         }
         if !already_person
             && (!query.person.is_empty() || !query.person_ids.is_empty())
-            && !has_any_facet(e, "Person", &query.person, &query.person_ids, '|')
+            && !has_any_facet(snap, e, "Person", &query.person, &query.person_ids, '|')
         {
             continue;
         }
-        if !query.tags.is_empty() && !has_any_facet(e, "Tag", &query.tags, "", '|') {
+        if !query.tags.is_empty() && !has_any_facet(snap, e, "Tag", &query.tags, "", '|') {
             continue;
         }
         if !query.official_ratings.is_empty()
-            && !has_any_facet(e, "OfficialRating", &query.official_ratings, "", '|')
+            && !has_any_facet(snap, e, "OfficialRating", &query.official_ratings, "", '|')
         {
             continue;
         }
         if !already_year
             && !query.years.is_empty()
-            && !has_any_facet(e, "Year", &query.years, "", ',')
+            && !has_any_facet(snap, e, "Year", &query.years, "", ',')
         {
             continue;
         }
@@ -1446,9 +1428,9 @@ fn collect_fast_candidates(
         }
         if !already_searched && !query.search_term.is_empty() {
             let term = query.search_term.as_bytes();
-            let matched = bytes_contains(e.search_name.as_bytes(), term)
-                || e.joined_name
-                    .as_deref()
+            let matched = bytes_contains(snap.search_name(e).as_bytes(), term)
+                || snap
+                    .joined_name(e)
                     .is_some_and(|j| bytes_contains(j.as_bytes(), term));
             if !matched {
                 continue;
@@ -1505,18 +1487,18 @@ async fn filters_fast(
     {
         if query.include_item_types.is_empty() {
             let body = if legacy {
-                snap.filters_legacy_all_json.clone()
+                snap.filters_legacy_all_json.as_ref().to_owned()
             } else {
-                snap.filters2_all_json.clone()
+                snap.filters2_all_json.as_ref().to_owned()
             };
             return Ok(Some(
                 ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
             ));
         } else if query.include_item_types.eq_ignore_ascii_case("Movie") {
             let body = if legacy {
-                snap.filters_legacy_movie_json.clone()
+                snap.filters_legacy_movie_json.as_ref().to_owned()
             } else {
-                snap.filters2_movie_json.clone()
+                snap.filters2_movie_json.as_ref().to_owned()
             };
             return Ok(Some(
                 ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
@@ -1524,7 +1506,7 @@ async fn filters_fast(
         }
     }
 
-    let indices: Vec<usize> = if needs_progress {
+    let indices: Vec<u32> = if needs_progress {
         app.catalog
             .with_user_progress(&app.db, &user.id, |prog| {
                 collect_fast_candidates(&snap, query, &Page::Library, Some(prog))
@@ -1545,26 +1527,29 @@ async fn filters_fast(
     let mut sub_langs = BTreeSet::<&str>::new();
 
     for idx in indices {
-        let e = &snap.entries[idx];
-        for f in &e.facets {
+        let e = &snap.entries[idx as usize];
+        for &fid in snap.entry_facet_ids(e) {
+            let f = &snap.facet_pool[fid as usize];
+            let fname = snap.str_span(f.name);
             match f.kind {
                 "Genre" => {
-                    if seen_genres.insert((f.entity_id.as_str(), f.name.as_str())) {
-                        genres.push((f.entity_id.as_str(), f.name.as_str()));
+                    let feid = snap.str_span(f.entity_id);
+                    if seen_genres.insert((feid, fname)) {
+                        genres.push((feid, fname));
                     }
                 }
                 "Tag" => {
-                    if seen_tags.insert(f.name.as_str()) {
-                        tags.push(f.name.as_str());
+                    if seen_tags.insert(fname) {
+                        tags.push(fname);
                     }
                 }
                 "OfficialRating" if legacy => {
-                    if seen_ratings.insert(f.name.as_str()) {
-                        ratings.push(f.name.as_str());
+                    if seen_ratings.insert(fname) {
+                        ratings.push(fname);
                     }
                 }
                 "Year" if legacy => {
-                    if let Ok(y) = f.name.parse::<i32>() {
+                    if let Ok(y) = fname.parse::<i32>() {
                         years.insert(y);
                     }
                 }
@@ -1572,11 +1557,21 @@ async fn filters_fast(
             }
         }
         if !legacy && let Some(pb) = &e.playback {
-            for l in &pb.audio_languages {
-                audio_langs.insert(l.as_str());
-            }
-            for l in &pb.subtitle_languages {
-                sub_langs.insert(l.as_str());
+            for t in &pb.tracks {
+                if let Some(l) = t.language.as_deref()
+                    && !l.is_empty()
+                    && l != "und"
+                {
+                    match t.kind {
+                        crate::cache::TrackKind::Audio => {
+                            audio_langs.insert(l);
+                        }
+                        crate::cache::TrackKind::Subtitle => {
+                            sub_langs.insert(l);
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -1677,7 +1672,7 @@ async fn browse_fast(
         String::new()
     };
 
-    let presorted_slice: Option<&[usize]> = if is_simple_unfiltered {
+    let presorted_slice: Option<&[u32]> = if is_simple_unfiltered {
         match (
             page,
             sort_key,
@@ -1716,11 +1711,15 @@ async fn browse_fast(
     let enable_user_data = query.enable_user_data != Some(false);
     let count_enabled = query.enable_total_record_count != Some(false);
 
-    let render_page = |page_indices: &[usize],
+    let render_page = |page_indices: &[u32],
                        total: usize,
                        prog: &HashMap<String, ProgressEntry>|
      -> Option<String> {
-        if wants_people && page_indices.iter().any(|&i| snap.entries[i].has_people) {
+        if wants_people
+            && page_indices
+                .iter()
+                .any(|&i| snap.entries[i as usize].has_people)
+        {
             return None;
         }
         if matches!(page, Page::Hints) {
@@ -1730,34 +1729,35 @@ async fn browse_fast(
                 if pos > 0 {
                     out.push(',');
                 }
-                let e = &snap.entries[idx];
+                let e = &snap.entries[idx as usize];
+                let music = e.music.as_deref();
                 let idx_num = e
                     .season_number
-                    .map(|s| e.episode_number.unwrap_or(s))
-                    .or(e.music_track);
+                    .map(|s| i64::from(e.episode_number.unwrap_or(s)))
+                    .or_else(|| music.and_then(|m| m.track));
                 let parent_idx = if e.season_number.is_some() && e.episode_number.is_some() {
-                    e.season_number
+                    e.season_number.map(i64::from)
                 } else {
-                    e.music_disc
+                    music.and_then(|m| m.disc)
                 };
                 let hint = json!({
                     "ItemId": e.id,
                     "Id": e.id,
-                    "Name": e.name,
+                    "Name": &*e.name,
                     "MatchedTerm": original_term,
-                    "Album": e.music_album,
-                    "AlbumId": e.music_album_id,
-                    "AlbumArtist": e.music_album_artist,
-                    "Artists": e.music_artists_json.as_deref()
+                    "Album": music.and_then(|m| m.album.as_deref()),
+                    "AlbumId": music.and_then(|m| m.album_id.as_deref()),
+                    "AlbumArtist": music.and_then(|m| m.album_artist.as_deref()),
+                    "Artists": music.and_then(|m| m.artists_json.as_deref())
                         .and_then(|s| serde_json::from_str::<Value>(s).ok())
                         .unwrap_or_else(|| json!([])),
                     "Type": e.kind,
                     "MediaType": e.media_type,
                     "IsFolder": e.child_count.is_some(),
-                    "Series": e.series_name,
+                    "Series": snap.series_name(e),
                     "IndexNumber": idx_num,
                     "ParentIndexNumber": parent_idx,
-                    "PrimaryImageTag": if enable_images { e.primary_image_tag.as_deref() } else { None },
+                    "PrimaryImageTag": if enable_images { snap.primary_image_tag(e) } else { None },
                 });
                 out.push_str(&hint.to_string());
             }
@@ -1774,7 +1774,7 @@ async fn browse_fast(
             if pos > 0 {
                 out.push(',');
             }
-            let e = &snap.entries[idx];
+            let e = &snap.entries[idx as usize];
             let p = if enable_user_data {
                 prog.get(&e.id)
             } else {
@@ -1782,6 +1782,7 @@ async fn browse_fast(
             };
             write_entry_json(
                 &mut out,
+                &snap,
                 e,
                 &query.fields,
                 enable_images,
@@ -1821,8 +1822,8 @@ async fn browse_fast(
 
             if is_fast_pure_search {
                 let need = start.saturating_add(limit);
-                let mut prefix_hits = Vec::with_capacity(need.min(128));
-                let mut other_hits = Vec::with_capacity(need.min(128));
+                let mut prefix_hits: Vec<u32> = Vec::with_capacity(need.min(128));
+                let mut other_hits: Vec<u32> = Vec::with_capacity(need.min(128));
                 let mut prefix_total = 0usize;
                 let mut other_total = 0usize;
                 let term_bytes = query.search_term.as_bytes();
@@ -1830,12 +1831,12 @@ async fn browse_fast(
                 let check_parent_movies = parent_norm == MOVIES;
                 let check_kind_movie = query.include_item_types.eq_ignore_ascii_case("Movie");
                 for sp in &snap.search_spans {
-                    let s = &blob[sp.start as usize..(sp.start + sp.len) as usize];
+                    let s = &blob[sp.start as usize..sp.start as usize + sp.len as usize];
                     let mut matched = bytes_contains(s, term_bytes);
                     let mut is_prefix = matched && s.starts_with(term_bytes);
                     if !is_prefix && sp.joined_len > 0 {
-                        let j = &blob
-                            [sp.joined_start as usize..(sp.joined_start + sp.joined_len) as usize];
+                        let j = &blob[sp.joined_start as usize
+                            ..sp.joined_start as usize + sp.joined_len as usize];
                         if j.starts_with(term_bytes) {
                             matched = true;
                             is_prefix = true;
@@ -1846,11 +1847,12 @@ async fn browse_fast(
                     if !matched {
                         continue;
                     }
-                    let idx = sp.entry_idx as usize;
-                    if check_kind_movie && snap.entries[idx].kind != "Movie" {
+                    let idx = sp.entry_idx;
+                    let e = &snap.entries[idx as usize];
+                    if check_kind_movie && e.kind != "Movie" {
                         continue;
                     }
-                    if check_parent_movies && snap.entries[idx].raw_parent_id != MOVIES {
+                    if check_parent_movies && snap.raw_parent_id(e) != MOVIES {
                         continue;
                     }
                     if is_prefix {
@@ -1866,7 +1868,7 @@ async fn browse_fast(
                     }
                 }
                 let total = prefix_total + other_total;
-                let mut page_vec = Vec::with_capacity(limit.min(total));
+                let mut page_vec: Vec<u32> = Vec::with_capacity(limit.min(total));
                 if start < prefix_total {
                     let p_end = need.min(prefix_hits.len());
                     page_vec.extend_from_slice(&prefix_hits[start..p_end]);
@@ -1902,11 +1904,9 @@ async fn browse_fast(
                 let mut prefix = Vec::new();
                 let mut other = Vec::with_capacity(matched.len());
                 for idx in matched {
-                    let e = &snap.entries[idx];
-                    if e.search_name.starts_with(term)
-                        || e.joined_name
-                            .as_deref()
-                            .is_some_and(|j| j.starts_with(term))
+                    let e = &snap.entries[idx as usize];
+                    if snap.search_name(e).starts_with(term)
+                        || snap.joined_name(e).is_some_and(|j| j.starts_with(term))
                     {
                         prefix.push(idx);
                     } else {
@@ -1917,18 +1917,14 @@ async fn browse_fast(
                 matched = prefix;
             } else if !already_sorted {
                 let term = query.search_term.as_str();
-                let cmp = |&a_idx: &usize, &b_idx: &usize| {
-                    let a = &snap.entries[a_idx];
-                    let b = &snap.entries[b_idx];
+                let cmp = |&a_idx: &u32, &b_idx: &u32| {
+                    let a = &snap.entries[a_idx as usize];
+                    let b = &snap.entries[b_idx as usize];
                     if has_search {
-                        let a_pre = a.search_name.starts_with(term)
-                            || a.joined_name
-                                .as_deref()
-                                .is_some_and(|j| j.starts_with(term));
-                        let b_pre = b.search_name.starts_with(term)
-                            || b.joined_name
-                                .as_deref()
-                                .is_some_and(|j| j.starts_with(term));
+                        let a_pre = snap.search_name(a).starts_with(term)
+                            || snap.joined_name(a).is_some_and(|j| j.starts_with(term));
+                        let b_pre = snap.search_name(b).starts_with(term)
+                            || snap.joined_name(b).is_some_and(|j| j.starts_with(term));
                         match b_pre.cmp(&a_pre) {
                             std::cmp::Ordering::Equal => {}
                             ord => return ord,
@@ -1955,18 +1951,18 @@ async fn browse_fast(
                         }
                         "runtime" => a.duration_ticks.cmp(&b.duration_ticks),
                         "productionyear" => a.production_year.cmp(&b.production_year),
-                        "communityrating" => match (a.community_rating, b.community_rating) {
+                        "communityrating" => match (a.community_rating(), b.community_rating()) {
                             (None, None) => std::cmp::Ordering::Equal,
                             (None, Some(_)) => std::cmp::Ordering::Less,
                             (Some(_), None) => std::cmp::Ordering::Greater,
                             (Some(x), Some(y)) => x.total_cmp(&y),
                         },
-                        "premieredate" => a.premiere_date.cmp(&b.premiere_date),
+                        "premieredate" => snap.premiere_date(a).cmp(&snap.premiere_date(b)),
                         "season_episode" => a
                             .season_number
                             .cmp(&b.season_number)
                             .then_with(|| a.episode_number.cmp(&b.episode_number)),
-                        _ => a.sort_name.cmp(&b.sort_name),
+                        _ => snap.sort_name(a).cmp(snap.sort_name(b)),
                     };
                     let primary = if desc { primary.reverse() } else { primary };
                     primary
@@ -2318,9 +2314,13 @@ async fn detail(
                     .as_ref()
                     .map_or(0, |pb| pb.streams_json.len() * 2 + 256);
                 let mut out = String::with_capacity(
-                    entry.detail_prefix_base.len() + entry.images_fragment.len() + extra + 256,
+                    entry.browse_len as usize
+                        + entry.images_len as usize
+                        + (entry.detail_fields_len as usize * 64)
+                        + extra
+                        + 256,
                 );
-                write_detail_json(&mut out, entry, prog.get(&entry.id));
+                write_detail_json(&mut out, &snap, entry, prog.get(&entry.id));
                 out
             })
             .await?;
@@ -2443,51 +2443,22 @@ async fn save_data(
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
     let clean_id = id.replace('-', "");
-    let result = sqlx::query(
-        "INSERT INTO progress(user_id,item_id,rating,favorite,played,play_count,position,last_played)
-         SELECT ?1,id,?2,coalesce(?3,0),coalesce(?4,0),coalesce(?5,0),coalesce(?6,0),?7
-         FROM items WHERE id=?8
-         ON CONFLICT(user_id,item_id) DO UPDATE SET
-            rating=CASE WHEN ?9 THEN ?2 ELSE coalesce(?2,rating) END,
-            favorite=coalesce(?3,favorite), played=coalesce(?4,played),
-            play_count=coalesce(?5,play_count), position=coalesce(?6,position),
-            last_played=coalesce(?7,last_played)"
-    )
-    .bind(&user.id)
-    .bind(rating)
-    .bind(update.is_favorite)
-    .bind(update.played)
-    .bind(update.play_count)
-    .bind(update.playback_position_ticks)
-    .bind(&update.last_played_date)
-    .bind(&clean_id)
-    .bind(replace_rating)
-    .execute(&app.db)
-    .await?;
-    if result.rows_affected() == 0 {
+    let changed = app
+        .progress_writer
+        .save_data(crate::playback::SaveDataOp {
+            user_id: user.id.clone(),
+            item_id: clean_id,
+            rating,
+            replace_rating,
+            is_favorite: update.is_favorite,
+            played: update.played,
+            play_count: update.play_count,
+            position: update.playback_position_ticks,
+            last_played: update.last_played_date,
+        })
+        .await?;
+    if !changed {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    app.catalog.update_progress(&user.id, &clean_id, |entry| {
-        if replace_rating {
-            entry.rating = rating;
-        } else if let Some(r) = rating {
-            entry.rating = Some(r);
-        }
-        if let Some(fav) = update.is_favorite {
-            entry.favorite = fav;
-        }
-        if let Some(p) = update.played {
-            entry.played = p;
-        }
-        if let Some(pc) = update.play_count {
-            entry.play_count = i64::from(pc);
-        }
-        if let Some(pos) = update.playback_position_ticks {
-            entry.position = pos;
-        }
-        if let Some(lp) = update.last_played_date {
-            entry.last_played = Some(lp);
-        }
-    });
     user_data(State(app), Extension(user), Path(id)).await
 }

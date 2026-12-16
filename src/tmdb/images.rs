@@ -137,12 +137,14 @@ impl Picture {
 }
 
 impl Provider {
-    async fn picture(&self, kind: &str, path: &str) -> ApiResult<Picture> {
+    async fn picture_unlocked(&self, kind: &str, path: &str) -> ApiResult<Picture> {
         let mut target = url(path, "original").ok_or(INVALID)?;
         if let Some(address) = &self.gateway {
             target = format!("http://{address}/t/p/original{path}");
         }
-        let bytes = self.fetch(self.client.get(target), 8 * 1024 * 1024).await?;
+        let bytes = self
+            .fetch_unlocked(self.client.get(target), 8 * 1024 * 1024)
+            .await?;
         let format = image::guess_format(&bytes).map_err(|_| UPSTREAM)?;
         if Some(format) != image::ImageFormat::from_path(path).ok() {
             return Err(UPSTREAM);
@@ -163,6 +165,34 @@ impl Provider {
             path: path.into(),
             bytes,
         })
+    }
+
+    async fn picture(&self, kind: &str, path: &str) -> ApiResult<Picture> {
+        let _slot = self
+            .slots
+            .try_acquire()
+            .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
+        self.picture_unlocked(kind, path).await
+    }
+
+    async fn picture_pair(
+        &self,
+        first: (&str, &str),
+        second: (&str, &str),
+    ) -> ApiResult<Vec<Picture>> {
+        if let Ok(_permits) = self.slots.try_acquire_many(2) {
+            let (a, b) = futures_util::future::try_join(
+                self.picture_unlocked(first.0, first.1),
+                self.picture_unlocked(second.0, second.1),
+            )
+            .await?;
+            Ok(vec![a, b])
+        } else {
+            // Only 1 (or 0) permits available: fetch sequentially so contention never causes a spurious 429.
+            let a = self.picture(first.0, first.1).await?;
+            let b = self.picture(second.0, second.1).await?;
+            Ok(vec![a, b])
+        }
     }
 }
 
@@ -198,12 +228,7 @@ pub(super) async fn defaults(
     let client = provider(app)?;
     match pending.as_slice() {
         [(kind, path)] => Ok(vec![client.picture(kind, path).await?]),
-        [(k1, p1), (k2, p2)] => {
-            let (first, second) =
-                futures_util::future::try_join(client.picture(k1, p1), client.picture(k2, p2))
-                    .await?;
-            Ok(vec![first, second])
-        }
+        [first, second] => client.picture_pair(*first, *second).await,
         _ => unreachable!(),
     }
 }
