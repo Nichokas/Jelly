@@ -10,6 +10,7 @@ argon2 = { version = "0.5", features = ["std"] }
 axum = { version = "0.8", features = ["ws"] }
 cap-std = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = "0.3"
 http-range-header = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

@@ -4,6 +4,7 @@ mod auth;
 mod branding;
 mod cache;
 mod catalog;
+mod compress;
 mod diagnostics;
 mod editor;
 mod extras;
@@ -240,7 +241,9 @@ async fn main() -> anyhow::Result<()> {
     diagnostics::startup(&app, &stats).await?;
     tmdb::start(&app);
     let warm = app.clone();
-    let routes = router(app, address).merge(web);
+    let routes = router(app, address)
+        .merge(web)
+        .layer(middleware::from_fn(compress::gzip));
     println!("{address}");
     tokio::spawn(async move {
         let _ = warm.catalog.snapshot(&warm).await;
