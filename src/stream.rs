@@ -31,8 +31,8 @@ use tokio_util::io::ReaderStream;
 const INLINE_LIMIT: u64 = 512 * 1024;
 const STREAM_CHUNK: usize = 256 * 1024;
 const STREAM_CHANNEL_CAP: usize = 3;
-const POOL_SHARDS: usize = 8;
-const POOL_MAX_PER_SHARD: usize = 5;
+const POOL_SHARDS: usize = 4;
+const POOL_MAX_PER_SHARD: usize = 3;
 
 fn stream_producers() -> &'static Arc<Semaphore> {
     static PRODUCERS: OnceLock<Arc<Semaphore>> = OnceLock::new();
