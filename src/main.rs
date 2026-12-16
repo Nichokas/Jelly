@@ -71,6 +71,7 @@ pub struct App {
     pub login_slots: Arc<tokio::sync::Semaphore>,
     pub encoder: Option<Arc<transcode::Encodings>>,
     pub admin: Option<String>,
+    pub local_setup: Arc<std::sync::atomic::AtomicBool>,
     pub tmdb: Option<Arc<tmdb::Provider>>,
     pub providers: Arc<providers::Providers>,
     pub sessions: sessions::Hub,
@@ -281,6 +282,7 @@ fn router(
         .merge(lyrics::routes())
         .merge(fonts::routes())
         .merge(hls::routes())
+        .merge(transcode::settings::routes())
         .merge(lifecycle::routes(control))
         .merge(livetv::routes())
         .merge(localization::routes())
@@ -388,6 +390,10 @@ async fn main() -> anyhow::Result<()> {
         .connect_with(options)
         .await?;
     let mut schema = db.begin_with("BEGIN IMMEDIATE").await?;
+    // Only the process that creates the database can offer a local first-run wizard.
+    let fresh: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)")
+        .fetch_one(&mut *schema)
+        .await?;
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *schema)
         .await?;
@@ -438,14 +444,14 @@ async fn main() -> anyhow::Result<()> {
         .fetch_one(&db)
         .await?;
     auth::init(&db, &username, &password).await?;
-    configuration::init(
-        &db,
-        env::var("JFRS_SETUP").as_deref() == Ok("1")
-            && env::var("JFRS_ADMIN").as_deref() == Ok("1"),
-    )
-    .await?;
+    let setup = env::var("JFRS_SETUP").as_deref() == Ok("1")
+        && env::var("JFRS_ADMIN").as_deref() == Ok("1");
+    configuration::init(&db, setup).await?;
     drop(password);
     let app = App {
+        local_setup: Arc::new(std::sync::atomic::AtomicBool::new(
+            fresh && setup && address.ip().to_canonical().is_loopback(),
+        )),
         tmdb: tmdb::Provider::configured()?,
         providers: providers::Providers::configured()?,
         admin: (env::var("JFRS_ADMIN").as_deref() == Ok("1")).then_some(username),

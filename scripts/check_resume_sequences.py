@@ -191,5 +191,40 @@ def run(check, directory):
         if item not in [row['Id'] for row in matches['Items']]:
             failures.append('in-progress replay after second restart: missing from played favorite filter')
 
+    system = '/System/Configuration'
+    with check.server(directory, password, settings={'JFRS_ADMIN': '1', 'JFRS_MIN_RESUME_SECONDS': '30'}) as (address, _):
+        token = check.login(address, password)
+        shown = check.request(address, system, token)
+        assert shown['MinResumeDurationSeconds'] == 30
+        assert (shown['MinResumePct'], shown['MaxResumePct']) == (5, 90)
+        assert (shown['MinAudiobookResume'], shown['MaxAudiobookResume']) == (5, 5)
+        for invalid in ({'MaxResumePct': 0}, {'MinResumePct': 101}, {'MinResumeDurationSeconds': -1}):
+            check.request(address, system, token, status=400, data=invalid)
+        # Jellyfin Web saves the entire form. Apply new thresholds to an existing short movie.
+        saved = dict(shown, MinResumePct=15, MaxResumePct=80, MinResumeDurationSeconds=0,
+                     MinAudiobookResume=2, MaxAudiobookResume=3)
+        check.request(address, system, token, status=204, data=saved)
+        item = ids['A film']
+        check.request(address, f'/UserPlayedItems/{item}', token, method='DELETE')
+        start(item, 'custom')
+        duration = rows['A film']['RunTimeTicks']
+        for percent in (14, 15, 80):
+            position = pct(duration, percent)
+            progress(item, 'custom', position)
+            expect_state(f'custom threshold at {percent}%', item, {
+                'Played': False, 'PlaybackPositionTicks': position if percent >= 15 else 0})
+            expect_resume(f'custom threshold at {percent}%', item, percent >= 15)
+
+    with check.server(directory, password) as (address, _):
+        token = check.login(address, password)
+        assert check.request(address, system, token) == saved
+        check.request(address, system, token, data={'MinResumePct': 5}, status=403)
+        start(item, 'custom-restarted')
+        progress(item, 'custom-restarted', pct(duration, 80))
+        expect_state('custom resume after restart', item, {'Played': False, 'PlaybackPositionTicks': pct(duration, 80)})
+        stopped(item, 'custom-restarted', pct(duration, 81))
+        expect_state('custom completion after restart', item, {'Played': True, 'PlaybackPositionTicks': 0})
+        expect_resume('custom completion after restart', item, False)
+
     assert not failures, 'Jellyfin playback compatibility mismatches:\n' + '\n'.join(failures)
     print('PASS: playback history, resume thresholds, stop reports, favorites and replay after restart')

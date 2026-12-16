@@ -10,7 +10,7 @@ use argon2::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -550,6 +550,65 @@ static USER_COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         .join(", ")
 });
 
+/// Only the first-run handlers accept requests without a signed-in administrator.
+#[derive(Clone)]
+pub(crate) struct Setup;
+
+impl FromRequestParts<App> for Setup {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        app: &App,
+    ) -> ApiResult<Self> {
+        if parts.extensions.get::<Self>().is_none() {
+            crate::diagnostics::Admin::from_request_parts(parts, app).await?;
+        }
+        Ok(Self)
+    }
+}
+
+fn local_wizard(request: &Request, peer: SocketAddr) -> bool {
+    let path = request.uri().path();
+    if !peer.ip().to_canonical().is_loopback()
+        || !matches!(
+            path,
+            "/Startup/Configuration"
+                | "/Startup/User"
+                | "/Startup/FirstUser"
+                | "/Startup/RemoteAccess"
+                | "/Startup/Complete"
+                | "/Localization/Options"
+                | "/Localization/Cultures"
+                | "/Localization/Countries"
+        )
+    {
+        return false;
+    }
+    let headers = request.headers();
+    if headers
+        .keys()
+        .any(|name| name.as_str() == "forwarded" || name.as_str().starts_with("x-forwarded-"))
+    {
+        return false;
+    }
+    let Some(address) = request.extensions().get::<SocketAddr>() else {
+        return false;
+    };
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+    else {
+        return false;
+    };
+    if host != address.to_string() && host != format!("localhost:{}", address.port()) {
+        return false;
+    }
+    headers
+        .get(header::ORIGIN)
+        .is_none_or(|origin| origin.as_bytes() == format!("http://{host}").as_bytes())
+}
+
 pub async fn require(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -571,8 +630,19 @@ pub async fn require(
                 })
         })
         .map(|key| Credential::Token(key.into_owned()))
-        .or_else(|| stream_key(&request))
-        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+        .or_else(|| stream_key(&request));
+    let Some(credential) = credential else {
+        if app.local_setup.load(std::sync::atomic::Ordering::Acquire)
+            && local_wizard(&request, peer)
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT NOT(value->>'IsStartupWizardCompleted') FROM settings WHERE key='configuration'",
+            ).fetch_one(&app.db).await?
+        {
+            request.extensions_mut().insert(Setup);
+            return Ok(next.run(request).await);
+        }
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    };
     let token = match &credential {
         Credential::Token(key) => Some(AccessToken(key.clone())),
         Credential::Asset(_) => None,

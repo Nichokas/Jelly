@@ -148,26 +148,33 @@ async fn analyze_local(media: &cap_std::fs::Dir, path: &str, tag: &str) -> Optio
     Some(analysis)
 }
 
-async fn analyze_stored(
+async fn analyze_artwork(
     app: &App,
+    path: &str,
     owner: &str,
     kind: &str,
     tag: &str,
     origin: i64,
 ) -> ApiResult<Option<ImageAnalysis>> {
+    if origin == 0 {
+        return Ok(analyze_local(&app.media_dir, path, tag).await);
+    }
     if let Some(analysis) = cached_analysis(tag) {
         return Ok(Some(analysis));
     }
     let bytes: Option<Vec<u8>> = match origin {
-        1 => {
-            sqlx::query_scalar(
-                "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?",
-            )
-            .bind(owner)
-            .bind(kind)
-            .bind(tag)
-            .fetch_optional(&app.db)
-            .await?
+        1 | 3 => {
+            let query = if origin == 1 {
+                "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?"
+            } else {
+                "SELECT data FROM entity_images WHERE entity_id=? AND image_type=? AND tag=?"
+            };
+            sqlx::query_scalar(query)
+                .bind(owner)
+                .bind(kind)
+                .bind(tag)
+                .fetch_optional(&app.db)
+                .await?
         }
         2 => {
             sqlx::query_scalar("SELECT data FROM image_blobs WHERE tag=?")
@@ -307,22 +314,8 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             .fetch_all(&app.db)
             .await?
     };
-    let mut analyses = Vec::new();
     for (owner, kind, tag, path, origin) in &rows {
-        if cached_analysis(tag).is_some() {
-            continue;
-        }
-        let analysis = if *origin == 0 {
-            analyze_local(&app.media_dir, path, tag).await
-        } else {
-            analyze_stored(app, owner, kind, tag, *origin).await?
-        };
-        if let Some(analysis) = analysis {
-            analyses.push((tag.clone(), analysis));
-        }
-    }
-    for (tag, analysis) in analyses {
-        remember_analysis(&tag, analysis);
+        analyze_artwork(app, path, owner, kind, tag, *origin).await?;
     }
 
     let mut by_owner = HashMap::<String, Tags>::new();
@@ -448,9 +441,19 @@ fn owner_id(id: String) -> String {
 
 async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
     let owner = owner_id(id);
-    let rows: Vec<(String, i64, String, i64)> = sqlx::query_as(
-        "SELECT image_type, image_index, tag, size FROM item_images WHERE owner = ?
-         ORDER BY image_type, image_index",
+    #[derive(sqlx::FromRow)]
+    struct Image {
+        image_type: String,
+        image_index: i64,
+        tag: String,
+        size: i64,
+        path: String,
+        origin: i64,
+    }
+    let rows: Vec<Image> = sqlx::query_as(
+        "SELECT image_type, image_index, tag, size, path, origin FROM item_images WHERE owner = ?
+         ORDER BY CASE image_type WHEN 'Primary' THEN 0 WHEN 'Backdrop' THEN 2
+                  WHEN 'Screenshot' THEN 3 ELSE 1 END, image_type, image_index",
     )
     .bind(&owner)
     .fetch_all(&app.db)
@@ -461,18 +464,31 @@ async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json
             library::MOVIES | library::MUSIC | library::TV
         )
         && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?)")
-            .bind(owner)
+            .bind(&owner)
             .fetch_one(&app.db)
             .await?
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    let images = rows
-        .into_iter()
-        .map(|(kind, index, tag, size)| {
-            json!({"ImageType": kind, "ImageIndex": index, "ImageTag": tag, "Size": size})
-        })
-        .collect();
+    let mut images = Vec::with_capacity(rows.len());
+    for image in rows {
+        let kind = image.image_type.as_str();
+        let mut info = json!({"ImageType":kind, "ImageTag":image.tag, "Size":image.size});
+        if matches!(kind, "Backdrop" | "Screenshot") {
+            info["ImageIndex"] = json!(image.image_index);
+        }
+        if image.origin == 0 {
+            info["Path"] = json!(app.root.join(&image.path));
+        }
+        if let Some(analysis) =
+            analyze_artwork(&app, &image.path, &owner, kind, &image.tag, image.origin).await?
+        {
+            info["BlurHash"] = json!(analysis.hash);
+            info["Width"] = json!(analysis.width);
+            info["Height"] = json!(analysis.height);
+        }
+        images.push(info);
+    }
     Ok(Json(images))
 }
 

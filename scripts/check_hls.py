@@ -251,11 +251,16 @@ def run(check, directory):
         _, _, _, urls = playlist_segments(address, source['TranscodingUrl'])
         size = sum(len(fetch(address, segment)[1]) for segment in urls)
         assert size * 8 / RUNTIME < 300000 * 1.5, size * 8 / RUNTIME
+        # libx264 records the effective rate-control settings in its SEI message.
+        encoding = '/System/Configuration/encoding'
+        check.request(address, encoding, token, data={'H264Crf': 19}, status=204)
         _, source = play('size')
         assert '&MaxWidth=160&MaxHeight=90' in source['TranscodingUrl']
         master, _, _, urls = playlist_segments(address, source['TranscodingUrl'])
         assert 'RESOLUTION=160x90' in master
-        video = probe(fetch(address, urls[0])[1], '-show_streams', '-select_streams', 'v')['streams'][0]
+        segment = fetch(address, urls[0])[1]
+        assert b'crf=19.0' in segment
+        video = probe(segment, '-show_streams', '-select_streams', 'v')['streams'][0]
         assert (video['width'], video['height']) == (160, 90)
 
         # The selected audio track and a burned subtitle.
@@ -278,9 +283,11 @@ def run(check, directory):
         assert changed > 200, changed
 
         # Progressive conversion over HTTP.
+        check.request(address, encoding, token, data={'H264Crf': 21}, status=204)
         _, source = play('progressive')
         assert source['TranscodingSubProtocol'] == 'http' and '/stream.ts?' in source['TranscodingUrl']
-        data = check.request(address, source['TranscodingUrl'], token)[1]
+        data = check.request(address, source['TranscodingUrl'] + '&MaxWidth=160', token)[1]
+        assert b'crf=21.0' in data
         assert sorted(t['codec_name'] for t in probe(data, '-show_streams')['streams']) == ['aac', 'h264']
 
         # Lifecycle: one process per session, stopped by DELETE, by a stop report, or when idle.

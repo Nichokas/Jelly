@@ -697,7 +697,7 @@ async fn password(
 // The environment account remains under operator control. Setup provisions
 // the first managed administrator once.
 async fn startup_user(
-    _: crate::diagnostics::Admin,
+    _: super::Setup,
     State(app): State<App>,
     Json(dto): Json<CreateUserByName>,
 ) -> ApiResult<StatusCode> {

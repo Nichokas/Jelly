@@ -12,7 +12,7 @@ The local HTTP suite observed an expected success for **364 of 364 operations** 
 
 | Client | Evidence | Limits |
 | --- | --- | --- |
-| Jellyfin Web 12.4.0 in Chromium | Sign in, search, poster, NFO titles, plot and cast, featurette and trailer button, movie and selected episode playback, active SRT subtitle cue, private playlist and collection browsing | Local MP4 fixture. Optional requests still fail. |
+| Jellyfin Web 12.4.0 in Chromium | [Local setup, dashboard settings](findings/web_e2e.md), sign in, search, poster, NFO titles, plot and cast, featurette and trailer button, movie and selected episode playback, active SRT subtitle cue, private playlist and collection browsing | Local MP4 fixture. Optional requests still fail. |
 | Official TypeScript SDK 1.0.2 | Authentication, views, movie and TV browse, playback info, logout | No decoder or device UI |
 | Android, Android TV, Swiftfin, Infuse, Kodi | [Recorded request sequences](findings/clients.md) and [client regression tests](scripts/check_client_compat.py) | No device UI or decoder tests. Some Infuse requests are inferred. |
 
@@ -46,7 +46,7 @@ The local HTTP suite observed an expected success for **364 of 364 operations** 
 | Play | Playback info, per-user audio and subtitle selections for each indexed video, source codecs and duration, original video and audio, `HEAD`, single byte ranges and seeking. Optional universal audio conversion supports MP3, AAC and Opus. Direct play uses a 64 KiB reader per stream and no encoder. Direct play does not check the download policy. |
 | [Convert video](docs/guide.md#convert-video) | Optional software conversion to H.264 over HLS with MPEG-TS or fragmented MP4 segments, or progressive TS, MP4 and Matroska. Remuxing when only the container differs, seeking by segment, bitrate and size caps, audio track selection and burned-in subtitles. One FFmpeg process per play session with stop, idle and slot limits. For 10 [compared profiles](scripts/check_hls.py), the direct play decision and the URL's codecs, bitrates, size limits, tracks, segment container and reasons match Jellyfin 12.4. |
 | [Download](docs/guide.md#download-original-files) | `/Items/{id}/Download` and `/Items/{id}/File` serve the original file with `HEAD` and single byte ranges. Only administrators and accounts with `EnableContentDownloading` can use them. |
-| Resume | Report start, progress and stop. The default [resume window](docs/guide.md#resume-playback) is 5% through 90% for titles at least five minutes long. Progress, favorites and personal ratings survive restarts. |
+| Resume | Report start, progress and stop. Administrators can change the thresholds in Jellyfin Web. The default [resume window](docs/guide.md#resume-playback) is 5% through 90% for titles at least five minutes long. Progress, favorites and personal ratings survive restarts. |
 | Subtitles | Authenticated [fallback fonts](docs/guide.md#add-fallback-fonts), local SRT and WebVTT, embedded Matroska, WebM and MP4-family text extraction, language preferences, timed conversion and seeking. |
 | Web | Optional same-origin static hosting, display preferences, session capabilities, and selected legacy routes. Jellyfin 12.4 country, culture, language, and parental rating lists. |
 | [Administration](docs/guide.md#administer-the-server) | Administrators list, rename, and revoke devices. Set the login disclaimer, custom CSS, and splash screen. Manage scan schedules, local packages and application keys. Inspect activity and client logs. Create and restore SQLite snapshots. |

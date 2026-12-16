@@ -1,4 +1,4 @@
-use crate::{ApiError, ApiResult, App, diagnostics::Admin};
+use crate::{ApiError, ApiResult, App, auth::Setup, diagnostics::Admin};
 use axum::{
     Json, Router,
     extract::State,
@@ -15,11 +15,11 @@ pub fn routes() -> Router<App> {
             "/System/Configuration/MetadataOptions/Default",
             get(metadata),
         )
-        .route("/Startup/Configuration", get(startup).post(update))
+        .route("/Startup/Configuration", get(startup).post(update_startup))
         .route("/Startup/FirstUser", get(first_user))
         .route("/Startup/User", get(first_user))
         .route("/Startup/Complete", post(complete))
-        .route("/Startup/RemoteAccess", post(set_network))
+        .route("/Startup/RemoteAccess", post(startup_network))
         .route(
             "/System/Configuration/network",
             get(network).post(set_network),
@@ -38,12 +38,31 @@ pub async fn init(db: &sqlx::SqlitePool, setup: bool) -> sqlx::Result<()> {
     Ok(())
 }
 
+pub(crate) const MIN_RESUME_PCT: i64 = 5;
+pub(crate) const MAX_RESUME_PCT: i64 = 90;
+
 async fn configuration(State(app): State<App>) -> ApiResult<Json<Value>> {
     let config: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='configuration'")
         .fetch_one(&app.db)
         .await?;
     let mut config: Value =
         serde_json::from_str(&config).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    // Existing databases and fresh installs use the same defaults until the first save.
+    let fields = config
+        .as_object_mut()
+        .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    for (key, default) in [
+        ("MinResumePct", MIN_RESUME_PCT),
+        ("MaxResumePct", MAX_RESUME_PCT),
+        (
+            "MinResumeDurationSeconds",
+            app.min_resume_ticks / 10_000_000,
+        ),
+        ("MinAudiobookResume", 5),
+        ("MaxAudiobookResume", 5),
+    ] {
+        fields.entry(key).or_insert_with(|| json!(default));
+    }
     // Set by `JFRS_QUICKCONNECT`, not stored, so the dashboard checkbox shows the real state.
     config["QuickConnectAvailable"] = json!(crate::auth::quick_connect_available());
     Ok(Json(config))
@@ -61,12 +80,35 @@ pub async fn info(
     })))
 }
 
-async fn startup(_: Admin, state: State<App>) -> ApiResult<Json<Value>> {
+const STARTUP_FIELDS: [&str; 4] = [
+    "ServerName",
+    "UICulture",
+    "MetadataCountryCode",
+    "PreferredMetadataLanguage",
+];
+
+async fn startup(_: Setup, state: State<App>) -> ApiResult<Json<Value>> {
     let Json(mut config) = configuration(state).await?;
-    let fields = config.as_object_mut().unwrap();
-    fields.remove("IsStartupWizardCompleted");
-    fields.remove("QuickConnectAvailable");
+    config
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| STARTUP_FIELDS.contains(&key.as_str()));
     Ok(Json(config))
+}
+
+async fn update_startup(
+    _: Setup,
+    State(app): State<App>,
+    Json(changes): Json<Value>,
+) -> ApiResult<StatusCode> {
+    if changes.as_object().is_some_and(|fields| {
+        fields
+            .keys()
+            .any(|key| !STARTUP_FIELDS.contains(&key.as_str()))
+    }) {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    apply(&app, changes).await
 }
 
 async fn update(
@@ -74,6 +116,10 @@ async fn update(
     State(app): State<App>,
     Json(changes): Json<Value>,
 ) -> ApiResult<StatusCode> {
+    apply(&app, changes).await
+}
+
+async fn apply(app: &App, changes: Value) -> ApiResult<StatusCode> {
     let invalid = ApiError(StatusCode::BAD_REQUEST);
     let Some(fields) = changes.as_object() else {
         return Err(invalid);
@@ -105,6 +151,11 @@ async fn update(
                 })
             }
             "IsStartupWizardCompleted" => value.is_boolean(),
+            "MinResumePct" | "MinAudiobookResume" => value.as_u64().is_some_and(|n| n <= 100),
+            "MaxResumePct" | "MaxAudiobookResume" => {
+                value.as_u64().is_some_and(|n| (1..=100).contains(&n))
+            }
+            "MinResumeDurationSeconds" => value.as_u64().is_some_and(|n| n <= i32::MAX as u64),
             "ActivityLogRetentionDays" => {
                 value.is_null() || value.as_u64().is_some_and(|days| days <= i32::MAX as u64)
             }
@@ -119,14 +170,18 @@ async fn update(
         .bind(Value::Object(stored).to_string())
         .execute(&app.db)
         .await?;
+    if changes["IsStartupWizardCompleted"] == true {
+        app.local_setup
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn complete(admin: Admin, state: State<App>) -> ApiResult<StatusCode> {
-    update(admin, state, Json(json!({"IsStartupWizardCompleted":true}))).await
+async fn complete(_: Setup, State(app): State<App>) -> ApiResult<StatusCode> {
+    apply(&app, json!({"IsStartupWizardCompleted":true})).await
 }
 
-async fn first_user(_: Admin, State(app): State<App>) -> ApiResult<Json<Value>> {
+async fn first_user(_: Setup, State(app): State<App>) -> ApiResult<Json<Value>> {
     let name: String = sqlx::query_scalar("SELECT name FROM users WHERE environment=1 OR id=(SELECT value FROM settings WHERE key='setup_user') ORDER BY environment LIMIT 1")
         .fetch_one(&app.db)
         .await?;
@@ -207,11 +262,23 @@ async fn network(State(app): State<App>) -> ApiResult<Json<Network>> {
     }))
 }
 
+async fn startup_network(
+    _: Setup,
+    State(app): State<App>,
+    Json(network): Json<Network>,
+) -> ApiResult<StatusCode> {
+    save_network(&app, network).await
+}
+
 async fn set_network(
     _: Admin,
     State(app): State<App>,
     Json(network): Json<Network>,
 ) -> ApiResult<StatusCode> {
+    save_network(&app, network).await
+}
+
+async fn save_network(app: &App, network: Network) -> ApiResult<StatusCode> {
     sqlx::query("INSERT OR REPLACE INTO settings VALUES ('remote_access',?)")
         .bind(network.enable_remote_access.to_string())
         .execute(&app.db)

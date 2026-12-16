@@ -63,6 +63,13 @@ def run(check, directory):
         item, = get('/Items?includeItemTypes=Movie')['Items']
         item_id, poster_tag = item['Id'], item['ImageTags']['Primary']
         url = f'/Items/{item_id}/Images'
+        primary, background = get(url)
+        assert primary['ImageType'] == 'Primary' and 'ImageIndex' not in primary
+        assert background['ImageType'] == 'Backdrop' and background['ImageIndex'] == 0
+        for info, path in [(primary, poster), (background, backdrop)]:
+            assert info['Path'] == str(path.resolve()) and info['Size'] == len(originals[path])
+            assert (info['Width'], info['Height']) == (64, 96)
+            assert info['BlurHash'] == item['ImageBlurHashes'][info['ImageType']][info['ImageTag']]
         _, small = get(f'{url}/Primary?maxWidth=32')
         assert png_size(small) == (32, 48)
         for method, path in [('POST', '/Primary'), ('POST', '/Backdrop/0'), ('DELETE', '/Primary'),
@@ -129,6 +136,10 @@ def run(check, directory):
         # Replacing the primary image changes its tag, its variants and validators.
         before, _ = get(url + '/Primary')
         send(address, url + '/Primary', admin, base64.b64encode(red) + b'\n', content_type='image/jpeg')
+        uploaded, _ = get(url)
+        assert 'Path' not in uploaded and 'ImageIndex' not in uploaded
+        assert (uploaded['Width'], uploaded['Height'], uploaded['Size']) == (64, 96, len(red))
+        assert uploaded['BlurHash'] and uploaded['BlurHash'] != primary['BlurHash']
         item, = get('/Items?includeItemTypes=Movie')['Items']
         assert item['ImageTags']['Primary'] not in (None, poster_tag)
         headers, data = get(url + '/Primary', **{'If-None-Match': before['ETag']})
@@ -152,6 +163,8 @@ def run(check, directory):
         assert get(url + '/Backdrop/2')[1] == originals[backdrop]
         get(url + '/Backdrop/3', status=404)
         infos = get(url)
+        assert [(i['Width'], i['Height']) for i in infos[1:]] == [(20, 30), (30, 20), (64, 96)]
+        assert [i.get('Path') for i in infos[1:]] == [None, None, str(backdrop.resolve())]
         assert [(i['ImageIndex'], i['ImageTag']) for i in infos if i['ImageType'] == 'Backdrop'] == list(
             enumerate(tags))
         send(address, url + '/Backdrop?imageIndex=7', admin, method='DELETE', status=404)

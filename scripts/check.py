@@ -55,6 +55,8 @@ class Contract:
             if schema.get('format') == 'binary' and raw_body is not None:
                 # A JSON file has a binary wire schema and a decoded document.
                 self.validator.evolve(schema=schema).validate(raw_body.decode())
+                if path == '/System/Configuration/encoding':
+                    self.validator.evolve(schema={'$ref': '#/components/schemas/EncodingOptions'}).validate(payload)
                 if path == '/System/Configuration/network':
                     self.validator.evolve(schema={'$ref': '#/components/schemas/NetworkConfiguration'}).validate(payload)
             else:

@@ -485,11 +485,16 @@ async fn progress(
     if !failed && (event.position_ticks.is_some() || !matches!(kind, Report::Progress)) {
         let started = matches!(kind, Report::Start);
         let completed = matches!(kind, Report::Stop) && event.position_ticks.is_none();
-        let changed = sqlx::query("WITH playback AS (
+        let changed = sqlx::query("WITH limits AS (
+                SELECT coalesce((value->>'MinResumeDurationSeconds') * 10000000, ?3) AS minimum,
+                    coalesce(value->>'MinResumePct', ?8) AS low,
+                    coalesce(value->>'MaxResumePct', ?9) AS high
+                FROM settings WHERE key='configuration'
+            ), playback AS (
                 SELECT id, ?1 OR coalesce(duration_ticks > 0 AND ?2 > 0 AND
-                    (duration_ticks < ?3 OR ?2 > duration_ticks * 0.90), 0) AS finished,
-                    coalesce(?2 < duration_ticks * 0.05,0) AS early
-                FROM items WHERE id=?4
+                    (duration_ticks < minimum OR ?2 * 100 > duration_ticks * high), 0) AS finished,
+                    coalesce(?2 * 100 < duration_ticks * low,0) AS early
+                FROM items CROSS JOIN limits WHERE id=?4
             ) INSERT INTO progress(user_id,item_id,position,played,play_count,last_played)
             SELECT ?5,id,CASE WHEN finished OR early THEN 0 ELSE coalesce(?2,0) END,
                 finished,?6 OR finished,?7 FROM playback WHERE true
@@ -498,7 +503,9 @@ async fn progress(
                 played=progress.played OR excluded.played, last_played=excluded.last_played,
                 play_count=progress.play_count+(?6 OR ?1 OR (excluded.played AND progress.play_count=0))")
             .bind(completed).bind(event.position_ticks).bind(app.min_resume_ticks).bind(&id)
-            .bind(&user.id).bind(started).bind(chrono::Utc::now().to_rfc3339()).execute(&app.db).await?;
+            .bind(&user.id).bind(started).bind(chrono::Utc::now().to_rfc3339())
+            .bind(crate::configuration::MIN_RESUME_PCT).bind(crate::configuration::MAX_RESUME_PCT)
+            .execute(&app.db).await?;
         if changed.rows_affected() == 0 {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }

@@ -1,5 +1,6 @@
 //! FFmpeg video conversion. One [`Plan`] drives both progressive streams and HLS segments.
 mod jobs;
+pub mod settings;
 
 use crate::{ApiError, ApiResult, App, auth::User, scan::DEMUXERS, stream::open_media_file};
 use axum::{
@@ -241,6 +242,7 @@ pub enum Burn {
 /// One conversion: equal plans for the same media produce interchangeable segments.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
+    settings: settings::Settings,
     pub video: Video,
     pub audio: Option<Audio>,
     pub burn: Option<Burn>,
@@ -279,6 +281,18 @@ fn level(width: u32, height: u32, fps: f64) -> u32 {
 }
 
 impl Plan {
+    pub async fn configured(
+        app: &App,
+        media: &Media,
+        params: &Params,
+        output: Output,
+    ) -> ApiResult<Self> {
+        let mut plan = Self::new(media, params, output)?;
+        let mut db = app.db.acquire().await?;
+        plan.settings = settings::Settings::load(&mut db).await?;
+        Ok(plan)
+    }
+
     /// Builds the conversion a request asks for, remuxing tracks that already fit.
     pub fn new(media: &Media, params: &Params, output: Output) -> ApiResult<Self> {
         let track = media.video().ok_or(BAD)?;
@@ -396,6 +410,7 @@ impl Plan {
         };
         let audio = audio(media, params, output, audio_bitrate, auto_copy)?;
         Ok(Self {
+            settings: settings::Settings::default(),
             video,
             audio,
             burn,
@@ -487,6 +502,10 @@ impl Plan {
         if let Some(audio) = &self.audio {
             push(&["-map", &format!("0:{}", audio.index)]);
         }
+        push(&[
+            "-max_muxing_queue_size",
+            &self.settings.max_muxing_queue_size.to_string(),
+        ]);
         push(&["-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"]);
         if video.copy {
             push(&["-c:v", "copy", "-copypriorss", "0"]);
@@ -497,9 +516,13 @@ impl Plan {
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                if self.settings.encoder_preset == "auto" {
+                    "veryfast"
+                } else {
+                    &self.settings.encoder_preset
+                },
                 "-crf",
-                "23",
+                &self.settings.h264_crf.to_string(),
                 "-maxrate",
                 &rate,
                 "-bufsize",
@@ -509,7 +532,7 @@ impl Plan {
                 "-level:v",
                 &format!("{}.{}", video.level / 10, video.level % 10),
                 "-threads",
-                "4",
+                &self.settings.encoding_thread_count.max(0).to_string(),
             ]);
             if let Some(length) = keyframes {
                 push(&[
@@ -719,7 +742,7 @@ pub async fn progressive(
     method: Method,
 ) -> ApiResult<Response> {
     let encodings = app.encoder.clone().ok_or(ApiError(StatusCode::FORBIDDEN))?;
-    let plan = Plan::new(&media, params, output)?;
+    let plan = Plan::configured(app, &media, params, output).await?;
     let response = Response::builder()
         .header(header::CONTENT_TYPE, output.mime())
         .header(header::CACHE_CONTROL, "no-store");

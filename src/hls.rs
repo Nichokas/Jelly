@@ -47,7 +47,7 @@ async fn prepare(
     let params = Params(query);
     let media = Media::load(app, id, params.get("MediaSourceId")).await?;
     let output = Output::segments(params.get("SegmentContainer"))?;
-    let mut plan = Plan::new(&media, &params, output)?;
+    let mut plan = Plan::configured(app, &media, &params, output).await?;
     let length = params
         .number::<f64>("SegmentLength")?
         .unwrap_or(3.0)
