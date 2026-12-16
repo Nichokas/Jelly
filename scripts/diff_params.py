@@ -17,6 +17,7 @@ import subprocess
 import tarfile
 import time
 import urllib.parse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1159,6 +1160,15 @@ def execute_case(case: Case, upstream_server: Server, jelly: Server) -> dict[str
     }
 
 
+def page_types(response: Response) -> dict[str, int]:
+    """Count types on the returned page, independently of TotalRecordCount."""
+    items = response.json.get('Items') if isinstance(response.json, dict) else None
+    if not isinstance(items, list):
+        return {}
+    return dict(Counter(item['Type'] for item in items
+                        if isinstance(item, dict) and isinstance(item.get('Type'), str)))
+
+
 def compare(result: dict[str, Any]) -> tuple[bool, str, list[str]]:
     case = result['case']
     up = result['upstream']
@@ -1449,6 +1459,9 @@ def main() -> int:
                 'allowlisted': bool(entry),
                 'allowlist_reason': entry.get('reason') if entry else None,
             }
+            if case.operation == 'GetItems':
+                record['page_types'] = {side: page_types(row['result'][side + '_response'])
+                                        for side in ('upstream', 'jelly')}
             differences.append(record)
             if entry:
                 continue

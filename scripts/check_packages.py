@@ -1,6 +1,8 @@
 """Install local dashboard descriptors, update their versions and uninstall them."""
 
+import http.server
 import json
+import threading
 import secrets
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -85,4 +87,76 @@ def run(check, directory):
         request(plugin, method='DELETE', status=204)
         assert request('/Plugins') == []
         assert manifest.is_file()
-    print('PASS: local dashboard repositories, package selection, updates and removal')
+    check_manifest(check, directory, password, repository, key)
+    print('PASS: local dashboard packages and read-only operator-approved Jellyfin manifests')
+
+
+def check_manifest(check, directory, password, local, local_key):
+    key = uuid4()
+    hits = []
+    version = dict(version='1.2.3.4', changelog='New', targetAbi='10.9.0.0', checksum='0' * 32,
+                   sourceUrl='https://example.org/sample.zip', timestamp='2025-01-01T00:00:00Z')
+    entry = dict(guid=str(key), name='Sample', category='General', owner='Example',
+                 description='Sample plugin', overview='Short', versions=[version])
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if self.path == '/redirect':
+                self.send_response(302)
+                self.send_header('Location', '/other')
+                self.end_headers()
+                return
+            body = json.dumps([entry, dict(entry, guid=str(local_key))]).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    def request(path, **options):
+        return check.request(address, path, token, **options)
+
+    settings = {'JFRS_ADMIN': '1', 'JFRS_PLUGIN_MANIFEST_URLS': ''}
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        base = f'http://127.0.0.1:{server.server_port}'
+        repo = dict(Name='Loopback', Url=base + '/manifest.json', Enabled=True)
+        redirect = dict(repo, Url=base + '/redirect')
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with check.server(directory, password, settings=settings) as (address, _):
+                token = check.login(address, password)
+                request('/Repositories', data=[repo], status=400)
+                assert request('/Repositories') == [local]
+            enabled = dict(settings, JFRS_PLUGIN_MANIFEST_URLS=repo['Url'] + ' ' + redirect['Url'])
+            with check.server(directory, password, settings=enabled) as (address, _):
+                token = check.login(address, password)
+                request('/Repositories', data=[dict(repo, Url=repo['Url'] + '?other')], status=400)
+                request('/Repositories', data=[local, repo, redirect], status=204)
+                assert request('/Repositories') == [local, repo, redirect]
+                assert not hits
+                packages = {p['guid']: p for p in request('/Packages')}
+                assert packages[local_key.hex]['name'] == 'Local news'
+                expected = dict(entry, guid=key.hex, versions=[dict(
+                    version, VersionNumber=version['version'], repositoryName='Loopback', repositoryUrl=repo['Url'])])
+                assert packages[key.hex] == expected
+                assert request('/Packages/Sample') == expected
+                assert request('/Packages/ignored?assemblyGuid=' + str(key)) == expected
+                assert hits == ['/manifest.json', '/redirect'] * 3
+                hits.clear()
+                request('/Packages/Installed/Sample', method='POST', status=404)
+                assert request('/Plugins') == []
+                request('/Repositories', data=[dict(repo, Enabled=False)], status=204)
+                assert [p['name'] for p in request('/Packages')] == ['Intro Skipper']
+                request('/Repositories', data=[repo], status=204)
+            with check.server(directory, password, settings=settings) as (address, _):
+                token = check.login(address, password)
+                assert request('/Repositories') == [repo]
+                assert [p['name'] for p in request('/Packages')] == ['Intro Skipper']
+                assert not hits
+        finally:
+            server.shutdown()
+            thread.join()

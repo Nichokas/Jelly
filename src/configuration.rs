@@ -1,6 +1,6 @@
 use crate::{ApiError, ApiResult, App, auth::Setup, diagnostics::Admin};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::State,
     http::StatusCode,
     routing::{get, post},
@@ -256,10 +256,27 @@ async fn remote_enabled(app: &App) -> ApiResult<bool> {
     Ok(value.as_deref() != Some("false"))
 }
 
-async fn network(State(app): State<App>) -> ApiResult<Json<Network>> {
-    Ok(Json(Network {
-        enable_remote_access: remote_enabled(&app).await?,
-    }))
+// Jellyfin Web posts the entire network form. Only the access policy is
+// mutable at runtime. Reflect the listener and reject changes to fixed fields.
+fn listener_options(address: SocketAddr) -> Value {
+    json!({
+        "BaseUrl":"", "EnableHttps":false, "RequireHttps":false,
+        "CertificatePath":"", "CertificatePassword":"",
+        "InternalHttpPort":address.port(), "PublicHttpPort":address.port(),
+        "InternalHttpsPort":8920, "PublicHttpsPort":8920,
+        "AutoDiscovery":false, "EnableIPv4":address.is_ipv4(), "EnableIPv6":address.is_ipv6(),
+        "LocalNetworkSubnets":[], "LocalNetworkAddresses":[], "KnownProxies":[],
+        "RemoteIPFilter":[], "IsRemoteIPFilterBlacklist":false, "PublishedServerUriBySubnet":[]
+    })
+}
+
+async fn network(
+    State(app): State<App>,
+    Extension(address): Extension<SocketAddr>,
+) -> ApiResult<Json<Value>> {
+    let mut options = listener_options(address);
+    options["EnableRemoteAccess"] = json!(remote_enabled(&app).await?);
+    Ok(Json(options))
 }
 
 async fn startup_network(
@@ -273,8 +290,14 @@ async fn startup_network(
 async fn set_network(
     _: Admin,
     State(app): State<App>,
-    Json(network): Json<Network>,
+    Extension(address): Extension<SocketAddr>,
+    Json(mut body): Json<Value>,
 ) -> ApiResult<StatusCode> {
+    let invalid = ApiError(StatusCode::BAD_REQUEST);
+    let options = listener_options(address);
+    let fields = body.as_object_mut().ok_or(invalid)?;
+    fields.retain(|key, value| options.get(key) != Some(value));
+    let network = serde_json::from_value(body).map_err(|_| invalid)?;
     save_network(&app, network).await
 }
 

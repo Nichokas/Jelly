@@ -508,6 +508,12 @@ fn stream_key(request: &Request) -> Option<Credential> {
     let item = segments.next()?;
     let resource = segments.next()?;
     let subtitle = kind == "Videos" && segments.clone().next() == Some("Subtitles");
+    // The photo slideshow loads the original with a session token. The
+    // artwork cookie must never authorize an original download.
+    if (kind, resource) == ("Items", "Download") && segments.next().is_none() {
+        let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
+        return Some(Credential::Token(query.api_key));
+    }
     let allowed = match (kind, resource) {
         ("Items", "Images") => matches!(segments.count(), 1 | 2 | 8),
         ("Videos", "Trickplay") => segments.count() == 2,
@@ -629,8 +635,9 @@ pub async fn require(
                         .map(Into::into)
                 })
         })
-        .map(|key| Credential::Token(key.into_owned()))
-        .or_else(|| stream_key(&request));
+        .map(|key| Credential::Token(key.into_owned()));
+    let url_credential = credential.is_none();
+    let credential = credential.or_else(|| stream_key(&request));
     let Some(credential) = credential else {
         if app.local_setup.load(std::sync::atomic::Ordering::Acquire)
             && local_wizard(&request, peer)
@@ -676,6 +683,16 @@ pub async fn require(
     }
     user.hidden = user.limits.document(&app.db).await?;
     let path = request.uri().path();
+    if url_credential
+        && let Some(id) = path
+            .strip_prefix("/Items/")
+            .and_then(|p| p.strip_suffix("/Download"))
+        && !crate::catalog::files::get(&app, &user, id)
+            .await?
+            .is_some_and(|file| file.kind == "Photo")
+    {
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    }
     if let Some(item) = crate::access::path_item(path) {
         crate::access::check(&app.db, user.hidden(), &item).await?;
     }
@@ -763,6 +780,16 @@ impl User {
     /// The document `visible` reads.
     pub fn visibility(&self) -> Option<&str> {
         self.hidden.as_deref()
+    }
+
+    /// Unrated, untagged content must satisfy both policies.
+    pub fn sees_unrated(&self, kind: &str) -> bool {
+        self.limits.allowed_tags.is_empty()
+            && !self
+                .limits
+                .block_unrated_items
+                .iter()
+                .any(|blocked| blocked == kind)
     }
 
     /// Whether the library view or the Collections folder `id` is open to the account.

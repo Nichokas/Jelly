@@ -24,7 +24,7 @@ use std::sync::{Arc, LazyLock};
 
 pub use ratings::score;
 
-/// `BlockUnratedItems` values Jelly can enforce. Jelly has no books, so blocking them is a no-op.
+/// `BlockUnratedItems` values Jelly can enforce.
 pub const UNRATED_KINDS: [&str; 6] = ["Movie", "Trailer", "Series", "Music", "Book", "Other"];
 
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]

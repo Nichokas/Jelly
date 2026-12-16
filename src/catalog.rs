@@ -3,6 +3,7 @@ mod collections;
 mod discovery;
 mod extras;
 mod facets;
+pub(crate) mod files;
 mod item_filters;
 mod music;
 mod next_up;
@@ -263,7 +264,7 @@ pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
     }
     // A configured library stays a known parent while it is disabled.
     Ok(
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM virtual_folders WHERE id=?)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM virtual_folders WHERE id=?1 UNION ALL SELECT 1 FROM active_library_files WHERE id=?1)")
             .bind(&id)
             .fetch_one(&app.db)
             .await?,
@@ -920,6 +921,8 @@ struct Browse {
     enable_images: Option<bool>,
     #[serde(alias = "EnableImageTypes")]
     enable_image_types: String,
+    #[serde(alias = "IncludeMedia")]
+    include_media: Option<bool>,
     #[serde(alias = "IncludeArtists")]
     include_artists: Option<bool>,
     #[serde(alias = "IncludeGenres")]
@@ -1071,7 +1074,9 @@ impl Browse {
             "indexnumber" => {
                 "coalesce(entry.episode_number,entry.season_number,(SELECT track FROM music_tracks WHERE item_id=entry.id))"
             }
-            "sortname" if self.include_item_types.eq_ignore_ascii_case("Audio") => {
+            "sortname" | "" if self.include_item_types.eq_ignore_ascii_case("Audio")
+                || (!self.albums.is_empty() || !self.album_ids.is_empty())
+                    && self.include_item_types.is_empty() => {
                 "(SELECT CASE WHEN disc IS NULL THEN '' ELSE printf('%04d ',disc) END ||
                     CASE WHEN track IS NULL THEN '' ELSE printf('%04d ',track) END ||
                     entry.sort_name FROM music_tracks WHERE item_id=entry.id)"
@@ -1537,6 +1542,9 @@ fn filtered(
                 sql.push(" AND 0");
             }
         }
+        Page::Hints if query.include_media == Some(false) => {
+            sql.push(" AND entry.kind IN ('MusicGenre','Genre','Studio')");
+        }
         Page::Latest => {
             sql.push(" AND entry.kind NOT IN ('Series','Season')");
         }
@@ -1740,6 +1748,11 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         } else {
             check_legacy_user(user, id)?;
         }
+    }
+    if matches!(page, Page::Library | Page::Latest)
+        && let Some(result) = files::list(app, user, &query, matches!(page, Page::Latest)).await?
+    {
+        return Ok(Json(result));
     }
     let term = search_key(&query.search_term);
     query.search_term = term;
@@ -2165,8 +2178,11 @@ async fn hints(
     State(app): State<App>,
     Extension(user): Extension<User>,
     query: Browse,
-) -> ApiResult<Json<Value>> {
-    browse(&app, &user, query, Page::Hints).await
+) -> Reply<Json<Value>> {
+    if query.search_term.trim().is_empty() {
+        return Err(crate::required_error("searchTerm"));
+    }
+    Ok(browse(&app, &user, query, Page::Hints).await?)
 }
 
 async fn latest(
@@ -2302,6 +2318,20 @@ async fn ancestors(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Value>>> {
     let mut ancestors = Vec::new();
+    if let Some(mut file) = files::get(&app, &user, &id).await? {
+        while file.parent != file.library {
+            let Some(folder) = files::get(&app, &user, &file.parent).await? else {
+                return Err(ApiError(StatusCode::NOT_FOUND));
+            };
+            ancestors.push(folder.dto(&app));
+            file = folder;
+        }
+        if let Some(view) = crate::environment::detail(&app, &file.library).await? {
+            ancestors.push(view);
+        }
+        ancestors.push(root_item(&app, &user).await?.0);
+        return Ok(Json(ancestors));
+    }
     let mut parent = match find(&app, &user, &id).await {
         Ok(item) => item.parent_id,
         Err(ApiError(StatusCode::NOT_FOUND))
@@ -2371,6 +2401,9 @@ async fn detail(
     let mut item = match find(&app, &user, &id).await {
         Ok(item) => item.dto(&app, &user, "*")?,
         Err(ApiError(StatusCode::NOT_FOUND)) => {
+            if let Some(file) = files::get(&app, &user, &id).await? {
+                return Ok(Json(file.dto(&app)));
+            }
             if let Some(folder) = crate::environment::detail(&app, &id).await?
                 && folder["Id"].as_str().is_some_and(|id| user.sees_folder(id))
             {

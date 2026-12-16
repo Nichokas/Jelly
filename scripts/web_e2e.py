@@ -257,7 +257,8 @@ class Server:
             env.update(JFRS_MEDIA=str(self.media), JFRS_DB=str(self.directory / 'jelly.db'),
                        JFRS_BIND=self.address, JFRS_USER='operator', JFRS_PASSWORD=self.operator_pw,
                        JFRS_ADMIN='1', JFRS_SETUP='1', JFRS_WEB=str(WEB), JFRS_TRANSCODE='1',
-                       JFRS_QUICKCONNECT='1', JFRS_TUNER_URLS='1')
+                       JFRS_QUICKCONNECT='1', JFRS_TUNER_URLS='1',
+                       JFRS_PLUGIN_MANIFEST_URLS=f'http://127.0.0.1:{FAKE_PORT}/manifest.json')
             args = [str(JELLY.resolve())]
         else:
             env = dict(os.environ)
@@ -628,7 +629,10 @@ class Ctx:
 
     def open_library(self, name):
         self.go('/home')
-        self.page.get_by_role('banner').get_by_role('link', name=name, exact=True).first.click()
+        # With enough libraries the header moves links into More. My Media
+        # keeps a link for each view even when the header overflows.
+        link = self.page.get_by_role('link', name=name, exact=True)
+        self.page.get_by_role('banner').or_(self.page.get_by_role('main')).locator(link).first.click()
         self.page.wait_for_load_state('networkidle')
         self.page.wait_for_timeout(500)
 
@@ -1228,6 +1232,7 @@ def save_preferences(ctx, page=None):
         page.locator('.btnSave:visible, button[type=submit]:visible').or_(
             page.get_by_role('main').get_by_role('button', name='Save', exact=True)).first.click()
     ctx.see('save_status', saved.value.status)
+    assert saved.value.ok, f'Saving preferences returned HTTP {saved.value.status}'
     try:
         ctx.see('toast', ctx.toast(page))
     except Exception:
@@ -1390,8 +1395,15 @@ def dashboard_users(ctx):
         'es => es.map(e => (e.labels[0] || {}).innerText)')[:40])
     page.get_by_role('checkbox', name='Allow Live TV recording management').evaluate('e => e.checked || e.click()')
     save_preferences(ctx)
+    all_folders = ctx.api('GET', f'/Users/{user}')['Policy']['EnableAllFolders']
     ctx.go(f'/dashboard/users/{user}/access')
-    ctx.check('.chkEnableAllFolders', False)
+    # The form renders before the user policy arrives. Wait for the visible
+    # control to reflect the stored policy before changing it.
+    toggle = page.get_by_role('checkbox', name='Enable access to all libraries', exact=True)
+    toggle.wait_for()
+    ctx.wait_until(lambda: toggle.is_checked() == all_folders, what='library access policy')
+    if all_folders:
+        toggle.evaluate('e => e.click()')
     folders = page.locator('label:visible', has=page.locator('.chkFolder'))
     folders.first.wait_for()
     ctx.see('folders_checked_initially', sorted(f.inner_text().strip() for f in folders.all()
@@ -1417,6 +1429,7 @@ def dashboard_users(ctx):
                        or films in policy.get('EnabledFolders', []), policy.get('MaxParentalRating') is not None,
                        policy.get('EnableSharedDeviceControl')])
     assert not policy['EnableAllFolders'] and policy.get('MaxParentalRating') is not None, policy
+    assert [f.replace('-', '') for f in policy['EnabledFolders']] == [films.replace('-', '')]
     ctx.go('/dashboard/users')
     page.wait_for_timeout(500)
     ctx.see('users_after', sorted(ctx.visible('.cardText-first, .cardText:first-child')))
@@ -1568,15 +1581,20 @@ def plugin_repositories(ctx):
     assert saved.value.ok
     page.wait_for_timeout(1000)
     ctx.text('Loopback')
+    ctx.state['loopback_repository'] = True
 
 
 @scenario('plugin_catalog')
 def plugin_catalog(ctx):
     page = ctx.page
-    ctx.go('/dashboard/plugins/catalog')
-    page.wait_for_timeout(2500)
-    ctx.see('catalog', sorted(t for t in page.get_by_role('main').get_by_role('link').all_inner_texts()
-                              if t != 'Manage Repositories'))
+    ctx.go('/dashboard/plugins')
+    main = page.get_by_role('main')
+    main.get_by_role('button', name='Available', exact=True).click()
+    if ctx.state.get('loopback_repository'):
+        ctx.text('E2E Sample')
+    ctx.see('catalog', sorted(main.locator('a[href*="dashboard/plugins/"][href*="name="]').evaluate_all(
+        '(links) => links.map(link => new URLSearchParams(link.href.split("?")[1]).get("name"))')))
+
 
 @scenario('intro_skipper', only=('jelly',))
 def intro_skipper(ctx):

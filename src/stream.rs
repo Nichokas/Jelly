@@ -208,6 +208,8 @@ async fn stream(
 
 pub(crate) fn mime(container: &str) -> &'static str {
     match container {
+        "cbz" => "application/vnd.comicbook+zip",
+        "cbr" => "application/vnd.comicbook-rar",
         "m4a" | "m4b" => "audio/mp4",
         "ts" | "m2ts" => "video/mp2t",
         "alac" => "audio/alac",

@@ -297,7 +297,7 @@ async fn create(
             "collectiontype" => {
                 kind = match value.as_str() {
                     "mixed" => "unknown",
-                    "movies" | "music" | "tvshows" => value,
+                    "movies" | "music" | "tvshows" | "books" | "homevideos" => value,
                     _ => return Err(INVALID),
                 }
             }
@@ -494,7 +494,7 @@ async fn content_type(
 ) -> ApiResult<StatusCode> {
     let kind = match query.kind.as_deref().unwrap_or("") {
         "" | "mixed" | "unknown" => "unknown",
-        value @ ("movies" | "music" | "tvshows") => value,
+        value @ ("movies" | "music" | "tvshows" | "books" | "homevideos") => value,
         _ => return Err(INVALID),
     };
     let result = sqlx::query("UPDATE virtual_folders SET kind=? WHERE id=?")

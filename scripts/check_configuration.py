@@ -24,8 +24,13 @@ def run(check, directory):
         assert check.request(address, "/Users/Me", operator)["Policy"]["IsAdministrator"]
         network = system + '/network'
         check.request(address, '/Startup/RemoteAccess', admin, data={'EnableRemoteAccess': False}, status=204)
-        assert check.request(address, network, admin) == {'EnableRemoteAccess': False}
-        check.request(address, network, admin, data={'EnableRemoteAccess': True}, status=204)
+        form = check.request(address, network, admin)
+        assert form['EnableRemoteAccess'] is False and form['EnableIPv4'] and not form['EnableHttps']
+        assert form['InternalHttpPort'] == int(address.rsplit(':', 1)[1])
+        for change in [dict(EnableHttps=True), dict(BaseUrl='/other'), dict(InternalHttpPort=0)]:
+            check.request(address, network, admin, data=dict(form, EnableRemoteAccess=True, **change), status=400)
+        assert check.request(address, network, admin) == form
+        check.request(address, network, admin, data=dict(form, EnableRemoteAccess=True), status=204)
         assert check.request(address, network, admin)['EnableRemoteAccess']
         initial = check.request(address, startup, admin)
         assert initial['ServerName'] == 'Jelly'

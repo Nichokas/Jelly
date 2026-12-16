@@ -1,5 +1,7 @@
 //! A local repository is an array of dashboard descriptors under .jelly/Repositories.
 //! Installation copies one descriptor into SQLite. Removing a repository leaves it installed.
+mod manifest;
+
 use super::{
     Admin, ApiError, ApiResult, App, MISSING, Plugin, UNAVAILABLE, descriptors, intro_skipper,
     registry,
@@ -13,6 +15,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+use tokio::time::{Duration, Instant, timeout_at};
 use uuid::Uuid;
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
@@ -76,7 +79,9 @@ async fn set_repositories(
     }
     let mut urls = HashSet::new();
     for repo in &repos {
-        repo.path()?;
+        if !manifest::allowed(&repo.url) {
+            repo.path()?;
+        }
         if repo.name.trim().is_empty() || repo.name.len() > 128 || !urls.insert(&repo.url) {
             return Err(INVALID);
         }
@@ -95,16 +100,22 @@ struct Release {
     number: Vec<u32>,
 }
 
-struct Package(Vec<Release>);
+enum Package {
+    Local(Vec<Release>),
+    Remote(manifest::Entry),
+}
 
 impl Package {
     fn info(&self) -> Value {
-        let p = &self.0[0].descriptor;
+        let releases = match self {
+            Self::Remote(entry) => return json!(entry),
+            Self::Local(releases) => releases,
+        };
+        let p = &releases[0].descriptor;
         if p.id == intro_skipper::ID {
             return intro_skipper::package_info();
         }
-        let versions: Vec<_> = self
-            .0
+        let versions: Vec<_> = releases
             .iter()
             .map(|r| {
                 json!({"version":r.descriptor.version,"VersionNumber":r.descriptor.version,
@@ -115,20 +126,23 @@ impl Package {
     }
 }
 
-async fn catalog(admin: Admin, app: &App) -> ApiResult<Vec<Package>> {
+async fn catalog(admin: Admin, app: &App, browse: bool) -> ApiResult<Vec<Package>> {
     let Json(repos) = repositories(admin, State(app.clone())).await?;
-    let mut packages = BTreeMap::<String, Package>::new();
+    let mut packages = BTreeMap::<String, Vec<Release>>::new();
     let native = intro_skipper::descriptor();
     packages.insert(
         intro_skipper::ID.into(),
-        Package(vec![Release {
+        vec![Release {
             number: vec![12, 0, 8, 0],
             repository: intro_skipper::NAME.into(),
             url: "https://intro-skipper.org/manifest.json".into(),
             descriptor: native,
-        }]),
+        }],
     );
-    for repo in repos.into_iter().filter(|r| r.enabled) {
+    for repo in repos
+        .iter()
+        .filter(|r| r.enabled && r.url.starts_with("local://"))
+    {
         for descriptor in descriptors(app, repo.path()?).await? {
             let number: Vec<u32> = descriptor
                 .version
@@ -139,10 +153,8 @@ async fn catalog(admin: Admin, app: &App) -> ApiResult<Vec<Package>> {
             if !(2..=4).contains(&number.len()) {
                 return Err(UNAVAILABLE);
             }
-            let group = packages
-                .entry(descriptor.id.clone())
-                .or_insert_with(|| Package(Vec::new()));
-            group.0.push(Release {
+            let group = packages.entry(descriptor.id.clone()).or_default();
+            group.push(Release {
                 descriptor,
                 repository: repo.name.clone(),
                 url: repo.url.clone(),
@@ -151,7 +163,29 @@ async fn catalog(admin: Admin, app: &App) -> ApiResult<Vec<Package>> {
         }
     }
     for package in packages.values_mut() {
-        package.0.sort_by(|a, b| b.number.cmp(&a.number));
+        package.sort_by(|a, b| b.number.cmp(&a.number));
+    }
+    let mut packages: BTreeMap<_, _> = packages
+        .into_iter()
+        .map(|(id, releases)| (id, Package::Local(releases)))
+        .collect();
+    if browse {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        for repo in repos
+            .iter()
+            .filter(|r| r.enabled && !r.url.starts_with("local://"))
+        {
+            let entries = match timeout_at(deadline, manifest::read(repo)).await {
+                Ok(Some(entries)) => entries,
+                Ok(None) => continue,
+                Err(_) => break,
+            };
+            for entry in entries {
+                packages
+                    .entry(entry.guid.clone())
+                    .or_insert(Package::Remote(entry));
+            }
+        }
     }
     Ok(packages.into_values().collect())
 }
@@ -169,7 +203,13 @@ struct Selection {
     repository_url: Option<String>,
 }
 
-async fn select(admin: Admin, app: &App, name: &str, query: &Selection) -> ApiResult<Package> {
+async fn select(
+    admin: Admin,
+    app: &App,
+    name: &str,
+    query: &Selection,
+    browse: bool,
+) -> ApiResult<Package> {
     let id = query
         .assembly_guid
         .as_deref()
@@ -177,12 +217,13 @@ async fn select(admin: Admin, app: &App, name: &str, query: &Selection) -> ApiRe
         .transpose()
         .map_err(|_| INVALID)?
         .map(|id| id.simple().to_string());
-    let mut matches = catalog(admin, app).await?.into_iter().filter(|p| {
-        let descriptor = &p.0[0].descriptor;
-        id.as_ref().map_or_else(
-            || descriptor.name.eq_ignore_ascii_case(name),
-            |key| key == &descriptor.id,
-        )
+    let mut matches = catalog(admin, app, browse).await?.into_iter().filter(|p| {
+        let (guid, title) = match p {
+            Package::Local(releases) => (&releases[0].descriptor.id, &releases[0].descriptor.name),
+            Package::Remote(entry) => (&entry.guid, &entry.name),
+        };
+        id.as_ref()
+            .map_or_else(|| title.eq_ignore_ascii_case(name), |key| key == guid)
     });
     let found = matches.next().ok_or(MISSING)?;
     if matches.next().is_some() {
@@ -193,7 +234,7 @@ async fn select(admin: Admin, app: &App, name: &str, query: &Selection) -> ApiRe
 
 async fn list(admin: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
     Ok(Json(
-        catalog(admin, &app)
+        catalog(admin, &app, true)
             .await?
             .iter()
             .map(Package::info)
@@ -207,7 +248,7 @@ async fn package(
     Path(name): Path<String>,
     Query(query): Query<Selection>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(select(admin, &app, &name, &query).await?.info()))
+    Ok(Json(select(admin, &app, &name, &query, true).await?.info()))
 }
 
 async fn install(
@@ -216,9 +257,10 @@ async fn install(
     Path(name): Path<String>,
     Query(query): Query<Selection>,
 ) -> ApiResult<StatusCode> {
-    let selected = select(admin, &app, &name, &query).await?;
+    let Package::Local(selected) = select(admin, &app, &name, &query, false).await? else {
+        return Err(MISSING);
+    };
     let release = selected
-        .0
         .into_iter()
         .find(|r| {
             query

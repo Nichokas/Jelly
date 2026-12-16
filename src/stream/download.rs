@@ -58,6 +58,13 @@ async fn serve(
             .fetch_optional(&app.db)
             .await
             .map_err(ApiError::from)?;
+    let row = match row {
+        None => crate::catalog::files::get(&app, &user, &id)
+            .await?
+            .filter(|file| file.kind != "PhotoAlbum")
+            .map(|file| (file.path.clone(), file.container())),
+        row => row,
+    };
     let Some((path, container)) = row else {
         // Jellyfin throws for a known item without a file: `Download` reports an argument
         // error and `File` a missing resource.

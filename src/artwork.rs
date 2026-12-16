@@ -567,6 +567,18 @@ async fn image(
     }
     let picture = match stored(&app, owner.clone(), kind, index).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
+            if kind == "Primary"
+                && index == 0
+                && let Some(file) = crate::catalog::files::get(&app, &user, &owner).await?
+                && file.kind == "Photo"
+            {
+                let picture = Picture {
+                    origin: Origin::Local(file.path),
+                    tag: file.tag,
+                    size: file.size as u64,
+                };
+                return Ok(serve(&app, cache, picture, query, &method, &headers).await?);
+            }
             return Err(match owner_name(&app, &owner).await? {
                 Some(name) => missing_image(&name, kind),
                 None => ApiError(StatusCode::NOT_FOUND).into(),

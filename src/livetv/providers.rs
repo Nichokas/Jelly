@@ -309,13 +309,7 @@ struct LineupQuery {
 async fn lineups(
     State(app): State<App>,
     Query(query): Query<LineupQuery>,
-) -> ApiResult<Json<Vec<Value>>> {
-    if query
-        .kind
-        .is_some_and(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("xmltv"))
-    {
-        return Ok(Json(Vec::new()));
-    }
+) -> crate::Reply<Json<Vec<Value>>> {
     let media = app.media_dir.clone();
     let files = task::spawn_blocking(move || {
         let mut names = Vec::new();
@@ -340,6 +334,15 @@ async fn lineups(
     })
     .await
     .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    if files.is_empty() {
+        return Err(crate::exception(StatusCode::NOT_FOUND));
+    }
+    if query
+        .kind
+        .is_some_and(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("xmltv"))
+    {
+        return Ok(Json(Vec::new()));
+    }
     let mut result = Vec::new();
     for name in files {
         let provider = Provider::new(format!(".jelly/LiveTv/{name}"));

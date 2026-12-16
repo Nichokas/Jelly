@@ -183,3 +183,24 @@ INSERT OR REPLACE INTO settings(key,value)
     SELECT replace(key,'dashboard:pending:','dashboard:installed:'),value FROM settings
     WHERE key GLOB 'dashboard:pending:*';
 DELETE FROM settings WHERE key GLOB 'dashboard:pending:*';
+
+-- Books and photos exist only in explicitly configured libraries. Keeping them
+-- separate from AV items prevents the playback pipeline from probing them.
+CREATE TABLE IF NOT EXISTS library_files(
+    id TEXT PRIMARY KEY,
+    library TEXT NOT NULL REFERENCES virtual_folders(id) ON DELETE CASCADE,
+    root TEXT NOT NULL,
+    parent TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('Book','Photo','PhotoAlbum')),
+    name TEXT NOT NULL COLLATE NOCASE,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    tag TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS library_files_parent ON library_files(parent);
+CREATE INDEX IF NOT EXISTS library_files_library ON library_files(library);
+CREATE VIEW IF NOT EXISTS active_library_files AS
+    SELECT d.* FROM library_files d JOIN virtual_folders f ON f.id=d.library
+    WHERE f.options->>'Enabled'=1
+        AND f.kind=CASE WHEN d.kind='Book' THEN 'books' ELSE 'homevideos' END
+        AND d.root IN (SELECT value FROM json_each(f.paths));

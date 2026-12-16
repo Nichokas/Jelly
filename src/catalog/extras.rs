@@ -190,6 +190,7 @@ async fn related(
             owners.push(series.clone());
         }
     } else if parents.is_none()
+        && super::files::get(&app, &user, &id).await?.is_none()
         && collections::detail(&app, &user, &id).await?.is_none()
         && playlists::detail(&app, &user, &id).await?.is_none()
         && super::music::detail(&app, &user, &id, false)

@@ -152,6 +152,9 @@ def run(check, directory):
             name: artists[name] for name in ['Blue Sky', 'Guest']}
 
         # Search finds songs, albums and artists, never extras.
+        for suffix in ['', '?searchTerm=', '?SearchTerm=%20']:
+            error = get('/Search/Hints' + suffix, status=400)
+            assert error['errors'] == {'searchTerm': ['The searchTerm field is required.']}
         hints = get('/Search/Hints?searchTerm=blue%20sky')['SearchHints']
         assert {(h['Type'], h['Name']) for h in hints} == {('MusicArtist', 'Blue Sky')}, hints
         hint, = get('/Search/Hints?searchTerm=noon')['SearchHints']

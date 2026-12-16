@@ -12,8 +12,13 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | Parameter integration `f762577` | 1,771 | 70.81% | 730 | 338 |
 | Client and Instant Mix integration | 1,788 | 71.49% | 713 | 321 |
 | December 16 wizard, playback settings and image editor | 1,789 | 71.53% | 712 | 320 |
+| December 16 search hints, music ordering and TV lineups | 1,798 | 71.89% | 703 | 311 |
 
-The largest remaining groups outside the allowlist are response content (55), filter behavior (51) and content negotiation (40). The comparison covers 2,501 cases. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method.
+The largest remaining groups outside the allowlist are response content (53), filter behavior (51) and content negotiation (40). The comparison covers 2,501 cases. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method.
+
+The December 16 run found 96 differences for `GetItems`. The first mismatch was the total count in 91 cases, the order in three and the item set in two. The report now includes `page_types` for these differences. It counts the types on the returned page, which can be shorter than the full result.
+
+For `GET /Items?recursive=true`, Jellyfin returned 22 rows and Jelly returned 13. Both returned the same counts for movies, episodes, seasons, series and audio tracks. The nine additional rows in Jellyfin were four folders, one collection, one playlist, the manual playlists folder, one album and one artist. The unfiltered root returned the same five views on both servers. This distinction also affects filters. For `hasSubtitles=true`, both servers returned the movie. Jellyfin also included its collection and two folders.
 
 The rest of this document records the original run and its investigation. Some findings below have since been fixed.
 

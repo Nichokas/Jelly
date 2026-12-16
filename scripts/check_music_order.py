@@ -108,6 +108,11 @@ def inventory(get):
 
 
 def verify(get):
+    # Jellyfin keeps music genres when media, artists and albums are suppressed.
+    hints = get('/Search/Hints?searchTerm=Beta&includeMedia=false')
+    assert hints['TotalRecordCount'] == 1, hints
+    assert [(h['Type'], h['Name']) for h in hints['SearchHints']] == [('MusicGenre', 'Beta Genre')]
+    assert get('/Search/Hints?searchTerm=Alpha&includeMedia=false')['TotalRecordCount'] == 0
     audio = {'recursive': 'true', 'includeItemTypes': 'Audio', 'limit': 50}
     canonical_query = dict(audio, sortBy='AlbumArtist,Album,ParentIndexNumber,IndexNumber', sortOrder='Ascending')
     page = get(items_path(canonical_query))
@@ -125,6 +130,9 @@ def verify(get):
     zoo = albums['Zoo Songs']
     flat = albums['Flat Songs']
 
+    expect(get, 'default-audio', {'includeItemTypes': 'Audio'}, SORTNAME)
+    for key, value in [('albums', 'Early Songs'), ('albumIds', early)]:
+        expect(get, 'default-' + key, {key: value}, ['Early Start', 'Early End'])
     expect(get, 'canonical-descending', dict(canonical_query, sortOrder='Descending'), reversed(CANONICAL))
     expect(get, 'independent-sort-orders', dict(canonical_query, sortOrder='Descending,Ascending,Ascending,Ascending'), MIXED_ORDER)
     expect(get, 'album-disc-track', dict(audio, sortBy='Album,ParentIndexNumber,IndexNumber', sortOrder='Ascending'), ALBUM_SORT)

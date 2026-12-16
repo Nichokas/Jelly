@@ -25,7 +25,6 @@ def run(check, directory):
     for key in ['One', 'Two']:
         document += f'<channel id="{key}"><display-name>{key}</display-name></channel>'
         document += f'<programme channel="{key}" start="{start}" stop="{end}"><title>Show {key}</title></programme>'
-    path.write_text(document + '</tv>')
 
     def get(route, **kwargs):
         return check.request(address, route, token, **kwargs)
@@ -42,6 +41,10 @@ def run(check, directory):
         get(base, data=provider, status=403)
         get(options, status=403)
         get(countries, status=403)
+        for suffix in ['', '?type=unknown', '?id=unknown', '?location=London']:
+            headers, body = get(lineups + suffix, status=404)
+            assert headers.get_content_type() == 'text/plain' and body == b'Error processing request.'
+        path.write_text(document + '</tv>')
         available, = get(lineups + '?type=xmltv')
         assert available['Name'] == path.name
         assert not get(lineups + '?type=SchedulesDirect')

@@ -216,6 +216,12 @@ Recordings carry the program's title, episode, overview, genres, channel and tim
 
 If Jelly stops during a recording, it marks that timer and recording `Error` at the next start and keeps the partial file. It does not record that timer again. Future timers stay scheduled, and a timer whose window began while Jelly was stopped starts as soon as Jelly runs.
 
+## Browse books and photos
+
+In Dashboard → Libraries, create a Books library (`books`) or a Home Videos and Photos library (`homevideos`) and scan the library. Choose a directory under the media root. Jelly indexes EPUB, PDF, MOBI, CBZ and CBR files by filename in a flat book list. Photo libraries keep the directory hierarchy as albums and include JPEG, PNG and WebP images. Images elsewhere in the media root stay out of the photo list.
+
+Accounts need access to the library. Books count as unrated Book items and photos as unrated Other items. Downloading originals, including slideshow requests for the original photo, also requires download permission. Browsing a book opens its details. Reading progress and embedded book metadata are outside this implementation.
+
 ## Organize music
 
 Place `Track.lrc` beside `Track.flac` for timed lyrics. The lyrics API also accepts LRC and plain text uploads. Remote searches are optional. Set `JFRS_LRCLIB=1` for lyrics, or see [Search providers](#search-providers-and-apply-a-result) for music metadata. Enabling these providers sends search terms to external services.
@@ -292,7 +298,7 @@ Administrators can manage the following settings.
 - **Devices.** `/Devices` lists signed-in devices by `DeviceId`. `POST /Devices/Options?id=<device>` sets a custom name of up to 128 characters. `DELETE /Devices?id=<device>` signs that device out.
 - **Branding.** `POST /System/Configuration/Branding` sets the login disclaimer, custom CSS, and splash screen option. `POST /Branding/Splashscreen` accepts a PNG or JPEG of up to 16 MiB. `DELETE` restores the default image. Branding is public and persists in SQLite.
 - **Diagnostics.** `/System/Info/Storage` reports space for the database, web, and media folders. `/System/Logs` includes the latest scan summary and up to 20 client logs of at most 256 KiB each. Client logs may contain private information. Administrators can read server events at `/System/ActivityLog/Entries`.
-- **Setup.** Start a fresh database with `JFRS_ADMIN=1` and `JFRS_SETUP=1`. For browser setup, bind to loopback and open Jellyfin Web directly on that listener. Only the process that created the database accepts local wizard requests without credentials. Completion or restart closes that window. To finish an interrupted setup, sign in with the environment account, create a managed administrator via `POST /Startup/User` and finish with `POST /Startup/Complete`. The network setting `EnableRemoteAccess` checks the directly connected peer. A reverse proxy must enforce its own network policy.
+- **Setup.** Start a fresh database with `JFRS_ADMIN=1` and `JFRS_SETUP=1`. For browser setup, bind to loopback and open Jellyfin Web directly on that listener. Only the process that created the database accepts local wizard requests without credentials. Completion or restart closes that window. To finish an interrupted setup, sign in with the environment account, create a managed administrator via `POST /Startup/User` and finish with `POST /Startup/Complete`. Dashboard → Networking can change `EnableRemoteAccess`, which checks the directly connected peer. The HTTP port and address family reflect the current listener. Changing those values or enabling HTTPS from the form returns 400 and leaves the policy unchanged. A reverse proxy must enforce its own network policy.
 - **Application keys.** `POST /Auth/Keys?app=Example` returns the secret once in the `X-Emby-Token` header. Keys follow the issuing administrator’s account and session revocations. The `AccessToken` field in the list is a revocation ID for `DELETE /Auth/Keys/{key}`.
 - **Tasks.** Schedule library scans and activity log cleanup independently at startup, at intervals, daily or weekly. `ActivityLogRetentionDays` defaults to 30. Setting it to zero removes the entire activity history on the next cleanup. Send `null` to restore the default. `POST /System/Shutdown` stops Jelly. `POST /System/Restart` replaces the process on Unix. A service manager may relaunch a stopped process.
 
@@ -303,6 +309,8 @@ Administrators can manage the following settings.
 ### Local channels and dashboard extensions
 
 The [channel fixture](../scripts/check_channels.py) shows how to group indexed videos in `.jelly/Channels.json`. Dashboard extensions use [JSON descriptors](../scripts/check_plugins.py) in `.jelly/Plugins/registry.json`. A repository URL such as `local://catalog.json` refers to `.jelly/Repositories/catalog.json`. Installation copies a descriptor into SQLite immediately or at restart with `installOnRestart=true`. Jelly does not execute Jellyfin plugin assemblies.
+
+To browse standard Jellyfin package manifests, set `JFRS_PLUGIN_MANIFEST_URLS` to a whitespace-separated list of exact HTTPS manifest URLs. Restart Jelly and add the same URLs in Dashboard → Plugins → Manage Repositories. HTTP is accepted only for loopback IP addresses. Jelly reads up to 2 MiB per manifest and skips unavailable repositories. Remote packages are read-only. Local packages and the built-in Intro Skipper take precedence when IDs coincide.
 
 ### Detect introductions and credits
 

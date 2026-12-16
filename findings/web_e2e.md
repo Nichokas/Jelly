@@ -1,6 +1,6 @@
 # Jellyfin Web differential findings
 
-Target: Jelly on branch `t3/differential-web-e2e`.
+Target: Jelly on branch `t3/jellyfin-spec-fuzzing-swarm`.
 Oracle: the official Linux amd64 Jellyfin Server 12.4.0 build. The tarball SHA-256 was `e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875`.
 Client: the Jellyfin Web 12.4.0 bundle from that tarball, unmodified, in Playwright's headless Chromium.
 
@@ -13,6 +13,16 @@ uv run --no-project --python 3.12 --with playwright python scripts/web_e2e.py
 ```
 
 `--targets jelly` reruns one server and `--diff` rewrites `diff.md` from saved reports. Intro Skipper runs on Jelly only, because the upstream plugin cannot be installed offline.
+
+## December 16 library and repository integration
+
+Jelly passed **45 of 45** scenarios with the updated checks. Jellyfin passed all 44 applicable scenarios and skipped the offline Intro Skipper test. Passing a scenario means the tested user action worked. Four requests still differed in HTTP status. Jelly returned 401 on some calls to `/Library/VirtualFolders`, `/SyncPlay/List` and `/UserViews`. The initial user policy POST returned 400 for a channel restriction. The subsequent library and parental controls saved successfully.
+
+The client added all five libraries, displayed the EPUB details, opened a photo slideshow and listed the sample plugin from the explicitly enabled loopback repository. The plugin test checks the Available tab for the package name. Remote package installation remains unsupported.
+
+Two harness changes matter for interpreting these results. With more than five libraries the header puts some links under More, so the test can also follow the same library link under My Media. The access editor waits for the checkbox to match the stored policy before selecting Films and checks the saved folder ID. The revised library and dashboard checks also passed on the reference server.
+
+The earlier preference test recorded the status even when saving failed. The new assertion requires a successful POST. The network form previously returned 422 when Web posted the full set of fields. Jelly now reports the listener settings and saves the remote access policy. Attempts to alter the listener from this form return 400.
 
 ## December 16 dashboard retest
 

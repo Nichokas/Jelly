@@ -36,6 +36,7 @@ struct MediaFile {
 
 #[derive(Default)]
 struct Snapshot {
+    library_files: crate::catalog::files::Index,
     extras: crate::extras::Index,
     pictures: crate::library::Sidecars,
     nfos: crate::library::Sidecars,
@@ -100,6 +101,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             "mp3" | "m4a" | "m4b" | "flac" | "wav" | "ogg" | "oga" | "opus" | "aac" | "wma"
             | "alac" | "mka" | "aif" | "aiff" | "ape" | "ac3" | "dts" | "wv" => "Audio",
             "jpg" | "jpeg" | "png" | "webp" => "Image",
+            "epub" | "pdf" | "cbz" | "cbr" | "mobi" => "Book",
             "nfo" => "Nfo",
             "srt" | "vtt" => {
                 snapshot.subtitles.insert(path.to_owned());
@@ -113,6 +115,12 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             Ok(age) => i64::try_from(age.as_nanos())?,
             Err(before) => -i64::try_from(before.duration().as_nanos())?,
         };
+        if matches!(kind, "Image" | "Book") {
+            snapshot.library_files.add(relative, kind, size, mtime_ns);
+            if kind == "Book" {
+                continue;
+            }
+        }
         if kind == "Image" {
             snapshot.pictures.add(path, size, mtime_ns);
             continue;
@@ -397,7 +405,10 @@ pub async fn scan_with_reset(
     )
     .fetch_one(&app.db)
     .await?;
-    let mut snapshot = Snapshot::default();
+    let mut snapshot = Snapshot {
+        library_files: crate::catalog::files::Index::new(app).await?,
+        ..Snapshot::default()
+    };
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
         "SELECT path,size,mtime_ns,CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND provider_ids IS NOT NULL)
@@ -411,6 +422,7 @@ pub async fn scan_with_reset(
     drop(rows);
     let scanner = app.clone();
     let Snapshot {
+        library_files,
         extras,
         pictures,
         nfos,
@@ -419,6 +431,7 @@ pub async fn scan_with_reset(
         missing,
         mut stats,
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
+    library_files.save(app).await?;
     let fingerprint = pictures.fingerprint();
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
