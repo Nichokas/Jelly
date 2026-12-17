@@ -16,7 +16,7 @@ uv run --no-project --python 3.12 --with playwright python scripts/web_e2e.py
 
 ## December 17 activity and playback retest
 
-Jelly `16cd68e` passed all 45 scenarios using `--targets jelly` in Chromium with the official 12.4 web client. These included the activity dashboard, server logs, direct playback, resume after reload, live TV recording and SyncPlay. The [parameter comparison](params.md) measures response differences separately.
+Both `16cd68e` and the playlist mix revision `031a9cf` passed all 45 scenarios using `--targets jelly` in Chromium with the official 12.4 web client. These included the activity dashboard, server logs, direct playback, resume after reload, live TV recording and SyncPlay. The [parameter comparison](params.md) measures response differences separately.
 
 ## December 16 catalog and session retest
 
