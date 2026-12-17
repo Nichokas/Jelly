@@ -3,6 +3,7 @@ import secrets
 import subprocess
 import tempfile
 from pathlib import Path
+from uuid import uuid4
 
 from diff_params import create_fixture
 
@@ -47,6 +48,18 @@ def run(check, directory):
         rows = {r['Name']: r for r in page('recursive=true')['Items']}
         assert rows['Playlists']['CollectionType'] == 'playlists'
         assert rows['Diff Playlist']['ChildCount'] == 2
+        playlist = rows['Diff Playlist']['Id']
+        account = get('/Users/Me')['Id']
+        scopes = [('', True), ('&userId=' + account, True), ('&userId=' + uuid4().hex, False)]
+        for route in ['Items', 'Playlists']:
+            for suffix, with_data in scopes:
+                for limit in range(5):
+                    mix = get(f'/{route}/{playlist}/InstantMix?limit={limit}' + suffix)
+                    assert mix['TotalRecordCount'] == 3, mix
+                    assert len(mix['Items']) == min(3, limit)
+                    names = {item['Name'] for item in mix['Items']}
+                    assert len(names) == len(mix['Items']) and names <= {'First Song', 'Second Song', 'Finale'}
+                    assert all(('UserData' in item) == with_data for item in mix['Items'])
         assert rows['Diff Collection']['DisplayOrder'] == 'PremiereDate'
         for title, total in [('movies', 4), ('music', 3), ('tv', 3), ('collections', 2), ('Diff Collection', 2)]:
             assert rows[title]['UserData']['UnplayedItemCount'] == total

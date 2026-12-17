@@ -623,11 +623,21 @@ pub(super) async fn mix_from_item(
     id: &str,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    check_user(user, query.user_id.as_deref())?;
+    let anonymous = super::anonymous(app, user, &query).await?;
+    if !anonymous {
+        check_user(user, query.user_id.as_deref())?;
+    }
     let options = Options {
+        start: query.start_index,
+        image_type_limit: query.image_type_limit,
+        image_types: vec![query.enable_image_types],
         fields: query.fields,
         limit: query.limit,
-        enable_user_data: query.enable_user_data,
+        enable_user_data: if anonymous {
+            Some(false)
+        } else {
+            query.enable_user_data
+        },
         enable_images: query.enable_images,
         ..Default::default()
     };
@@ -638,9 +648,9 @@ async fn instant_mix(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-    query: Options,
+    query: Browse,
 ) -> ApiResult<Json<Value>> {
-    tracks(&app, &user, &id, query, true).await
+    mix_from_item(&app, &user, &id, query).await
 }
 
 async fn tracks(
@@ -699,8 +709,17 @@ async fn tracks(
         .fetch_all(&mut *tx)
         .await?;
     super::music::attach(&mut tx, user, rows.iter_mut().map(|row| &mut row.item)).await?;
-    let total = if mix {
+    let total = if mix && query.start == 0 && (rows.len() as i64) < limit {
         rows.len() as i64
+    } else if mix {
+        let hidden = user.visible("entry.id", "?1");
+        sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM entries entry JOIN items ON items.id=entry.id {filter}{hidden}"
+        ))
+        .bind(user.visibility())
+        .bind(&playlist.id)
+        .fetch_one(&mut *tx)
+        .await?
     } else {
         let hidden = user.visible("item_id", "?2");
         sqlx::query_scalar(&format!(

@@ -961,6 +961,8 @@ struct Browse {
     enable_images: Option<bool>,
     #[serde(alias = "EnableImageTypes")]
     enable_image_types: String,
+    #[serde(alias = "ImageTypeLimit")]
+    image_type_limit: Option<u32>,
     #[serde(alias = "IncludeMedia")]
     include_media: Option<bool>,
     #[serde(alias = "IncludeArtists")]
