@@ -11,7 +11,10 @@ from check_music import probe
 def run(check, directory):
     if sys.platform != 'linux':
         return
-    _, source = check.fixture(directory / 'media')
+    movie, source = check.fixture(directory / 'media')
+    feature = movie.with_name('Soundtrack.mp4')
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(movie), '-i', str(source),
+                    '-c:v', 'copy', '-c:a', 'aac', '-shortest', str(feature)], check=True)
     password = secrets.token_urlsafe()
     with check.server(directory, password, transcode=True, settings={'JFRS_ADMIN': '1'}) as (address, _):
         admin = check.login(address, password)
@@ -57,11 +60,26 @@ def run(check, directory):
         samples = subprocess.check_output(['ffmpeg', '-nostdin', '-v', 'error', '-i', 'pipe:0',
                                            '-f', 's16le', 'pipe:1'], input=data)
         assert 0.95 < len(samples) / (2 * 44100) < 1.15
+        films = check.request(address, '/Items?includeItemTypes=Movie', admin)['Items']
+        film = next(row for row in films if row['Name'] == 'Soundtrack')
+        base = f"/Audio/{film['Id']}/"
+        for route, mime, codec in [('stream', 'audio/aac', 'aac'), ('universal', 'audio/aac', 'aac'),
+                                   ('stream.flac', 'audio/flac', 'flac'), ('stream.mp3', 'audio/mpeg', 'mp3')]:
+            headers, data = check.request(address, base + route, admin)
+            assert headers.get_content_type() == mime and probe(data)['codec_name'] == codec
+        with closing(http.client.HTTPConnection(address, timeout=15)) as client:
+            client.request('GET', base + 'stream?static=true', headers={'X-Emby-Token': admin})
+            response = client.getresponse()
+            assert response.status == 200 and response.read() == feature.read_bytes()
+            assert response.headers.get_content_type() == 'video/mp4'
+
         guest_pw = secrets.token_urlsafe()
         guest = check.request(address, '/Users/New', admin, data={'Name': 'guest', 'Password': guest_pw})
         check.request(address, f"/Users/{guest['Id']}/Policy", admin,
                       data={'EnableAudioPlaybackTranscoding': False}, status=204)
         token = check.login(address, guest_pw, 'guest')
         check.request(address, path + '?audioCodec=aac', token, status=403)
+        for route in ['stream', 'stream.flac', 'universal']:
+            check.request(address, base + route, token, status=403)
         assert check.request(address, path + '?static=true', token)[1] == source.read_bytes()
     print('PASS: progressive AAC, MP3, MP4 and MPEG-TS audio, seeking and per-user transcoding rights')

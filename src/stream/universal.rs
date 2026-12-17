@@ -40,6 +40,7 @@ pub(super) struct Limits {
 
 #[derive(sqlx::FromRow)]
 struct Track {
+    kind: String,
     path: String,
     container: String,
     size: i64,
@@ -49,7 +50,7 @@ struct Track {
 
 async fn load(app: &App, id: &str) -> ApiResult<(Track, Value)> {
     let track: Track = sqlx::query_as(
-        "SELECT path,container,size,duration_ticks,streams FROM items WHERE id=? AND kind='Audio'",
+        "SELECT kind,path,container,size,duration_ticks,streams FROM items WHERE id=?",
     )
     .bind(id.replace('-', ""))
     .fetch_optional(&app.db)
@@ -120,7 +121,7 @@ pub(super) async fn stream(
     State(app): State<App>,
     Extension(user): Extension<crate::auth::User>,
     Path(id): Path<String>,
-    Query(limits): Query<Limits>,
+    Query(mut limits): Query<Limits>,
     Query(parameters): Query<Vec<(String, String)>>,
     method: Method,
     headers: HeaderMap,
@@ -137,6 +138,16 @@ pub(super) async fn stream(
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
     let (track, audio) = load(&app, &id).await?;
+    let soundtrack = track.kind == "Movie";
+    if soundtrack
+        && limits.transcoding_container.is_none()
+        && limits.audio_codec.is_none()
+        && !parameters
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("container"))
+    {
+        limits.transcoding_container = Some("aac".into());
+    }
     let compatible = accepts_container(
         &parameters,
         &track.container,
@@ -153,7 +164,8 @@ pub(super) async fn stream(
             duration > 0
                 && i128::from(track.size) * 80_000_000 > i128::from(max) * i128::from(duration)
         });
-    let convert = !compatible
+    let convert = soundtrack
+        || !compatible
         || too_large
         || exceeds("Channels", limits.max_audio_channels)
         || exceeds("SampleRate", limits.max_audio_sample_rate)
@@ -213,6 +225,13 @@ struct Format {
 // The audio stream route uses the container MIME for these two muxers.
 // /universal continues to advertise audio/mp4 for its audio-only MP4 profile.
 const PROGRESSIVE_FORMATS: &[Format] = &[
+    Format {
+        containers: &["flac"],
+        codec: "flac",
+        encoder: "flac",
+        muxer: "flac",
+        mime: "audio/flac",
+    },
     Format {
         containers: &["mp4"],
         codec: "aac",

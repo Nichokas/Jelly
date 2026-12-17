@@ -153,14 +153,16 @@ async fn stream(
         ));
     }
     let id = crate::versions::resolve(&app, &id, params.get("MediaSourceId")).await?;
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT path, container FROM items WHERE id = ? AND kind = ?")
-            .bind(id.replace('-', ""))
-            .bind(kind)
-            .fetch_optional(&app.db)
-            .await
-            .map_err(ApiError::from)?;
-    let Some((path, container)) = row else {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT path, container, kind FROM items WHERE id = ? AND (kind = ? OR ? = 'Audio')",
+    )
+    .bind(id.replace('-', ""))
+    .bind(kind)
+    .bind(kind)
+    .fetch_optional(&app.db)
+    .await
+    .map_err(ApiError::from)?;
+    let Some((path, container, source_kind)) = row else {
         // Jellyfin's stream helper throws: an argument error for a folder, otherwise a
         // missing resource.
         let id = id.replace('-', "");
@@ -180,6 +182,16 @@ async fn stream(
     let requested = params
         .get("static")
         .map(|v| !v.eq_ignore_ascii_case("true"));
+    // Audio routes can extract a movie soundtrack. Static playback serves the original.
+    if kind == "Audio" && source_kind == "Movie" && requested != Some(false) {
+        if app.encoder.is_none() || (resource != "stream" && extension.is_none()) {
+            return Err(crate::exception(StatusCode::NOT_FOUND));
+        }
+        if let Some(ext) = extension {
+            params.0.insert(0, ("Container".into(), ext.into()));
+        }
+        return Ok(universal::progressive(&app, &user, &id, &params, method).await?);
+    }
     // With conversion enabled, Jellyfin negotiates extensionless requests by
     // default. Keep direct play available on servers and accounts without it.
     let can_convert = app.encoder.is_some()
