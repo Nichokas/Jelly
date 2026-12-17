@@ -229,13 +229,13 @@ impl Dvr {
         }
     }
 
-    fn dto(&self, app: &App, user: &User) -> Value {
+    fn dto(&self, app: &App, user: Option<&User>) -> Value {
         let genres: Vec<String> = serde_json::from_str(&self.genres).unwrap_or_default();
         let parent = folder_id(&self.folder);
         let mut dto = json!({
             "Id": self.id, "Name": self.title(), "ServerId": app.server_id, "ParentId": parent,
             "Type": "Recording", "Status": self.status, "IsFolder": false, "MediaType": "Video",
-            "CanDelete": can_delete(app, user, &parent), "Container": "ts",
+            "CanDelete": user.is_some_and(|user| can_delete(app, user, &parent)), "Container": "ts",
             "ChannelId": self.channel_id, "StartDate": iso(self.start_at),
             "EndDate": iso(self.end_at), "DateCreated": iso(self.created_at),
             "RunTimeTicks": self.runtime(), "TimerId": self.timer_id,
@@ -308,12 +308,12 @@ struct Recording {
 }
 
 impl Recording {
-    fn dto(&self, app: &App, user: &User) -> Value {
+    fn dto(&self, app: &App, user: Option<&User>) -> Value {
         let name = self.filename.rsplit_once('.').unwrap().0;
         json!({
             "Id": self.id,"Name":name,"ServerId":app.server_id,"ParentId":FOLDER,
             "Type":"Recording","Status":"Completed","IsFolder":false,"MediaType":"Video",
-            "CanDelete":can_delete(app, user, FOLDER), "Container":self.container,
+            "CanDelete":user.is_some_and(|user| can_delete(app, user, FOLDER)), "Container":self.container,
             "MediaSources":[self.source()]
         })
     }
@@ -420,15 +420,15 @@ async fn list(
     Extension(user): Extension<User>,
     Query(q): Query<Filter>,
 ) -> ApiResult<Json<Value>> {
-    q.check_user(&user)?;
+    let viewer = crate::livetv::viewer(&app, &user, q.user_id.as_deref()).await?;
     let mut items: Vec<Value> = dvr_recordings(&app)
         .await?
         .iter()
         .filter(|r| q.matches_dvr(r))
-        .map(|r| r.dto(&app, &user))
+        .map(|r| r.dto(&app, viewer))
         .collect();
     if q.matches_local() {
-        items.extend(local_files(&app).await?.iter().map(|r| r.dto(&app, &user)));
+        items.extend(local_files(&app).await?.iter().map(|r| r.dto(&app, viewer)));
     }
     let total = if q.enable_total_record_count == Some(false) {
         0
@@ -513,10 +513,10 @@ async fn detail(
 ) -> ApiResult<Json<Value>> {
     q.check_user(&user)?;
     if let Some(recording) = dvr_recording(&app, &id).await? {
-        return Ok(Json(recording.dto(&app, &user)));
+        return Ok(Json(recording.dto(&app, Some(&user))));
     }
     let (_, recording) = find_local(&app, &id).await?;
-    Ok(Json(recording.dto(&app, &user)))
+    Ok(Json(recording.dto(&app, Some(&user))))
 }
 
 /// The media sources `PlaybackInfo` offers for a recording ID.

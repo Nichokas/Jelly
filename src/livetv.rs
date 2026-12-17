@@ -86,6 +86,23 @@ fn uuid(value: &str) -> ApiResult<String> {
         .map_err(|_| bad())
 }
 
+/// Administrators can browse public guide data for a missing account.
+/// Never use the administrator's watch history or rights for that projection.
+pub(crate) async fn viewer<'a>(
+    app: &App,
+    user: &'a User,
+    id: Option<&str>,
+) -> ApiResult<Option<&'a User>> {
+    let Some(id) = id else { return Ok(Some(user)) };
+    if uuid(id)? == user.id {
+        return Ok(Some(user));
+    }
+    if crate::catalog::unknown_user(app, user, id).await? {
+        return Ok(None);
+    }
+    Err(ApiError(StatusCode::FORBIDDEN))
+}
+
 fn boolean(value: &str) -> ApiResult<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" => Ok(true),
@@ -211,14 +228,6 @@ impl Params {
             }
         }
         Ok(params)
-    }
-
-    /// A `userId` naming anyone but the signed-in account is refused.
-    fn check_user(&self, user: &User) -> ApiResult<()> {
-        match &self.user_id {
-            Some(id) if *id != user.id => Err(ApiError(StatusCode::FORBIDDEN)),
-            _ => Ok(()),
-        }
     }
 
     fn categories(&self, program: &Program) -> bool {
@@ -420,7 +429,7 @@ async fn channels(
     RawQuery(query): RawQuery,
 ) -> ApiResult<Json<Value>> {
     let params = Params::from_query(query)?;
-    params.check_user(&user)?;
+    viewer(&app, &user, params.user_id.as_deref()).await?;
     let guide = xmltv::load(&app).await;
     let now = Utc::now();
     // XMLTV has no radio flag, and channels have no stored favorites or ratings.
@@ -492,7 +501,7 @@ async fn channel(
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Json<Value>> {
-    Params::from_query(query)?.check_user(&user)?;
+    viewer(&app, &user, Params::from_query(query)?.user_id.as_deref()).await?;
     let id = uuid(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let guide = xmltv::load(&app).await;
     let index = guide
@@ -521,7 +530,7 @@ async fn watched_series(app: &App, user: &User) -> ApiResult<HashSet<String>> {
 }
 
 async fn search(app: App, user: User, params: Params, recommended: bool) -> ApiResult<Json<Value>> {
-    params.check_user(&user)?;
+    let viewer = viewer(&app, &user, params.user_id.as_deref()).await?;
     // Jellyfin Web asks for upcoming airings of a library series by its item ID, and for
     // the programs a series timer covers by title. An unknown series matches nothing.
     let series = match &params.library_series_id {
@@ -555,7 +564,10 @@ async fn search(app: App, user: User, params: Params, recommended: bool) -> ApiR
     if recommended {
         // Airings of series the user watches rank first, then what is on now, then the
         // soonest start. The guide order breaks ties.
-        let watched = watched_series(&app, &user).await?;
+        let watched = match viewer {
+            Some(viewer) => watched_series(&app, viewer).await?,
+            None => HashSet::new(),
+        };
         found.sort_by_cached_key(|p| {
             let airing = p.start <= now;
             (!watched.contains(&p.title.to_lowercase()), !airing, p.start)
@@ -655,7 +667,7 @@ async fn program(
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Json<Value>> {
-    Params::from_query(query)?.check_user(&user)?;
+    viewer(&app, &user, Params::from_query(query)?.user_id.as_deref()).await?;
     let id = uuid(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let guide = xmltv::load(&app).await;
     let program = guide

@@ -187,7 +187,11 @@ def run(check, directory):
         assert get('/LiveTv/Programs?seriesTimerId=abc')['TotalRecordCount'] == 0
         user = get('/Users/Me')['Id']
         assert len(programs(f'userId={user}')) == 9
-        get(f'/LiveTv/Programs?userId={uuid.uuid4().hex}', status=403)
+        unknown = uuid.uuid4().hex
+        for route in ['Channels', 'Programs', 'Programs/Recommended', 'Recordings',
+                      f'Channels/{ids["Movie Max"]}', f'Programs/{first["Id"]}']:
+            get(f'/LiveTv/{route}?userId={unknown}', status=403)
+            get(f'/LiveTv/{route}?userId=invalid', status=400)
         for query in ['isMovie=maybe', 'minStartDate=yesterday', 'channelIds=nope', 'limit=-1',
                       'startIndex=x', 'librarySeriesId=nope']:
             get('/LiveTv/Programs?' + query, status=400)
@@ -344,6 +348,27 @@ def timers(check, directory, password, path, now):
         owned = program('Night Shift', start=24.5 * HOUR)
         other_slot = program('Night Shift', start=51 * HOUR)
         other_channel = program('Night Shift', 'Kids Two')
+
+        # Jellyfin treats a missing user as an unpersonalized guide for admins.
+        unknown = str(uuid.uuid4())
+        for route in ['Channels', 'Programs', f'Channels/{channels["Movie Max"]}', f'Programs/{film["Id"]}']:
+            assert get(f'/LiveTv/{route}?userId={unknown}') == get(f'/LiveTv/{route}')
+        for route in ['Channels', 'Programs']:
+            get(f'/LiveTv/{route}/{uuid.uuid4().hex}?userId={unknown}', status=404)
+        assert post('/LiveTv/Programs', {'UserId': unknown}, 200) == get('/LiveTv/Programs')
+        recommended = '/LiveTv/Programs/Recommended'
+        assert get(recommended)['Items'][0]['Name'] == 'Night Shift'
+        assert get(f'{recommended}?userId={unknown}')['Items'][0]['Name'] == 'Big Film'
+        recordings = path.parent / 'Recordings'
+        recordings.mkdir(exist_ok=True)
+        sample = recordings / 'Sample.mp4'
+        sample.hardlink_to(directory / 'media' / 'A film.mp4')
+        recording, = get(f'/LiveTv/Recordings?userId={unknown}')['Items']
+        assert recording['Name'] == 'Sample' and not recording['CanDelete']
+        sample.unlink()
+        for route in ['Channels', 'Programs', 'Programs/Recommended', 'Recordings']:
+            get(f'/LiveTv/{route}?userId={viewer}', status=403)
+            check.request(address, f'/LiveTv/{route}?userId={unknown}', nolive, status=403)
 
         # Defaults start from the program. A repeat does not default to new airings only.
         defaults = get(f'/LiveTv/Timers/Defaults?programId={repeat["Id"]}')

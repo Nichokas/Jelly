@@ -138,7 +138,17 @@ async fn info(State(app): State<App>) -> ApiResult<Json<Value>> {
 }
 
 async fn defaults() -> Json<Value> {
-    Json(Provider::new(xmltv::PATH.into()).dto())
+    // The setup form starts without a provider ID, type or path. Jellyfin
+    // exposes the same category lists before and after selecting a guide.
+    Json(json!({
+        "EnabledTuners": [],
+        "EnableAllTuners": true,
+        "NewsCategories": ["news", "journalism", "documentary", "current affairs"],
+        "SportsCategories": ["sports", "basketball", "baseball", "football"],
+        "KidsCategories": ["kids", "family", "children", "childrens", "disney"],
+        "MovieCategories": ["movie"],
+        "ChannelMappings": []
+    }))
 }
 
 #[derive(Deserialize)]

@@ -35,9 +35,15 @@ def run(check, directory):
     with check.server(directory, password) as (address, _):
         token = check.login(address, password)
         assert not get('/LiveTv/Info')['IsEnabled']
-        provider = get(base + '/Default')
-        assert provider['Path'] == '.jelly/LiveTv/guide.xml' and provider['Type'] == 'xmltv'
-        provider['Path'] = str(path)
+        defaults = get(base + '/Default')
+        assert defaults == {
+            'EnabledTuners': [], 'EnableAllTuners': True,
+            'NewsCategories': ['news', 'journalism', 'documentary', 'current affairs'],
+            'SportsCategories': ['sports', 'basketball', 'baseball', 'football'],
+            'KidsCategories': ['kids', 'family', 'children', 'childrens', 'disney'],
+            'MovieCategories': ['movie'], 'ChannelMappings': [],
+        }
+        provider = dict(defaults, Type='xmltv', Path=str(path))
         get(base, data=provider, status=403)
         get(options, status=403)
         get(countries, status=403)
@@ -55,6 +61,7 @@ def run(check, directory):
         token = check.login(address, password)
         get(base, data=dict(provider, Path='.jelly/LiveTv/missing.xml'), status=400)
         selected = get(base, data=provider)
+        assert get(base + '/Default') == defaults
         assert available['Id'] == selected['Id']
         assert get(lineups + '?id=' + selected['Id']) == [available]
         get(countries, status=404)
