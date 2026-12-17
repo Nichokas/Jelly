@@ -60,25 +60,15 @@ impl FromRequestParts<App> for Admin {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default, deny_unknown_fields)]
 struct Branding {
-    #[serde(alias = "loginDisclaimer")]
+    #[serde(alias = "loginDisclaimer", skip_serializing_if = "Option::is_none")]
     login_disclaimer: Option<String>,
-    #[serde(alias = "customCss")]
+    #[serde(alias = "customCss", skip_serializing_if = "Option::is_none")]
     custom_css: Option<String>,
     #[serde(alias = "splashscreenEnabled")]
     splashscreen_enabled: bool,
-}
-
-impl Default for Branding {
-    fn default() -> Self {
-        Self {
-            login_disclaimer: Some(String::new()),
-            custom_css: Some(String::new()),
-            splashscreen_enabled: false,
-        }
-    }
 }
 
 async fn configuration(State(app): State<App>) -> ApiResult<Json<Branding>> {
@@ -122,9 +112,6 @@ async fn update(
 
 async fn css(state: State<App>) -> ApiResult<Response> {
     let css = configuration(state).await?.0.custom_css.unwrap_or_default();
-    if css.trim().is_empty() {
-        return Ok(StatusCode::NO_CONTENT.into_response());
-    }
     Ok(([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response())
 }
 

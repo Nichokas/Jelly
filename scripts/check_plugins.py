@@ -70,6 +70,7 @@ def run(check, directory):
             get(path, status=403)
         # Jellyfin Web shows plugin images with plain <img> elements, so they need no credentials.
         assert check.request(address, version + '/Image')[1] == image.read_bytes()
+        check.request(address, '/Plugins/not-a-guid/1.0/Image', status=400)
         check.request(address, '/Plugins/' + uuid4().hex + '/1.0/Image', status=404)
         get(config, data={}, status=403)
         get(version + '/Disable', method='POST', status=403)

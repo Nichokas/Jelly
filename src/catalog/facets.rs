@@ -257,7 +257,8 @@ async fn list(
         .filter(|filter| !filter.trim().eq_ignore_ascii_case("IsFavorite"))
         .collect::<Vec<_>>()
         .join(",");
-    if favorite == Some(true) {
+    // With either explicit value, Persons requires a stored person preference.
+    if favorite == Some(true) || (kind == "Person" && favorite.is_some()) {
         return Ok(Json(
             json!({"Items":[],"StartIndex":query.start_index,"TotalRecordCount":0}),
         ));

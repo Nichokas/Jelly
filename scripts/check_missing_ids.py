@@ -32,6 +32,9 @@ def run(check, directory):
                      f'/Videos/{movie}/AdditionalParts'):
             assert get(path + query)['Items'] == []
         assert get(f'/Items/{movie}/ThemeMedia' + query)['ThemeSongsResult']['Items'] == []
+        assert get('/Items/Filters' + query)['Genres'] == ['Comedy', 'Drama', 'Mystery', 'Soundtrack']
+        artist = get('/Artists/Example%20Artist' + query)
+        assert 'RecursiveItemCount' not in artist and 'UserData' not in artist
         year = get('/Years/2024' + query)
         assert year['Name'] == '2024' and 'UserData' not in year
         for wrong in (missing, movie):

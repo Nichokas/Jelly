@@ -505,6 +505,7 @@ async fn named(
     let Json(mut item) = detail(&app, &user, &id, true).await?.ok_or(NOT_FOUND)?;
     if anonymous(&app, &user, &query).await? {
         strip_user_fields(&mut item);
+        item.as_object_mut().unwrap().remove("RecursiveItemCount");
     }
     Ok(Json(item))
 }

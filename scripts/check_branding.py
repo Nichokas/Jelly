@@ -73,8 +73,8 @@ def run(check, directory):
         assert check.request(address, splash)[1] == default
         assert check.request(address, config) == options
         check.request(address, update, admin, data=dict(CustomCss=None), status=204)
-        check.request(address, '/Branding/Css', status=204)
+        assert check.request(address, '/Branding/Css')[1] == b''
 
     with check.server(directory, password) as (address, _):
         assert check.request(address, splash)[1] == default
-        check.request(address, '/Branding/Css.css', status=204)
+        assert check.request(address, '/Branding/Css.css')[1] == b''

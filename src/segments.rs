@@ -12,6 +12,14 @@ use uuid::Uuid;
 
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND);
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE);
+const KINDS: [&str; 6] = [
+    "Unknown",
+    "Commercial",
+    "Preview",
+    "Recap",
+    "Outro",
+    "Intro",
+];
 const MAX_BYTES: u64 = 1024 * 1024;
 
 pub fn routes() -> Router<App> {
@@ -69,8 +77,15 @@ async fn segments(
         .filter(|(name, _)| name.eq_ignore_ascii_case("includeSegmentTypes"))
         .flat_map(|(_, value)| value.split(','))
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .collect();
+        .map(|value| {
+            KINDS
+                .iter()
+                .copied()
+                .find(|kind| kind.eq_ignore_ascii_case(value))
+                .or_else(|| KINDS.get(value.parse::<usize>().ok()?).copied())
+                .ok_or(ApiError(StatusCode::BAD_REQUEST))
+        })
+        .collect::<ApiResult<_>>()?;
     let mut segments = load(app.clone(), path).await?;
     let detected: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT kind,start_ticks,end_ticks FROM intro_skipper_segments WHERE item_id=?",
@@ -97,10 +112,7 @@ async fn segments(
             continue;
         }
         let kind = segment.kind.as_str();
-        if !matches!(
-            kind,
-            "Unknown" | "Commercial" | "Preview" | "Recap" | "Outro" | "Intro"
-        ) {
+        if !KINDS.contains(&kind) {
             continue;
         }
         if !filters.is_empty()

@@ -28,7 +28,7 @@ def run(check, directory):
         folders = get('/Library/VirtualFolders')
         assert {f['ItemId'] for f in folders} == {v['Id'] for v in views}
         assert all(f['Locations'] == [root] for f in folders)
-        assert get('/Environment/DefaultDirectoryBrowser')['Path'] == root
+        assert get('/Environment/DefaultDirectoryBrowser') == {}
         drive, = get('/Environment/Drives')
         assert drive['Path'] == root and drive['Type'] == 'Directory'
         contents = '/Environment/DirectoryContents'

@@ -35,6 +35,9 @@ def run(check, directory):
         assert get('?includeSegmentTypes=Intro&includeSegmentTypes=Outro') == rows[::2]
         assert get('?IncludeSegmentTypes=Recap,Outro') == rows[1:]
         assert get('?includeSegmentTypes=Commercial') == []
+        assert get('?includeSegmentTypes=intro') == rows[:1]
+        for invalid in ('', 'x', 'Intro,Invalid'):
+            check.request(address, path + '?includeSegmentTypes=' + invalid, token, status=400)
         sidecar.write_text(json.dumps([recap]))
         assert get() == rows[1:2]
         sidecar.unlink()

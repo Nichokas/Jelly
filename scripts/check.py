@@ -202,6 +202,7 @@ def browse_metadata(address, token, movie, info, show):
     assert not get('/Studios?isFavorite=true')['Items']
     assert not get('/Persons?filters=IsFavorite&recursive=true')['Items']
     assert get('/Studios?isFavorite=false&searchTerm=stud')['Items'] == [studio]
+    assert not get('/Persons?isFavorite=false')['Items']
     actor, = get('/Persons?appearsInItemId=' + item + '&personTypes=Actor')['Items']
     assert genre['Id'] == info['GenreItems'][1]['Id'] and genre['Type'] == 'Genre'
     assert studio['Id'] == info['Studios'][0]['Id'] and studio['Type'] == 'Studio'
@@ -543,9 +544,9 @@ def check(directory):
         request(address, '/System/Endpoint', status=401)
         assert not request(address, '/Users/Public')
         assert not request(address, '/QuickConnect/Enabled')
-        assert request(address, '/Branding/Configuration')['CustomCss'] == ''
+        assert request(address, '/Branding/Configuration') == {'SplashscreenEnabled': False}
         for route in ['/Branding/Css', '/Branding/Css.css']:
-            request(address, route, status=204)
+            assert request(address, route)[1] == b''
         for method in ['GET', 'POST']:
             assert request(address, '/System/Ping', method=method) == 'Jellyfin Server'
         request(address, '/Items', status=401)

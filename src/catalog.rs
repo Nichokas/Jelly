@@ -381,8 +381,9 @@ async fn legacy_filters(
     Extension(user): Extension<User>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    // Jellyfin 12.4 only collects legacy filters below a parent folder.
-    if query.parent_id.is_empty() {
+    // An unresolved user has no user root. The reference falls back to
+    // library-wide facets, still constrained here by the caller's access.
+    if query.parent_id.is_empty() && !anonymous(&app, &user, &query).await? {
         return Ok(Json(
             json!({"Genres":[],"Tags":[],"OfficialRatings":[],"Years":[]}),
         ));

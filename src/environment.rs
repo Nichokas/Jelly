@@ -25,8 +25,9 @@ pub fn routes() -> Router<App> {
         .merge(folders::routes())
 }
 
-async fn default_directory(_: Admin, State(app): State<App>) -> Json<Value> {
-    Json(json!({"Path":*app.root}))
+async fn default_directory(_: Admin) -> Json<Value> {
+    // No preferred directory is configured. The media root is listed by /Environment/Drives.
+    Json(json!({}))
 }
 
 fn entry(path: &Path, directory: bool) -> Value {

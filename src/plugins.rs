@@ -219,6 +219,7 @@ async fn image(
     State(app): State<App>,
     Path((id, version)): Path<(String, String)>,
 ) -> ApiResult<Response> {
+    Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
     let plugin = find(&app, &id, Some(&version)).await?;
     Ok((
         [
