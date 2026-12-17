@@ -389,6 +389,7 @@ async fn create(
         return Err(status(StatusCode::BAD_REQUEST));
     }
     let hash = hash(new_password(dto.password.as_deref())?).await?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let id: Option<String> = sqlx::query_scalar(
         "INSERT INTO users(id, name, password_hash) VALUES (?, ?, ?)
          ON CONFLICT(name) DO NOTHING RETURNING id",
@@ -396,12 +397,22 @@ async fn create(
     .bind(Uuid::new_v4().simple().to_string())
     .bind(&dto.name)
     .bind(hash)
-    .fetch_optional(&app.db)
+    .fetch_optional(&mut *tx)
     .await?;
     let id = id.ok_or(status(StatusCode::BAD_REQUEST))?;
-    let account = load(&app.db, &id)
+    let account = load(&mut *tx, &id)
         .await?
         .ok_or(status(StatusCode::INTERNAL_SERVER_ERROR))?;
+    crate::diagnostics::activity::user_event(
+        &mut tx,
+        &id,
+        "UserCreated",
+        format!("User {} has been created", dto.name),
+        None,
+    )
+    .await?;
+    crate::diagnostics::activity::password_changed(&mut tx, &id, &dto.name).await?;
+    tx.commit().await?;
     Ok(Json(account.dto(&app)))
 }
 
@@ -700,6 +711,11 @@ async fn password(
         return Err(status(StatusCode::CONFLICT));
     }
     revoke(&mut tx, &id, own.then_some(user.session_id.as_str())).await?;
+    let name: String = sqlx::query_scalar("SELECT name FROM users WHERE id=?")
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await?;
+    crate::diagnostics::activity::password_changed(&mut tx, &id, &name).await?;
     tx.commit().await?;
     crate::sessions::reconcile(&app).await;
     Ok(StatusCode::NO_CONTENT)
@@ -734,10 +750,11 @@ async fn startup_user(
         return Err(status(StatusCode::CONFLICT));
     }
     let write=sqlx::query("INSERT INTO users(id,name,password_hash,is_admin,deletion) VALUES (?,?,?,1,1) ON CONFLICT(name) DO NOTHING")
-        .bind(&id).bind(dto.name).bind(hash).execute(&mut *tx).await?;
+        .bind(&id).bind(&dto.name).bind(hash).execute(&mut *tx).await?;
     if write.rows_affected() == 0 {
         return Err(status(StatusCode::CONFLICT));
     }
+    crate::diagnostics::activity::password_changed(&mut tx, &id, &dto.name).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

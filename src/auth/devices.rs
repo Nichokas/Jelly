@@ -22,6 +22,7 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
         "client",
         "version",
         "last_activity",
+        "remote_ip",
     ] {
         let present: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?)",

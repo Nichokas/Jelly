@@ -403,6 +403,7 @@ async fn main() -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("collections.sql"))
         .execute(&mut *schema)
         .await?;
+    diagnostics::activity::migrate(&mut schema).await?;
     providers::migrate(&mut schema).await?;
     artwork::migrate(&mut schema).await?;
     plugins::migrate(&mut schema).await?;

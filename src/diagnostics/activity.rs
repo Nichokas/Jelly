@@ -6,7 +6,64 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use sqlx::QueryBuilder;
+use sqlx::{QueryBuilder, SqliteConnection};
+
+pub(crate) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    for column in ["user_id", "short_overview"] {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('activity_log') WHERE name = ?)",
+        )
+        .bind(column)
+        .fetch_one(&mut *db)
+        .await?;
+        if !present {
+            sqlx::raw_sql(&format!(
+                "ALTER TABLE activity_log ADD COLUMN {column} TEXT"
+            ))
+            .execute(&mut *db)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+// Account events are committed together with the change that caused them.
+pub(crate) async fn user_event(
+    db: &mut SqliteConnection,
+    id: &str,
+    kind: &str,
+    name: String,
+    remote: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO activity_log(created_ms, kind, name, overview, severity, user_id, short_overview)
+        VALUES (?,?,?,'','Information',?,?)")
+        .bind(Utc::now().timestamp_millis()).bind(kind).bind(name).bind(id)
+        .bind(remote.map(|ip| format!("IP address: {ip}")))
+        .execute(&mut *db).await?;
+    trim(db).await
+}
+
+pub(crate) async fn password_changed(
+    db: &mut SqliteConnection,
+    id: &str,
+    name: &str,
+) -> sqlx::Result<()> {
+    user_event(
+        db,
+        id,
+        "UserPasswordChanged",
+        format!("Password has been changed for user {name}"),
+        None,
+    )
+    .await
+}
+
+async fn trim(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM activity_log WHERE id <= (SELECT max(id) - 500 FROM activity_log)")
+        .execute(db)
+        .await?;
+    Ok(())
+}
 
 pub(super) async fn record(app: &App, stats: &Stats, kind: &str, name: &str) -> sqlx::Result<()> {
     let overview = format!(
@@ -29,9 +86,7 @@ pub(super) async fn record(app: &App, stats: &Stats, kind: &str, name: &str) -> 
     .bind(severity)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM activity_log WHERE id <= (SELECT max(id) - 500 FROM activity_log)")
-        .execute(&mut *tx)
-        .await?;
+    trim(&mut tx).await?;
     tx.commit().await
 }
 
@@ -43,6 +98,8 @@ struct Entry {
     name: String,
     overview: String,
     severity: String,
+    user_id: Option<String>,
+    short_overview: Option<String>,
 }
 
 pub(super) async fn entries(
@@ -54,7 +111,9 @@ pub(super) async fn entries(
     let mut limit = 500usize;
     let mut columns = Vec::new();
     let mut orders = Vec::new();
-    let mut sql = QueryBuilder::new("SELECT * FROM activity_log WHERE 1");
+    let mut sql = QueryBuilder::new(
+        "SELECT a.*, u.name AS username FROM activity_log a LEFT JOIN users u ON a.user_id=u.id WHERE 1",
+    );
     for (key, value) in &params {
         // ASP.NET model binding names the parameter whose value it could not bind.
         let bad = || crate::validation_error(key, value);
@@ -70,11 +129,12 @@ pub(super) async fn entries(
                 })
                 .push_bind(time.timestamp_millis());
             }
-            "name" | "overview" => {
-                sql.push(if key.eq_ignore_ascii_case("name") {
-                    " AND instr(lower(name),"
-                } else {
-                    " AND instr(lower(overview),"
+            "name" | "overview" | "username" | "shortoverview" => {
+                sql.push(match key.to_ascii_lowercase().as_str() {
+                    "name" => " AND instr(lower(a.name),",
+                    "username" => " AND instr(lower(u.name),",
+                    "shortoverview" => " AND instr(lower(short_overview),",
+                    _ => " AND instr(lower(overview),",
                 })
                 .push_bind(value.to_lowercase())
                 .push(")>0");
@@ -88,23 +148,26 @@ pub(super) async fn entries(
                 .push_bind(value)
                 .push(" COLLATE NOCASE");
             }
-            // Startup and scan events belong to the server, with no associated item or user.
             "hasuserid" if value.eq_ignore_ascii_case("true") => {
-                sql.push(" AND 0");
+                sql.push(" AND a.user_id IS NOT NULL");
             }
-            "hasuserid" if !value.eq_ignore_ascii_case("false") => return Err(bad()),
-            "itemid" | "username" | "shortoverview" if !value.is_empty() => {
+            "hasuserid" if value.eq_ignore_ascii_case("false") => {
+                sql.push(" AND a.user_id IS NULL");
+            }
+            "hasuserid" => return Err(bad()),
+            "itemid" if !value.is_empty() => {
                 sql.push(" AND 0");
             }
             "sortby" => {
                 for key in value.split(',') {
                     columns.push(match key.trim().to_ascii_lowercase().as_str() {
-                        "name" => "name",
+                        "name" => "a.name",
                         "overiew" | "overview" => "overview",
                         "type" => "kind",
                         "datecreated" => "created_ms",
                         "logseverity" => "severity",
-                        "shortoverview" | "username" => "NULL",
+                        "shortoverview" => "short_overview",
+                        "username" => "u.name",
                         _ => return Err(bad()),
                     });
                 }
@@ -133,7 +196,7 @@ pub(super) async fn entries(
             .unwrap_or(" DESC");
         sql.push(*column).push(order).push(", ");
     }
-    sql.push("id")
+    sql.push("a.id")
         .push(orders.last().copied().unwrap_or(" DESC"));
     let rows = sql
         .build_query_as::<Entry>()
@@ -144,10 +207,18 @@ pub(super) async fn entries(
     let mut items = Vec::new();
     for row in rows.into_iter().skip(start).take(limit) {
         let date = DateTime::from_timestamp_millis(row.created_ms).ok_or(super::UNAVAILABLE)?;
-        items.push(json!({
-            "Id":row.id, "Name":row.name, "Type":row.kind, "Overview":row.overview,
-            "Severity":row.severity, "Date":date.to_rfc3339(), "UserId":uuid::Uuid::nil().to_string()
-        }));
+        let mut item = json!({
+            "Id":row.id, "Name":row.name, "Type":row.kind,
+            "Severity":row.severity, "Date":date.to_rfc3339(),
+            "UserId":row.user_id.unwrap_or_else(|| uuid::Uuid::nil().simple().to_string())
+        });
+        if !row.overview.is_empty() {
+            item["Overview"] = json!(row.overview);
+        }
+        if let Some(short) = row.short_overview {
+            item["ShortOverview"] = json!(short);
+        }
+        items.push(item);
     }
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":total,"StartIndex":start}),

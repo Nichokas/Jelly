@@ -3,6 +3,7 @@ mod keys;
 mod quick_connect;
 mod users;
 
+use crate::diagnostics::activity;
 use crate::{ApiError, ApiResult, App};
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
@@ -106,11 +107,15 @@ async fn grant(
         .device_id
         .clone()
         .unwrap_or_else(|| session_id.clone());
-    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND device_id = ?")
-        .bind(user_id)
-        .bind(&device_id)
-        .execute(&mut *tx)
-        .await?;
+    let replaced: Option<String> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE user_id=? AND device_id=?")
+            .bind(user_id)
+            .bind(&device_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(id) = replaced {
+        end_session(tx, &id).await?;
+    }
     let token: String = rand::thread_rng()
         .sample_iter(Alphanumeric)
         .take(48)
@@ -166,11 +171,34 @@ async fn authentication(
         .bind(&user_id)
         .execute(&mut *tx)
         .await?;
+    let remote = peer.ip().to_string();
+    sqlx::query("UPDATE sessions SET remote_ip=? WHERE id=?")
+        .bind(&remote)
+        .bind(&session_id)
+        .execute(&mut *tx)
+        .await?;
     let account = users::load(&mut *tx, &user_id)
         .await?
         .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     // Another sign-in on this device can replace the session as soon as we commit.
-    let session_info = crate::sessions::sign_in_info(app, tx, &session_id, peer.ip()).await?;
+    let session_info = crate::sessions::sign_in_info(app, tx, &session_id).await?;
+    let device = session_info["DeviceName"].as_str().unwrap_or("Unknown");
+    activity::user_event(
+        tx,
+        &user_id,
+        "SessionStarted",
+        format!("{} is online from {device}", account.name),
+        Some(&remote),
+    )
+    .await?;
+    activity::user_event(
+        tx,
+        &user_id,
+        "AuthenticationSucceeded",
+        format!("{} successfully authenticated", account.name),
+        Some(&remote),
+    )
+    .await?;
     let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
         (
             header::SET_COOKIE,
@@ -285,6 +313,7 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
             .execute(&mut *transaction)
             .await?;
         quick_connect::revoke(&mut transaction, &id).await?;
+        activity::password_changed(&mut transaction, &id, username).await?;
     }
     users::claim_environment(&mut transaction, username).await?;
     transaction.commit().await?;
@@ -868,11 +897,32 @@ impl User {
     }
 }
 
-async fn logout(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<StatusCode> {
+async fn end_session(tx: &mut SqliteConnection, session_id: &str) -> sqlx::Result<()> {
+    let ended: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT s.user_id,u.name,coalesce(s.device_name, 'Unknown'),s.remote_ip FROM sessions s
+        JOIN users u ON u.id=s.user_id WHERE s.id=? AND NOT EXISTS(SELECT 1 FROM app_keys WHERE session_id=s.id)"
+    ).bind(session_id).fetch_optional(&mut *tx).await?;
     sqlx::query("DELETE FROM sessions WHERE id = ?")
-        .bind(&user.session_id)
-        .execute(&app.db)
+        .bind(session_id)
+        .execute(&mut *tx)
         .await?;
+    if let Some((id, name, device, remote)) = ended {
+        activity::user_event(
+            tx,
+            &id,
+            "SessionEnded",
+            format!("{name} has disconnected from {device}"),
+            remote.as_deref(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn logout(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<StatusCode> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    end_session(&mut tx, &user.session_id).await?;
+    tx.commit().await?;
     app.sessions.revoke(&user.session_id);
     crate::syncplay::session_ended(&app, &user.session_id).await;
     Ok(StatusCode::NO_CONTENT)

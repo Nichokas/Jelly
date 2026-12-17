@@ -1,4 +1,4 @@
-mod activity;
+pub(crate) mod activity;
 
 use crate::{ApiError, ApiResult, App, auth::User, catalog::libraries, scan::Stats};
 use axum::{

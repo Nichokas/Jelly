@@ -548,6 +548,7 @@ struct Row {
     client: Option<String>,
     version: Option<String>,
     last_activity: Option<i64>,
+    remote_ip: Option<String>,
     custom_name: Option<String>,
     capabilities: Option<String>,
 }
@@ -559,7 +560,7 @@ fn timestamp(seconds: Option<i64>) -> Option<String> {
 
 const ROWS: &str = "SELECT s.id, s.user_id, u.name AS user_name,
         COALESCE(s.device_id, s.id) AS device_id, s.device_name, s.client, s.version,
-        s.last_activity, o.custom_name, c.data AS capabilities
+        s.last_activity, s.remote_ip, o.custom_name, c.data AS capabilities
     FROM sessions s JOIN users u ON u.id = s.user_id
     LEFT JOIN device_options o ON o.device_id = COALESCE(s.device_id, s.id)
     LEFT JOIN capabilities c ON c.session_id = s.id
@@ -577,7 +578,6 @@ pub async fn sign_in_info(
     app: &App,
     tx: &mut sqlx::SqliteConnection,
     session_id: &str,
-    remote: std::net::IpAddr,
 ) -> ApiResult<Value> {
     let row: Row = sqlx::query_as(&format!("{ROWS} AND s.id = ?"))
         .bind(session_id)
@@ -588,9 +588,7 @@ pub async fn sign_in_info(
     if row.capabilities.is_none() {
         capabilities.playable_media_types = vec!["Video", "Audio"];
     }
-    let mut view = offline();
-    view.activity.remote = Some(remote);
-    dto(app, row, view, capabilities).await
+    dto(app, row, offline(), capabilities).await
 }
 
 /// Sessions `user` may see, newest activity first, as `SessionInfoDto`.
@@ -656,7 +654,7 @@ async fn dto(app: &App, row: Row, view: View, capabilities: Capabilities) -> Api
         "DeviceId": row.device_id, "HasCustomDeviceName": row.custom_name.is_some(),
         "DeviceName": row.custom_name.or(row.device_name),
         "ApplicationVersion": row.version,
-        "RemoteEndPoint": activity.remote.map(|ip| ip.to_string()),
+        "RemoteEndPoint": activity.remote.map(|ip| ip.to_string()).or(row.remote_ip),
         "LastActivityDate": timestamp(row.last_activity.or(Some(0))),
         "LastPlaybackCheckIn": timestamp(activity.last_playback_check_in.or(Some(0))),
         "LastPausedDate": timestamp(activity.last_paused),
