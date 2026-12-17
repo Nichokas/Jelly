@@ -63,8 +63,6 @@ async fn asset(
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     let validators = Validators::new(modified, length);
     let mut response = Response::builder()
-        .header(header::CONTENT_TYPE, mime.as_ref())
-        .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ETAG, &validators.etag)
         .header(header::LAST_MODIFIED, validators.last_modified())
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
@@ -72,6 +70,7 @@ async fn asset(
         response = response.header(header::CACHE_CONTROL, "no-cache");
     }
     match validators.precondition(&headers) {
+        // `send_file` adds Content-Type, Accept-Ranges and the range handling.
         Precondition::Process => {
             send_file(
                 File::from_std(file),
@@ -84,6 +83,8 @@ async fn asset(
             .await
         }
         Precondition::NotModified => response
+            .header(header::CONTENT_TYPE, mime.as_ref())
+            .header(header::ACCEPT_RANGES, "bytes")
             .status(StatusCode::NOT_MODIFIED)
             .body(Body::empty())
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR)),
@@ -202,6 +203,42 @@ mod tests {
             headers.append(name, HeaderValue::from_str(value).unwrap());
         }
         validators().precondition(&headers)
+    }
+
+    #[tokio::test]
+    async fn asset_headers_appear_once_and_revalidate() {
+        let directory = std::env::temp_dir().join(format!("jelly-web-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("app.js"), "let a = 1;").unwrap();
+        let root =
+            Arc::new(Dir::open_ambient_dir(&directory, cap_std::ambient_authority()).unwrap());
+        let get = |headers: HeaderMap| {
+            asset(
+                State(root.clone()),
+                Path("app.js".to_owned()),
+                Method::GET,
+                headers,
+            )
+        };
+        let response = get(HeaderMap::new()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        for name in [header::CONTENT_TYPE, header::ACCEPT_RANGES, header::ETAG] {
+            assert_eq!(
+                response.headers().get_all(&name).iter().count(),
+                1,
+                "{name}"
+            );
+        }
+        assert!(!response.headers().contains_key(header::CACHE_CONTROL));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::IF_NONE_MATCH,
+            response.headers()[header::ETAG].clone(),
+        );
+        let response = get(headers).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "text/javascript");
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
