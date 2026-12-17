@@ -152,7 +152,7 @@ async fn info(
     Path(id): Path<String>,
     Query(query): Query<Options>,
     body: Option<Json<Options>>,
-) -> ApiResult<Json<Value>> {
+) -> crate::Reply<Json<Value>> {
     let options = body.unwrap_or_default().0;
     let client = Client {
         session: Uuid::new_v4().simple().to_string(),
@@ -167,7 +167,7 @@ async fn info(
     let item = match catalog::find(&app, &user, &id).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
             if !user.watches_live_tv(&app) {
-                return Err(ApiError(StatusCode::NOT_FOUND));
+                return Err(ApiError(StatusCode::NOT_FOUND).into());
             }
             let mut sources = match crate::livetv::channel_sources(&app, &id, selected).await {
                 Err(ApiError(StatusCode::NOT_FOUND)) => {
@@ -185,6 +185,9 @@ async fn info(
     // Jellyfin reports `PlayAccess: None` for this account; Jelly also withholds the sources.
     if !user.can_play() {
         return Ok(Json(json!({"MediaSources":[],"ErrorCode":"NotAllowed"})));
+    }
+    if item.media_type() == "Unknown" {
+        return Err(crate::exception(StatusCode::BAD_REQUEST));
     }
     let selected = selected.map(|id| id.replace('-', ""));
     let config = user.configuration(&app).await?;

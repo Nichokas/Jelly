@@ -92,6 +92,7 @@ def run(check, directory):
         assert all(secret not in str(scan) for secret in [password, admin, str(directory), movie.name])
         assert server_events(startIndex=1)['Items'] == []
         assert entries(limit=0)['TotalRecordCount'] == 6
+        assert entries(sortOrder='Ascending') == entries()
         assert entries(sortBy='DateCreated', sortOrder='Ascending')['Items'][-1] == scan
         assert entries(sortBy=['Name', 'Type'], sortOrder='Ascending')['Items'][0] == scan
         assert entries(minDate=scan['Date'], maxDate=scan['Date'], name='SCAN',

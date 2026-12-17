@@ -215,6 +215,7 @@ pub(super) async fn entries(
     sql.push(" ORDER BY ");
     if columns.is_empty() {
         columns.push("created_ms");
+        orders.clear();
     }
     for (index, column) in columns.iter().enumerate() {
         let order = orders

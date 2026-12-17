@@ -393,7 +393,7 @@ def television(directory):
         assert detail['SeriesPrimaryImageTag'] == show['ImageTags']['Primary']
         assert detail['ParentBackdropItemId'] == show_id and detail['ImageTags']['Primary']
         assert get(f'/Videos/{pilot}/stream')[1] == movie.read_bytes()
-        request(address, f'/Items/{show_id}/PlaybackInfo', token, status=404)
+        request(address, f'/Items/{show_id}/PlaybackInfo', token, status=400)
         assert get(f'/Items/{season_id}/Images')[0]['ImageTag'] == seasons[1]['ImageTags']['Primary']
         url = f'/Items/{show_id}/Images/Primary'
         request(address, url, status=401)
