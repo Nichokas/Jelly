@@ -1,4 +1,9 @@
-use crate::{ApiError, ApiResult, App, library, stream::open_media_std};
+use crate::{
+    ApiError, ApiResult, App, Reply,
+    auth::User,
+    library,
+    stream::{open_media, open_media_file},
+};
 use axum::{
     Extension, Json, Router,
     body::Body,
@@ -11,8 +16,15 @@ use image::ImageFormat;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::QueryBuilder;
-use std::collections::{HashMap, HashSet};
-use tokio::{io::AsyncReadExt, task};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Read,
+    sync::{LazyLock, Mutex},
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    task,
+};
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
@@ -64,14 +76,218 @@ pub fn routes() -> Router<App> {
         .layer(Extension(variants::Cache::default()))
 }
 
+#[derive(Clone)]
+struct ImageAnalysis {
+    hash: String,
+    width: u32,
+    height: u32,
+}
+
+static IMAGE_ANALYSES: LazyLock<Mutex<HashMap<String, ImageAnalysis>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn analyze_image(bytes: &[u8]) -> Option<ImageAnalysis> {
+    let format = image::guess_format(bytes).ok()?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    let (width, height) = (image.width(), image.height());
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let x_components = ((16.0 * width as f64 / height as f64).sqrt() as u32 + 1).min(9);
+    let y_components = ((16.0 * height as f64 / width as f64).sqrt() as u32 + 1).min(9);
+    let small = image.thumbnail(128, 128).to_rgba8();
+    let hash = blurhash::encode(
+        x_components,
+        y_components,
+        small.width(),
+        small.height(),
+        small.as_raw(),
+    )
+    .ok()?;
+    Some(ImageAnalysis {
+        hash,
+        width,
+        height,
+    })
+}
+
+fn cached_analysis(tag: &str) -> Option<ImageAnalysis> {
+    IMAGE_ANALYSES.lock().ok()?.get(tag).cloned()
+}
+
+fn remember_analysis(tag: &str, analysis: ImageAnalysis) {
+    if let Ok(mut cache) = IMAGE_ANALYSES.lock() {
+        cache.insert(tag.to_owned(), analysis);
+    }
+}
+
+async fn analyze_local(media: &cap_std::fs::Dir, path: &str, tag: &str) -> Option<ImageAnalysis> {
+    if let Some(analysis) = cached_analysis(tag) {
+        return Some(analysis);
+    }
+    let (media, path) = (media.try_clone().ok()?, path.to_owned());
+    let analysis = task::spawn_blocking(move || {
+        let (mut file, size) = open_media_file(&media, &path).ok()?;
+        if size > 32 * 1024 * 1024 {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).ok()?;
+        analyze_image(&bytes)
+    })
+    .await
+    .ok()
+    .flatten()?;
+    remember_analysis(tag, analysis.clone());
+    Some(analysis)
+}
+
+async fn analyze_artwork(
+    app: &App,
+    path: &str,
+    owner: &str,
+    kind: &str,
+    tag: &str,
+    origin: i64,
+) -> ApiResult<Option<ImageAnalysis>> {
+    if origin == 0 {
+        return Ok(analyze_local(&app.media_dir, path, tag).await);
+    }
+    if let Some(analysis) = cached_analysis(tag) {
+        return Ok(Some(analysis));
+    }
+    let bytes: Option<Vec<u8>> = match origin {
+        1 | 3 => {
+            let query = if origin == 1 {
+                "SELECT data FROM downloaded_images WHERE owner=? AND image_type=? AND tag=?"
+            } else {
+                "SELECT data FROM entity_images WHERE entity_id=? AND image_type=? AND tag=?"
+            };
+            sqlx::query_scalar(query)
+                .bind(owner)
+                .bind(kind)
+                .bind(tag)
+                .fetch_optional(&app.db)
+                .await?
+        }
+        2 => {
+            sqlx::query_scalar("SELECT data FROM image_blobs WHERE tag=?")
+                .bind(tag)
+                .fetch_optional(&app.db)
+                .await?
+        }
+        _ => None,
+    };
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let Some(analysis) = task::spawn_blocking(move || analyze_image(&bytes))
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    remember_analysis(tag, analysis.clone());
+    Ok(Some(analysis))
+}
+
+fn refresh_blur_hashes(item: &mut Value, inherited_primary: Option<&str>) {
+    let mut hashes = Map::new();
+    let mut add = |kind: &str, tag: &str| {
+        if let Some(analysis) = cached_analysis(tag) {
+            hashes.entry(kind.to_owned()).or_insert_with(|| json!({}))[tag] = json!(analysis.hash);
+        }
+    };
+    if let Some(images) = item["ImageTags"].as_object() {
+        for (kind, tag) in images {
+            if let Some(tag) = tag.as_str() {
+                add(kind, tag);
+            }
+        }
+    }
+    if !item["ImageTags"]["Primary"].is_string()
+        && let Some(tag) = inherited_primary
+    {
+        add("Primary", tag);
+    }
+    if let Some(tags) = item["BackdropImageTags"].as_array() {
+        for tag in tags.iter().filter_map(Value::as_str) {
+            add("Backdrop", tag);
+        }
+    }
+    item["ImageBlurHashes"] = Value::Object(hashes);
+}
+
+/// The child whose primary image stands in for a library view. Jellyfin draws a collage of
+/// the view's children; Jelly shows its first visible child with a poster.
+async fn view_image_owner(app: &App, user: &User, view: &str) -> ApiResult<Option<String>> {
+    let libraries: &[&str] = match view {
+        library::MOVIES | library::MUSIC | library::TV => &[view],
+        // The root folder's collage draws on every library.
+        crate::catalog::ROOT => &[library::MOVIES, library::TV, library::MUSIC],
+        _ => return Ok(None),
+    };
+    for library in libraries {
+        if let Some(owner) = first_poster(app, user, library).await? {
+            return Ok(Some(owner));
+        }
+    }
+    Ok(None)
+}
+
+async fn first_poster(app: &App, user: &User, view: &str) -> ApiResult<Option<String>> {
+    let sql = format!(
+        "SELECT min(entries.id) FROM entries JOIN item_images ON item_images.owner=entries.id
+         WHERE entries.parent_id=?1 AND item_images.image_type='Primary'
+         AND item_images.image_index=0 {}",
+        user.visible("entries.id", "?2")
+    );
+    Ok(sqlx::query_scalar(&sql)
+        .bind(view)
+        .bind(user.visibility())
+        .fetch_one(&app.db)
+        .await?)
+}
+
+/// Gives library views the primary image of the child `view_image_owner` picks.
+pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) -> ApiResult<()> {
+    for view in views {
+        let Some(owner) = view["Id"].as_str() else {
+            continue;
+        };
+        let Some(owner) = view_image_owner(app, user, owner).await? else {
+            continue;
+        };
+        let mut source = [json!({"Id":owner})];
+        attach(app, &mut source).await?;
+        let [source] = source;
+        if let Some(tag) = source["ImageTags"]["Primary"].as_str() {
+            view["ImageTags"]["Primary"] = json!(tag);
+            view["ImageBlurHashes"]["Primary"] = source["ImageBlurHashes"]["Primary"].clone();
+            if let Some(ratio) = cached_aspect(tag) {
+                view["PrimaryImageAspectRatio"] = json!(ratio);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn cached_aspect(tag: &str) -> Option<f64> {
+    let analysis = cached_analysis(tag)?;
+    (analysis.height != 0).then(|| f64::from(analysis.width) / f64::from(analysis.height))
+}
+
 #[derive(Default)]
 struct Tags {
     images: Map<String, Value>,
     backdrops: Vec<String>,
-}
-
-pub async fn attach_entities(app: &App, items: &mut [Value]) -> ApiResult<()> {
-    entities::attach(app, items).await
 }
 
 pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
@@ -85,20 +301,25 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     }
 
     let rows = {
-        let mut query =
-            QueryBuilder::new("SELECT owner, image_type, tag FROM item_images WHERE owner IN (");
+        let mut query = QueryBuilder::new(
+            "SELECT owner, image_type, tag, path, origin FROM item_images WHERE owner IN (",
+        );
         let mut params = query.separated(",");
         for owner in owners {
             params.push_bind(owner);
         }
         query
             .push(") ORDER BY owner, image_type, image_index")
-            .build_query_as::<(String, String, String)>()
+            .build_query_as::<(String, String, String, String, i64)>()
             .fetch_all(&app.db)
             .await?
     };
+    for (owner, kind, tag, path, origin) in &rows {
+        analyze_artwork(app, path, owner, kind, tag, *origin).await?;
+    }
+
     let mut by_owner = HashMap::<String, Tags>::new();
-    for (owner, kind, tag) in rows {
+    for (owner, kind, tag, _, _) in rows {
         let tags = by_owner.entry(owner).or_default();
         if kind == "Backdrop" {
             tags.backdrops.push(tag);
@@ -117,9 +338,34 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
         let tags = lookup(&item["Id"]);
         item["ImageTags"] = Value::Object(tags.images.clone());
         item["BackdropImageTags"] = json!(tags.backdrops);
-        if let Some(primary) = lookup(&item["SeriesId"]).images.get("Primary") {
+        let series_primary = lookup(&item["SeriesId"]).images.get("Primary").cloned();
+        let series_primary_tag = series_primary
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(primary) = &series_primary {
             item["SeriesPrimaryImageTag"] = primary.clone();
         }
+        if matches!(item["Type"].as_str(), Some("Season" | "Episode")) {
+            let primary = tags
+                .images
+                .get("Primary")
+                .and_then(Value::as_str)
+                .or(series_primary_tag.as_deref());
+            if let Some(tag) = primary
+                && let Some(ratio) = cached_aspect(tag)
+            {
+                item["PrimaryImageAspectRatio"] = json!(ratio);
+            }
+            if item["Type"] == "Episode"
+                && !tags.images.contains_key("Primary")
+                && series_primary.is_some()
+            {
+                item["ParentPrimaryImageItemId"] = item["SeriesId"].clone();
+                item["ParentPrimaryImageTag"] = json!(series_primary_tag);
+            }
+        }
+        refresh_blur_hashes(item, series_primary_tag.as_deref());
         if tags.backdrops.is_empty() {
             for key in ["SeasonId", "SeriesId"] {
                 let backdrops = &lookup(&item[key]).backdrops;
@@ -134,6 +380,59 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     entities::attach(app, items).await
 }
 
+pub(crate) fn apply_image_options(items: &mut [Value], enable_images: Option<bool>, types: &str) {
+    let enabled = |kind: &str| {
+        enable_images != Some(false)
+            && (types.is_empty()
+                || types
+                    .split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case(kind)))
+    };
+    let primary = enabled("Primary");
+    let backdrop = enabled("Backdrop");
+    for item in items {
+        let own_primary = item["ImageTags"]["Primary"].is_string();
+        let own_backdrop = item["BackdropImageTags"]
+            .as_array()
+            .is_some_and(|tags| !tags.is_empty());
+        if let Some(images) = item["ImageTags"].as_object_mut() {
+            let keys: Vec<String> = images.keys().cloned().collect();
+            for key in keys {
+                if !enabled(&key) {
+                    images.remove(&key);
+                }
+            }
+        }
+        if let Some(hashes) = item["ImageBlurHashes"].as_object_mut() {
+            let keys: Vec<String> = hashes.keys().cloned().collect();
+            for key in keys {
+                let remove = match key.as_str() {
+                    "Primary" => !primary && own_primary,
+                    "Backdrop" => !backdrop && own_backdrop,
+                    _ => !enabled(&key),
+                };
+                if remove {
+                    hashes.remove(&key);
+                }
+            }
+        }
+        if !primary && let Some(fields) = item.as_object_mut() {
+            fields.remove("ParentPrimaryImageItemId");
+            fields.remove("ParentPrimaryImageTag");
+        }
+        if !backdrop && let Some(fields) = item.as_object_mut() {
+            fields.remove("BackdropImageTags");
+            fields.remove("ParentBackdropItemId");
+            fields.remove("ParentBackdropImageTags");
+        }
+        if enable_images == Some(false)
+            && let Some(fields) = item.as_object_mut()
+        {
+            fields.remove("ImageTags");
+        }
+    }
+}
+
 fn owner_id(id: String) -> String {
     Uuid::try_parse(&id)
         .map(|uuid| uuid.simple().to_string())
@@ -142,9 +441,19 @@ fn owner_id(id: String) -> String {
 
 async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
     let owner = owner_id(id);
-    let rows: Vec<(String, i64, String, i64)> = sqlx::query_as(
-        "SELECT image_type, image_index, tag, size FROM item_images WHERE owner = ?
-         ORDER BY image_type, image_index",
+    #[derive(sqlx::FromRow)]
+    struct Image {
+        image_type: String,
+        image_index: i64,
+        tag: String,
+        size: i64,
+        path: String,
+        origin: i64,
+    }
+    let rows: Vec<Image> = sqlx::query_as(
+        "SELECT image_type, image_index, tag, size, path, origin FROM item_images WHERE owner = ?
+         ORDER BY CASE image_type WHEN 'Primary' THEN 0 WHEN 'Backdrop' THEN 2
+                  WHEN 'Screenshot' THEN 3 ELSE 1 END, image_type, image_index",
     )
     .bind(&owner)
     .fetch_all(&app.db)
@@ -155,18 +464,31 @@ async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json
             library::MOVIES | library::MUSIC | library::TV
         )
         && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?)")
-            .bind(owner)
+            .bind(&owner)
             .fetch_one(&app.db)
             .await?
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    let images = rows
-        .into_iter()
-        .map(|(kind, index, tag, size)| {
-            json!({"ImageType": kind, "ImageIndex": index, "ImageTag": tag, "Size": size})
-        })
-        .collect();
+    let mut images = Vec::with_capacity(rows.len());
+    for image in rows {
+        let kind = image.image_type.as_str();
+        let mut info = json!({"ImageType":kind, "ImageTag":image.tag, "Size":image.size});
+        if matches!(kind, "Backdrop" | "Screenshot") {
+            info["ImageIndex"] = json!(image.image_index);
+        }
+        if image.origin == 0 {
+            info["Path"] = json!(app.root.join(&image.path));
+        }
+        if let Some(analysis) =
+            analyze_artwork(&app, &image.path, &owner, kind, &image.tag, image.origin).await?
+        {
+            info["BlurHash"] = json!(analysis.hash);
+            info["Width"] = json!(analysis.width);
+            info["Height"] = json!(analysis.height);
+        }
+        images.push(info);
+    }
     Ok(Json(images))
 }
 
@@ -222,11 +544,12 @@ fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
 async fn image(
     State(app): State<App>,
     Extension(cache): Extension<variants::Cache>,
+    Extension(user): Extension<User>,
     Path(request): Path<ImagePath>,
     Query(query): Query<ImageQuery>,
     method: Method,
     headers: HeaderMap,
-) -> ApiResult<Response> {
+) -> Reply<Response> {
     let index = request.image_index.or(query.image_index).unwrap_or(0);
     let kind = image_type(&request.image_type)?;
     let query = ImageQuery {
@@ -235,21 +558,89 @@ async fn image(
         format: request.format.or(query.format),
         ..query
     };
-    let owner = owner_id(request.id);
-    let snap = app.catalog.snapshot(&app).await?;
-    let cached = snap
-        .lookup_image(&owner, kind, index)
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let path = cached.path.clone();
-    let tag = cached.tag.clone();
-    let size = cached.size;
-    let origin = match cached.origin {
+    let mut owner = owner_id(request.id);
+    if kind == "Primary"
+        && index == 0
+        && let Some(child) = view_image_owner(&app, &user, &owner).await?
+    {
+        owner = child;
+    }
+    let picture = match stored(&app, owner.clone(), kind, index).await {
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            if kind == "Primary"
+                && index == 0
+                && let Some(file) = crate::catalog::files::get(&app, &user, &owner).await?
+                && file.kind == "Photo"
+            {
+                let picture = Picture {
+                    origin: Origin::Local(file.path),
+                    tag: file.tag,
+                    size: file.size as u64,
+                };
+                return Ok(serve(&app, cache, picture, query, &method, &headers).await?);
+            }
+            return Err(match owner_name(&app, &owner).await? {
+                Some(name) => missing_image(&name, kind),
+                None => ApiError(StatusCode::NOT_FOUND).into(),
+            });
+        }
+        picture => picture?,
+    };
+    Ok(serve(&app, cache, picture, query, &method, &headers).await?)
+}
+
+/// Jellyfin's 404 for an existing item that has no image of the requested type.
+fn missing_image(name: &str, kind: &str) -> Response {
+    crate::not_found(format!("{name} does not have an image of type {kind}"))
+}
+
+/// The name of any library view, item, music group, facet, playlist or collection with this ID.
+pub(crate) async fn owner_name(app: &App, owner: &str) -> ApiResult<Option<String>> {
+    let view = match owner {
+        library::MOVIES => Some("Movies"),
+        library::MUSIC => Some("Music"),
+        library::TV => Some("Shows"),
+        _ => None,
+    };
+    if let Some(view) = view {
+        return Ok(Some(view.to_owned()));
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT name FROM entries WHERE id=?1
+         UNION ALL SELECT album FROM music_tracks WHERE album_id=?1
+         UNION ALL SELECT album_artist FROM music_tracks WHERE album_artist_id=?1
+         UNION ALL SELECT artist FROM music_tracks WHERE artist_id=?1
+         UNION ALL SELECT genre FROM music_tracks WHERE genre_id=?1
+         UNION ALL SELECT name FROM facets WHERE entity_id=?1
+         UNION ALL SELECT name FROM playlists WHERE id=?1
+         UNION ALL SELECT name FROM collections WHERE id=?1
+         LIMIT 1",
+    )
+    .bind(owner)
+    .fetch_optional(&app.db)
+    .await?)
+}
+
+/// The catalog, downloaded or uploaded image an owner holds at a type and index.
+async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> ApiResult<Picture> {
+    let (path, tag, size, origin): (String, String, i64, i64) = sqlx::query_as(
+        "SELECT path, tag, size, origin FROM item_images
+         WHERE owner = ? AND image_type = ? AND image_index = ?",
+    )
+    .bind(&owner)
+    .bind(kind)
+    .bind(index)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let size = u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+    let origin = match origin {
         0 => Origin::Local(path),
         1 => Origin::Downloaded { owner, kind, path },
+        3 => Origin::Entity { owner, kind, path },
         _ => Origin::Uploaded(path),
     };
-    let picture = Picture { origin, tag, size };
-    serve(&app, cache, picture, query, &method, &headers).await
+    Ok(Picture { origin, tag, size })
 }
 
 fn image_type(name: &str) -> ApiResult<&'static str> {
@@ -265,6 +656,12 @@ enum Origin {
     Local(String),
     /// A downloaded image stored in SQLite. `path` only names its format.
     Downloaded {
+        owner: String,
+        kind: &'static str,
+        path: String,
+    },
+    /// A provider image of a person, studio, artist or album in `entity_images`.
+    Entity {
         owner: String,
         kind: &'static str,
         path: String,
@@ -292,65 +689,26 @@ async fn serve(
         tag,
         size: length,
     } = picture;
-    struct LocalSource {
-        file: std::fs::File,
-        prefix: [u8; 16],
-        prefix_len: usize,
-    }
-
-    const INLINE_IMAGE_LIMIT: u64 = 2 * 1024 * 1024;
-    let (source, local, inline_bytes) = match &origin {
-        Origin::Downloaded { path, .. } | Origin::Uploaded(path) => (
+    let (source, local) = match &origin {
+        Origin::Downloaded { path, .. } | Origin::Entity { path, .. } | Origin::Uploaded(path) => (
             ImageFormat::from_path(path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
-            None,
             None,
         ),
         Origin::Local(path) => {
-            let (media, local_path) = (app.media_dir.clone(), path.clone());
-            let has_variant_params = query.width.is_some()
-                || query.height.is_some()
-                || query.max_width.is_some()
-                || query.max_height.is_some()
-                || query.format.is_some();
-            let read_all = method != Method::HEAD
-                && length <= INLINE_IMAGE_LIMIT
-                && !headers.contains_key(header::IF_NONE_MATCH)
-                && !has_variant_params;
-            let (source, local_file, bytes) = task::spawn_blocking(move || -> ApiResult<_> {
-                use std::io::Read;
-                let (mut std_file, actual) = open_media_std(&media, &local_path)?;
-                if actual != length {
-                    return Err(ApiError(StatusCode::NOT_FOUND));
-                }
-                if read_all {
-                    let mut buf = vec![0u8; length as usize];
-                    std_file
-                        .read_exact(&mut buf)
-                        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-                    let source =
-                        image_format(&local_path, &buf).ok_or(ApiError(StatusCode::NOT_FOUND))?;
-                    Ok((source, None, Some(buf)))
-                } else {
-                    let mut prefix = [0u8; 16];
-                    let n = std_file
-                        .read(&mut prefix)
-                        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-                    let source = image_format(&local_path, &prefix[..n])
-                        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-                    Ok((
-                        source,
-                        Some(LocalSource {
-                            file: std_file,
-                            prefix,
-                            prefix_len: n,
-                        }),
-                        None,
-                    ))
-                }
-            })
-            .await
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-            (source, local_file, bytes)
+            let (media, local) = (app.media_dir.clone(), path.clone());
+            let (file, actual) = task::spawn_blocking(move || open_media(&media, &local))
+                .await
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+            if actual != length {
+                return Err(ApiError(StatusCode::NOT_FOUND));
+            }
+            let mut reader = BufReader::new(file);
+            let prefix = reader
+                .fill_buf()
+                .await
+                .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+            let source = image_format(path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
+            (source, Some(reader))
         }
     };
     let variant = variants::Variant::new(&tag, source, query);
@@ -375,6 +733,11 @@ async fn serve(
             )
             .bind(owner)
             .bind(*kind),
+            Origin::Entity { owner, kind, .. } => sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT data FROM entity_images WHERE entity_id=? AND image_type=? AND tag=?",
+            )
+            .bind(owner)
+            .bind(*kind),
             Origin::Uploaded(_) => {
                 sqlx::query_scalar::<_, Vec<u8>>("SELECT data FROM image_blobs WHERE tag=?")
             }
@@ -388,25 +751,13 @@ async fn serve(
     let (format, length, body) = if let Some(variant) = variant {
         let format = variant.format;
         let input = async {
-            if let Some(bytes) = inline_bytes {
+            if let Some(mut reader) = local {
+                let mut bytes = vec![0; length as usize];
+                reader
+                    .read_exact(&mut bytes)
+                    .await
+                    .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
                 Ok(bytes)
-            } else if let Some(mut local) = local {
-                task::spawn_blocking(move || -> ApiResult<Vec<u8>> {
-                    use std::io::Read;
-                    let total = length as usize;
-                    let mut bytes = vec![0u8; total];
-                    let prefix_len = local.prefix_len.min(total);
-                    bytes[..prefix_len].copy_from_slice(&local.prefix[..prefix_len]);
-                    if prefix_len < total {
-                        local
-                            .file
-                            .read_exact(&mut bytes[prefix_len..])
-                            .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-                    }
-                    Ok(bytes)
-                })
-                .await
-                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
             } else {
                 stored.await
             }
@@ -416,23 +767,8 @@ async fn serve(
     } else {
         let body = if method == Method::HEAD {
             Body::empty()
-        } else if let Some(bytes) = inline_bytes {
-            Body::from(bytes)
-        } else if let Some(mut local) = local {
-            let file = task::spawn_blocking(move || -> ApiResult<std::fs::File> {
-                use std::io::{Seek, SeekFrom};
-                local
-                    .file
-                    .seek(SeekFrom::Start(0))
-                    .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-                Ok(local.file)
-            })
-            .await
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-            Body::from_stream(ReaderStream::with_capacity(
-                tokio::fs::File::from_std(file).take(length),
-                256 * 1024,
-            ))
+        } else if let Some(reader) = local {
+            Body::from_stream(ReaderStream::new(reader.take(length)))
         } else {
             Body::from(stored.await?)
         };

@@ -80,11 +80,14 @@ class Socket:
         self.write(1, json.dumps(message).encode())
 
     def receive(self):
-        """The next text message as JSON, or ('close', code) for a close frame."""
+        """The next text message as JSON, or ('close', code) for a close frame. UserDataChanged
+        messages, which the playback reports here cause at any time, are skipped."""
         while True:
             opcode, payload = self.frame()
             if opcode == 1:
-                return json.loads(payload)
+                message = json.loads(payload)
+                if message.get('MessageType') != 'UserDataChanged':
+                    return message
             if opcode == 8:
                 return ('close', struct.unpack('>H', payload[:2])[0] if len(payload) >= 2 else None)
             if opcode == 9:
@@ -142,6 +145,9 @@ def run(check, directory):
         phone, viewer_id = phone_login['AccessToken'], phone_login['User']['Id']
         phone_session = phone_login['SessionInfo']['Id']
         tv_login = sign_in(address, 'tv')
+        info = tv_login['SessionInfo']
+        assert 'DeviceType' not in info and 'PlaylistItemId' not in info
+        assert 'AppStoreUrl' not in info['Capabilities'] and 'PositionTicks' not in info['PlayState']
         tv, tv_session = tv_login['AccessToken'], tv_login['SessionInfo']['Id']
         movie = request(address, '/Items?includeItemTypes=Movie&Recursive=true', phone)['Items'][0]['Id']
 
@@ -256,7 +262,7 @@ def run(check, directory):
                 play_state['PlayMethod'], play_state['VolumeLevel'], play_state['RepeatMode']) == (
             1_000_000, True, False, 'DirectPlay', 80, 'RepeatNone')
         assert state['NowPlayingQueue'] == [{'Id': movie, 'PlaylistItemId': 'p1'}]
-        assert state['PlaylistItemId'] == 'p1' and state['LastPausedDate'] is None
+        assert state['PlaylistItemId'] == 'p1' and 'LastPausedDate' not in state
         request(address, '/Sessions/Playing/Progress', tv, status=204,
                 data={'ItemId': movie, 'PositionTicks': 2_000_000, 'IsPaused': True})
         state = request(address, '/Sessions?deviceId=tv', phone)[0]

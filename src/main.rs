@@ -1,29 +1,46 @@
+#![recursion_limit = "256"]
+
+mod access;
 mod artwork;
 mod attachments;
 mod auth;
+mod backup;
 mod branding;
-mod cache;
 mod catalog;
-mod compress;
+mod child;
+mod configuration;
 mod diagnostics;
 mod editor;
+mod environment;
 mod extras;
 mod fonts;
+mod hls;
+mod json;
 mod library;
+mod lifecycle;
 mod livetv;
 mod localization;
+mod lyrics;
 mod metadata;
 mod nfo;
+mod paths;
 mod playback;
-mod probe;
+mod plugins;
+mod providers;
+mod recordings;
 mod scan;
+mod segments;
 mod sessions;
 mod stream;
+mod streams;
 mod subtitles;
 mod syncplay;
+mod tasks;
 mod tmdb;
 mod transcode;
 mod trickplay;
+mod validation;
+mod versions;
 mod web;
 
 use anyhow::{Context, ensure};
@@ -34,12 +51,11 @@ use axum::{
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
-    serve::ListenerExt,
 };
 use serde_json::{Value, json};
 use sqlx::{
     SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
 use uuid::Uuid;
@@ -49,19 +65,21 @@ pub struct App {
     pub db: SqlitePool,
     pub root: Arc<PathBuf>,
     pub server_id: String,
+    pub min_resume_ticks: i64,
     pub media_dir: Arc<cap_std::fs::Dir>,
-    pub scan_lock: Arc<tokio::sync::Mutex<Option<scan::ScanCache>>>,
-    pub progress_writer: playback::ProgressWriter,
+    pub scan_lock: Arc<tokio::sync::Mutex<()>>,
     pub login_slots: Arc<tokio::sync::Semaphore>,
-    pub encoder: Option<Arc<tokio::sync::Semaphore>>,
+    pub encoder: Option<Arc<transcode::Encodings>>,
     pub admin: Option<String>,
+    pub local_setup: Arc<std::sync::atomic::AtomicBool>,
     pub tmdb: Option<Arc<tmdb::Provider>>,
+    pub providers: Arc<providers::Providers>,
     pub sessions: sessions::Hub,
     pub syncplay: syncplay::Hub,
-    pub auth_cache: auth::Cache,
-    pub catalog: cache::CatalogCache,
+    pub tasks: tasks::Scheduler,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct ApiError(pub StatusCode);
 pub type ApiResult<T> = Result<T, ApiError>;
 
@@ -72,10 +90,120 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
+fn problem_type(status: StatusCode) -> String {
+    let section = match status.as_u16() {
+        400 => "15.5.1",
+        401 => "15.5.2",
+        403 => "15.5.4",
+        404 => "15.5.5",
+        405 => "15.5.6",
+        406 => "15.5.7",
+        409 => "15.5.10",
+        413 => "15.5.14",
+        415 => "15.5.16",
+        422 => "15.5.21",
+        429 => "15.5.30",
+        500 => "15.6.1",
+        501 => "15.6.2",
+        502 => "15.6.3",
+        503 => "15.6.4",
+        504 => "15.6.5",
+        _ => "15.6.1",
+    };
+    format!("https://tools.ietf.org/html/rfc9110#section-{section}")
+}
+
+fn trace_id() -> String {
+    let a = Uuid::new_v4().simple().to_string();
+    let b = Uuid::new_v4().simple().to_string();
+    format!("00-{a}-{}-00", &b[..16])
+}
+
+pub fn problem_details(status: StatusCode) -> Value {
+    json!({
+        "type": problem_type(status),
+        "title": status.canonical_reason().unwrap_or("Error"),
+        "status": status.as_u16(),
+        "traceId": trace_id(),
+    })
+}
+
+/// ASP.NET's validation problem details: one message for one field.
+fn validation_problem(field: &str, message: String) -> Response {
+    let mut body = problem_details(StatusCode::BAD_REQUEST);
+    body["title"] = json!("One or more validation errors occurred.");
+    body["errors"] = json!({field: [message]});
+    (StatusCode::BAD_REQUEST, Json(body)).into_response()
+}
+
+/// A parameter whose value could not be bound.
+pub fn validation_error(field: &str, value: &str) -> Response {
+    validation_problem(field, format!("The value '{value}' is not valid."))
+}
+
+/// A required parameter the request left out.
+pub fn required_error(field: &str) -> Response {
+    validation_problem(field, format!("The {field} field is required."))
+}
+
+/// A `[BindRequired]` parameter the request left out.
+pub fn unbound_error(field: &str) -> Response {
+    validation_problem(
+        field,
+        format!("A value for the '{field}' parameter or property was not provided."),
+    )
+}
+
+/// A JSON body without a required property, as System.Text.Json reports it.
+pub fn missing_property(kind: &str, property: &str) -> Response {
+    validation_problem(
+        "$",
+        format!(
+            "JSON deserialization for type '{kind}' was missing required properties including: '{property}'."
+        ),
+    )
+}
+
+/// The JSON string body ASP.NET writes for `NotFound("...")`.
+pub fn not_found(message: impl Into<String>) -> Response {
+    (StatusCode::NOT_FOUND, Json(message.into())).into_response()
+}
+
+/// What Jellyfin's exception middleware writes when a handler throws, such as a
+/// `ResourceNotFoundException` (404) or an `AuthenticationException` (401).
+pub fn exception(status: StatusCode) -> Response {
+    (
+        status,
+        [(axum::http::header::CONTENT_TYPE, "text/plain")],
+        "Error processing request.",
+    )
+        .into_response()
+}
+
+/// A handler result whose error can carry one of the bodies above instead of problem details.
+pub type Reply<T> = Result<T, Response>;
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(serde_json::json!({"StatusCode":self.0.as_u16(), "Message":self.0.canonical_reason()}))).into_response()
+        (self.0, Json(problem_details(self.0))).into_response()
     }
+}
+
+impl From<ApiError> for Response {
+    fn from(error: ApiError) -> Self {
+        error.into_response()
+    }
+}
+
+/// `POST /Library/Refresh`, which Jellyfin 12.4 restricts to administrators.
+async fn refresh_library(
+    State(app): State<App>,
+    axum::Extension(user): axum::Extension<auth::User>,
+) -> ApiResult<StatusCode> {
+    if !user.can_scan(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    refresh(State(app)).await
 }
 
 async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
@@ -84,8 +212,38 @@ async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
         ApiError(StatusCode::SERVICE_UNAVAILABLE)
     })?;
     eprintln!("Scan: {stats:?}");
+    diagnostics::scan_completed(&app, &stats).await?;
+    plugins::intro_skipper::detect::queue_after_scan(&app);
     tmdb::notify(&app);
+    providers::notify(&app);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Media update webhooks (Sonarr, Radarr). Jelly only scans whole libraries. A report whose
+/// `Updates` list is empty changes nothing, as in Jellyfin 12.4.
+async fn media_updated(
+    State(app): State<App>,
+    axum::Extension(user): axum::Extension<auth::User>,
+    body: axum::body::Bytes,
+) -> ApiResult<StatusCode> {
+    let report: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let empty = ["Updates", "updates"]
+        .iter()
+        .find_map(|key| report.get(*key)?.as_array())
+        .is_some_and(Vec::is_empty);
+    if empty {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    if !user.can_scan(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    refresh(State(app)).await
+}
+
+async fn utc_time() -> Json<Value> {
+    let received = chrono::Utc::now();
+    Json(json!({"RequestReceptionTime":received.to_rfc3339(),
+        "ResponseTransmissionTime":chrono::Utc::now().to_rfc3339()}))
 }
 
 async fn ping() -> Json<&'static str> {
@@ -94,47 +252,104 @@ async fn ping() -> Json<&'static str> {
 
 async fn endpoint(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Json<Value> {
     let ip = peer.ip().to_canonical();
-    let private = match ip {
-        std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
-        std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
-    };
-    Json(json!({"IsLocal":ip.is_loopback(), "IsInNetwork":ip.is_loopback() || private}))
+    Json(json!({"IsLocal":ip.is_loopback(), "IsInNetwork":in_network(ip)}))
 }
 
-fn router(app: App, address: SocketAddr) -> Router {
-    let info = json!({
-        "ServerName":"Jelly", "Id":app.server_id, "Version":"12.4.0",
-        "ProductName":"Jelly", "OperatingSystem":env::consts::OS,
-        "StartupWizardCompleted":true, "LocalAddress":format!("http://{address}")
-    });
+fn in_network(ip: std::net::IpAddr) -> bool {
+    ip.is_loopback()
+        || match ip {
+            std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+            std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+        }
+}
+
+fn router(
+    app: App,
+    address: SocketAddr,
+    control: tokio::sync::watch::Sender<lifecycle::Action>,
+) -> Router {
     let protected = auth::routes()
         .merge(artwork::routes())
         .merge(attachments::routes())
         .merge(trickplay::routes())
+        .merge(backup::routes())
         .merge(branding::routes())
         .merge(catalog::routes())
+        .merge(configuration::routes())
         .merge(diagnostics::routes())
         .merge(editor::routes(&app))
+        .merge(environment::routes())
+        .merge(lyrics::routes())
         .merge(fonts::routes())
+        .merge(hls::routes())
+        .merge(transcode::settings::routes())
+        .merge(lifecycle::routes(control))
         .merge(livetv::routes())
         .merge(localization::routes())
-        .merge(tmdb::routes(&app))
+        .merge(providers::routes(&app))
         .merge(playback::routes())
+        .merge(plugins::routes())
+        .merge(recordings::routes())
+        .merge(segments::routes())
         .merge(sessions::routes())
         .merge(stream::routes())
+        .merge(subtitles::routes())
         .merge(syncplay::routes())
-        .route("/System/Info", get(Json(info.clone())))
+        .merge(tasks::routes())
+        .merge(versions::routes())
+        .route("/System/Info", get(configuration::info))
         .route("/System/Endpoint", get(endpoint))
-        .route("/Library/Refresh", post(refresh))
+        .route("/Library/Refresh", post(refresh_library))
+        .route("/Library/Media/Updated", post(media_updated))
+        .route("/Library/Movies/Added", post(media_updated))
+        .route("/Library/Movies/Updated", post(media_updated))
+        .route("/Library/Series/Added", post(media_updated))
+        .route("/Library/Series/Updated", post(media_updated))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
     Router::new()
         .merge(auth::public_routes())
         .merge(branding::public_routes())
+        .merge(plugins::public_routes())
         .merge(protected)
-        .route("/System/Info/Public", get(Json::<Value>(info)))
+        .route("/System/Info/Public", get(configuration::info))
         .route("/System/Ping", get(ping).post(ping))
+        .route("/GetUtcTime", get(utc_time))
         .route("/health", get(|| async { "Healthy" }))
+        .layer(axum::Extension(address))
+        .layer(middleware::map_response(validation::query_rejections))
         .with_state(app)
+}
+
+/// Video and audio conversion, when `JFRS_TRANSCODE=1` on Linux.
+/// Temporary segments live beside the database unless `JFRS_TRANSCODE_DIR` names a directory.
+fn transcode_settings(
+    database: &std::path::Path,
+) -> anyhow::Result<Option<Arc<transcode::Encodings>>> {
+    if !cfg!(target_os = "linux") || env::var("JFRS_TRANSCODE").as_deref() != Ok("1") {
+        return Ok(None);
+    }
+    let number = |name: &str, default: u64| -> anyhow::Result<u64> {
+        env::var(name).map_or(Ok(default), |value| {
+            value
+                .parse()
+                .with_context(|| format!("Set {name} to a whole number"))
+        })
+    };
+    let slots = number("JFRS_TRANSCODE_LIMIT", 2)?;
+    ensure!(
+        (1..=64).contains(&slots),
+        "Set JFRS_TRANSCODE_LIMIT from 1 to 64"
+    );
+    let idle = number("JFRS_TRANSCODE_IDLE_SECONDS", 120)?.max(1);
+    let root = env::var_os("JFRS_TRANSCODE_DIR").map_or_else(
+        || {
+            let mut name = database.as_os_str().to_owned();
+            name.push(".transcodes");
+            PathBuf::from(name)
+        },
+        PathBuf::from,
+    );
+    transcode::Encodings::new(root, slots as usize, std::time::Duration::from_secs(idle)).map(Some)
 }
 
 #[tokio::main]
@@ -153,7 +368,7 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind.parse::<SocketAddr>()?).await?;
     let address = listener.local_addr()?;
     let web = web::routes()?;
-    let file = env::var_os("JFRS_DB")
+    let file: PathBuf = env::var_os("JFRS_DB")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             let previous = PathBuf::from("jellyfin-rs.db");
@@ -163,21 +378,22 @@ async fn main() -> anyhow::Result<()> {
                 PathBuf::from("jelly.db")
             }
         });
+    backup::apply_pending(&file, &root).await?;
     let options = SqliteConnectOptions::new()
-        .filename(file)
+        .filename(&file)
         .create_if_missing(true)
         .foreign_keys(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
-        .pragma("temp_store", "MEMORY")
-        .pragma("cache_size", "-512")
-        .pragma("mmap_size", "0");
-    let pool_size = cache::effective_cpus().clamp(2, 4) as u32;
+        .pragma("temp_store", "FILE")
+        .journal_mode(SqliteJournalMode::Wal);
     let db = SqlitePoolOptions::new()
-        .max_connections(pool_size)
+        .max_connections(4)
         .connect_with(options)
         .await?;
     let mut schema = db.begin_with("BEGIN IMMEDIATE").await?;
+    // Only the process that creates the database can offer a local first-run wizard.
+    let fresh: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)")
+        .fetch_one(&mut *schema)
+        .await?;
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *schema)
         .await?;
@@ -187,7 +403,10 @@ async fn main() -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("collections.sql"))
         .execute(&mut *schema)
         .await?;
+    diagnostics::activity::migrate(&mut schema).await?;
+    providers::migrate(&mut schema).await?;
     artwork::migrate(&mut schema).await?;
+    plugins::migrate(&mut schema).await?;
     let has_rating: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('progress') WHERE name='rating')",
     )
@@ -195,6 +414,16 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     if !has_rating {
         sqlx::query("ALTER TABLE progress ADD COLUMN rating REAL")
+            .execute(&mut *schema)
+            .await?;
+    }
+    let has_year: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='year')",
+    )
+    .fetch_one(&mut *schema)
+    .await?;
+    if !has_year {
+        sqlx::query("ALTER TABLE entries ADD COLUMN year INTEGER")
             .execute(&mut *schema)
             .await?;
     }
@@ -216,48 +445,126 @@ async fn main() -> anyhow::Result<()> {
         .fetch_one(&db)
         .await?;
     auth::init(&db, &username, &password).await?;
+    let setup = env::var("JFRS_SETUP").as_deref() == Ok("1")
+        && env::var("JFRS_ADMIN").as_deref() == Ok("1");
+    configuration::init(&db, setup).await?;
     drop(password);
-    let catalog = cache::CatalogCache::default();
-    let progress_writer = playback::ProgressWriter::spawn(db.clone(), catalog.clone());
     let app = App {
+        local_setup: Arc::new(std::sync::atomic::AtomicBool::new(
+            fresh && setup && address.ip().to_canonical().is_loopback(),
+        )),
         tmdb: tmdb::Provider::configured()?,
+        providers: providers::Providers::configured()?,
         admin: (env::var("JFRS_ADMIN").as_deref() == Ok("1")).then_some(username),
         db,
         server_id,
+        min_resume_ticks: i64::from(
+            env::var("JFRS_MIN_RESUME_SECONDS")
+                .unwrap_or_else(|_| "300".into())
+                .parse::<u32>()?,
+        ) * 10_000_000,
         root: Arc::new(root),
         media_dir: Arc::new(media_dir),
         scan_lock: Arc::default(),
-        progress_writer,
         sessions: sessions::Hub::default(),
         syncplay: syncplay::Hub::default(),
-        auth_cache: auth::Cache::default(),
-        catalog,
+        tasks: tasks::Scheduler::default(),
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
-        encoder: (cfg!(target_os = "linux") && env::var("JFRS_TRANSCODE").as_deref() == Ok("1"))
-            .then(|| Arc::new(tokio::sync::Semaphore::new(1))),
+        encoder: transcode_settings(&file)?,
     };
     let stats = scan::scan(&app).await?;
     eprintln!("Scan: {stats:?}");
     diagnostics::startup(&app, &stats).await?;
+    tasks::init(&app).await?;
+    livetv::recover(&app)
+        .await
+        .map_err(|error| anyhow::anyhow!("Live TV recordings: {}", error.0))?;
+    livetv::start(&app);
+    plugins::intro_skipper::detect::queue_after_scan(&app);
     tmdb::start(&app);
-    let warm = app.clone();
-    let routes = router(app, address)
+    providers::start(&app);
+    let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);
+    let result = signal.clone();
+    let encoder = app.encoder.clone();
+    let routes = router(app.clone(), address, control)
         .merge(web)
-        .layer(middleware::from_fn(compress::gzip));
+        .layer(middleware::from_fn_with_state(app, configuration::access));
+    // A layer on the outer router runs before the inner router matches the path.
+    let routes = Router::new()
+        .fallback_service(routes)
+        .layer(middleware::map_request(paths::canonical));
     println!("{address}");
-    tokio::spawn(async move {
-        let _ = warm.catalog.snapshot(&warm).await;
-    });
-    let listener = listener.tap_io(|stream| {
-        let _ = stream.set_nodelay(true);
-    });
-    axum::serve(
-        listener,
-        routes.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
+    serve(listener, routes, async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => (),
+            _ = signal.changed() => (),
+        }
     })
-    .await?;
+    .await;
+    if let Some(encodings) = &encoder {
+        encodings.shutdown().await;
+    }
+    #[cfg(unix)]
+    if *result.borrow() == lifecycle::Action::Restart {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new(env::current_exe()?)
+            .env("JFRS_BIND", address.to_string())
+            .exec();
+        return Err(error.into());
+    }
     Ok(())
+}
+
+/// Serves HTTP/1.1 like `axum::serve`, but closes a connection that has not sent its request
+/// headers within 30 seconds, as Kestrel does. Without a timer hyper never applies that limit.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    routes: Router,
+    shutdown: impl std::future::Future<Output = ()>,
+) {
+    use hyper_util::{
+        rt::{TokioIo, TokioTimer},
+        service::TowerToHyperService,
+    };
+    use std::time::Duration;
+    use tower_service::Service;
+    let mut make = routes.into_make_service_with_connect_info::<SocketAddr>();
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(30));
+    // Each connection holds a receiver, so `closed` resolves once every connection has ended.
+    let (stopping, stop) = tokio::sync::watch::channel(false);
+    tokio::pin!(shutdown);
+    loop {
+        let (stream, peer) = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(pair) => pair,
+                // Usually descriptor exhaustion; retrying at once would spin.
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            () = &mut shutdown => break,
+        };
+        let _ = stream.set_nodelay(true);
+        let Ok(service) = make.call(peer).await;
+        let connection = builder
+            .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
+            .with_upgrades();
+        let mut stop = stop.clone();
+        tokio::spawn(async move {
+            tokio::pin!(connection);
+            tokio::select! {
+                _ = connection.as_mut() => return,
+                _ = stop.wait_for(|stopping| *stopping) => {}
+            }
+            connection.as_mut().graceful_shutdown();
+            let _ = connection.await;
+        });
+    }
+    drop(stop);
+    let _ = stopping.send(true);
+    stopping.closed().await;
 }

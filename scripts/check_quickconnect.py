@@ -79,6 +79,7 @@ def run(check, directory):
         token = result['AccessToken']
         assert result['User']['Id'] == viewer_id and token != viewer
         assert result['SessionInfo']['DeviceId'] == 'tv-1' and result['SessionInfo']['Client'] == 'Phone App'
+        assert result['SessionInfo']['RemoteEndPoint'] == '127.0.0.1'
         assert request(address, '/Users/Me', token)['Id'] == viewer_id
         sign_in(address, secret, 'tv-1', status=401)
         connect(address, secret, status=404)

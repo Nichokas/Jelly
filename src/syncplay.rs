@@ -10,6 +10,7 @@ use axum::{
     body::Bytes,
     extract::{Path, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use chrono::{DateTime, Utc};
@@ -101,19 +102,41 @@ async fn sweep(app: &App, now: DateTime<Utc>) -> ApiResult<()> {
     Ok(())
 }
 
-async fn list(State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
+/// `SyncPlayAccess`: 403 unless the account may join groups, or create them when `create`.
+fn permitted(app: &App, user: &User, create: bool) -> ApiResult<()> {
+    let (join, may_create) = user.sync_play(app);
+    if join && (may_create || !create) {
+        Ok(())
+    } else {
+        Err(ApiError(StatusCode::FORBIDDEN))
+    }
+}
+
+async fn list(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+) -> ApiResult<Json<Vec<Value>>> {
+    permitted(&app, &user, false)?;
     run(&app, |registry, _, _| Ok(registry.list()))
         .await
         .map(Json)
 }
 
-async fn group(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+async fn group(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    permitted(&app, &user, false)?;
+    // `{id:guid}` is a route constraint: other text matches no route, so the body is empty.
+    let Ok(id) = Uuid::parse_str(&id) else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
     let id = id.simple().to_string();
-    run(&app, |registry, _, _| Ok(registry.info(&id)))
-        .await?
-        .map(Json)
-        .ok_or(ApiError(StatusCode::NOT_FOUND))
+    let Some(info) = run(&app, |registry, _, _| Ok(registry.info(&id))).await? else {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    };
+    Ok(Json(info).into_response())
 }
 
 async fn create(
@@ -121,6 +144,7 @@ async fn create(
     Extension(user): Extension<User>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
+    permitted(&app, &user, true)?;
     let body = Body::parse(&body)?;
     let name = body
         .string("GroupName")?
@@ -151,6 +175,7 @@ async fn join(
     Extension(user): Extension<User>,
     body: Bytes,
 ) -> ApiResult<StatusCode> {
+    permitted(&app, &user, false)?;
     let id = Body::parse(&body)?
         .uuid("GroupId")?
         .unwrap_or_else(|| Uuid::nil().simple().to_string());
@@ -166,6 +191,7 @@ async fn join(
 }
 
 async fn leave(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<StatusCode> {
+    permitted(&app, &user, false)?;
     run(&app, |registry, out, now| {
         registry.leave(out, &user.session_id, now)
     })
@@ -179,13 +205,14 @@ async fn playback(
     Path(name): Path<String>,
     body: Bytes,
 ) -> ApiResult<StatusCode> {
+    permitted(&app, &user, false)?;
     let request = parse(&name, &Body::parse(&body)?)?;
     let items = match &request {
         Request::SetNewQueue { items, .. } | Request::Queue { items, .. } => Some(items),
         _ => None,
     };
     if let Some(items) = items
-        && !in_library(&app, items).await?
+        && !in_library(&app, &user, items).await?
     {
         let mut out = Vec::new();
         app.syncplay
@@ -201,12 +228,15 @@ async fn playback(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn in_library(app: &App, items: &[String]) -> ApiResult<bool> {
+/// Whether every item exists and is visible to the caller.
+async fn in_library(app: &App, user: &User, items: &[String]) -> ApiResult<bool> {
     let unique: HashSet<&String> = items.iter().collect();
-    let found: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM items WHERE id IN (SELECT value FROM json_each(?))",
-    )
+    let hidden = user.visible("id", "?2");
+    let found: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM items WHERE id IN (SELECT value FROM json_each(?1)){hidden}"
+    ))
     .bind(serde_json::to_string(&unique).expect("strings serialize"))
+    .bind(user.visibility())
     .fetch_one(&app.db)
     .await?;
     Ok(found == unique.len() as i64)

@@ -29,8 +29,9 @@ fn uuid(value: &str) -> ApiResult<String> {
         .map_err(|_| BAD_REQUEST)
 }
 
-fn admin(app: &App, user: &User) -> ApiResult<()> {
-    if user.is_admin(app) {
+/// `EnableCollectionManagement`, which administrators always hold.
+fn manager(app: &App, user: &User) -> ApiResult<()> {
+    if user.manages_collections(app) {
         Ok(())
     } else {
         Err(FORBIDDEN)
@@ -43,8 +44,9 @@ struct Params {
     ids: Vec<String>,
     is_locked: bool,
     user_id: Option<String>,
-    start: u32,
-    limit: Option<u32>,
+    start: i32,
+    limit: Option<i32>,
+    fields: Vec<String>,
 }
 
 impl Params {
@@ -61,6 +63,7 @@ impl Params {
                 }
                 "islocked" => params.is_locked = value.parse().map_err(|_| BAD_REQUEST)?,
                 "userid" => params.user_id = Some(uuid(&value)?),
+                "fields" => params.fields.push(value),
                 "startindex" => params.start = number(&value)?,
                 "limit" => params.limit = Some(number(&value)?),
                 _ => {}
@@ -81,14 +84,22 @@ async fn exists(db: &mut SqliteConnection, id: &str) -> ApiResult<bool> {
     )
 }
 
-async fn insert(db: &mut SqliteConnection, collection: &str, ids: &[String]) -> ApiResult<()> {
+/// Adds entries the caller can see; an unknown or hidden id fails the whole request.
+async fn insert(
+    db: &mut SqliteConnection,
+    user: &User,
+    collection: &str,
+    ids: &[String],
+) -> ApiResult<()> {
     let wanted = ids.len() as i64;
     let ids =
         serde_json::to_string(ids).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-    let found: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM json_each(?1) JOIN entries ON entries.id=json_each.value",
-    )
+    let hidden = user.visible("entries.id", "?2");
+    let found: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM json_each(?1) JOIN entries ON entries.id=json_each.value WHERE 1{hidden}"
+    ))
     .bind(&ids)
+    .bind(user.visibility())
     .fetch_one(&mut *db)
     .await?;
     if found != wanted {
@@ -109,7 +120,7 @@ async fn create(
     Extension(user): Extension<User>,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> ApiResult<Json<Value>> {
-    admin(&app, &user)?;
+    manager(&app, &user)?;
     let params = Params::parse(pairs)?;
     let name = params
         .name
@@ -125,9 +136,8 @@ async fn create(
         .bind(params.is_locked)
         .execute(&mut *tx)
         .await?;
-    insert(&mut tx, &id, &params.ids).await?;
+    insert(&mut tx, &user, &id, &params.ids).await?;
     tx.commit().await?;
-    app.catalog.invalidate();
     Ok(Json(json!({"Id":id})))
 }
 
@@ -138,7 +148,7 @@ async fn edit(
     pairs: Vec<(String, String)>,
     adding: bool,
 ) -> ApiResult<StatusCode> {
-    admin(&app, &user)?;
+    manager(&app, &user)?;
     let id = uuid(&id)?;
     let params = Params::parse(pairs)?;
     if params.ids.is_empty() {
@@ -149,7 +159,7 @@ async fn edit(
         return Err(NOT_FOUND);
     }
     if adding {
-        insert(&mut tx, &id, &params.ids).await?;
+        insert(&mut tx, &user, &id, &params.ids).await?;
     } else {
         let ids = serde_json::to_string(&params.ids)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -208,47 +218,239 @@ impl Summary {
     }
 }
 
+/// GetItemCollections has a smaller projection than the collection detail page.
+#[derive(FromRow)]
+struct Membership {
+    id: String,
+    name: String,
+    created: i64,
+    rating: Option<String>,
+    premiere: Option<String>,
+    year: Option<i64>,
+    genres: String,
+    total: i64,
+    played: i64,
+}
+
+impl Membership {
+    fn sort_name(&self) -> String {
+        let name = search_key(&self.name);
+        for article in ["the ", "an ", "a "] {
+            if let Some(title) = name.strip_prefix(article) {
+                return title.to_owned();
+            }
+        }
+        name
+    }
+
+    fn dto(&self, app: &App, user: &User, fields: &str) -> Value {
+        let mut data = super::blank_user_data(&self.id);
+        data["Key"] = json!(
+            Uuid::parse_str(&self.id)
+                .map(|id| id.to_string())
+                .unwrap_or_else(|_| self.id.clone())
+        );
+        data["Played"] = json!(self.played == self.total);
+        data["PlayedPercentage"] = json!(100.0 * self.played as f64 / self.total as f64);
+        data["UnplayedItemCount"] = json!(self.total - self.played);
+        let mut dto = json!({
+            "Id":self.id,"Name":self.name,"ServerId":app.server_id,"Type":"BoxSet",
+            "ChannelId":null,"IsFolder":true,"UserData":data,"DisplayOrder":"PremiereDate",
+            "ImageTags":{},"BackdropImageTags":[],"ImageBlurHashes":{},
+            "LocationType":"FileSystem","MediaType":"Unknown"
+        });
+        if let Some(rating) = &self.rating {
+            dto["OfficialRating"] = json!(rating);
+        }
+        if let Some(date) = &self.premiere {
+            dto["PremiereDate"] = json!(date);
+        }
+        if let Some(year) = self.year {
+            dto["ProductionYear"] = json!(year);
+        }
+        for field in [
+            "People",
+            "Tags",
+            "Genres",
+            "Taglines",
+            "Studios",
+            "ExternalUrls",
+        ] {
+            if contains(fields, field) {
+                dto[field] = json!([]);
+            }
+        }
+        if contains(fields, "Genres") {
+            let genres: Vec<Value> = serde_json::from_str(&self.genres).unwrap_or_default();
+            dto["Genres"] = json!(genres.iter().map(|g| &g["Name"]).collect::<Vec<_>>());
+            dto["GenreItems"] = json!(genres);
+        }
+        for (field, value) in [
+            ("CanDelete", json!(user.is_admin(app))),
+            ("CanDownload", json!(false)),
+            ("ProviderIds", json!({})),
+            ("ChildCount", json!(self.total)),
+            ("RecursiveItemCount", json!(self.total)),
+            ("ParentId", json!(FOLDER)),
+            ("DisplayPreferencesId", json!(self.id)),
+        ] {
+            if contains(fields, field) {
+                dto[field] = value;
+            }
+        }
+        if contains(fields, "SortName") {
+            dto["SortName"] = json!(self.sort_name());
+        }
+        if contains(fields, "DateCreated")
+            && let Some(date) = chrono::DateTime::from_timestamp_secs(self.created)
+        {
+            dto["DateCreated"] = json!(date.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+        }
+        dto
+    }
+}
+
+enum Scope<'a> {
+    Containing(&'a str),
+    Page(String),
+}
+
+async fn memberships(
+    db: &mut SqliteConnection,
+    user: &User,
+    user_id: &str,
+    target_hidden: Option<&std::sync::Arc<str>>,
+    scope: Scope<'_>,
+) -> ApiResult<Vec<Membership>> {
+    let mut sql = sqlx::QueryBuilder::new(
+        "WITH visible AS (SELECT c.id,c.name,c.created,e.id member,
+            m.summary->>'PremiereDate' premiere,m.summary->>'ProductionYear' year,
+            first_value(m.summary->>'OfficialRating') OVER (PARTITION BY c.id ORDER BY e.sort_name,e.id) rating,
+            count(*) OVER (PARTITION BY c.id) total,
+            sum(coalesce(p.played,0)) OVER (PARTITION BY c.id) played
+         FROM collections c JOIN collection_items ci ON ci.collection_id=c.id
+         JOIN entries e ON e.id=ci.entry_id
+         LEFT JOIN metadata m ON m.owner=e.id
+         LEFT JOIN progress p ON p.item_id=e.id AND p.user_id=",
+    );
+    sql.push_bind(user_id).push(" WHERE c.id IN (");
+    match scope {
+        Scope::Containing(id) => {
+            sql.push("SELECT collection_id FROM collection_items WHERE entry_id=")
+                .push_bind(id);
+        }
+        Scope::Page(ids) => {
+            sql.push("SELECT value FROM json_each(")
+                .push_bind(ids)
+                .push(")");
+        }
+    }
+    sql.push(")");
+    crate::access::restrict(&mut sql, user.hidden(), "e.id");
+    crate::access::restrict(&mut sql, target_hidden, "e.id");
+    sql.push(") SELECT id,name,created,rating,total,played,min(premiere) premiere,min(year) year,
+        (SELECT json_group_array(json_object('Name',name,'Id',entity_id) ORDER BY name)
+            FROM (SELECT DISTINCT f.name,f.entity_id FROM facets f JOIN visible v ON v.member=f.owner
+                WHERE v.id=visible.id AND f.kind='Genre')) genres
+        FROM visible GROUP BY id");
+    Ok(sql.build_query_as().fetch_all(db).await?)
+}
+
+pub(super) async fn attach(
+    db: &mut SqliteConnection,
+    app: &App,
+    user: &User,
+    fields: &str,
+    items: &mut [Value],
+) -> ApiResult<()> {
+    let ids: Vec<_> = items
+        .iter()
+        .filter(|i| i["Type"] == "BoxSet")
+        .map(|i| &i["Id"])
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let page = Scope::Page(json!(ids).to_string());
+    let mut sets: std::collections::HashMap<_, _> = memberships(db, user, &user.id, None, page)
+        .await?
+        .into_iter()
+        .map(|row| (row.id.clone(), row))
+        .collect();
+    for item in items {
+        if let Some(row) = item["Id"].as_str().and_then(|id| sets.remove(id)) {
+            *item = row.dto(app, user, fields);
+        }
+    }
+    Ok(())
+}
+
 async fn containing(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     Query(pairs): Query<Vec<(String, String)>>,
-) -> ApiResult<Json<Value>> {
+) -> crate::Reply<Json<Value>> {
     let params = Params::parse(pairs)?;
-    if params.user_id.is_some_and(|id| id != user.id) {
-        return Err(FORBIDDEN);
-    }
     let id = uuid(&id).map_err(|_| NOT_FOUND)?;
-    let mut tx = app.db.begin().await?;
-    let total: Option<i64> = sqlx::query_scalar(
-        "SELECT (SELECT count(*) FROM collection_items WHERE entry_id=?1) FROM entries WHERE id=?1",
+    let user_id = params.user_id.as_deref().unwrap_or(&user.id);
+    let empty = || Json(json!({"Items":[],"TotalRecordCount":0,"StartIndex":params.start}));
+    let mut target_hidden = None;
+    if user_id != user.id {
+        if !user.is_admin(&app) {
+            return Err(crate::exception(StatusCode::FORBIDDEN));
+        }
+        let limits: crate::access::Limits = sqlx::query_as(
+            "SELECT all_folders,enabled_folders,max_parental_rating,max_parental_sub_rating,
+                block_unrated_items,blocked_tags,allowed_tags FROM users WHERE id=?",
+        )
+        .bind(user_id)
+        .fetch_optional(&app.db)
+        .await
+        .map_err(ApiError::from)?
+        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+        if !limits.folder(FOLDER) {
+            return Ok(empty());
+        }
+        target_hidden = limits.document(&app.db).await.map_err(ApiError::from)?;
+        crate::access::check(&app.db, target_hidden.as_ref(), &id).await?;
+    }
+    if !user.sees_folder(FOLDER) {
+        return Ok(empty());
+    }
+    let mut rows = memberships(
+        &mut *app.db.acquire().await.map_err(ApiError::from)?,
+        &user,
+        user_id,
+        target_hidden.as_ref(),
+        Scope::Containing(&id),
     )
-    .bind(&id)
-    .fetch_optional(&mut *tx)
     .await?;
-    let Some(total) = total else {
-        // Collections hold library entries only, so a valid virtual folder is never a member.
-        let virtual_item = exists(&mut tx, &id).await?
-            || super::playlists::detail(&app, &user, &id).await?.is_some();
-        return if virtual_item {
-            Ok(Json(
-                json!({"Items":[],"TotalRecordCount":0,"StartIndex":params.start}),
-            ))
+    if rows.is_empty() {
+        // A valid item can be outside all collections.
+        let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 UNION ALL SELECT 1 FROM collections WHERE id=?1)")
+            .bind(&id).fetch_one(&app.db).await.map_err(ApiError::from)?;
+        return if known
+            || super::files::get(&app, &user, &id).await?.is_some()
+            || super::playlists::detail(&app, &user, &id).await?.is_some()
+            || super::music::detail(&app, &user, &id, false)
+                .await?
+                .is_some()
+        {
+            Ok(empty())
         } else {
-            Err(NOT_FOUND)
+            Err(NOT_FOUND.into())
         };
-    };
-    let rows: Vec<Summary> = sqlx::query_as(&format!(
-        "{SUMMARY} WHERE c.id IN (SELECT collection_id FROM collection_items WHERE entry_id=?)
-        ORDER BY c.name,c.id LIMIT ? OFFSET ?"
-    ))
-    .bind(&id)
-    .bind(params.limit.map_or(-1, i64::from))
-    .bind(params.start)
-    .fetch_all(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    let items: Vec<_> = rows.iter().map(|row| row.dto(&app, &user)).collect();
+    }
+    rows.sort_by_cached_key(|row| (row.sort_name(), row.id.clone()));
+    let total = rows.len();
+    let fields = params.fields.join(",");
+    let items: Vec<_> = rows
+        .iter()
+        .skip(params.start.max(0) as usize)
+        .take(params.limit.unwrap_or(i32::MAX).max(0) as usize)
+        .map(|row| row.dto(&app, &user, &fields))
+        .collect();
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":total,"StartIndex":params.start}),
     ))
@@ -256,6 +458,9 @@ async fn containing(
 
 pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Json<Value>>> {
     let Ok(id) = uuid(id) else { return Ok(None) };
+    if !user.sees_folder(FOLDER) {
+        return Ok(None);
+    }
     let row: Option<Summary> = sqlx::query_as(&format!("{SUMMARY} WHERE c.id=?"))
         .bind(id)
         .fetch_optional(&app.db)
@@ -272,6 +477,9 @@ pub(super) async fn similar(
     query: &Browse,
 ) -> ApiResult<Option<Json<Value>>> {
     let Ok(id) = uuid(id) else { return Ok(None) };
+    if !user.sees_folder(FOLDER) {
+        return Ok(None);
+    }
     let mut tx = app.db.begin().await?;
     if !exists(&mut tx, &id).await? {
         return Ok(None);
@@ -316,7 +524,8 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
     let term = search_key(&query.search_term);
     let ids = query.ids.replace('-', "").to_ascii_lowercase();
     rows.retain(|row| {
-        (term.is_empty() || search_key(&row.name).contains(&term))
+        user.sees_folder(FOLDER)
+            && (term.is_empty() || search_key(&row.name).contains(&term))
             && (ids.is_empty() || contains(&ids, &row.id))
             && !contains(&query.exclude_item_types, "BoxSet")
     });
@@ -331,18 +540,23 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
     ))
 }
 
-pub(super) async fn delete(app: &App, user: &User, id: &str) -> ApiResult<Option<StatusCode>> {
-    let Ok(id) = uuid(id) else { return Ok(None) };
-    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    if !exists(&mut tx, &id).await? {
-        return Ok(None);
+pub(super) async fn delete(
+    db: &mut SqliteConnection,
+    app: &App,
+    user: &User,
+    id: &str,
+) -> ApiResult<bool> {
+    if !exists(db, id).await? {
+        return Ok(false);
     }
-    admin(app, user)?;
+    // Only administrators delete collections, whatever `EnableContentDeletion` says, and Jellyfin
+    // answers anyone else with 401.
+    if !user.is_admin(app) {
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    }
     sqlx::query("DELETE FROM collections WHERE id=?")
         .bind(id)
-        .execute(&mut *tx)
+        .execute(db)
         .await?;
-    tx.commit().await?;
-    app.catalog.invalidate();
-    Ok(Some(StatusCode::NO_CONTENT))
+    Ok(true)
 }

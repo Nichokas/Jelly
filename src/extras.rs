@@ -20,39 +20,26 @@ fn classify(path: &Path, audio: bool) -> Option<Candidate<'_>> {
     let folder = dir
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    let grouped = if audio {
-        if folder.eq_ignore_ascii_case("theme-music") {
-            "ThemeSong"
-        } else if folder.eq_ignore_ascii_case("soundtrack") {
-            "Soundtrack"
-        } else {
-            ""
-        }
-    } else if folder.len() <= 17 {
-        let mut buf = [0u8; 17];
-        for (dst, &src) in buf.iter_mut().zip(folder.as_bytes()) {
-            *dst = src.to_ascii_lowercase();
-        }
-        match std::str::from_utf8(&buf[..folder.len()]).unwrap_or_default() {
-            "backdrops" | "theme-videos" => "ThemeVideo",
-            "trailers" => "Trailer",
-            "intros" => "Intro",
-            "behind the scenes" | "behindthescenes" => "BehindTheScenes",
-            "deleted scenes" | "deletedscenes" => "DeletedScene",
-            "interviews" => "Interview",
-            "scenes" => "Scene",
-            "samples" => "Sample",
-            "shorts" => "Short",
-            "featurettes" => "Featurette",
-            "clips" => "Clip",
-            "extras" | "special features" => "Unknown",
-            _ => "",
-        }
-    } else {
-        ""
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let name = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    let grouped = match (audio, folder.as_str()) {
+        (true, "theme-music") => "ThemeSong",
+        (true, "soundtrack") => "Soundtrack",
+        (false, "backdrops" | "theme-videos") => "ThemeVideo",
+        (false, "trailers") => "Trailer",
+        (false, "intros") => "Intro",
+        (false, "behind the scenes" | "behindthescenes") => "BehindTheScenes",
+        (false, "deleted scenes" | "deletedscenes") => "DeletedScene",
+        (false, "interviews") => "Interview",
+        (false, "scenes") => "Scene",
+        (false, "samples") => "Sample",
+        (false, "shorts") => "Short",
+        (false, "featurettes") => "Featurette",
+        (false, "clips") => "Clip",
+        (false, "extras" | "special features") => "Unknown",
+        _ => "",
     };
-    let name = path.file_stem()?.to_str()?;
     if !grouped.is_empty() {
         return Some(Candidate {
             dir: dir.parent()?,
@@ -68,56 +55,41 @@ fn classify(path: &Path, audio: bool) -> Option<Candidate<'_>> {
         position: 0,
     };
     if audio {
-        return name.eq_ignore_ascii_case("theme").then_some(candidate);
+        return (name == "theme").then_some(candidate);
     }
-    if name.eq_ignore_ascii_case("trailer") {
+    if name == "trailer" {
         candidate.kind = "Trailer";
         return Some(candidate);
     }
     if let Some((stem, suffix)) = name.rsplit_once('-') {
-        let trimmed = suffix.trim();
-        let kind = if trimmed.eq_ignore_ascii_case("trailer") {
-            "Trailer"
-        } else if trimmed.eq_ignore_ascii_case("featurette") {
-            "Featurette"
-        } else if trimmed.eq_ignore_ascii_case("behindthescenes") {
-            "BehindTheScenes"
-        } else if trimmed.eq_ignore_ascii_case("deleted") {
-            "DeletedScene"
-        } else if trimmed.eq_ignore_ascii_case("interview") {
-            "Interview"
-        } else if trimmed.eq_ignore_ascii_case("scene") {
-            "Scene"
-        } else if trimmed.eq_ignore_ascii_case("short") {
-            "Short"
-        } else if trimmed.eq_ignore_ascii_case("sample") {
-            "Sample"
-        } else if trimmed.eq_ignore_ascii_case("clip") {
-            "Clip"
-        } else {
-            ""
+        let kind = match suffix.trim() {
+            "trailer" => "Trailer",
+            "featurette" => "Featurette",
+            "behindthescenes" => "BehindTheScenes",
+            "deleted" => "DeletedScene",
+            "interview" => "Interview",
+            "scene" => "Scene",
+            "short" => "Short",
+            "sample" => "Sample",
+            "clip" => "Clip",
+            _ => "",
         };
         if !kind.is_empty() && !stem.trim().is_empty() {
-            let lower_name = name.to_ascii_lowercase();
             static EPISODE_TITLE: LazyLock<Regex> = LazyLock::new(|| {
                 Regex::new(r"(?:^|[ ._-])s[0-9]{1,3}e[0-9]{1,4} - [^-]+$").unwrap()
             });
-            if EPISODE_TITLE.is_match(&lower_name) {
+            if EPISODE_TITLE.is_match(&name) {
                 return None;
             }
             candidate.kind = kind;
-            candidate.stem = Some(stem.trim_end().to_ascii_lowercase());
+            candidate.stem = Some(stem.trim_end().to_owned());
             return Some(candidate);
         }
     }
-    if !name.contains(" - ") {
-        return None;
-    }
-    let lower_name = name.to_ascii_lowercase();
     static PART: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(.+ - (?:cd|disc|disk|part|pt) *0*)([1-9][0-9]?)$").unwrap()
     });
-    let parts = PART.captures(&lower_name)?;
+    let parts = PART.captures(&name)?;
     let position = parts[2].parse().ok()?;
     if position < 2 {
         return None;
@@ -152,16 +124,6 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn merge(&mut self, other: Self) {
-        for (dir, stems) in other.targets {
-            let entry = self.targets.entry(dir).or_default();
-            for (stem, _) in stems {
-                entry.entry(stem).or_default();
-            }
-        }
-        self.candidates.extend(other.candidates);
-    }
-
     pub fn add(&mut self, path: &Path, audio: bool) {
         let Some(candidate) = classify(path, audio) else {
             return;

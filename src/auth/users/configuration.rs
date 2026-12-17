@@ -8,15 +8,15 @@ enum Field {
     Flag(bool),
     /// Always false: Jelly has no passwordless in-network sign-in.
     Off,
-    Text,
+    Text(Option<&'static str>),
     SubtitleMode,
     Ids,
 }
 
-const FIELDS: [(&str, Field); 16] = [
-    ("AudioLanguagePreference", Field::Text),
+const FIELDS: [(&str, Field); 15] = [
+    ("AudioLanguagePreference", Field::Text(None)),
     ("PlayDefaultAudioTrack", Field::Flag(true)),
-    ("SubtitleLanguagePreference", Field::Text),
+    ("SubtitleLanguagePreference", Field::Text(Some(""))),
     ("DisplayMissingEpisodes", Field::Flag(false)),
     ("GroupedFolders", Field::Ids),
     ("SubtitleMode", Field::SubtitleMode),
@@ -29,7 +29,6 @@ const FIELDS: [(&str, Field); 16] = [
     ("RememberAudioSelections", Field::Flag(true)),
     ("RememberSubtitleSelections", Field::Flag(true)),
     ("EnableNextEpisodeAutoPlay", Field::Flag(true)),
-    ("CastReceiverId", Field::Text),
 ];
 
 const SUBTITLE_MODES: [&str; 5] = ["Default", "Always", "OnlyForced", "None", "Smart"];
@@ -41,7 +40,7 @@ impl Field {
         match self {
             Field::Flag(value) => json!(value),
             Field::Off => json!(false),
-            Field::Text => Value::Null,
+            Field::Text(default) => json!(default),
             Field::SubtitleMode => json!("Default"),
             Field::Ids => json!([]),
         }
@@ -49,9 +48,9 @@ impl Field {
 
     fn accepts(&self, value: &Value) -> bool {
         match (self, value) {
-            (Field::Flag(_), Value::Bool(_)) | (Field::Text, Value::Null) => true,
+            (Field::Flag(_), Value::Bool(_)) | (Field::Text(_), Value::Null) => true,
             (Field::Off, value) => matches!(value, Value::Null | Value::Bool(false)),
-            (Field::Text, Value::String(text)) => text.chars().count() <= MAX_TEXT,
+            (Field::Text(_), Value::String(text)) => text.chars().count() <= MAX_TEXT,
             (Field::SubtitleMode, Value::String(mode)) => SUBTITLE_MODES.contains(&mode.as_str()),
             (Field::Ids, Value::Array(ids)) => {
                 ids.len() <= MAX_IDS
@@ -83,15 +82,18 @@ pub fn parse(body: &Value) -> Option<String> {
 
 pub fn dto(stored: &str) -> Value {
     let stored: Map<String, Value> = serde_json::from_str(stored).unwrap_or_default();
-    let fields = FIELDS.iter().map(|(key, field)| {
+    let fields = FIELDS.iter().filter_map(|(key, field)| {
         let value = stored
             .get(*key)
             .filter(|value| field.accepts(value))
             .cloned()
             .unwrap_or_else(|| field.default());
-        ((*key).to_owned(), value)
+        (!value.is_null()).then(|| ((*key).to_owned(), value))
     });
-    Value::Object(fields.collect())
+    // The 12.4 server always supplies its own Cast receiver, even after a client update.
+    let mut configuration = Value::Object(fields.collect());
+    configuration["CastReceiverId"] = json!("F007D354");
+    configuration
 }
 
 #[cfg(test)]

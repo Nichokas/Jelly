@@ -1,7 +1,9 @@
 mod devices;
+mod keys;
 mod quick_connect;
 mod users;
 
+use crate::diagnostics::activity;
 use crate::{ApiError, ApiResult, App};
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
@@ -9,7 +11,7 @@ use argon2::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -20,122 +22,29 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
-use std::{
-    borrow::Cow,
-    collections::HashMap,
-    sync::{
-        Arc, RwLock,
-        atomic::{AtomicI64, Ordering},
-    },
-};
+use std::net::SocketAddr;
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
-const AUTH_CACHE_SHARDS: usize = 16;
-const AUTH_SHARD_LIMIT: usize = 256;
-
-struct CachedAuth {
-    user: User,
-    expires_at: i64,
-    last_activity: AtomicI64,
-}
-
-#[derive(Default)]
-struct CacheInner {
-    tokens: HashMap<[u8; 32], CachedAuth>,
-    assets: HashMap<[u8; 32], CachedAuth>,
-}
-
-#[repr(align(64))]
-#[derive(Default)]
-struct CacheShard(RwLock<CacheInner>);
-
-/// Sharded in-memory session and image-access token cache, invalidated on every auth mutation.
-#[derive(Clone)]
-pub struct Cache(Arc<[CacheShard; AUTH_CACHE_SHARDS]>);
-
-impl Default for Cache {
-    fn default() -> Self {
-        Self(Arc::new(std::array::from_fn(|_| CacheShard::default())))
-    }
-}
-
-impl Cache {
-    #[inline]
-    fn shard(&self, hash: &[u8; 32]) -> &RwLock<CacheInner> {
-        &self.0[(hash[0] as usize) & (AUTH_CACHE_SHARDS - 1)].0
-    }
-
-    fn get(&self, is_token: bool, hash: &[u8; 32], now: i64) -> Option<(User, bool)> {
-        let guard = self.shard(hash).read().unwrap_or_else(|e| e.into_inner());
-        let map = if is_token {
-            &guard.tokens
-        } else {
-            &guard.assets
-        };
-        let entry = map.get(hash)?;
-        if entry.expires_at <= now {
-            return None;
-        }
-        let stale = entry.last_activity.load(Ordering::Relaxed) < now - 60;
-        if stale {
-            entry.last_activity.store(now, Ordering::Relaxed);
-        }
-        Some((entry.user.clone(), stale))
-    }
-
-    fn insert(&self, is_token: bool, hash: [u8; 32], entry: CachedAuth) {
-        let mut guard = self.shard(&hash).write().unwrap_or_else(|e| e.into_inner());
-        let map = if is_token {
-            &mut guard.tokens
-        } else {
-            &mut guard.assets
-        };
-        if map.len() >= AUTH_SHARD_LIMIT {
-            map.clear();
-        }
-        map.insert(hash, entry);
-    }
-
-    pub fn invalidate_session(&self, session_id: &str) {
-        for shard in self.0.iter() {
-            let mut guard = shard.0.write().unwrap_or_else(|e| e.into_inner());
-            guard
-                .tokens
-                .retain(|_, entry| entry.user.session_id != session_id);
-            guard
-                .assets
-                .retain(|_, entry| entry.user.session_id != session_id);
-        }
-    }
-
-    pub fn invalidate_user(&self, user_id: &str) {
-        for shard in self.0.iter() {
-            let mut guard = shard.0.write().unwrap_or_else(|e| e.into_inner());
-            guard.tokens.retain(|_, entry| entry.user.id != user_id);
-            guard.assets.retain(|_, entry| entry.user.id != user_id);
-        }
-    }
-}
-
-#[derive(Clone)]
+#[derive(Clone, sqlx::FromRow)]
 pub struct User {
     pub id: String,
     pub name: String,
     pub(crate) session_id: String,
+    stale: bool,
     admin: bool,
+    /// The `JFRS_USER` account of whoever runs the server.
+    operator: bool,
     downloads: bool,
-}
-
-#[derive(sqlx::FromRow)]
-struct AuthRow {
-    id: String,
-    name: String,
-    session_id: String,
-    expires_at: i64,
-    last_activity: i64,
-    admin: bool,
-    downloads: bool,
+    pub(crate) audio_transcoding: bool,
+    pub(crate) video_transcoding: bool,
+    #[sqlx(flatten)]
+    limits: crate::access::Limits,
+    #[sqlx(flatten)]
+    grants: users::Grants,
+    /// The library visibility document for `access`, `None` when the account sees everything.
+    #[sqlx(skip)]
+    hidden: Option<std::sync::Arc<str>>,
 }
 
 /// Client identity from the `MediaBrowser` authorization header, capped for storage.
@@ -160,12 +69,28 @@ impl ClientInfo {
 
 /// A freshly opened session and the only copies of its secrets.
 struct Grant {
-    account: users::Account,
+    user_id: String,
     session_id: String,
     token: String,
     image_key: String,
-    device_id: String,
-    replaced_sessions: Vec<String>,
+}
+
+/// Password and Quick Connect sign-ins count existing sessions before device
+/// replacement. The caller holds an immediate transaction through issuance.
+async fn check_session_limit(tx: &mut SqliteConnection, user_id: &str) -> ApiResult<()> {
+    let full: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users u WHERE u.id = ? AND u.max_active_sessions > 0
+           AND u.max_active_sessions <= (SELECT count(*) FROM sessions s
+             WHERE s.user_id = u.id AND s.expires_at > unixepoch()
+             AND NOT EXISTS (SELECT 1 FROM app_keys k WHERE k.session_id = s.id)))",
+    )
+    .bind(user_id)
+    .fetch_one(tx)
+    .await?;
+    if full {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    Ok(())
 }
 
 /// Opens a session for `user_id`, replacing that account's earlier session on the same device.
@@ -182,12 +107,15 @@ async fn grant(
         .device_id
         .clone()
         .unwrap_or_else(|| session_id.clone());
-    let replaced_sessions: Vec<String> =
-        sqlx::query_scalar("DELETE FROM sessions WHERE user_id = ? AND device_id = ? RETURNING id")
+    let replaced: Option<String> =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE user_id=? AND device_id=?")
             .bind(user_id)
             .bind(&device_id)
-            .fetch_all(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
+    if let Some(id) = replaced {
+        end_session(tx, &id).await?;
+    }
     let token: String = rand::thread_rng()
         .sample_iter(Alphanumeric)
         .take(48)
@@ -210,10 +138,7 @@ async fn grant(
     .bind(password_hash)
     .fetch_optional(&mut *tx)
     .await?;
-    opened.ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-    let account = users::load(&mut *tx, user_id)
-        .await?
-        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    let user_id = opened.ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
     let image_key = Uuid::new_v4().simple().to_string();
     sqlx::query("INSERT INTO image_access VALUES (?,?)")
         .bind(Sha256::digest(&image_key).to_vec())
@@ -221,27 +146,59 @@ async fn grant(
         .execute(&mut *tx)
         .await?;
     Ok(Grant {
-        account,
+        user_id,
         session_id,
         token,
         image_key,
-        device_id,
-        replaced_sessions,
     })
 }
 
-fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
+async fn authentication(
+    app: &App,
+    grant: Grant,
+    peer: SocketAddr,
+    tx: &mut SqliteConnection,
+) -> ApiResult<Response> {
     let Grant {
-        account,
+        user_id,
         session_id,
         token,
         image_key,
-        device_id,
-        replaced_sessions,
     } = grant;
-    for old_id in &replaced_sessions {
-        app.auth_cache.invalidate_session(old_id);
-    }
+    // API key creation also opens a session, but only interactive sign-ins reach here.
+    sqlx::query("UPDATE users SET last_login = (SELECT last_activity FROM sessions WHERE id = ?) WHERE id = ?")
+        .bind(&session_id)
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    let remote = peer.ip().to_string();
+    sqlx::query("UPDATE sessions SET remote_ip=? WHERE id=?")
+        .bind(&remote)
+        .bind(&session_id)
+        .execute(&mut *tx)
+        .await?;
+    let account = users::load(&mut *tx, &user_id)
+        .await?
+        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    // Another sign-in on this device can replace the session as soon as we commit.
+    let session_info = crate::sessions::sign_in_info(app, tx, &session_id).await?;
+    let device = session_info["DeviceName"].as_str().unwrap_or("Unknown");
+    activity::user_event(
+        tx,
+        &user_id,
+        "SessionStarted",
+        format!("{} is online from {device}", account.name),
+        Some(&remote),
+    )
+    .await?;
+    activity::user_event(
+        tx,
+        &user_id,
+        "AuthenticationSucceeded",
+        format!("{} successfully authenticated", account.name),
+        Some(&remote),
+    )
+    .await?;
     let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
         (
             header::SET_COOKIE,
@@ -254,16 +211,9 @@ fn authentication(app: &App, grant: Grant, client: &ClientInfo) -> Response {
         "User": account.dto(app),
         "AccessToken": token,
         "ServerId": app.server_id,
-        "SessionInfo": {
-            "Id": session_id, "UserId": account.id, "UserName": account.name,
-            "ServerId": app.server_id, "IsActive": true,
-            "Client": client.client, "DeviceName": client.device, "DeviceId": device_id,
-            "ApplicationVersion": client.version,
-            "LastActivityDate": chrono::Utc::now().to_rfc3339(),
-            "PlayableMediaTypes": ["Audio", "Video"], "SupportedCommands": [], "AdditionalUsers": []
-        }
+        "SessionInfo": session_info,
     }));
-    (cookies, payload).into_response()
+    Ok((cookies, payload).into_response())
 }
 
 #[derive(Deserialize)]
@@ -308,6 +258,11 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
         );
         CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id);
         CREATE INDEX IF NOT EXISTS sessions_by_expiry ON sessions(expires_at);
+        CREATE TABLE IF NOT EXISTS app_keys (
+            id INTEGER PRIMARY KEY,
+            session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+            created INTEGER NOT NULL DEFAULT (unixepoch())
+        );
         CREATE TABLE IF NOT EXISTS preferences (
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             client TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
@@ -358,17 +313,22 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
             .execute(&mut *transaction)
             .await?;
         quick_connect::revoke(&mut transaction, &id).await?;
+        activity::password_changed(&mut transaction, &id, username).await?;
     }
     users::claim_environment(&mut transaction, username).await?;
     transaction.commit().await?;
     Ok(())
 }
 
+/// Whether `JFRS_QUICKCONNECT=1` enabled Quick Connect.
+pub fn quick_connect_available() -> bool {
+    quick_connect::available()
+}
+
 pub fn public_routes() -> Router<App> {
     let authenticate = post(login).layer(DefaultBodyLimit::max(16 * 1024));
     Router::new()
-        .route("/Users/AuthenticateByName", authenticate.clone())
-        .route("/Users/authenticatebyname", authenticate)
+        .route("/Users/AuthenticateByName", authenticate)
         .merge(users::public_routes())
         .merge(quick_connect::public_routes())
 }
@@ -386,6 +346,7 @@ pub fn routes() -> Router<App> {
             get(preferences).post(save_preferences),
         )
         .merge(devices::routes())
+        .merge(keys::routes())
         .merge(quick_connect::routes())
         .merge(users::routes())
 }
@@ -428,14 +389,25 @@ async fn preferences(
             .bind(&id)
             .fetch_optional(&app.db)
             .await?;
-    Ok(Json(match data {
-        Some(data) => {
-            serde_json::from_str(&data).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+    // Jellyfin stores these as typed columns, so a saved document never lacks them, and the
+    // Kotlin SDK requires them.
+    let mut preferences = json!({"Id":id,"Client":client.client,
+        "CustomPrefs":{"chromecastVersion":"stable","skipForwardLength":"30000",
+            "skipBackLength":"10000","enableNextVideoInfoOverlay":"False",
+            "tvhome":null,"dashboardTheme":null},
+        "SortBy":"SortName","SortOrder":"Ascending","RememberIndexing":false,
+        "RememberSorting":false,"PrimaryImageHeight":250,"PrimaryImageWidth":250,
+        "ScrollDirection":"Horizontal","ShowBackdrop":true,"ShowSidebar":false});
+    if let Some(data) = data {
+        let saved: serde_json::Map<String, Value> =
+            serde_json::from_str(&data).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        for (key, value) in saved {
+            if !value.is_null() || preferences.get(&key).is_none() {
+                preferences[key] = value;
+            }
         }
-        None => {
-            json!({"Id":id,"Client":client.client,"CustomPrefs":{},"SortBy":"SortName","SortOrder":"Ascending"})
-        }
-    }))
+    }
+    Ok(Json(preferences))
 }
 
 async fn save_preferences(
@@ -458,7 +430,12 @@ async fn save_preferences(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Option<&'header str> {
+/// A field of the `MediaBrowser` authorization header, URL-decoded as Jellyfin decodes it, so
+/// `Client="Android%20TV"` names the client `Android TV`.
+pub(crate) fn parameter<'header>(
+    headers: &'header HeaderMap,
+    key: &str,
+) -> Option<std::borrow::Cow<'header, str>> {
     ["authorization", "x-emby-authorization"]
         .into_iter()
         .find_map(|header| {
@@ -477,51 +454,86 @@ fn parameter<'header>(headers: &'header HeaderMap, key: &str) -> Option<&'header
                 .find_map(|field| {
                     let (name, value) = field.split_once('=')?;
                     let value = value.trim().trim_matches('"');
-                    (name.trim().eq_ignore_ascii_case(key) && !value.is_empty()).then_some(value)
+                    (name.trim().eq_ignore_ascii_case(key) && !value.is_empty()).then(|| {
+                        if value.contains(['%', '+']) {
+                            let spaced = value.replace('+', " ");
+                            percent_encoding::percent_decode_str(&spaced)
+                                .decode_utf8_lossy()
+                                .into_owned()
+                                .into()
+                        } else {
+                            value.into()
+                        }
+                    })
                 })
         })
 }
 
 async fn login(
     State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
 ) -> ApiResult<Response> {
-    let permit = app
-        .login_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
-    let account: Option<(String, String)> =
-        sqlx::query_as("SELECT id, password_hash FROM users WHERE name = ?")
+    // Infuse signs in four to six times at once. Jellyfin answers each, so a sign-in waits for
+    // a password check slot and gives up only when the queue stays full.
+    let permit = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        app.login_slots.clone().acquire_owned(),
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    let account: Option<(String, String, bool)> =
+        sqlx::query_as("SELECT id, password_hash, remote_access FROM users WHERE name = ?")
             .bind(credentials.username)
             .fetch_optional(&app.db)
             .await?;
-    let (id, hash) = spawn_blocking(move || {
+    let stored = account.as_ref().map(|(_, hash, _)| hash.clone());
+    let matched = spawn_blocking(move || {
         let _permit = permit;
-        match &account {
-            Some((_, hash)) if password_matches(&credentials.pw, hash)? => Ok(account),
-            Some(_) => Ok(None),
-            None => hash_password(&credentials.pw).map(|_| None),
+        match stored {
+            Some(hash) => password_matches(&credentials.pw, &hash),
+            None => hash_password(&credentials.pw).map(|_| false),
         }
     })
     .await
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
-    .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    // Jellyfin's `AuthenticationException` reaches its exception middleware.
+    let Some((id, hash, remote_access)) = account else {
+        return Ok(crate::exception(StatusCode::UNAUTHORIZED));
+    };
+    if !matched {
+        users::failed_login(&app.db, &id).await?;
+        return Ok(crate::exception(StatusCode::UNAUTHORIZED));
+    }
+    if !remote_access && !crate::in_network(peer.ip().to_canonical()) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     let client = ClientInfo::from_headers(&headers);
-    let mut tx = app.db.begin().await?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    check_session_limit(&mut tx, &id).await?;
     let grant = grant(&mut tx, &id, &client, Some(&hash)).await?;
+    sqlx::query("UPDATE users SET failed_logins = 0 WHERE id = ? AND failed_logins <> 0")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    let response = authentication(&app, grant, peer, &mut tx).await?;
     tx.commit().await?;
-    Ok(authentication(&app, grant, &client))
+    Ok(response)
 }
 
-enum Credential<'a> {
-    Token(Cow<'a, str>),
-    Asset(Cow<'a, str>),
+/// The access token that authenticated a request, for URLs that must carry it.
+#[derive(Clone)]
+pub struct AccessToken(pub String);
+
+enum Credential {
+    Token(String),
+    Asset(String),
 }
 
-fn stream_key(request: &Request) -> Option<Credential<'_>> {
+fn stream_key(request: &Request) -> Option<Credential> {
     #[derive(Deserialize)]
     struct StreamQuery {
         #[serde(alias = "ApiKey", alias = "apiKey")]
@@ -532,20 +544,32 @@ fn stream_key(request: &Request) -> Option<Credential<'_>> {
     }
     if request.uri().path() == "/socket" && request.method() == Method::GET {
         let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
-        return Some(Credential::Token(Cow::Owned(query.api_key)));
+        return Some(Credential::Token(query.api_key));
     }
     let mut segments = request.uri().path().strip_prefix('/')?.split('/');
     let kind = segments.next()?;
     let item = segments.next()?;
     let resource = segments.next()?;
     let subtitle = kind == "Videos" && segments.clone().next() == Some("Subtitles");
+    // The photo slideshow loads the original with a session token. The
+    // artwork cookie must never authorize an original download.
+    if (kind, resource) == ("Items", "Download") && segments.next().is_none() {
+        let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
+        return Some(Credential::Token(query.api_key));
+    }
     let allowed = match (kind, resource) {
         ("Items", "Images") => matches!(segments.count(), 1 | 2 | 8),
         ("Videos", "Trickplay") => segments.count() == 2,
         ("Videos", _) if segments.clone().next() == Some("Attachments") => segments.count() == 2,
         ("Videos", _) if subtitle => matches!(segments.count(), 3 | 4),
+        ("Videos", "master.m3u8" | "main.m3u8") => segments.next().is_none(),
+        ("Videos", "hls1") => segments.count() == 2,
+        // Jellyfin Web sets an audio element's source to `/Audio/{id}/universal?ApiKey=…`.
         ("Videos" | "Audio", resource) => {
-            segments.next().is_none() && (resource == "stream" || resource.starts_with("stream."))
+            segments.next().is_none()
+                && (resource == "stream"
+                    || resource.starts_with("stream.")
+                    || (kind == "Audio" && resource == "universal"))
         }
         _ => false,
     };
@@ -553,7 +577,7 @@ fn stream_key(request: &Request) -> Option<Credential<'_>> {
         return None;
     }
     if let Ok(Query(query)) = Query::<StreamQuery>::try_from_uri(request.uri()) {
-        return Some(Credential::Token(Cow::Owned(query.api_key)));
+        return Some(Credential::Token(query.api_key));
     }
     if kind != "Items" && !subtitle {
         return None;
@@ -562,98 +586,226 @@ fn stream_key(request: &Request) -> Option<Credential<'_>> {
     cookies
         .split(';')
         .find_map(|part| part.trim().strip_prefix("jfrs_art="))
-        .map(|key| Credential::Asset(Cow::Borrowed(key)))
+        .map(|key| Credential::Asset(key.to_owned()))
 }
 
-const TOKEN_QUERY: &str = "SELECT users.id, users.name, sessions.id AS session_id,
-    sessions.expires_at, COALESCE(sessions.last_activity, 0) AS last_activity,
-    users.is_admin AS admin, users.allow_downloads AS downloads
-    FROM sessions JOIN users ON users.id = sessions.user_id
-    WHERE token_hash = ? AND expires_at > unixepoch() AND NOT users.is_disabled";
+/// The `Limits` and `Grants` columns of `users`, qualified for the session query.
+static USER_COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    crate::access::COLUMNS
+        .iter()
+        .chain(&users::COLUMNS)
+        .map(|(column, _)| format!("users.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+});
 
-const ASSET_QUERY: &str = "SELECT users.id, users.name, sessions.id AS session_id,
-    sessions.expires_at, COALESCE(sessions.last_activity, 0) AS last_activity,
-    users.is_admin AS admin, users.allow_downloads AS downloads
-    FROM image_access JOIN sessions ON sessions.id = image_access.session_id
-    JOIN users ON users.id = sessions.user_id
-    WHERE key_hash = ? AND expires_at > unixepoch() AND NOT users.is_disabled";
+/// Only the first-run handlers accept requests without a signed-in administrator.
+#[derive(Clone)]
+pub(crate) struct Setup;
+
+impl FromRequestParts<App> for Setup {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        app: &App,
+    ) -> ApiResult<Self> {
+        if parts.extensions.get::<Self>().is_none() {
+            crate::diagnostics::Admin::from_request_parts(parts, app).await?;
+        }
+        Ok(Self)
+    }
+}
+
+fn local_wizard(request: &Request, peer: SocketAddr) -> bool {
+    let path = request.uri().path();
+    if !peer.ip().to_canonical().is_loopback()
+        || !matches!(
+            path,
+            "/Startup/Configuration"
+                | "/Startup/User"
+                | "/Startup/FirstUser"
+                | "/Startup/RemoteAccess"
+                | "/Startup/Complete"
+                | "/Localization/Options"
+                | "/Localization/Cultures"
+                | "/Localization/Countries"
+        )
+    {
+        return false;
+    }
+    let headers = request.headers();
+    if headers
+        .keys()
+        .any(|name| name.as_str() == "forwarded" || name.as_str().starts_with("x-forwarded-"))
+    {
+        return false;
+    }
+    let Some(address) = request.extensions().get::<SocketAddr>() else {
+        return false;
+    };
+    let Some(host) = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+    else {
+        return false;
+    };
+    if host != address.to_string() && host != format!("localhost:{}", address.port()) {
+        return false;
+    }
+    headers
+        .get(header::ORIGIN)
+        .is_none_or(|origin| origin.as_bytes() == format!("http://{host}").as_bytes())
+}
 
 pub async fn require(
     State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
     next: Next,
 ) -> ApiResult<Response> {
-    let (is_token, hash): (bool, [u8; 32]) = {
-        let headers = request.headers();
-        let credential = parameter(headers, "Token")
-            .or_else(|| {
-                ["x-emby-token", "x-mediabrowser-token"]
-                    .into_iter()
-                    .find_map(|name| {
-                        headers
-                            .get(name)?
-                            .to_str()
-                            .ok()
-                            .filter(|value| !value.is_empty())
-                    })
-            })
-            .map(|key| Credential::Token(Cow::Borrowed(key)))
-            .or_else(|| stream_key(&request))
-            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-        match credential {
-            Credential::Token(key) => (true, Sha256::digest(key.as_bytes()).into()),
-            Credential::Asset(key) => (false, Sha256::digest(key.as_bytes()).into()),
+    let headers = request.headers();
+    let credential = parameter(headers, "Token")
+        .or_else(|| {
+            ["x-emby-token", "x-mediabrowser-token"]
+                .into_iter()
+                .find_map(|name| {
+                    headers
+                        .get(name)?
+                        .to_str()
+                        .ok()
+                        .filter(|value| !value.is_empty())
+                        .map(Into::into)
+                })
+        })
+        .map(|key| Credential::Token(key.into_owned()));
+    let url_credential = credential.is_none();
+    let credential = credential.or_else(|| stream_key(&request));
+    let Some(credential) = credential else {
+        if app.local_setup.load(std::sync::atomic::Ordering::Acquire)
+            && local_wizard(&request, peer)
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT NOT(value->>'IsStartupWizardCompleted') FROM settings WHERE key='configuration'",
+            ).fetch_one(&app.db).await?
+        {
+            request.extensions_mut().insert(Setup);
+            return Ok(next.run(request).await);
         }
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
     };
-    let now = chrono::Utc::now().timestamp();
-    let user = if let Some((user, stale)) = app.auth_cache.get(is_token, &hash, now) {
-        if stale {
-            sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
-                .bind(&user.session_id)
-                .execute(&app.db)
-                .await?;
-        }
-        user
-    } else {
-        let query = if is_token { TOKEN_QUERY } else { ASSET_QUERY };
-        let row: AuthRow = sqlx::query_as(query)
-            .bind(hash.as_slice())
-            .fetch_optional(&app.db)
+    let token = match &credential {
+        Credential::Token(key) => Some(AccessToken(key.clone())),
+        Credential::Asset(_) => None,
+    };
+    let (query, key) = match credential {
+        Credential::Token(key) => (
+            "FROM sessions JOIN users ON users.id = sessions.user_id
+            WHERE token_hash = ?",
+            key,
+        ),
+        Credential::Asset(key) => (
+            "FROM image_access JOIN sessions ON sessions.id = image_access.session_id
+            JOIN users ON users.id = sessions.user_id WHERE key_hash = ?",
+            key,
+        ),
+    };
+    let mut user = sqlx::query_as::<_, User>(&format!(
+        "SELECT users.id, users.name, sessions.id AS session_id,
+            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
+            users.is_admin AS admin, users.environment AS operator, users.allow_downloads AS downloads,
+            users.audio_transcoding, users.video_transcoding, {}
+         {query} AND expires_at > unixepoch() AND NOT users.is_disabled",
+        *USER_COLUMNS
+    ))
+    .bind(Sha256::digest(key).to_vec())
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    if !user.grants.remote_access && !crate::in_network(peer.ip().to_canonical()) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    user.hidden = user.limits.document(&app.db).await?;
+    let path = request.uri().path();
+    if url_credential
+        && let Some(id) = path
+            .strip_prefix("/Items/")
+            .and_then(|p| p.strip_suffix("/Download"))
+        && !crate::catalog::files::get(&app, &user, id)
             .await?
-            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-        let stale = row.last_activity < now - 60;
-        let last_activity = if stale {
-            sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
-                .bind(&row.session_id)
-                .execute(&app.db)
-                .await?;
-            now
-        } else {
-            row.last_activity
+            .is_some_and(|file| file.kind == "Photo")
+    {
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    }
+    if let Some(item) = crate::access::path_item(path) {
+        crate::access::check(&app.db, user.hidden(), &item).await?;
+    }
+    // `EnableLiveTvAccess` covers every Live TV route, as in Jellyfin.
+    if path
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/LiveTv/"))
+        && !user.watches_live_tv(&app)
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    if user.stale {
+        sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
+            .bind(&user.session_id)
+            .execute(&app.db)
+            .await?;
+    }
+    // ASP.NET authorizes before model binding, so the download policy outranks a bad ID.
+    let download_denied = !user.can_download(&app)
+        && path.starts_with("/Items/")
+        && (path.ends_with("/Download") || path.ends_with("/File"));
+    if !download_denied && let Some(response) = crate::validation::validate_identifiers(&request) {
+        return Ok(response);
+    }
+    if let Some(parent) = crate::validation::checked_parent(&request)
+        && !crate::catalog::known_parent(&app, &parent).await?
+    {
+        return Ok(crate::exception(StatusCode::BAD_REQUEST));
+    }
+    // These controllers throw before producing a DTO for a missing account.
+    // Other endpoints can return a public projection without user data.
+    if request.method() == axum::http::Method::GET
+        && let Some(id) = crate::validation::query_value(&request, "userId")
+    {
+        let status = match path.to_ascii_lowercase().as_str() {
+            "/items" | "/devices" | "/userviews" => Some(StatusCode::NOT_FOUND),
+            "/movies/recommendations" | "/years" => Some(StatusCode::BAD_REQUEST),
+            audio if audio.starts_with("/audio/") && audio.ends_with("/universal") => {
+                Some(StatusCode::NOT_FOUND)
+            }
+            _ => None,
         };
-        let user = User {
-            id: row.id,
-            name: row.name,
-            session_id: row.session_id,
-            admin: row.admin,
-            downloads: row.downloads,
-        };
-        app.auth_cache.insert(
-            is_token,
-            hash,
-            CachedAuth {
-                user: user.clone(),
-                expires_at: row.expires_at,
-                last_activity: AtomicI64::new(last_activity),
-            },
-        );
-        user
-    };
+        if let Some(status) = status
+            && crate::catalog::unknown_user(&app, &user, &id).await?
+        {
+            return Ok(crate::exception(status));
+        }
+    }
     request.extensions_mut().insert(user);
+    if let Some(token) = token {
+        request.extensions_mut().insert(token);
+    }
     Ok(next.run(request).await)
 }
 
 impl User {
+    pub async fn configuration(&self, app: &App) -> ApiResult<Value> {
+        let stored: String = sqlx::query_scalar("SELECT configuration FROM users WHERE id=?")
+            .bind(&self.id)
+            .fetch_one(&app.db)
+            .await?;
+        Ok(users::configuration::dto(&stored))
+    }
+
+    /// Administrators, plus the `JFRS_USER` operator even without `JFRS_ADMIN=1`. Jellyfin's
+    /// first account is always an administrator; Jelly's operator may at least rescan.
+    pub fn can_scan(&self, app: &App) -> bool {
+        self.operator || self.is_admin(app)
+    }
+
     pub fn is_admin(&self, app: &App) -> bool {
         self.admin || users::bootstrap(app, &self.name)
     }
@@ -666,84 +818,155 @@ impl User {
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
+
+    /// The visibility document `access::restrict` and `access::check` take.
+    pub fn hidden(&self) -> Option<&std::sync::Arc<str>> {
+        self.hidden.as_ref()
+    }
+
+    /// `AND column NOT IN (hidden entries)` for a query written as text, or nothing when the
+    /// account sees everything. Bind `visibility()` at `parameter`, such as `?3`.
+    pub fn visible(&self, column: &str, parameter: &str) -> String {
+        self.hidden
+            .as_ref()
+            .map_or(String::new(), |_| crate::access::clause(column, parameter))
+    }
+
+    /// The document `visible` reads.
+    pub fn visibility(&self) -> Option<&str> {
+        self.hidden.as_deref()
+    }
+
+    /// Unrated, untagged content must satisfy both policies.
+    pub fn sees_unrated(&self, kind: &str) -> bool {
+        self.limits.allowed_tags.is_empty()
+            && !self
+                .limits
+                .block_unrated_items
+                .iter()
+                .any(|blocked| blocked == kind)
+    }
+
+    /// Whether the library view or the Collections folder `id` is open to the account.
+    pub fn sees_folder(&self, id: &str) -> bool {
+        self.limits.folder(id)
+    }
+
+    /// `EnableMediaPlayback`, which binds administrators too.
+    pub fn can_play(&self) -> bool {
+        self.grants.playback
+    }
+
+    pub fn manages_collections(&self, app: &App) -> bool {
+        self.grants.collection_management || self.is_admin(app)
+    }
+
+    pub fn manages_subtitles(&self, app: &App) -> bool {
+        self.grants.subtitle_management || self.is_admin(app)
+    }
+
+    pub fn manages_lyrics(&self, app: &App) -> bool {
+        self.grants.lyric_management || self.is_admin(app)
+    }
+
+    /// `EnableContentDeletion`, or `EnableContentDeletionFromFolders` naming `folder`.
+    pub fn can_delete(&self, app: &App, folder: &str) -> bool {
+        self.is_admin(app)
+            || self.grants.deletion
+            || self.grants.deletion_folders.iter().any(|id| id == folder)
+    }
+
+    pub fn manages_live_tv(&self, app: &App) -> bool {
+        self.grants.live_tv_management || self.is_admin(app)
+    }
+
+    pub fn watches_live_tv(&self, app: &App) -> bool {
+        self.grants.live_tv || self.is_admin(app)
+    }
+
+    /// `SyncPlayAccess`: whether the account may join groups, and whether it may create them.
+    pub fn sync_play(&self, app: &App) -> (bool, bool) {
+        if self.is_admin(app) {
+            return (true, true);
+        }
+        match self.grants.sync_play.as_str() {
+            "CreateAndJoinGroups" => (true, true),
+            "JoinGroups" => (true, false),
+            _ => (false, false),
+        }
+    }
+}
+
+async fn end_session(tx: &mut SqliteConnection, session_id: &str) -> sqlx::Result<()> {
+    let ended: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT s.user_id,u.name,coalesce(s.device_name, 'Unknown'),s.remote_ip FROM sessions s
+        JOIN users u ON u.id=s.user_id WHERE s.id=? AND NOT EXISTS(SELECT 1 FROM app_keys WHERE session_id=s.id)"
+    ).bind(session_id).fetch_optional(&mut *tx).await?;
+    sqlx::query("DELETE FROM sessions WHERE id = ?")
+        .bind(session_id)
+        .execute(&mut *tx)
+        .await?;
+    if let Some((id, name, device, remote)) = ended {
+        activity::user_event(
+            tx,
+            &id,
+            "SessionEnded",
+            format!("{name} has disconnected from {device}"),
+            remote.as_deref(),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn logout(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<StatusCode> {
-    sqlx::query("DELETE FROM sessions WHERE id = ?")
-        .bind(&user.session_id)
-        .execute(&app.db)
-        .await?;
-    app.auth_cache.invalidate_session(&user.session_id);
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    end_session(&mut tx, &user.session_id).await?;
+    tx.commit().await?;
     app.sessions.revoke(&user.session_id);
     crate::syncplay::session_ended(&app, &user.session_id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// A `UserPolicy` permission a route requires. `Requires<P>` rejects the request with 403 without it.
+pub trait Permission {
+    fn granted(user: &User, app: &App) -> bool;
+}
 
-    #[test]
-    fn cache_invalidates_by_session_user_and_expiry() {
-        let cache = Cache::default();
-        let hash = [1u8; 32];
-        let asset_hash = [2u8; 32];
-        let user = User {
-            id: "u1".into(),
-            name: "alice".into(),
-            session_id: "s1".into(),
-            admin: false,
-            downloads: false,
-        };
-        cache.insert(
-            true,
-            hash,
-            CachedAuth {
-                user: user.clone(),
-                expires_at: 2000,
-                last_activity: AtomicI64::new(1000),
-            },
-        );
-        cache.insert(
-            false,
-            asset_hash,
-            CachedAuth {
-                user: user.clone(),
-                expires_at: 2000,
-                last_activity: AtomicI64::new(1000),
-            },
-        );
+pub struct Requires<P>(std::marker::PhantomData<P>);
 
-        // Fresh hit
-        let (got, stale) = cache.get(true, &hash, 1030).unwrap();
-        assert_eq!(got.id, "u1");
-        assert!(!stale);
+impl<P: Permission> axum::extract::FromRequestParts<App> for Requires<P> {
+    type Rejection = ApiError;
 
-        // Stale after 60s (marks activity fresh immediately)
-        let (_, stale) = cache.get(true, &hash, 1061).unwrap();
-        assert!(stale);
-        let (_, stale) = cache.get(true, &hash, 1062).unwrap();
-        assert!(!stale);
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        app: &App,
+    ) -> ApiResult<Self> {
+        if parts
+            .extensions
+            .get::<User>()
+            .is_some_and(|user| P::granted(user, app))
+        {
+            Ok(Self(std::marker::PhantomData))
+        } else {
+            Err(ApiError(StatusCode::FORBIDDEN))
+        }
+    }
+}
 
-        // Expired at expires_at
-        assert!(cache.get(true, &hash, 2000).is_none());
+/// `EnableSubtitleManagement`.
+pub struct SubtitleManagement;
+/// `EnableLyricManagement`.
+pub struct LyricManagement;
 
-        // Session invalidation clears both token and asset keys
-        cache.invalidate_session("s1");
-        assert!(cache.get(true, &hash, 1030).is_none());
-        assert!(cache.get(false, &asset_hash, 1030).is_none());
+impl Permission for SubtitleManagement {
+    fn granted(user: &User, app: &App) -> bool {
+        user.manages_subtitles(app)
+    }
+}
 
-        // User invalidation clears all sessions for that user
-        cache.insert(
-            true,
-            hash,
-            CachedAuth {
-                user,
-                expires_at: 2000,
-                last_activity: AtomicI64::new(1000),
-            },
-        );
-        cache.invalidate_user("u1");
-        assert!(cache.get(true, &hash, 1030).is_none());
+impl Permission for LyricManagement {
+    fn granted(user: &User, app: &App) -> bool {
+        user.manages_lyrics(app)
     }
 }

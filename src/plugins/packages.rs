@@ -1,0 +1,344 @@
+//! A local repository is an array of dashboard descriptors under .jelly/Repositories.
+//! Installation copies one descriptor into SQLite. Removing a repository leaves it installed.
+mod manifest;
+
+use super::{
+    Admin, ApiError, ApiResult, App, MISSING, Plugin, UNAVAILABLE, descriptors, intro_skipper,
+    registry,
+};
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::{delete, get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+use tokio::time::{Duration, Instant, timeout_at};
+use uuid::Uuid;
+
+const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
+const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT);
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/Repositories", get(repositories).post(set_repositories))
+        .route("/Packages", get(list))
+        .route("/Packages/Installing/{id}", delete(cancel))
+        .route("/Packages/{name}", get(package))
+        .route("/Packages/Installed/{name}", post(install))
+        .route("/Plugins/{id}", delete(uninstall))
+        .route("/Plugins/{id}/{version}", delete(uninstall_version))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct Repository {
+    #[serde(alias = "name")]
+    name: String,
+    #[serde(alias = "url")]
+    url: String,
+    #[serde(alias = "enabled")]
+    enabled: bool,
+}
+
+impl Repository {
+    fn path(&self) -> ApiResult<String> {
+        let file = self.url.strip_prefix("local://").ok_or(INVALID)?;
+        if !file.ends_with(".json")
+            || file.starts_with('.')
+            || file.len() > 128
+            || !file
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        {
+            return Err(INVALID);
+        }
+        Ok(format!(".jelly/Repositories/{file}"))
+    }
+}
+
+async fn repositories(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Repository>>> {
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key='repositories'")
+            .fetch_optional(&app.db)
+            .await?;
+    Ok(Json(
+        serde_json::from_str(raw.as_deref().unwrap_or("[]")).map_err(|_| UNAVAILABLE)?,
+    ))
+}
+
+async fn set_repositories(
+    _: Admin,
+    State(app): State<App>,
+    Json(repos): Json<Vec<Repository>>,
+) -> ApiResult<StatusCode> {
+    if repos.len() > 16 {
+        return Err(INVALID);
+    }
+    let mut urls = HashSet::new();
+    for repo in &repos {
+        if !manifest::allowed(&repo.url) {
+            repo.path()?;
+        }
+        if repo.name.trim().is_empty() || repo.name.len() > 128 || !urls.insert(&repo.url) {
+            return Err(INVALID);
+        }
+    }
+    sqlx::query("INSERT OR REPLACE INTO settings VALUES ('repositories',?)")
+        .bind(json!(repos).to_string())
+        .execute(&app.db)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+struct Release {
+    descriptor: Plugin,
+    repository: String,
+    url: String,
+    number: Vec<u32>,
+}
+
+enum Package {
+    Local(Vec<Release>),
+    Remote(manifest::Entry),
+}
+
+impl Package {
+    fn info(&self) -> Value {
+        let releases = match self {
+            Self::Remote(entry) => return json!(entry),
+            Self::Local(releases) => releases,
+        };
+        let p = &releases[0].descriptor;
+        if p.id == intro_skipper::ID {
+            return intro_skipper::package_info();
+        }
+        let versions: Vec<_> = releases
+            .iter()
+            .map(|r| {
+                json!({"version":r.descriptor.version,"VersionNumber":r.descriptor.version,
+            "repositoryName":r.repository,"repositoryUrl":r.url})
+            })
+            .collect();
+        json!({"guid":p.id,"name":p.name,"description":p.description,"category":"Dashboard","versions":versions})
+    }
+}
+
+async fn catalog(admin: Admin, app: &App, browse: bool) -> ApiResult<Vec<Package>> {
+    let Json(repos) = repositories(admin, State(app.clone())).await?;
+    let mut packages = BTreeMap::<String, Vec<Release>>::new();
+    let native = intro_skipper::descriptor();
+    packages.insert(
+        intro_skipper::ID.into(),
+        vec![Release {
+            number: vec![12, 0, 8, 0],
+            repository: intro_skipper::NAME.into(),
+            url: "https://intro-skipper.org/manifest.json".into(),
+            descriptor: native,
+        }],
+    );
+    for repo in repos
+        .iter()
+        .filter(|r| r.enabled && r.url.starts_with("local://"))
+    {
+        for descriptor in descriptors(app, repo.path()?).await? {
+            let number: Vec<u32> = descriptor
+                .version
+                .split('.')
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .map_err(|_| UNAVAILABLE)?;
+            if !(2..=4).contains(&number.len()) {
+                return Err(UNAVAILABLE);
+            }
+            let group = packages.entry(descriptor.id.clone()).or_default();
+            group.push(Release {
+                descriptor,
+                repository: repo.name.clone(),
+                url: repo.url.clone(),
+                number,
+            });
+        }
+    }
+    for package in packages.values_mut() {
+        package.sort_by(|a, b| b.number.cmp(&a.number));
+    }
+    let mut packages: BTreeMap<_, _> = packages
+        .into_iter()
+        .map(|(id, releases)| (id, Package::Local(releases)))
+        .collect();
+    if browse {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        for repo in repos
+            .iter()
+            .filter(|r| r.enabled && !r.url.starts_with("local://"))
+        {
+            let entries = match timeout_at(deadline, manifest::read(repo)).await {
+                Ok(Some(entries)) => entries,
+                Ok(None) => continue,
+                Err(_) => break,
+            };
+            for entry in entries {
+                packages
+                    .entry(entry.guid.clone())
+                    .or_insert(Package::Remote(entry));
+            }
+        }
+    }
+    Ok(packages.into_values().collect())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Selection {
+    #[serde(default, alias = "InstallOnRestart")]
+    install_on_restart: bool,
+    #[serde(alias = "AssemblyGuid")]
+    assembly_guid: Option<String>,
+    #[serde(alias = "Version")]
+    version: Option<String>,
+    #[serde(alias = "RepositoryUrl")]
+    repository_url: Option<String>,
+}
+
+async fn select(
+    admin: Admin,
+    app: &App,
+    name: &str,
+    query: &Selection,
+    browse: bool,
+) -> ApiResult<Package> {
+    let id = query
+        .assembly_guid
+        .as_deref()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| INVALID)?
+        .map(|id| id.simple().to_string());
+    let mut matches = catalog(admin, app, browse).await?.into_iter().filter(|p| {
+        let (guid, title) = match p {
+            Package::Local(releases) => (&releases[0].descriptor.id, &releases[0].descriptor.name),
+            Package::Remote(entry) => (&entry.guid, &entry.name),
+        };
+        id.as_ref()
+            .map_or_else(|| title.eq_ignore_ascii_case(name), |key| key == guid)
+    });
+    let found = matches.next().ok_or(MISSING)?;
+    if matches.next().is_some() {
+        return Err(CONFLICT);
+    }
+    Ok(found)
+}
+
+async fn list(admin: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
+    Ok(Json(
+        catalog(admin, &app, true)
+            .await?
+            .iter()
+            .map(Package::info)
+            .collect(),
+    ))
+}
+
+async fn package(
+    admin: Admin,
+    State(app): State<App>,
+    Path(name): Path<String>,
+    Query(query): Query<Selection>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(select(admin, &app, &name, &query, true).await?.info()))
+}
+
+async fn install(
+    admin: Admin,
+    State(app): State<App>,
+    Path(name): Path<String>,
+    Query(query): Query<Selection>,
+) -> ApiResult<StatusCode> {
+    let Package::Local(selected) = select(admin, &app, &name, &query, false).await? else {
+        return Err(MISSING);
+    };
+    let release = selected
+        .into_iter()
+        .find(|r| {
+            query
+                .version
+                .as_ref()
+                .is_none_or(|v| v == &r.descriptor.version)
+                && query
+                    .repository_url
+                    .as_ref()
+                    .is_none_or(|url| url == &r.url)
+        })
+        .ok_or(MISSING)?;
+    let p = release.descriptor;
+    if registry(&app)
+        .await?
+        .iter()
+        .any(|item| !item.installed && item.id == p.id)
+    {
+        return Err(CONFLICT);
+    }
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let pending = format!("dashboard:pending:{}", p.id);
+    let key = if query.install_on_restart {
+        pending
+    } else {
+        sqlx::query("DELETE FROM settings WHERE key=?")
+            .bind(pending)
+            .execute(&mut *tx)
+            .await?;
+        format!("dashboard:installed:{}", p.id)
+    };
+    sqlx::query("INSERT OR REPLACE INTO settings VALUES (?,?)")
+        .bind(key)
+        .bind(json!(p).to_string())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn uninstall(
+    _: Admin,
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    remove(&app, &id, None).await
+}
+
+async fn uninstall_version(
+    _: Admin,
+    State(app): State<App>,
+    Path((id, version)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    remove(&app, &id, Some(version)).await
+}
+
+async fn remove(app: &App, id: &str, version: Option<String>) -> ApiResult<StatusCode> {
+    let id = Uuid::parse_str(id).map_err(|_| MISSING)?.simple();
+    let result =
+        sqlx::query("DELETE FROM settings WHERE key=?1 AND (?2 IS NULL OR value->>'Version'=?2)")
+            .bind(format!("dashboard:installed:{id}"))
+            .bind(version)
+            .execute(&app.db)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(MISSING);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn cancel(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    let id = Uuid::parse_str(&id).map_err(|_| MISSING)?.simple();
+    let removed = sqlx::query("DELETE FROM settings WHERE key=?")
+        .bind(format!("dashboard:pending:{id}"))
+        .execute(&app.db)
+        .await?;
+    if removed.rows_affected() == 0 {
+        return Err(MISSING);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}

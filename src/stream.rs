@@ -1,120 +1,28 @@
 use crate::{ApiError, ApiResult, App};
 use axum::{
     Extension, Router,
-    body::{Body, Bytes},
+    body::Body,
     extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::Response,
     routing::get,
 };
 use cap_std::fs::{Dir, Metadata};
-use futures_util::Stream;
 use http_range_header::{RangeUnsatisfiableError, parse_range_header};
-use std::{
-    io::{self, Read, Seek, SeekFrom},
-    path::Component,
-    pin::Pin,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
-    task::{Context, Poll},
-};
+use std::{io::SeekFrom, ops::RangeInclusive, path::Component};
 use tokio::{
     fs::File,
-    io::AsyncReadExt,
-    sync::{Semaphore, mpsc},
+    io::{AsyncReadExt, AsyncSeekExt},
     task,
 };
 use tokio_util::io::ReaderStream;
 
-const INLINE_LIMIT: u64 = 512 * 1024;
-const STREAM_CHUNK: usize = 256 * 1024;
-const STREAM_CHANNEL_CAP: usize = 3;
-const POOL_SHARDS: usize = 4;
-const POOL_MAX_PER_SHARD: usize = 3;
-
-fn stream_producers() -> &'static Arc<Semaphore> {
-    static PRODUCERS: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    PRODUCERS.get_or_init(|| {
-        let cap = (crate::cache::effective_cpus().clamp(2, 8)) * 2;
-        Arc::new(Semaphore::new(cap))
-    })
-}
-
-struct ChannelStream(mpsc::Receiver<io::Result<Bytes>>);
-
-impl Stream for ChannelStream {
-    type Item = io::Result<Bytes>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.0.poll_recv(cx)
-    }
-}
-
-struct BufShard {
-    bufs: Mutex<Vec<Vec<u8>>>,
-}
-
-impl BufShard {
-    fn new() -> Self {
-        Self {
-            bufs: Mutex::new(Vec::with_capacity(POOL_MAX_PER_SHARD)),
-        }
-    }
-
-    fn take(&self) -> Vec<u8> {
-        self.bufs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pop()
-            .unwrap_or_else(|| vec![0u8; STREAM_CHUNK])
-    }
-
-    fn put(&self, buf: Vec<u8>) {
-        if buf.len() == STREAM_CHUNK {
-            let mut guard = self.bufs.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.len() < POOL_MAX_PER_SHARD {
-                guard.push(buf);
-            }
-        }
-    }
-}
-
-struct PooledChunk {
-    buf: Vec<u8>,
-    len: usize,
-    shard: &'static BufShard,
-}
-
-impl AsRef<[u8]> for PooledChunk {
-    fn as_ref(&self) -> &[u8] {
-        &self.buf[..self.len]
-    }
-}
-
-impl Drop for PooledChunk {
-    fn drop(&mut self) {
-        let buf = std::mem::take(&mut self.buf);
-        if !buf.is_empty() {
-            self.shard.put(buf);
-        }
-    }
-}
-
-static CHUNK_POOL: OnceLock<[BufShard; POOL_SHARDS]> = OnceLock::new();
-static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
-
-fn next_shard() -> &'static BufShard {
-    let shards = CHUNK_POOL.get_or_init(|| std::array::from_fn(|_| BufShard::new()));
-    let idx = NEXT_SHARD.fetch_add(1, Ordering::Relaxed) & (POOL_SHARDS - 1);
-    &shards[idx]
-}
-
 mod download;
+mod universal;
 
 pub fn routes() -> Router<App> {
     download::routes()
+        .route("/Audio/{itemId}/universal", get(universal::stream))
         .route("/Playback/BitrateTest", get(bitrate_test))
         .route(
             "/Videos/{itemId}/{source}/Subtitles/{index}/{resource}",
@@ -154,7 +62,7 @@ async fn bitrate_test(Query(query): Query<BitrateTest>) -> ApiResult<Response> {
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {
+pub(crate) fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {
     if expected.file_type() != actual.file_type() {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
@@ -168,7 +76,12 @@ fn check_file(expected: &Metadata, actual: &Metadata) -> ApiResult<()> {
     Ok(())
 }
 
-pub(crate) fn open_media_std(root: &Dir, path: &str) -> ApiResult<(std::fs::File, u64)> {
+pub(crate) fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
+    let (file, size) = open_media_file(root, path)?;
+    Ok((File::from_std(file), size))
+}
+
+pub(crate) fn open_media_file(root: &Dir, path: &str) -> ApiResult<(std::fs::File, u64)> {
     let missing = |_| ApiError(StatusCode::NOT_FOUND);
     let mut parts = std::path::Path::new(path).components();
     let Some(Component::Normal(filename)) = parts.next_back() else {
@@ -198,55 +111,182 @@ pub(crate) fn open_media_std(root: &Dir, path: &str) -> ApiResult<(std::fs::File
     Ok((file.into_std(), actual.len()))
 }
 
-pub(crate) fn open_media(root: &Dir, path: &str) -> ApiResult<(File, u64)> {
-    let (file, size) = open_media_std(root, path)?;
-    Ok((File::from_std(file), size))
+fn single_range(headers: &HeaderMap, size: u64) -> Option<RangeInclusive<u64>> {
+    let mut values = headers.get_all(header::RANGE).iter();
+    let value = values.next()?.to_str().ok()?;
+    if size == 0 || values.next().is_some() || value.contains(',') {
+        return None;
+    }
+    match parse_range_header(value).ok()?.validate(size) {
+        Ok(mut ranges) => ranges.pop(),
+        Err(RangeUnsatisfiableError::FileSuffixOutOfBounds) => Some(0..=size - 1),
+        Err(_) => None,
+    }
 }
 
 async fn stream(
     State(app): State<App>,
+    Extension(user): Extension<crate::auth::User>,
     Extension(kind): Extension<&'static str>,
     Path((id, resource)): Path<(String, String)>,
-    Query(options): Query<crate::transcode::StreamOptions>,
+    Query(params): Query<Vec<(String, String)>>,
     method: Method,
     headers: HeaderMap,
-) -> ApiResult<Response> {
-    let snap = app.catalog.snapshot(&app).await?;
-    let (path, item_kind, container) = snap
-        .lookup_stream(&id)
-        .filter(|(_, k, _)| *k == kind)
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let convert = resource == "stream.ts" && *item_kind == "Movie" && options.convert();
-    if !convert
-        && resource != "stream"
+) -> crate::Reply<Response> {
+    if !user.can_play() {
+        return Err(ApiError(StatusCode::FORBIDDEN).into());
+    }
+    use crate::transcode::{Media, Output, Params, progressive};
+    let mut params = Params(params);
+    if params.get("LiveStreamId").is_some() {
+        return Err(crate::exception(StatusCode::NOT_FOUND));
+    }
+    static LEVEL: std::sync::LazyLock<regex_lite::Regex> =
+        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"^-?[0-9]+(?:\.[0-9]+)?$").unwrap());
+    if params
+        .get("Level")
+        .is_some_and(|level| !LEVEL.is_match(level))
+    {
+        return Err(crate::validation_problem(
+            "level",
+            r"The field level must match the regular expression '-?[0-9]+(?:\.[0-9]+)?'.".into(),
+        ));
+    }
+    let id = crate::versions::resolve(&app, &id, params.get("MediaSourceId")).await?;
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT path, container, kind FROM items WHERE id = ? AND (kind = ? OR ? = 'Audio')",
+    )
+    .bind(id.replace('-', ""))
+    .bind(kind)
+    .bind(kind)
+    .fetch_optional(&app.db)
+    .await
+    .map_err(ApiError::from)?;
+    let Some((path, container, source_kind)) = row else {
+        // Jellyfin's stream helper throws: an argument error for a folder, otherwise a
+        // missing resource.
+        let id = id.replace('-', "");
+        let playable: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM items WHERE id=?)")
+            .bind(&id)
+            .fetch_one(&app.db)
+            .await
+            .map_err(ApiError::from)?;
+        let folder = !playable && crate::artwork::owner_name(&app, &id).await?.is_some();
+        return Err(crate::exception(if folder {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::NOT_FOUND
+        }));
+    };
+    let extension = resource.strip_prefix("stream.");
+    let requested = params
+        .get("static")
+        .map(|v| !v.eq_ignore_ascii_case("true"));
+    // Audio routes can extract a movie soundtrack. Static playback serves the original.
+    if kind == "Audio" && source_kind == "Movie" && requested != Some(false) {
+        if app.encoder.is_none() || (resource != "stream" && extension.is_none()) {
+            return Err(crate::exception(StatusCode::NOT_FOUND));
+        }
+        if let Some(ext) = extension {
+            params.0.insert(0, ("Container".into(), ext.into()));
+        }
+        return Ok(universal::progressive(&app, &user, &id, &params, method).await?);
+    }
+    // With conversion enabled, Jellyfin negotiates extensionless requests by
+    // default. Keep direct play available on servers and accounts without it.
+    let can_convert = app.encoder.is_some()
+        && if kind == "Movie" {
+            user.video_transcoding
+        } else {
+            user.audio_transcoding
+        };
+    let negotiate = resource == "stream"
+        && requested.unwrap_or_else(|| {
+            can_convert
+                || [
+                    "Container",
+                    "VideoCodec",
+                    "AudioCodec",
+                    "AudioSampleRate",
+                    "MaxAudioBitDepth",
+                    "AudioBitRate",
+                    "AudioChannels",
+                    "MaxAudioChannels",
+                    "TranscodingMaxAudioChannels",
+                    "Framerate",
+                    "MaxFramerate",
+                    "StartTimeTicks",
+                    "Width",
+                    "Height",
+                    "MaxWidth",
+                    "MaxHeight",
+                    "VideoBitRate",
+                    "MaxVideoBitDepth",
+                    "SubtitleMethod",
+                    "MaxStreamingBitrate",
+                ]
+                .iter()
+                .any(|name| params.get(name).is_some())
+        });
+    if negotiate && kind == "Audio" {
+        return Ok(universal::progressive(&app, &user, &id, &params, method).await?);
+    }
+    let output = if negotiate {
+        match params.get("Container") {
+            Some(name) => Some(Output::progressive(name).ok_or(ApiError(StatusCode::BAD_REQUEST))?),
+            None if params.get("VideoCodec").is_some() => Some(Output::Ts),
+            None => Some(Output::Mov),
+        }
+    } else if requested.unwrap_or_else(|| {
+        extension.is_some_and(|ext| !ext.eq_ignore_ascii_case(&container))
+            || params.get("VideoCodec").is_some()
+            || params.get("AudioCodec").is_some()
+    }) {
+        extension.and_then(Output::progressive)
+    } else {
+        None
+    };
+    if kind == "Movie"
+        && let Some(output) = output
+    {
+        if negotiate && params.get("VideoCodec").is_none() {
+            params.0.push(("VideoCodec".into(), "copy".into()));
+        }
+        if !user.video_transcoding {
+            return Err(ApiError(StatusCode::FORBIDDEN).into());
+        }
+        let media = Media::load(&app, &id, None).await?;
+        let owner = params.owner(
+            &user,
+            crate::auth::parameter(&headers, "DeviceId").as_deref(),
+        );
+        return Ok(progressive(&app, owner, media, &params, output, method).await?);
+    }
+    if resource != "stream"
         && !resource
             .strip_prefix("stream.")
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(container))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(&container))
     {
-        return Err(ApiError(StatusCode::NOT_FOUND));
+        return Err(ApiError(StatusCode::NOT_FOUND).into());
     }
-
-    let path = path.clone();
-    let container = container.clone();
-    if convert {
-        let (file, _) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
-            .await
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-        return crate::transcode::encode(app.encoder, file, options, method).await;
-    }
-    send_media_path(
-        app.media_dir,
-        path,
+    let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    Ok(send_file(
+        file,
+        size,
         mime(&container),
         &method,
         &headers,
         Response::builder(),
     )
-    .await
+    .await?)
 }
 
-fn mime(container: &str) -> &'static str {
+pub(crate) fn mime(container: &str) -> &'static str {
     match container {
+        "cbz" => "application/vnd.comicbook+zip",
+        "cbr" => "application/vnd.comicbook-rar",
         "m4a" | "m4b" => "audio/mp4",
         "ts" | "m2ts" => "video/mp2t",
         "alac" => "audio/alac",
@@ -258,258 +298,43 @@ fn mime(container: &str) -> &'static str {
     }
 }
 
-/// Answers GET or HEAD for a media file path under `root`, honoring one byte range.
-/// Small reads (<= 512 KiB, including 256 KiB random ranges and suffix ranges) complete in
-/// a single blocking I/O call using `pread` on Unix (eliminating `lseek`) and pooled 256 KiB
-/// buffers; larger streams run a single dedicated blocking producer reading 256 KiB chunks
-/// into sharded recycled buffers (`Bytes::from_owner`) to minimize `read()`/`write()` syscalls,
-/// avoid per-chunk `mmap`/`munmap` TLB shootdowns, and eliminate per-chunk zero-initialization.
-pub(crate) async fn send_media_path(
-    root: Arc<Dir>,
-    path: String,
+/// Answers GET or HEAD for an opened media file, honoring one byte range.
+/// The body streams in 64 KiB chunks, so memory stays bounded for any size.
+pub(crate) async fn send_file(
+    mut file: File,
+    size: u64,
     mime: &str,
     method: &Method,
     headers: &HeaderMap,
     response: axum::http::response::Builder,
 ) -> ApiResult<Response> {
-    enum RangeHeader {
-        Absent,
-        Invalid,
-        Single(String),
-    }
-
-    let range_header = {
-        let mut iter = headers.get_all(header::RANGE).iter();
-        match (iter.next(), iter.next()) {
-            (None, _) => RangeHeader::Absent,
-            (Some(v), None) => match v.to_str() {
-                Ok(s) if !s.contains(',') => RangeHeader::Single(s.to_owned()),
-                _ => RangeHeader::Invalid,
-            },
-            (Some(_), Some(_)) => RangeHeader::Invalid,
-        }
-    };
-    let is_head = *method == Method::HEAD;
-
-    enum Prepared {
-        Unsatisfiable(u64),
-        Head {
-            size: u64,
-            range: Option<(u64, u64)>,
-            length: u64,
-        },
-        Inline {
-            size: u64,
-            range: Option<(u64, u64)>,
-            bytes: Bytes,
-        },
-        Stream {
-            size: u64,
-            range: Option<(u64, u64)>,
-            length: u64,
-            file: std::fs::File,
-        },
-    }
-
-    let prepared = task::spawn_blocking(move || -> ApiResult<Prepared> {
-        let (mut file, size) = open_media_std(&root, &path)?;
-        let (range, start, length) = match range_header {
-            RangeHeader::Absent => (None, 0, size),
-            RangeHeader::Invalid => return Ok(Prepared::Unsatisfiable(size)),
-            RangeHeader::Single(value) => {
-                let parsed = if size == 0 {
-                    None
-                } else {
-                    match parse_range_header(&value).ok().map(|r| r.validate(size)) {
-                        Some(Ok(mut ranges)) => ranges.pop(),
-                        Some(Err(RangeUnsatisfiableError::FileSuffixOutOfBounds)) => {
-                            Some(0..=size - 1)
-                        }
-                        _ => None,
-                    }
-                };
-                let Some(range) = parsed else {
-                    return Ok(Prepared::Unsatisfiable(size));
-                };
-                let (start, end) = range.into_inner();
-                (Some((start, end)), start, end - start + 1)
-            }
-        };
-        if is_head {
-            return Ok(Prepared::Head {
-                size,
-                range,
-                length,
-            });
-        }
-        if length <= INLINE_LIMIT {
-            let len = length as usize;
-            let bytes = if len == 0 {
-                Bytes::new()
-            } else {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::FileExt;
-                    let read_exact_at = |slice: &mut [u8]| -> ApiResult<()> {
-                        let mut pos = 0;
-                        while pos < slice.len() {
-                            match file.read_at(&mut slice[pos..], start + pos as u64) {
-                                Ok(0) => return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR)),
-                                Ok(n) => pos += n,
-                                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                                Err(_) => return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR)),
-                            }
-                        }
-                        Ok(())
-                    };
-                    if len <= 64 * 1024 {
-                        let mut buf = vec![0u8; len];
-                        read_exact_at(&mut buf)?;
-                        Bytes::from(buf)
-                    } else if len <= STREAM_CHUNK {
-                        let shard = next_shard();
-                        let mut buf = shard.take();
-                        if let Err(err) = read_exact_at(&mut buf[..len]) {
-                            shard.put(buf);
-                            return Err(err);
-                        }
-                        Bytes::from_owner(PooledChunk { buf, len, shard })
-                    } else {
-                        if start != 0 {
-                            file.seek(SeekFrom::Start(start))
-                                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-                        }
-                        let mut buf = Vec::with_capacity(len);
-                        (&mut file)
-                            .take(length)
-                            .read_to_end(&mut buf)
-                            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-                        if buf.len() != len {
-                            return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
-                        }
-                        Bytes::from(buf)
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    if start != 0 {
-                        file.seek(SeekFrom::Start(start))
-                            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-                    }
-                    let mut buf = Vec::with_capacity(len);
-                    (&mut file)
-                        .take(length)
-                        .read_to_end(&mut buf)
-                        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-                    if buf.len() != len {
-                        return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
-                    }
-                    Bytes::from(buf)
-                }
-            };
-            return Ok(Prepared::Inline { size, range, bytes });
-        }
-        if start != 0 {
-            file.seek(SeekFrom::Start(start))
-                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-        }
-        Ok(Prepared::Stream {
-            size,
-            range,
-            length,
-            file,
-        })
-    })
-    .await
-    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-
     let mut response = response.header(header::ACCEPT_RANGES, "bytes");
-    let (length, body) = match prepared {
-        Prepared::Unsatisfiable(size) => {
+    let (start, length) = if headers.contains_key(header::RANGE) {
+        let Some(range) = single_range(headers, size) else {
             return response
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header(header::CONTENT_RANGE, format!("bytes */{size}"))
                 .header(header::CONTENT_LENGTH, 0)
                 .body(Body::empty())
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+        };
+        let (start, end) = range.into_inner();
+        response = response
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+        (start, end - start + 1)
+    } else {
+        (0, size)
+    };
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        if start != 0 {
+            file.seek(SeekFrom::Start(start))
+                .await
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         }
-        Prepared::Head {
-            size,
-            range,
-            length,
-        } => {
-            if let Some((start, end)) = range {
-                response = response
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
-            }
-            (length, Body::empty())
-        }
-        Prepared::Inline { size, range, bytes } => {
-            if let Some((start, end)) = range {
-                response = response
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
-            }
-            (bytes.len() as u64, Body::from(bytes))
-        }
-        Prepared::Stream {
-            size,
-            range,
-            length,
-            file,
-        } => {
-            if let Some((start, end)) = range {
-                response = response
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
-            }
-            if let Ok(permit) = stream_producers().clone().try_acquire_owned() {
-                let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(STREAM_CHANNEL_CAP);
-                let shard = next_shard();
-                task::spawn_blocking(move || {
-                    let _permit = permit;
-                    let mut file = file;
-                    let mut remaining = length;
-                    while remaining > 0 {
-                        let mut buf = shard.take();
-                        let to_read = remaining.min(buf.len() as u64) as usize;
-                        let n = loop {
-                            match file.read(&mut buf[..to_read]) {
-                                Ok(n) => break Ok(n),
-                                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                                Err(e) => break Err(e),
-                            }
-                        };
-                        match n {
-                            Ok(0) => {
-                                shard.put(buf);
-                                break;
-                            }
-                            Ok(n) => {
-                                remaining -= n as u64;
-                                let chunk = Bytes::from_owner(PooledChunk { buf, len: n, shard });
-                                if tx.blocking_send(Ok(chunk)).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(err) => {
-                                shard.put(buf);
-                                let _ = tx.blocking_send(Err(err));
-                                break;
-                            }
-                        }
-                    }
-                });
-                (length, Body::from_stream(ChannelStream(rx)))
-            } else {
-                // Fall back to async file streaming when dedicated producer slots are saturated
-                // so slow clients can never starve unrelated blocking-pool operations.
-                let stream =
-                    ReaderStream::with_capacity(File::from_std(file).take(length), 112 * 1024);
-                (length, Body::from_stream(stream))
-            }
-        }
+        Body::from_stream(ReaderStream::with_capacity(file.take(length), 64 * 1024))
     };
     response
         .header(header::CONTENT_TYPE, mime)

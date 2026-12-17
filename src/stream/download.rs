@@ -7,8 +7,8 @@
 //! `EnableContentDownloading` policy and answer 403 without it, before any
 //! lookup, so a denied account learns nothing about which ids exist.
 
-use super::{mime, send_media_path};
-use crate::{ApiError, ApiResult, App, auth::User};
+use super::{mime, open_media, send_file};
+use crate::{ApiError, App, auth::User};
 use axum::{
     Extension, Router,
     extract::{Path, State},
@@ -16,6 +16,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use tokio::task;
 use uuid::Uuid;
 
 #[derive(Clone, Copy)]
@@ -43,33 +44,61 @@ async fn serve(
     Path(id): Path<String>,
     method: Method,
     headers: HeaderMap,
-) -> ApiResult<Response> {
+) -> crate::Reply<Response> {
     if !user.can_download(&app) {
-        return Err(ApiError(StatusCode::FORBIDDEN));
+        return Err(ApiError(StatusCode::FORBIDDEN).into());
     }
-    let id = Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-    let snap = app.catalog.snapshot(&app).await?;
-    let (path, _, container) = snap
-        .lookup_stream(&id.simple().to_string())
-        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let name = std::path::Path::new(path)
+    let id = Uuid::parse_str(&id)
+        .map_err(|_| ApiError(StatusCode::NOT_FOUND))?
+        .simple()
+        .to_string();
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT path, container FROM items WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&app.db)
+            .await
+            .map_err(ApiError::from)?;
+    let row = match row {
+        None => crate::catalog::files::get(&app, &user, &id)
+            .await?
+            .filter(|file| file.kind != "PhotoAlbum")
+            .map(|file| (file.path.clone(), file.container())),
+        row => row,
+    };
+    let Some((path, container)) = row else {
+        // Jellyfin throws for a known item without a file: `Download` reports an argument
+        // error and `File` a missing resource.
+        if crate::artwork::owner_name(&app, &id).await?.is_none() {
+            return Err(ApiError(StatusCode::NOT_FOUND).into());
+        }
+        return Err(crate::exception(match disposition {
+            Disposition::Attachment => StatusCode::BAD_REQUEST,
+            Disposition::Inline => StatusCode::NOT_FOUND,
+        }));
+    };
+    let name = std::path::Path::new(&path)
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("download")
         .to_owned();
+    let media_dir = app.media_dir.clone();
+    let (file, size) = task::spawn_blocking(move || open_media(&media_dir, &path))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
     let mut response = Response::builder();
     if let Disposition::Attachment = disposition {
         response = response.header(header::CONTENT_DISPOSITION, attachment(&name));
     }
-    send_media_path(
-        app.media_dir,
-        path.clone(),
-        mime(container),
-        &method,
-        &headers,
-        response,
-    )
-    .await
+    let response = send_file(file, size, mime(&container), &method, &headers, response).await?;
+    if matches!(disposition, Disposition::Attachment)
+        && method == Method::GET
+        && response.status().is_success()
+    {
+        crate::diagnostics::activity::download(&app, &user, &id, &name)
+            .await
+            .map_err(ApiError::from)?;
+    }
+    Ok(response)
 }
 
 /// RFC 6266 value with an ASCII fallback and an RFC 8187 UTF-8 name.

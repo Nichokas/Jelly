@@ -1,4 +1,10 @@
-use crate::{ApiError, ApiResult, App, auth::User, metadata, scan};
+use crate::{
+    ApiError, ApiResult, App,
+    auth::User,
+    metadata, providers,
+    providers::{Entity, Target},
+    scan,
+};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, Request, State},
@@ -13,7 +19,7 @@ use sqlx::SqliteConnection;
 
 pub fn routes(app: &App) -> Router<App> {
     Router::new()
-        .route("/Items/{id}/ExternalIdInfos", get(external_ids))
+        .route("/Items/{id}/ExternalIdInfos", get(external_ids_route))
         .route("/Items/{id}/MetadataEditor", get(editor))
         .route("/Items/{id}", post(update))
         .route("/Items/{id}/Refresh", post(refresh))
@@ -50,51 +56,118 @@ impl Record {
     pub fn data(&self) -> ApiResult<Value> {
         serde_json::from_str(&self.details).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
     }
-
-    fn providers(&self) -> Vec<Value> {
-        let mut providers = Vec::new();
-        if self.kind != "Audio" {
-            providers.push(json!({"Name":"TheMovieDb","Key":"Tmdb","Type":self.kind}));
-            if self.kind != "Season" {
-                providers.push(json!({"Name":"IMDb","Key":"Imdb","Type":self.kind}));
-            }
-            if self.kind != "Movie" {
-                providers.push(json!({"Name":"TheTVDB","Key":"Tvdb","Type":self.kind}));
-            }
-        }
-        providers
-    }
 }
 
-async fn external_ids(
+/// External ids Jellyfin 12.4 core offers per item type, in its order, as
+/// `(type, provider name, key, media type)`.
+const EXTERNAL_IDS: [(&str, &str, &str, Option<&str>); 27] = [
+    ("Movie", "IMDb", "Imdb", None),
+    ("Movie", "TheMovieDb", "Tmdb", Some("Movie")),
+    ("Movie", "TheMovieDb", "TmdbCollection", Some("BoxSet")),
+    ("Series", "IMDb", "Imdb", None),
+    ("Series", "TheMovieDb", "Tmdb", Some("Series")),
+    ("Series", "Zap2It", "Zap2It", None),
+    ("Season", "TheMovieDb", "Tmdb", Some("Season")),
+    ("Episode", "IMDb", "Imdb", None),
+    ("Episode", "TheMovieDb", "Tmdb", Some("Episode")),
+    (
+        "Audio",
+        "MusicBrainz",
+        "MusicBrainzAlbumArtist",
+        Some("AlbumArtist"),
+    ),
+    ("Audio", "MusicBrainz", "MusicBrainzAlbum", Some("Album")),
+    (
+        "Audio",
+        "MusicBrainz",
+        "MusicBrainzArtist",
+        Some("OtherArtist"),
+    ),
+    (
+        "Audio",
+        "MusicBrainz",
+        "MusicBrainzRecording",
+        Some("Recording"),
+    ),
+    (
+        "Audio",
+        "MusicBrainz",
+        "MusicBrainzReleaseGroup",
+        Some("ReleaseGroup"),
+    ),
+    ("Audio", "MusicBrainz", "MusicBrainzTrack", Some("Track")),
+    ("Audio", "TheAudioDb", "AudioDbAlbum", Some("Album")),
+    ("Audio", "TheAudioDb", "AudioDbArtist", Some("OtherArtist")),
+    (
+        "MusicAlbum",
+        "MusicBrainz",
+        "MusicBrainzAlbum",
+        Some("Album"),
+    ),
+    (
+        "MusicAlbum",
+        "MusicBrainz",
+        "MusicBrainzArtist",
+        Some("OtherArtist"),
+    ),
+    (
+        "MusicAlbum",
+        "MusicBrainz",
+        "MusicBrainzReleaseGroup",
+        Some("ReleaseGroup"),
+    ),
+    ("MusicAlbum", "TheAudioDb", "AudioDbAlbum", None),
+    (
+        "MusicAlbum",
+        "TheAudioDb",
+        "AudioDbArtist",
+        Some("OtherArtist"),
+    ),
+    (
+        "MusicArtist",
+        "MusicBrainz",
+        "MusicBrainzArtist",
+        Some("Artist"),
+    ),
+    ("MusicArtist", "TheAudioDb", "AudioDbArtist", Some("Artist")),
+    ("Person", "Comic Vine", "ComicVine", Some("Person")),
+    ("Person", "IMDb", "Imdb", Some("Person")),
+    ("Person", "TheMovieDb", "Tmdb", Some("Person")),
+];
+
+fn external_ids(kind: &str) -> Vec<Value> {
+    EXTERNAL_IDS
+        .iter()
+        .filter(|row| row.0 == kind)
+        .map(|(_, name, key, media)| {
+            let mut info = json!({"Name":name,"Key":key});
+            if let Some(media) = media {
+                info["Type"] = json!(media);
+            }
+            info
+        })
+        .collect()
+}
+
+async fn external_ids_route(
     State(app): State<App>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Value>>> {
-    let item = Record::load(&mut *app.db.acquire().await?, &id).await?;
-    Ok(Json(item.providers()))
+    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+    Ok(Json(external_ids(target.kind())))
 }
 
 async fn editor(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let item = Record::load(&mut *app.db.acquire().await?, &id).await?;
-    let content = match item.kind.as_str() {
-        "Movie" => "movies",
-        "Audio" => "music",
-        _ => "tvshows",
-    };
-    let ratings: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT name FROM facets WHERE kind='OfficialRating' ORDER BY name",
-    )
-    .fetch_all(&app.db)
-    .await?;
-    let ratings: Vec<_> = ratings
-        .into_iter()
-        .map(|name| json!({"Name":name}))
-        .collect();
-    Ok(Json(
-        json!({"ExternalIdInfos":item.providers(), "ContentType":content,
-        "ContentTypeOptions":[{"Name":content,"Value":content}], "ParentalRatingOptions":ratings,
-        "Countries":[], "Cultures":[]}),
-    ))
+    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+    let catalog = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
+    // Library items inherit their library's content type, so Jellyfin offers no choice.
+    Ok(Json(json!({
+        "ParentalRatingOptions": catalog(include_str!("localization/ParentalRatings.json")),
+        "Countries": catalog(include_str!("localization/Countries.json")),
+        "Cultures": catalog(include_str!("localization/Cultures.json")),
+        "ExternalIdInfos": external_ids(target.kind()),
+        "ContentTypeOptions": [],
+    })))
 }
 
 fn valid_text(value: &Value) -> bool {
@@ -107,8 +180,36 @@ fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
     let invalid = || ApiError(StatusCode::BAD_REQUEST);
     let mut changed = false;
     for (key, field) in update.as_object().ok_or_else(invalid)? {
+        let numeric;
+        let field = if matches!(
+            key.as_str(),
+            "ProductionYear" | "CriticRating" | "CommunityRating"
+        ) {
+            numeric = crate::json::number(field.clone());
+            &numeric
+        } else {
+            field
+        };
         let valid = match key.as_str() {
-            "Name" | "OriginalTitle" | "OfficialRating" => valid_text(field),
+            "Name" | "OriginalTitle" | "OfficialRating" | "CustomRating" => valid_text(field),
+            "PreferredMetadataLanguage" | "PreferredMetadataCountryCode" => {
+                field.as_str().is_some_and(|code| {
+                    code.len() <= 16 && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                })
+            }
+            "CriticRating" => field
+                .as_f64()
+                .is_some_and(|rating| (0.0..=100.0).contains(&rating)),
+            "LockData" => field.is_boolean(),
+            "LockedFields" => field.as_array().is_some_and(|fields| {
+                fields.iter().all(|name| {
+                    name.as_str()
+                        .is_some_and(|name| metadata::LOCKABLE_FIELDS.contains(&name))
+                })
+            }),
+            "ProductionLocations" => field
+                .as_array()
+                .is_some_and(|values| values.len() <= 64 && values.iter().all(valid_text)),
             "Overview" => field.is_string(),
             "ProductionYear" => field
                 .as_i64()
@@ -122,9 +223,27 @@ fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
             "Genres" | "Tags" | "Taglines" => field
                 .as_array()
                 .is_some_and(|values| values.len() <= 512 && values.iter().all(valid_text)),
-            "ProviderIds" => field
-                .as_object()
-                .is_some_and(|providers| providers.values().all(Value::is_string)),
+            "ProviderIds" => {
+                let providers = field
+                    .as_object()
+                    .filter(|ids| ids.len() <= 64)
+                    .ok_or_else(invalid)?;
+                let mut ids = serde_json::Map::new();
+                for (name, id) in providers {
+                    // Jellyfin Web sends every editor field, empty ones as "" or null.
+                    match id {
+                        Value::Null => (),
+                        Value::String(id) if id.trim().is_empty() => (),
+                        Value::String(id) if valid_text(&json!(id)) && name.len() <= 64 => {
+                            ids.insert(name.clone(), json!(id.trim()));
+                        }
+                        _ => return Err(invalid()),
+                    }
+                }
+                details[key] = Value::Object(ids);
+                changed = true;
+                continue;
+            }
             "Studios" | "People" => {
                 let mut records = Vec::new();
                 if !field.is_null() {
@@ -183,18 +302,44 @@ fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
     Ok(())
 }
 
+/// The fields a person, studio, genre, artist or album keeps from an edit. Names come from
+/// item metadata and tags, so an edit cannot rename them.
+const ENTITY_FIELDS: [&str; 7] = [
+    "Overview",
+    "ProviderIds",
+    "LockData",
+    "LockedFields",
+    "PremiereDate",
+    "ProductionYear",
+    "ProductionLocations",
+];
+
 async fn update(
     State(app): State<App>,
     Path(id): Path<String>,
     Json(update): Json<Value>,
 ) -> ApiResult<StatusCode> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let item = Record::load(&mut tx, &id).await?;
-    let mut details = item.data()?;
-    edit(&mut details, update)?;
-    metadata::store(&mut tx, &item.id, "manual", &item.fallback, details).await?;
+    match Target::load(&mut tx, &id).await? {
+        Target::Entry(item) => {
+            let mut details = item.data()?;
+            edit(&mut details, update)?;
+            metadata::store(&mut tx, &item.id, "manual", &item.fallback, details).await?;
+        }
+        Target::Entity(Entity { id, .. }) => {
+            let mut details = providers::entity_details(&mut tx, &[&id])
+                .await?
+                .remove(&id)
+                .unwrap_or_else(|| json!({}));
+            edit(&mut details, update)?;
+            if let Some(fields) = details.as_object_mut() {
+                fields.retain(|key, _| ENTITY_FIELDS.contains(&key.as_str()));
+            }
+            providers::store_entity(&mut tx, &id, &details).await?;
+        }
+    }
     tx.commit().await?;
-    app.catalog.invalidate();
+    providers::notify(&app);
     Ok(StatusCode::NO_CONTENT)
 }
 

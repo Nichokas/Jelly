@@ -22,6 +22,7 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
         "client",
         "version",
         "last_activity",
+        "remote_ip",
     ] {
         let present: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?)",
@@ -95,15 +96,19 @@ struct Device {
 }
 
 impl Device {
-    /// Tokens are stored hashed, so `AccessToken` is always null.
+    /// Device listings never include a token or an unset custom name.
     fn dto(self) -> Value {
-        json!({
-            "Name": self.device_name, "CustomName": self.custom_name, "AccessToken": null,
+        let mut device = json!({
+            "Name": self.device_name,
             "Id": self.id, "LastUserName": self.user_name, "AppName": self.client,
             "AppVersion": self.version, "LastUserId": self.user_id,
             "DateLastActivity": timestamp(self.last_activity),
-            "Capabilities": capabilities(self.capabilities.as_deref()), "IconUrl": null,
-        })
+            "Capabilities": capabilities(self.capabilities.as_deref()),
+        });
+        if let Some(name) = self.custom_name {
+            device["CustomName"] = json!(name);
+        }
+        device
     }
 }
 
@@ -175,13 +180,14 @@ async fn list(
 
 #[derive(Deserialize)]
 struct IdQuery {
+    /// Required: a missing `id` is rejected by the query extractor.
     #[serde(alias = "Id")]
-    id: Option<String>,
+    id: String,
 }
 
 impl IdQuery {
     fn required(self) -> ApiResult<String> {
-        self.id
+        Some(self.id)
             .filter(|id| !id.is_empty())
             .ok_or(ApiError(StatusCode::BAD_REQUEST))
     }
@@ -210,21 +216,15 @@ async fn remove(
     Query(query): Query<IdQuery>,
 ) -> ApiResult<StatusCode> {
     require_admin(&app, &user)?;
-    let deleted: Vec<(String, bool)> = sqlx::query_as(
+    let live: Vec<bool> = sqlx::query_scalar(
         "DELETE FROM sessions WHERE COALESCE(device_id, id) = ?
-         RETURNING id, expires_at > unixepoch()",
+         RETURNING expires_at > unixepoch()",
     )
     .bind(query.required()?)
     .fetch_all(&app.db)
     .await?;
-    let mut had_live = false;
-    for (session_id, is_live) in deleted {
-        app.auth_cache.invalidate_session(&session_id);
-        if is_live {
-            had_live = true;
-        }
-    }
-    if !had_live {
+    crate::sessions::reconcile(&app).await;
+    if !live.contains(&true) {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
     Ok(StatusCode::NO_CONTENT)
@@ -256,7 +256,8 @@ async fn options(
             .bind(&id)
             .fetch_optional(&app.db)
             .await?;
-    let (row, custom_name) = stored.unwrap_or((0, None));
+    // Jellyfin 12.4 has no options for a device until some are saved.
+    let (row, custom_name) = stored.ok_or(ApiError(StatusCode::NOT_FOUND))?;
     Ok(Json(
         json!({"Id": row, "DeviceId": id, "CustomName": custom_name}),
     ))

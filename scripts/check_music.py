@@ -1,7 +1,11 @@
 """Check tagged music browsing, filters, search, playback, years, artwork and instant mixes."""
+import http.client
+import json
+from contextlib import closing
 import secrets
 import subprocess
-from urllib.parse import quote
+import sys
+from urllib.parse import quote, urlencode
 
 
 def run(check, directory):
@@ -55,11 +59,25 @@ def run(check, directory):
         film_id, = items('/Items?includeItemTypes=Movie', 'Movie').values()
         theme, = get(f'/Items/{film_id}/ThemeSongs')['Items']
         assert theme['ExtraType'] == 'ThemeSong'
+        for route in ('/Artists', '/Artists/AlbumArtists'):
+            assert get(route + '?minCommunityRating=10') == get(route)
+            page = get(route + '?enableTotalRecordCount=false')
+            assert page['Items'] == get(route)['Items'] and page['TotalRecordCount'] == 0
         artists = items('/Artists', 'MusicArtist')
         assert set(artists) == {'Blue Sky', 'Guest', 'Cloud'}, artists
         assert items('/Artists/AlbumArtists', 'MusicArtist') == {
             name: artists[name] for name in ['Blue Sky', 'Cloud']}
         assert items('/Items?includeItemTypes=MusicArtist', 'MusicArtist') == artists
+        assert not get('/Items?includeItemTypes=MusicArtist&minCommunityRating=10')['Items']
+        # The bare /MusicGenres route is an extension outside the 12.4 contract.
+        def genres(query):
+            with closing(http.client.HTTPConnection(address, timeout=10)) as client:
+                client.request('GET', '/MusicGenres' + query, headers={'X-Emby-Token': token})
+                response = client.getresponse()
+                assert response.status == 200
+                return json.load(response)['Items']
+
+        assert genres('?minCommunityRating=10') == genres('')
         artist = get('/Artists/Blue%20Sky')
         assert artist['Type'] == 'MusicArtist' and artist['Id'] == artists['Blue Sky']
         albums = items('/Items?includeItemTypes=MusicAlbum', 'MusicAlbum')
@@ -68,6 +86,10 @@ def run(check, directory):
         songs = items('/Items?includeItemTypes=Audio', 'Audio')
         assert set(songs) == {'Dawn', 'Noon', 'Dusk'}, songs
         children = f'/Items?parentId={album}&includeItemTypes=Audio'
+        # Jellyfin Web asks for theme media and containing collections on album and artist pages.
+        for group in [album, artists['Blue Sky']]:
+            assert get(f'/Items/{group}/ThemeMedia?inheritFromParent=true')['ThemeSongsResult']['Items'] == []
+            assert get(f'/Items/{group}/Collections')['Items'] == []
         light = {name: songs[name] for name in ['Dawn', 'Noon']}
         assert items(children, 'Audio') == light
         assert theme['Id'] not in songs.values()
@@ -97,6 +119,28 @@ def run(check, directory):
         _, body = get(f'/Audio/{songs["Noon"]}/stream')
         assert body == (media / 'One/b.flac').read_bytes()
 
+        universal = f'/Audio/{songs["Noon"]}/universal'
+        source_id = info['MediaSources'][0]['Id']
+        compatible = (f'{universal}?mediaSourceId={source_id}&container=mp3,aac&container=FLAC%7Cflac'
+                      '&maxAudioChannels=2&maxAudioSampleRate=44100&maxStreamingBitrate=1000000')
+        check.request(address, universal, status=401)
+        # Jellyfin Web puts the token in the audio element's URL.
+        keyed = check.request(address, f'{compatible}&ApiKey={token}')[1]
+        assert keyed == body
+        check.request(address, f'{universal}?ApiKey=wrong', status=401)
+        headers, audio_body = get(compatible)
+        assert headers['Content-Type'].startswith('audio/') and audio_body == body
+        head, empty = get(universal, method='HEAD')
+        assert not empty and int(head['Content-Length']) == len(body)
+        assert head['Content-Type'] == headers['Content-Type']
+        partial, chunk = get(compatible, Range='bytes=36-52', status=206)
+        assert chunk == body[36:53] and partial['Content-Range'] == f'bytes 36-52/{len(body)}'
+        get(f'/Audio/{film_id}/universal', status=404)
+        get(f'{universal}?mediaSourceId={songs["Dawn"]}', status=404)
+        for option in ['container=mp3', 'container=flac%7Caac', 'maxStreamingBitrate=1000',
+                       'maxAudioSampleRate=22050', 'maxAudioBitDepth=8', 'startTimeTicks=10000000']:
+            get(f'{universal}?{option}', status=406)
+
         # Album and artist filters, by name and by ID.
         lead, cloud, guest = artists['Blue Sky'], artists['Cloud'], artists['Guest']
         audio = '/Items?recursive=true&includeItemTypes=Audio&'
@@ -121,6 +165,9 @@ def run(check, directory):
             name: artists[name] for name in ['Blue Sky', 'Guest']}
 
         # Search finds songs, albums and artists, never extras.
+        for suffix in ['', '?searchTerm=', '?SearchTerm=%20']:
+            error = get('/Search/Hints' + suffix, status=400)
+            assert error['errors'] == {'searchTerm': ['The searchTerm field is required.']}
         hints = get('/Search/Hints?searchTerm=blue%20sky')['SearchHints']
         assert {(h['Type'], h['Name']) for h in hints} == {('MusicArtist', 'Blue Sky')}, hints
         hint, = get('/Search/Hints?searchTerm=noon')['SearchHints']
@@ -133,7 +180,9 @@ def run(check, directory):
         # Audio tag years join NFO years; the theme song's year stays hidden.
         years = get('/Years')['Items']
         assert [row['Name'] for row in years] == ['2004', '2021'], years
-        assert get('/Years/2021') == years[1]
+        # Jellyfin 12.4 details a year with more fields than its list row.
+        year = get('/Years/2021')
+        assert (year['Id'], year['Name'], year['Type']) == (years[1]['Id'], '2021', 'Year')
         assert get('/Years?includeItemTypes=Audio')['Items'] == [years[1]]
         get('/Years/1999', status=404)
 
@@ -141,6 +190,12 @@ def run(check, directory):
         similar = items(f'/Artists/{lead}/Similar', 'MusicArtist')
         assert similar.get('Cloud') == artists['Cloud'] and lead not in similar.values(), similar
         seed = songs['Dawn']
+        for route in ('Items', 'Songs', 'Artists', 'Albums'):
+            assert get(f'/{route}/{film_id}/InstantMix') == {
+                'Items': [], 'TotalRecordCount': 0, 'StartIndex': 0}
+        assert items(f'/Albums/{seed}/InstantMix', 'Audio') == songs
+        missing = get('/MusicGenres/InstantMix', status=400)
+        assert missing['errors'] == {'id': ['The id field is required.']}
         for path in [f'/Songs/{seed}/InstantMix', f'/Albums/{album}/InstantMix',
                      f'/Artists/{lead}/InstantMix', f'/Items/{seed}/InstantMix',
                      '/MusicGenres/Dream%20Pop/InstantMix', '/MusicGenres/InstantMix?id=' + genre['Id']]:
@@ -153,3 +208,60 @@ def run(check, directory):
         assert set(items('/Artists', 'MusicArtist')) == {'Blue Sky', 'Guest'}
         assert items('/Items?includeItemTypes=Audio', 'Audio') == light
     print('PASS: tagged tracks, artists, albums, genres, similarity, instant mixes and refresh')
+    with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        token = check.login(address, password)
+        query = urlencode({'name': 'Tunes', 'collectionType': 'music', 'paths': str((media / 'One').resolve())})
+        check.request(address, '/Library/VirtualFolders?' + query, token, data={'LibraryOptions': {}}, status=204)
+        tunes, = [f['ItemId'] for f in check.request(address, '/Library/VirtualFolders', token)
+                  if f['Name'] == 'Tunes']
+
+        def names(path):
+            return {row['Name'] for row in check.request(address, path, token)['Items']}
+
+        # Jellyfin Web's Albums, Album Artists and Songs tabs of a library added from the dashboard.
+        scope = f'parentId={tunes}&recursive=true'
+        assert names(f'/Items?{scope}&includeItemTypes=MusicAlbum') == {'Light'}
+        assert names(f'/Artists/AlbumArtists?{scope}') == {'Blue Sky'}
+        assert names(f'/Items?{scope}&includeItemTypes=Audio') == {'Dawn', 'Noon'}
+    print('PASS: albums, artists and songs of a music library added from the dashboard')
+    if sys.platform == 'linux':
+        with check.server(directory, password, transcode=True) as (address, _):
+            token = check.login(address, password)
+            # Fallback settings never override a compatible original.
+            assert get(compatible + '&transcodingContainer=mp3&audioCodec=mp3')[1] == body
+            mp3 = universal + ('?container=mp3&audioCodec=mp3&audioBitRate=128000'
+                               '&maxStreamingBitrate=64000&maxAudioSampleRate=22050'
+                               '&transcodingAudioChannels=1&startTimeTicks=10000000')
+            headers, empty = get(mp3, method='HEAD')
+            assert not empty and headers.get_content_type() == 'audio/mpeg'
+            headers, data = get(mp3)
+            assert headers.get_content_type() == 'audio/mpeg' and headers['Cache-Control'] == 'no-store'
+            stream = probe(data)
+            assert (stream['codec_name'], stream['channels'], stream['sample_rate']) == ('mp3', 1, '22050')
+            assert int(stream['bit_rate']) == 64000
+            # A 1 s seek into the 2 s fixture should leave about one second of audio.
+            samples = subprocess.check_output(['ffmpeg', '-nostdin', '-v', 'error', '-i', 'pipe:0',
+                                               '-f', 's16le', 'pipe:1'], input=data)
+            assert 0.95 < len(samples) / (2 * 22050) < 1.15
+            for container, codec, mime in [('aac', 'aac', 'audio/aac'), ('m4a', 'aac', 'audio/mp4'),
+                                            ('ogg', 'opus', 'audio/ogg'), ('webm', 'opus', 'audio/webm')]:
+                url = universal + f'?container=mp3&transcodingContainer={container}&audioCodec={codec}'
+                headers, data = get(url)
+                assert headers.get_content_type() == mime
+                stream = probe(data)
+                assert stream['codec_name'] == codec
+                if codec == 'opus':
+                    assert stream['sample_rate'] == '48000'
+                    get(url + '&maxAudioSampleRate=24000', status=406)
+            for option in ['transcodingProtocol=hls', 'audioCodec=unavailable', 'maxStreamingBitrate=1000',
+                           'maxAudioChannels=0', 'maxAudioSampleRate=1000', 'startTimeTicks=20000000']:
+                get(universal + '?container=mp3&' + option, status=406)
+        print('PASS: direct and transcoded audio, fallback formats, bitrate, sample rate and seeking')
+
+
+def probe(data):
+    output = subprocess.check_output(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', 'pipe:0'],
+                                     input=data)
+    stream, = json.loads(output)['streams']
+    assert stream['codec_type'] == 'audio'
+    return stream

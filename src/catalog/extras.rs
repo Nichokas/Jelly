@@ -69,10 +69,12 @@ pub(super) fn restrict(sql: &mut QueryBuilder<'static, Sqlite>, query: &Browse) 
         (query.has_special_feature, FEATURE),
     ] {
         if let Some(wanted) = value {
-            sql.push(" AND EXISTS(SELECT 1 FROM extras WHERE owner=entry.id AND ")
-                .push(condition)
-                .push(")=")
-                .push_bind(wanted);
+            sql.push(" AND (")
+                .push(super::FAMILY_MATCH)
+                .push("SELECT owner FROM extras WHERE ")
+                .push(condition);
+            super::hierarchy::media_family_end(sql, query);
+            sql.push(")=").push_bind(wanted);
         }
     }
 }
@@ -96,6 +98,22 @@ pub(super) fn describe(dto: &mut Value, kind: &str) {
     } else if kind == "Trailer" && name.to_ascii_lowercase().ends_with("-trailer") {
         dto["Name"] = json!("Trailer");
     }
+}
+
+pub(super) async fn counts(app: &App, dto: &mut Value) -> ApiResult<()> {
+    let sql = format!(
+        "SELECT count(*) FILTER (WHERE kind='Trailer'), count(*) FILTER (WHERE {FEATURE}), count(*) FILTER (WHERE kind='Part') FROM extras WHERE owner=?"
+    );
+    let (trailers, features, parts): (i64, i64, i64) = sqlx::query_as(&sql)
+        .bind(dto["Id"].as_str())
+        .fetch_one(&app.db)
+        .await?;
+    dto["LocalTrailerCount"] = json!(trailers);
+    dto["SpecialFeatureCount"] = json!(features);
+    if parts > 0 {
+        dto["PartCount"] = json!(parts + 1);
+    }
+    Ok(())
 }
 
 async fn trailers(
@@ -125,7 +143,11 @@ async fn related(
     Path(id): Path<String>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(requested) = &query.user_id {
+    let anonymous = matches!(
+        group,
+        Group::Songs | Group::Videos | Group::Themes | Group::Parts
+    ) && super::anonymous(&app, &user, &query).await?;
+    if !anonymous && let Some(requested) = &query.user_id {
         check_legacy_user(&user, requested)?;
     }
     let id = id.replace('-', "").to_ascii_lowercase();
@@ -143,17 +165,16 @@ async fn related(
             owners.push(series.clone());
         }
     } else if parents.is_none()
+        && super::files::get(&app, &user, &id).await?.is_none()
         && collections::detail(&app, &user, &id).await?.is_none()
         && playlists::detail(&app, &user, &id).await?.is_none()
+        && super::music::detail(&app, &user, &id, false)
+            .await?
+            .is_none()
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    let order = query.sort_column();
-    let direction = if query.sort_order.eq_ignore_ascii_case("Descending") {
-        "DESC"
-    } else {
-        "ASC"
-    };
+    let order = query.ordering();
     let condition = match group {
         Group::Themes => "kind IN ('ThemeSong','ThemeVideo','Soundtrack')",
         Group::Songs => "kind='ThemeSong'",
@@ -163,22 +184,29 @@ async fn related(
         Group::Intros => "kind='Intro'",
         Group::Parts => "kind='Part'",
     };
+    let hidden = user.visible("entry.id", "?3");
     let sql = format!("{COLUMNS}link.kind extra_kind,link.owner extra_owner,metadata.details metadata,{STREAMS}
         FROM (SELECT child,owner,kind,position part_order FROM extras WHERE owner IN (SELECT value FROM json_each(?1)) AND {condition}) link
         JOIN entries entry ON entry.id=link.child JOIN items ON items.id=entry.id
         LEFT JOIN metadata ON metadata.owner=entry.id
         LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?2
-        ORDER BY link.part_order,{order} {direction},entry.id");
+        WHERE 1{hidden} ORDER BY link.part_order,{order},entry.id");
     let rows: Vec<Item> = sqlx::query_as(&sql)
         .bind(json!(owners).to_string())
         .bind(&user.id)
+        .bind(user.visibility())
         .fetch_all(&app.db)
         .await?;
     let mut items = rows
         .iter()
-        .map(|item| item.dto(&app, "*"))
+        .map(|item| item.dto(&app, &user, "*"))
         .collect::<ApiResult<Vec<_>>>()?;
     artwork::attach(&app, &mut items).await?;
+    if anonymous {
+        for item in &mut items {
+            super::strip_user_fields(item);
+        }
+    }
     let theme = |kind: &str| {
         let mut owner = id.as_str();
         let mut selected = Vec::new();

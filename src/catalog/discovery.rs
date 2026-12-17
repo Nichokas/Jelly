@@ -71,29 +71,33 @@ async fn recommendations(
     let category_limit = limits.category_limit.unwrap_or(5).min(20) as usize;
     let item_limit = limits.item_limit.unwrap_or(8).min(100);
     let mut tx = app.db.begin().await?;
-    let recent: Vec<Seed> = sqlx::query_as::<_, (String, String)>(
+    // Seeds come from visible movies only, so a hidden title never names a category.
+    let hidden = user.visible("entry.id", "?3");
+    let recent: Vec<Seed> = sqlx::query_as::<_, (String, String)>(&format!(
         "SELECT entry.id, entry.name FROM progress JOIN entries entry ON entry.id=progress.item_id
-        WHERE progress.user_id=? AND progress.played AND entry.kind='Movie'
-            AND entry.id NOT IN (SELECT child FROM extras)
-        ORDER BY progress.last_played DESC, entry.id LIMIT ?",
-    )
+        WHERE progress.user_id=?1 AND progress.played AND entry.kind='Movie'
+            AND entry.id NOT IN (SELECT child FROM extras){hidden}
+        ORDER BY progress.last_played DESC, entry.id LIMIT ?2"
+    ))
     .bind(&user.id)
     .bind(RECENT_SEEDS)
+    .bind(user.visibility())
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
     .map(|(id, name)| Seed { id, name })
     .collect();
     let recent_ids: HashSet<&str> = recent.iter().map(|seed| seed.id.as_str()).collect();
-    let liked: VecDeque<Seed> = sqlx::query_as::<_, (String, String)>(
+    let liked: VecDeque<Seed> = sqlx::query_as::<_, (String, String)>(&format!(
         "SELECT entry.id, entry.name FROM progress JOIN entries entry ON entry.id=progress.item_id
-        WHERE progress.user_id=? AND (progress.favorite OR progress.rating>=6.5)
-            AND entry.kind='Movie' AND entry.id NOT IN (SELECT child FROM extras)
+        WHERE progress.user_id=?1 AND (progress.favorite OR progress.rating>=6.5)
+            AND entry.kind='Movie' AND entry.id NOT IN (SELECT child FROM extras){hidden}
         ORDER BY progress.favorite DESC, progress.rating DESC, progress.last_played DESC,
-            entry.sort_name, entry.id LIMIT ?",
-    )
+            entry.sort_name, entry.id LIMIT ?2"
+    ))
     .bind(&user.id)
     .bind((LIKED_SEEDS + recent.len()) as u32)
+    .bind(user.visibility())
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
@@ -127,7 +131,7 @@ async fn recommendations(
     tx.commit().await?;
     let mut output = Vec::with_capacity(categories.len());
     for (kind, seed, rows) in categories {
-        let items = render(&app, &rows, &query).await?;
+        let items = render(&app, &user, &rows, &query).await?;
         output.push(json!({"Items":items,"RecommendationType":kind.name(),
             "BaselineItemName":seed.name,"CategoryId":seed.id}));
     }
@@ -219,7 +223,9 @@ async fn upcoming(
     Extension(user): Extension<User>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
+    if super::anonymous(&app, &user, &query).await? {
+        query.enable_user_data = Some(false);
+    } else if let Some(id) = &query.user_id {
         check_legacy_user(&user, id)?;
     }
     query.recursive = true;
@@ -256,17 +262,17 @@ async fn upcoming(
         count.build_query_scalar().fetch_one(&mut *tx).await?
     };
     tx.commit().await?;
-    let items = render(&app, &rows, &query).await?;
+    let items = render(&app, &user, &rows, &query).await?;
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":total,"StartIndex":query.start_index}),
     ))
 }
 
 /// Item DTOs with artwork and user data shaped by the request's flags.
-async fn render(app: &App, rows: &[Item], query: &Browse) -> ApiResult<Vec<Value>> {
+async fn render(app: &App, user: &User, rows: &[Item], query: &Browse) -> ApiResult<Vec<Value>> {
     let mut items: Vec<Value> = rows
         .iter()
-        .map(|item| item.dto(app, &query.fields))
+        .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
     if query.enable_images != Some(false) {
         artwork::attach(app, &mut items).await?;

@@ -1,5 +1,5 @@
 use super::{Browse, COLUMNS, Item, contains, item_columns, search_key};
-use crate::{ApiError, ApiResult, App, artwork, auth::User};
+use crate::{ApiError, ApiResult, App, Reply, artwork, auth::User};
 use axum::{
     Extension, Json, Router,
     extract::{FromRequestParts, Path, Query, State},
@@ -31,6 +31,15 @@ pub fn routes() -> Router<App> {
 
 const BAD_REQUEST: ApiError = ApiError(StatusCode::BAD_REQUEST);
 const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND);
+
+/// `PlaylistsController` answers an unknown or unreadable playlist with a message.
+fn missing_playlist(error: ApiError) -> axum::response::Response {
+    if error.0 == StatusCode::NOT_FOUND {
+        crate::not_found("Playlist not found")
+    } else {
+        error.into()
+    }
+}
 const FORBIDDEN: ApiError = ApiError(StatusCode::FORBIDDEN);
 
 fn uuid(value: &str) -> ApiResult<String> {
@@ -59,11 +68,18 @@ enum Access {
     Owner,
 }
 
-const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit FROM playlists p
+pub(super) const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit FROM playlists p
     LEFT JOIN playlist_users u ON p.id=u.playlist_id AND u.user_id=?1
     WHERE (p.owner_id=?1 OR p.is_public OR u.user_id IS NOT NULL)";
 
 pub(super) const FOLDER: &str = "bf79f3055bed4a178d65bcf7439fde81";
+
+pub(super) async fn has_visible(app: &App, user: &User) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(&format!("SELECT EXISTS({VISIBLE})"))
+        .bind(&user.id)
+        .fetch_one(&app.db)
+        .await?)
+}
 
 impl Playlist {
     async fn load(
@@ -285,6 +301,26 @@ async fn create(
     Extension(user): Extension<User>,
     query: Options,
     body: Option<Json<Changes>>,
+) -> Reply<Json<Value>> {
+    // `CreatePlaylistDto.Name` is a required JSON property.
+    if body
+        .as_ref()
+        .is_some_and(|Json(changes)| changes.name.is_none())
+        && query.name.is_none()
+    {
+        return Err(crate::missing_property(
+            "Jellyfin.Api.Models.PlaylistDtos.CreatePlaylistDto",
+            "Name",
+        ));
+    }
+    Ok(create_playlist(app, user, query, body).await?)
+}
+
+async fn create_playlist(
+    app: App,
+    user: User,
+    query: Options,
+    body: Option<Json<Changes>>,
 ) -> ApiResult<Json<Value>> {
     let changes = body.map(|Json(dto)| dto).unwrap_or_default();
     check_user(&user, changes.user_id.as_deref())?;
@@ -322,7 +358,6 @@ async fn create(
         playlist.share(&mut tx, share).await?;
     }
     tx.commit().await?;
-    app.catalog.invalidate_playlists();
     Ok(Json(json!({"Id":id})))
 }
 
@@ -330,9 +365,11 @@ async fn playlist(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    let mut tx = app.db.begin().await?;
-    let playlist = Playlist::load(&mut tx, &user, &id, Access::Read).await?;
+) -> Reply<Json<Value>> {
+    let mut tx = app.db.begin().await.map_err(ApiError::from)?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Read)
+        .await
+        .map_err(missing_playlist)?;
     let shares = playlist.shares(&mut tx).await?;
     let ids: Vec<_> = playlist
         .entries(&mut tx)
@@ -340,7 +377,7 @@ async fn playlist(
         .into_iter()
         .map(|entry| entry.item_id)
         .collect();
-    tx.commit().await?;
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         json!({"OpenAccess":playlist.is_public,"Shares":shares,"ItemIds":ids}),
     ))
@@ -380,25 +417,17 @@ async fn update(
             playlist.share(&mut tx, share).await?;
         }
     }
-    tx.commit().await?;
-    app.catalog.invalidate_playlists();
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub(super) async fn delete(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-) -> ApiResult<StatusCode> {
-    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+pub(super) async fn delete(db: &mut SqliteConnection, user: &User, id: &str) -> ApiResult<()> {
+    let playlist = Playlist::load(db, user, id, Access::Owner).await?;
     sqlx::query("DELETE FROM playlists WHERE id=?")
         .bind(playlist.id)
-        .execute(&mut *tx)
+        .execute(db)
         .await?;
-    tx.commit().await?;
-    app.catalog.invalidate_playlists();
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 enum Edit {
@@ -442,7 +471,7 @@ impl Edit {
             }
         }
         playlist.save_entries(&mut tx, &entries).await?;
-        tx.commit().await?;
+        tx.commit().await.map_err(ApiError::from)?;
         Ok(StatusCode::NO_CONTENT)
     }
 }
@@ -486,11 +515,13 @@ async fn users(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-) -> ApiResult<Json<Vec<Share>>> {
-    let mut tx = app.db.begin().await?;
-    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+) -> Reply<Json<Vec<Share>>> {
+    let mut tx = app.db.begin().await.map_err(ApiError::from)?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner)
+        .await
+        .map_err(missing_playlist)?;
     let shares = playlist.shares(&mut tx).await?;
-    tx.commit().await?;
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(shares))
 }
 
@@ -498,15 +529,17 @@ async fn permission(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path((id, target)): Path<(String, String)>,
-) -> ApiResult<Json<Share>> {
+) -> Reply<Json<Share>> {
     let user_id = uuid(&target)?;
     let access = if user_id == user.id {
         Access::Read
     } else {
         Access::Owner
     };
-    let mut tx = app.db.begin().await?;
-    let playlist = Playlist::load(&mut tx, &user, &id, access).await?;
+    let mut tx = app.db.begin().await.map_err(ApiError::from)?;
+    let playlist = Playlist::load(&mut tx, &user, &id, access)
+        .await
+        .map_err(missing_playlist)?;
     let can_edit = if user_id == playlist.owner_id {
         true
     } else {
@@ -514,10 +547,11 @@ async fn permission(
             .bind(playlist.id)
             .bind(&user_id)
             .fetch_optional(&mut *tx)
-            .await?
+            .await
+            .map_err(ApiError::from)?
             .ok_or(NOT_FOUND)?
     };
-    tx.commit().await?;
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(Share { user_id, can_edit }))
 }
 
@@ -539,7 +573,6 @@ async fn set_user(
         playlist.share(&mut tx, Share { user_id, can_edit }).await?;
     }
     tx.commit().await?;
-    app.catalog.invalidate_playlists();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -559,7 +592,6 @@ async fn remove_user(
         return Err(NOT_FOUND);
     }
     tx.commit().await?;
-    app.catalog.invalidate_playlists();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -575,8 +607,14 @@ async fn items(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     query: Options,
-) -> ApiResult<Json<Value>> {
-    tracks(&app, &user, &id, query, false).await
+) -> Reply<Json<Value>> {
+    // Checked before `tracks` so only this route answers with the playlist message.
+    let mut db = app.db.acquire().await.map_err(ApiError::from)?;
+    Playlist::load(&mut db, &user, &id, Access::Read)
+        .await
+        .map_err(missing_playlist)?;
+    drop(db);
+    Ok(tracks(&app, &user, &id, query, false).await?)
 }
 
 pub(super) async fn mix_from_item(
@@ -585,11 +623,21 @@ pub(super) async fn mix_from_item(
     id: &str,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    check_user(user, query.user_id.as_deref())?;
+    let anonymous = super::anonymous(app, user, &query).await?;
+    if !anonymous {
+        check_user(user, query.user_id.as_deref())?;
+    }
     let options = Options {
+        start: query.start_index,
+        image_type_limit: query.image_type_limit,
+        image_types: vec![query.enable_image_types],
         fields: query.fields,
         limit: query.limit,
-        enable_user_data: query.enable_user_data,
+        enable_user_data: if anonymous {
+            Some(false)
+        } else {
+            query.enable_user_data
+        },
         enable_images: query.enable_images,
         ..Default::default()
     };
@@ -600,9 +648,9 @@ async fn instant_mix(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-    query: Options,
+    query: Browse,
 ) -> ApiResult<Json<Value>> {
-    tracks(&app, &user, &id, query, true).await
+    mix_from_item(&app, &user, &id, query).await
 }
 
 async fn tracks(
@@ -614,7 +662,7 @@ async fn tracks(
 ) -> ApiResult<Json<Value>> {
     let mut tx = app.db.begin().await?;
     let playlist = Playlist::load(&mut tx, user, id, Access::Read).await?;
-    let (entry_id, order) = if mix {
+    let (entry_id, filter, order) = if mix {
         (
             "NULL",
             "WHERE entry.kind='Audio' AND entry.id NOT IN (SELECT child FROM extras) AND entry.id IN (
@@ -628,21 +676,24 @@ async fn tracks(
             JOIN entries audio ON audio.id=seed.item_id AND audio.kind='Audio'
             JOIN facets f ON f.owner=audio.id AND f.kind IN ('Genre','Tag')
             JOIN facets related ON related.entity_id=f.entity_id AND related.kind=f.kind
-            WHERE seed.playlist_id=?2) ORDER BY random()",
+            WHERE seed.playlist_id=?2)",
+            "ORDER BY random()",
         )
     } else {
         (
             "pe.entry_id",
-            "JOIN playlist_entries pe ON pe.item_id=entry.id WHERE pe.playlist_id=?2 ORDER BY pe.ordinal",
+            "JOIN playlist_entries pe ON pe.item_id=entry.id WHERE pe.playlist_id=?2",
+            "ORDER BY pe.ordinal",
         )
     };
+    let hidden = user.visible("entry.id", "?5");
     let (metadata, streams) = item_columns(&query.fields);
     let sql = format!(
         "{COLUMNS}{extra_columns}{metadata}{streams},{entry_id} AS entry_id
         FROM entries entry JOIN items ON items.id=entry.id
         LEFT JOIN metadata ON metadata.owner=entry.id
         LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?1
-        {order} LIMIT ?3 OFFSET ?4",
+        {filter}{hidden} {order} LIMIT ?3 OFFSET ?4",
         extra_columns = super::EXTRA_COLUMNS
     );
     let limit = query
@@ -654,21 +705,35 @@ async fn tracks(
         .bind(&playlist.id)
         .bind(limit)
         .bind(query.start)
+        .bind(user.visibility())
         .fetch_all(&mut *tx)
         .await?;
-    super::music::attach(&mut tx, rows.iter_mut().map(|row| &mut row.item)).await?;
-    let total = if mix {
+    super::music::attach(&mut tx, user, rows.iter_mut().map(|row| &mut row.item)).await?;
+    let total = if mix && query.start == 0 && (rows.len() as i64) < limit {
         rows.len() as i64
+    } else if mix {
+        let hidden = user.visible("entry.id", "?1");
+        sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM entries entry JOIN items ON items.id=entry.id {filter}{hidden}"
+        ))
+        .bind(user.visibility())
+        .bind(&playlist.id)
+        .fetch_one(&mut *tx)
+        .await?
     } else {
-        sqlx::query_scalar("SELECT count(*) FROM playlist_entries WHERE playlist_id=?")
-            .bind(&playlist.id)
-            .fetch_one(&mut *tx)
-            .await?
+        let hidden = user.visible("item_id", "?2");
+        sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM playlist_entries WHERE playlist_id=?1{hidden}"
+        ))
+        .bind(&playlist.id)
+        .bind(user.visibility())
+        .fetch_one(&mut *tx)
+        .await?
     };
     tx.commit().await?;
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
-        let mut dto = row.item.dto(app, &query.fields)?;
+        let mut dto = row.item.dto(app, user, &query.fields)?;
         if let Some(id) = row.entry_id {
             dto["PlaylistItemId"] = json!(id);
         }
@@ -677,35 +742,15 @@ async fn tracks(
         }
         items.push(dto);
     }
-    if query.enable_images != Some(false) && query.image_type_limit != Some(0) {
-        for chunk in items.chunks_mut(500) {
-            artwork::attach(app, chunk).await?;
-        }
-        if !query.image_types.is_empty() {
-            let enabled = |kind: &str| {
-                query
-                    .image_types
-                    .iter()
-                    .any(|t| t.eq_ignore_ascii_case(kind))
-            };
-            for dto in &mut items {
-                dto["ImageTags"]
-                    .as_object_mut()
-                    .unwrap()
-                    .retain(|kind, _| enabled(kind));
-                if !enabled("Backdrop") {
-                    dto["BackdropImageTags"] = json!([]);
-                    dto.as_object_mut()
-                        .unwrap()
-                        .remove("ParentBackdropImageTags");
-                    dto.as_object_mut().unwrap().remove("ParentBackdropItemId");
-                }
-                if !enabled("Primary") {
-                    dto.as_object_mut().unwrap().remove("SeriesPrimaryImageTag");
-                }
-            }
-        }
+    for chunk in items.chunks_mut(500) {
+        artwork::attach(app, chunk).await?;
     }
+    let enable_images = if query.image_type_limit == Some(0) {
+        Some(false)
+    } else {
+        query.enable_images
+    };
+    artwork::apply_image_options(&mut items, enable_images, &query.image_types.join(","));
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start,"TotalRecordCount":total}),
     ))

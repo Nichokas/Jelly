@@ -2,7 +2,7 @@
 import http.client
 import secrets
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 def run(check, directory):
@@ -78,6 +78,19 @@ def run(check, directory):
         for item, _, _, _ in cases:
             denied(item)
 
+        activity = '/System/ActivityLog/Entries'
+        downloads = get(activity + '?type=UserDownloadingContent')
+        assert downloads['TotalRecordCount'] == 4, downloads
+        for entry in [video, audio]:
+            item = entry['Id']
+            rows = get(activity + '?itemId=' + str(UUID(item)).upper())['Items']
+            assert len(rows) == 2, rows
+            for row in rows:
+                assert row['UserId'] == alice_id and row['ItemId'] == item
+                assert row['Name'] == 'alice is downloading ' + entry['Name'], row
+                assert row['ShortOverview'] == 'App: Unknown, Device: Unknown', row
+        get(activity + '?itemId=bad', status=400)
+
         for item, path, mime, direct in cases:
             data = path.read_bytes()
             size = len(data)
@@ -118,11 +131,14 @@ def run(check, directory):
             assert body == data and 'Content-Disposition' not in headers
             headers, body = get(direct.format(item), status=206, Range='bytes=0-9')
             assert body == data[:10]
-        for bad in [uuid4().hex, 'not-a-guid', '..%2F..%2Fetc%2Fpasswd', quote(str(movie), safe='')]:
+        for route in ['Download', 'File']:
+            get(f'/Items/{uuid4().hex}/{route}', status=404)
+        # Jellyfin 12.4's GUID model binding rejects malformed item ids before any lookup.
+        for bad in ['not-a-guid', '..%2F..%2Fetc%2Fpasswd', quote(str(movie), safe='')]:
             for route in ['Download', 'File']:
-                get(f'/Items/{bad}/{route}', status=404)
-        # Library containers have ids but no media file.
+                get(f'/Items/{bad}/{route}', status=400)
+        # Library containers have ids but no media file: Jellyfin throws an argument error.
         folder = get('/UserViews')['Items'][0]['Id']
-        get(f'/Items/{folder}/Download', status=404)
+        get(f'/Items/{folder}/Download', status=400)
         movie.unlink()
         get(f'/Items/{video["Id"]}/File', status=404)

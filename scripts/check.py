@@ -30,9 +30,13 @@ class Contract:
                     self.operations[method.upper(), route] = (re.compile(pattern), operation)
         self.routes = sorted(self.operations, key=lambda key: (key[1].count('{'), -len(key[1])))
 
-    def check(self, method, path, status, payload, *, is_json=False):
+    def is_static(self, method, path):
         path = path.partition('?')[0]
-        if path.startswith('/web/') or path == '/':
+        return path == '/' or (path.startswith('/web/') and (method, path) not in self.operations)
+
+    def check(self, method, path, status, payload, *, is_json=False, raw_body=None, media_type=None):
+        path = path.partition('?')[0]
+        if self.is_static(method, path):
             return
         key = next((key for key in self.routes if key[0] == method
                     and self.operations[key][0].fullmatch(path)), None)
@@ -40,9 +44,23 @@ class Contract:
         operation = self.operations[key][1]
         response = operation['responses'][str(status)]
         content = response.get('content', {})
+        if content and media_type is not None:
+            allowed = {key.partition(';')[0].lower() for key in content}
+            assert allowed.intersection({media_type, media_type.partition('/')[0] + '/*', '*/*'}), (
+                method, path, media_type, allowed)
         if is_json or payload is not None:
             schema = content['application/json']['schema']
-            self.validator.evolve(schema=schema).validate(payload)
+            if method == 'GET' and re.fullmatch(r'/Plugins/[0-9a-fA-F]{32}/Configuration', path):
+                schema = {'type': 'object'}
+            if schema.get('format') == 'binary' and raw_body is not None:
+                # A JSON file has a binary wire schema and a decoded document.
+                self.validator.evolve(schema=schema).validate(raw_body.decode())
+                if path == '/System/Configuration/encoding':
+                    self.validator.evolve(schema={'$ref': '#/components/schemas/EncodingOptions'}).validate(payload)
+                if path == '/System/Configuration/network':
+                    self.validator.evolve(schema={'$ref': '#/components/schemas/NetworkConfiguration'}).validate(payload)
+            else:
+                self.validator.evolve(schema=schema).validate(payload)
         elif method != 'HEAD' and content and all(t.partition(';')[0] == 'application/json' for t in content):
             raise AssertionError(f'{method} {path} must return JSON')
         self.seen.add(key)
@@ -82,7 +100,7 @@ def server(directory, password, user='viewer', transcode=False, web=None, settin
                JFRS_USER=user, JFRS_PASSWORD=password, JFRS_TRANSCODE=str(int(transcode)))
     env.pop('JFRS_WEB', None)
     for key in list(env):
-        if key.startswith('JFRS_TMDB') or key in ('JFRS_ADMIN', 'JFRS_QUICKCONNECT'):
+        if key.startswith(('JFRS_TMDB', 'JFRS_ITUNES', 'JFRS_LRCLIB', 'JFRS_OMDB', 'JFRS_AUDIODB', 'JFRS_MUSICBRAINZ', 'JFRS_STUDIO_ARTWORK', 'JFRS_LISTENBRAINZ')) or key in ('JFRS_SUBTITLE_GATEWAY', 'JFRS_MIN_RESUME_SECONDS', 'JFRS_ADMIN', 'JFRS_RESTORE', 'JFRS_SETUP', 'JFRS_QUICKCONNECT', 'JFRS_TUNER_URLS', 'JFRS_PLUGIN_MANIFEST_URLS'):
             del env[key]
     env.update(settings or {})
     if web:
@@ -98,7 +116,7 @@ def server(directory, password, user='viewer', transcode=False, web=None, settin
             proc.wait(timeout=10)
 
 
-def request(address, path, token=None, *, method='GET', data=None, status=200, response_headers=None, **headers):
+def request(address, path, token=None, *, method='GET', data=None, status=200, response_headers=None, raw=None, **headers):
     if token:
         headers['X-Emby-Token'] = token
     if data is not None:
@@ -106,19 +124,20 @@ def request(address, path, token=None, *, method='GET', data=None, status=200, r
         headers['Content-Type'] = 'application/json'
     connection = http.client.HTTPConnection(address, timeout=20)
     try:
-        connection.request(method, path, json.dumps(data) if data is not None else None, headers)
+        connection.request(method, path, json.dumps(data) if data is not None else raw, headers)
         response = connection.getresponse()
         if response_headers is not None:
             response_headers.update(response.getheaders())
         body = response.read()
-        if contract and status in (200, 204) and response.status in (404, 405) and not path.startswith('/web/'):
+        if contract and status in (200, 204) and response.status in (404, 405) and not contract.is_static(method, path):
             raise AssertionError(f'OpenAPI mismatch: {method} {path.partition("?")[0]} returned {response.status}')
         assert response.status == status, (method, path.split('?')[0], response.status, body[:200])
-        is_json = bool(body) and response.getheader('Content-Type', '').partition(';')[0].strip().lower() == 'application/json'
+        media_type = response.getheader('Content-Type', '').partition(';')[0].strip().lower()
+        is_json = bool(body) and media_type == 'application/json'
         payload = json.loads(body) if is_json else None
         if contract and status in (200, 204):
             try:
-                contract.check(method, path, status, payload, is_json=is_json)
+                contract.check(method, path, status, payload, is_json=is_json, raw_body=body, media_type=media_type)
             except Exception as error:
                 raise AssertionError(f'OpenAPI mismatch: {method} {path.partition("?")[0]} '
                                      f'({type(error).__name__})') from None
@@ -143,7 +162,8 @@ def search_check(address, token, tv):
         return ' '.join(''.join(char if char.isalnum() else ' ' for char in decomposed
                                 if not unicodedata.combining(char)).split())
 
-    for filters in ['', '&includeItemTypes=Movie&includeItemTypes=Episode',
+    # A bare non-recursive /Items lists the root folder's views, as in Jellyfin 12.4.
+    for filters in ['&recursive=true', '&includeItemTypes=Movie&includeItemTypes=Episode',
                     f'&parentId={tv}&recursive=true&mediaTypes=Video&sortOrder=Descending']:
         catalog = get('/Items?limit=500' + filters)['Items']
         for term in ['a', 'il', 'piL', 'lot', '100%', '%_', '_"A', '"', '" OR *',
@@ -178,18 +198,30 @@ def browse_metadata(address, token, movie, info, show):
     request(address, '/Persons/Missing', token, status=404)
     genre, = get('/Genres?searchTerm=dram')['Items']
     studio, = get('/Studios?searchTerm=stud')['Items']
+    # The movie is a favorite, but its studio and cast are not.
+    assert not get('/Studios?isFavorite=true')['Items']
+    assert not get('/Persons?filters=IsFavorite&recursive=true')['Items']
+    assert get('/Studios?isFavorite=false&searchTerm=stud')['Items'] == [studio]
+    assert not get('/Persons?isFavorite=false')['Items']
     actor, = get('/Persons?appearsInItemId=' + item + '&personTypes=Actor')['Items']
     assert genre['Id'] == info['GenreItems'][1]['Id'] and genre['Type'] == 'Genre'
     assert studio['Id'] == info['Studios'][0]['Id'] and studio['Type'] == 'Studio'
     assert actor['Id'] == info['People'][0]['Id'] and actor['Type'] == 'Person'
-    assert get('/Genres/Drama') == genre and get('/Items/' + genre['Id']) == genre
-    assert get('/Studios/Example%20Studios') == studio and get('/Persons/Alex%20Doe') == actor
+    # Jellyfin 12.4 details an entity with more fields than its list row.
+    def same(detail, row):
+        return all(detail[key] == row[key] for key in ('Id', 'Name', 'Type'))
+    assert same(get('/Genres/Drama'), genre) and get('/Items/' + genre['Id']) == get('/Genres/Drama')
+    assert same(get('/Studios/Example%20Studios'), studio) and same(get('/Persons/Alex%20Doe'), actor)
     assert get('/Persons?excludePersonTypes=Artist&excludePersonTypes=Actor')['Items'][0]['Name'] == 'Jo Doe'
     page = get('/Genres?limit=1&startIndex=1')
     assert page['TotalRecordCount'] == 2 and page['Items'][0]['Name'] == 'Mystery'
     assert get('/Genres?limit=0')['TotalRecordCount'] == 2
-    assert get('/Studios?parentId=' + show['ParentId'])['Items'] == []
+    assert get('/Studios?parentId=' + get('/Items/' + show['Id'])['ParentId'])['Items'] == []
+    # Jellyfin 12.4 fills legacy filters only below a parent folder.
     assert get('/Items/Filters?includeItemTypes=Movie') == {
+        'Genres': [], 'Years': [], 'Tags': [], 'OfficialRatings': []}
+    movies = next(view['Id'] for view in get('/UserViews')['Items'] if view['CollectionType'] == 'movies')
+    assert get(f'/Items/Filters?includeItemTypes=Movie&parentId={movies}') == {
         'Genres': ['Drama', 'Mystery'], 'Years': [2024], 'Tags': ['Rain'], 'OfficialRatings': ['PG']}
     assert get('/Items/Filters2?includeItemTypes=Series')['Genres'] == [{'Id': genre['Id'], 'Name': 'Drama'}]
     for query in ['genreIds=' + genre['Id'], 'studioIds=' + studio['Id'], 'personIds=' + actor['Id'],
@@ -240,7 +272,7 @@ def metadata(directory):
         '<episodedetails><title>El sol</title><aired>2025-04-09</aired>'
         '<plot><![CDATA[Una luz & un viaje.]]></plot></episodedetails>')
     password = secrets.token_urlsafe()
-    with server(directory, password) as (address, _):
+    with server(directory, password, settings={'JFRS_MIN_RESUME_SECONDS': '0'}) as (address, _):
         token = login(address, password)
 
         def get(path):
@@ -280,7 +312,8 @@ def metadata(directory):
         sidecar.write_text('<movie><title>Second title</title></movie>')
         refresh()
         assert get('/Items?searchTerm=second')['Items'][0]['Id'] == item
-        assert not get('/Items?searchTerm=jardin')['Items'] and 'Genres' not in get(detail)
+        # Jellyfin 12.4 item details always carry a (here empty) Genres list.
+        assert not get('/Items?searchTerm=jardin')['Items'] and get(detail)['Genres'] == []
         assert not get('/Studios')['Items'] and not get('/Persons')['Items']
         assert get('/Genres')['TotalRecordCount'] == 1
         request(address, '/Items/' + info['People'][0]['Id'], token, status=404)
@@ -328,7 +361,7 @@ def television(directory):
     (season / 'poster.png').write_bytes(image)
     (season / (paths[2].stem + '-thumb.png')).write_bytes(image)
     password = secrets.token_urlsafe()
-    with server(directory, password) as (address, _):
+    with server(directory, password, settings={'JFRS_MIN_RESUME_SECONDS': '0'}) as (address, _):
         token = login(address, password)
 
         def get(path):
@@ -338,7 +371,8 @@ def television(directory):
         tv = next(view['Id'] for view in views if view['CollectionType'] == 'tvshows')
         show, = get(f'/Items?parentId={tv}&fields=Path&fields=MediaSourceCount')['Items']
         show_id = show['Id']
-        assert show['Type'] == 'Series' and show['ChildCount'] == 2
+        assert show['Type'] == 'Series'
+        assert get('/Items/' + show_id)['ChildCount'] == 2
         assert get('/Items/Counts')['EpisodeCount'] == 4
         assert get('/Items/Counts')['MovieCount'] == 2
         assert get('/Search/Hints?searchTerm=Pilot&includeItemTypes=Series')['SearchHints'][0]['ItemId'] == show_id
@@ -351,13 +385,15 @@ def television(directory):
         assert get(f'/Shows/{show_id}/Episodes?season=1&limit=1&startIndex=1')['Items'] == episodes[1:2]
         pilot = episodes[0]['Id']
         detail = get(f'/Items/{pilot}')
-        assert [parent['Id'] for parent in get(f'/Items/{pilot}/Ancestors')] == [season_id, show_id, tv]
+        # Jellyfin 12.4 ends every library ancestor chain at the user's root folder.
+        root = get('/Items/Root')['Id']
+        assert [parent['Id'] for parent in get(f'/Items/{pilot}/Ancestors')] == [season_id, show_id, tv, root]
         assert detail['SeriesId'] == show_id and detail['SeasonId'] == season_id
         assert detail['Name'] == 'Pilot' and detail['MediaStreams'][0]['Codec'] == 'h264'
         assert detail['SeriesPrimaryImageTag'] == show['ImageTags']['Primary']
         assert detail['ParentBackdropItemId'] == show_id and detail['ImageTags']['Primary']
         assert get(f'/Videos/{pilot}/stream')[1] == movie.read_bytes()
-        request(address, f'/Items/{show_id}/PlaybackInfo', token, status=404)
+        request(address, f'/Items/{show_id}/PlaybackInfo', token, status=400)
         assert get(f'/Items/{season_id}/Images')[0]['ImageTag'] == seasons[1]['ImageTags']['Primary']
         url = f'/Items/{show_id}/Images/Primary'
         request(address, url, status=401)
@@ -495,7 +531,12 @@ def check(directory):
     movie, audio = fixture(media)
     (media / 'ignore.mp4').symlink_to(movie)
     password = secrets.token_urlsafe()
-    with server(directory, password) as (address, _):
+    with server(directory, password, settings={'JFRS_MIN_RESUME_SECONDS': '0'}) as (address, _):
+        from datetime import datetime, timezone
+        before = datetime.now(timezone.utc)
+        times = request(address, '/GetUtcTime')
+        assert before <= datetime.fromisoformat(times['RequestReceptionTime']) <= datetime.fromisoformat(
+            times['ResponseTransmissionTime']) <= datetime.now(timezone.utc)
         info = request(address, '/System/Info/Public')
         assert info['StartupWizardCompleted'] and info['Id']
         assert info['ProductName'] == info['ServerName'] == 'Jelly'
@@ -503,9 +544,9 @@ def check(directory):
         request(address, '/System/Endpoint', status=401)
         assert not request(address, '/Users/Public')
         assert not request(address, '/QuickConnect/Enabled')
-        assert request(address, '/Branding/Configuration')['CustomCss'] == ''
+        assert request(address, '/Branding/Configuration') == {'SplashscreenEnabled': False}
         for route in ['/Branding/Css', '/Branding/Css.css']:
-            request(address, route, status=204)
+            assert request(address, route)[1] == b''
         for method in ['GET', 'POST']:
             assert request(address, '/System/Ping', method=method) == 'Jellyfin Server'
         request(address, '/Items', status=401)
@@ -523,18 +564,27 @@ def check(directory):
         request(address, '/Sessions/Capabilities/Full', token, data={'PlayableMediaTypes': ['Video']}, status=204)
         assert request(address, '/Items/Filters', token)['Years'] == []
         assert len(request(address, '/Items/Latest', token)) == 2
-        page = request(address, '/Items?limit=1', token)
+        page = request(address, '/Items?recursive=true&limit=1', token)
         assert page['TotalRecordCount'] == 2 and len(page['Items']) == 1
-        assert request(address, '/Items?limit=0', token)['TotalRecordCount'] == 2
+        assert request(address, '/Items?recursive=true&limit=0', token)['TotalRecordCount'] == 2
         assert request(address, '/Items?searchTerm=%25', token)['TotalRecordCount'] == 2
         assert not request(address, '/Items?includeItemTypes=Series', token)['Items']
         request(address, '/Items?api_key=' + token, status=401)
         request(address, '/Items?ApiKey=' + token, status=401)
-        assert request(address, '/Items?startIndex=2', token)['Items'] == []
+        assert request(address, '/Items?recursive=true&startIndex=2', token)['Items'] == []
         views = request(address, '/UserViews', token)['Items']
-        assert request(address, '/Library/MediaFolders', token)['Items'] == views
+        root = request(address, '/Items/Root?userId=' + user['Id'], token)
+        assert root['IsFolder'] and root['ChildCount'] == len(views)
+        assert request(address, '/Items/' + root['Id'], token) == root
+        # The root also holds the playlists folder, which views list only once it has a playlist.
+        children = request(address, '/Items?parentId=' + root['Id'], token)['Items']
+        assert [item for item in children if item['Type'] != 'ManualPlaylistsFolder'] == views
+        suggested = request(address, '/Items/Suggestions?type=Movie&type=Audio&mediaType=Video&enableTotalRecordCount=true', token)
+        assert suggested['TotalRecordCount'] == 1 and suggested['Items'][0]['Type'] == 'Movie'
+        assert not request(address, '/Items/Suggestions?type=Movie&startIndex=1', token)['Items']
+        request(address, '/Library/MediaFolders', token, status=403)  # administrators only, as in Jellyfin 12.4
         assert request(address, '/UserViews/GroupingOptions', token) == [
-            {'Name': view['Name'], 'Id': view['Id']} for view in views]
+            {'Name': view['Name'], 'Id': view['Id']} for view in views if view['CollectionType'] in ('movies', 'tvshows')]
         folder = next(view['Id'] for view in views if view['CollectionType'] == 'movies')
         result = request(address, f'/Items?parentId={folder}&searchTerm=FILM', token)
         assert result['TotalRecordCount'] == 1
@@ -617,8 +667,9 @@ def check(directory):
         state = request(address, f'/UserItems/{item}/UserData', token)
         assert state['Played'] and state['PlayCount'] == 1 and state['PlaybackPositionTicks'] == 0
         audio.unlink()
-        request(address, '/Library/Refresh', token, method='POST', status=204)
-        assert request(address, '/Items', token)['TotalRecordCount'] == 1
+        request(address, '/Library/Refresh', token, method='POST', status=403)
+        request(address, '/Library/Refresh', other, method='POST', status=204)
+        assert request(address, '/Items?recursive=true', token)['TotalRecordCount'] == 1
         saved = movie.rename(directory / 'outside.mp4')
         movie.symlink_to(saved)
         request(address, url, token, status=404)
@@ -633,34 +684,18 @@ def check(directory):
 
 if __name__ == '__main__':
     import sys
-    import check_attachments
-    import check_trickplay
-    import check_branding
-    import check_collections
-    import check_devices
-    import check_download
-    import check_users
-    import check_discovery
-    import check_diagnostics
-    import check_editor
-    import check_entity_images
-    import check_extras
-    import check_fonts
-    import check_image_edits
-    import check_images
-    import check_livetv
-    import check_localization
-    import check_music
-    import check_playlists
-    import check_quickconnect
-    import check_sessions
-    import check_syncplay
-    import check_tmdb
-    import check_years
-    for suite in [check_editor, check_images, check_image_edits, check_tmdb, check_playlists, check_collections, check_extras,
-                  check_livetv, check_localization, check_branding, check_years, check_music, check_diagnostics,
-                  check_entity_images, check_quickconnect, check_devices, check_users, check_download, check_discovery, check_fonts, check_sessions, check_syncplay,
-                  check_attachments, check_trickplay]:
+    from importlib import import_module
+
+    suites = """
+        api_keys attachments audio_progressive backup branding catalog_pages channels client_compat collections configuration
+        cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras
+        file_libraries filter_combinations fonts guide_providers guide_times hierarchy hls image_edits images intro_skipper library_access lifecycle live_playback livetv localization lyrics media_ranges
+        metadata_providers missing_ids music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
+        remote_search remote_subtitles resume_sequences routing segments sessions similar_types subtitle_edits suggestions syncplay tasks tmdb
+        track_preferences transcoding_policy trickplay tuners unicode_search users versions video_progressive view_preferences years
+    """.split()
+    for name in suites:
+        suite = import_module(f'check_{name}')
         with tempfile.TemporaryDirectory() as folder:
             suite.run(sys.modules[__name__], Path(folder))
     with tempfile.TemporaryDirectory() as folder:

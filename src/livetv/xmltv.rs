@@ -1,10 +1,11 @@
-//! The local XMLTV guide at `<media>/.jelly/LiveTv/guide.xml`.
+//! The local XMLTV guide defaults to `<media>/.jelly/LiveTv/guide.xml`.
 //!
 //! The file is opened through `open_media`, which refuses symlinks, and never names a
 //! remote source: icon URLs and external DTDs are ignored. The parsed guide is cached
 //! against the file's size and modification time, so edits apply on the next request
 //! and a removed file empties the guide.
 
+use super::providers::Provider;
 use crate::{App, stream::open_media};
 use chrono::{DateTime, Duration, FixedOffset, NaiveDateTime, TimeZone, Utc};
 use regex_lite::Regex;
@@ -62,23 +63,31 @@ pub struct Guide {
     pub programs: Vec<Program>,
 }
 
-type Key = (u64, Option<SystemTime>);
+type Key = (Provider, u64, Option<SystemTime>);
 type Cached = Option<(Key, Arc<Guide>)>;
 
 static CACHE: LazyLock<Mutex<Cached>> = LazyLock::new(Mutex::default);
 
 /// The current guide. A missing, oversized or malformed file yields an empty guide.
 pub async fn load(app: &App) -> Arc<Guide> {
+    let Ok(provider) = Provider::current(app).await else {
+        return Arc::default();
+    };
+    load_provider(app, &provider).await
+}
+
+pub(super) async fn load_provider(app: &App, provider: &Provider) -> Arc<Guide> {
+    let path = provider.path.clone();
     // Holding the lock across a reload keeps at most one parse in memory.
     let mut cache = CACHE.lock().await;
     let media = app.media_dir.clone();
-    let Ok(Ok((mut file, size))) = task::spawn_blocking(move || open_media(&media, PATH)).await
+    let Ok(Ok((mut file, size))) = task::spawn_blocking(move || open_media(&media, &path)).await
     else {
         *cache = None;
         return Arc::default();
     };
     let modified = file.metadata().await.ok().and_then(|m| m.modified().ok());
-    let key = (size, modified);
+    let key = (provider.clone(), size, modified);
     if let Some((cached, guide)) = cache.as_ref()
         && *cached == key
     {
@@ -90,10 +99,12 @@ pub async fn load(app: &App) -> Arc<Guide> {
             .unwrap_or(Err("parser panicked")),
         Err(error) => Err(error),
     };
-    let guide = Arc::new(guide.unwrap_or_else(|error| {
+    let mut guide = guide.unwrap_or_else(|error| {
         eprintln!("Live TV guide ignored: {error}");
         Guide::default()
-    }));
+    });
+    provider.apply(&mut guide);
+    let guide = Arc::new(guide);
     *cache = Some((key, guide.clone()));
     guide
 }
@@ -153,10 +164,9 @@ pub fn time(value: &str) -> Option<DateTime<Utc>> {
     let offset = match zone {
         "" | "Z" | "UTC" | "GMT" => 0,
         _ => {
-            let (sign, rest) = zone.split_at(1);
-            let sign = match sign {
-                "+" => 1,
-                "-" => -1,
+            let (sign, rest) = match zone.as_bytes()[0] {
+                b'+' => (1, &zone[1..]),
+                b'-' => (-1, &zone[1..]),
                 _ => return None,
             };
             if rest.len() != 4 || !rest.bytes().all(|b| b.is_ascii_digit()) {
@@ -204,6 +214,10 @@ fn category(genres: &[String], names: &[&str]) -> bool {
     genres
         .iter()
         .any(|genre| names.iter().any(|name| genre.eq_ignore_ascii_case(name)))
+}
+
+pub(super) fn channel_id(key: &str) -> String {
+    id(&format!("channel:{key}"))
 }
 
 fn id(key: &str) -> String {
@@ -264,7 +278,7 @@ pub fn parse(xml: &str, now: DateTime<Utc>) -> Result<Guide, &'static str> {
             .unwrap_or(key);
         index.insert(key, guide.channels.len());
         guide.channels.push(Channel {
-            id: id(&format!("channel:{key}")),
+            id: channel_id(key),
             name: name.to_owned(),
             number,
         });

@@ -200,9 +200,9 @@ class ContractEndToEndTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as workdir:
             for latest, status in [(pinned, 'current'), (encode(renamed), 'behind'),
                                    (encode(broken), 'incompatible'), (encode(removed), 'incompatible')]:
-                with contextlib.redirect_stderr(io.StringIO()):
+                with contextlib.redirect_stderr(io.StringIO()) as logs:
                     report = drift.evaluate(lock, latest, pinned, drift.run_contract, workdir)
-                self.assertEqual(report['status'], status, report['detail'])
+                self.assertEqual(report['status'], status, report['detail'] + '\n' + logs.getvalue())
         self.assertEqual(report['removed'], ['GET /UserViews'])
 
 

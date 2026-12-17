@@ -1,4 +1,6 @@
-use super::{Browse, Item, Page, browse, facets, playlists};
+use super::{
+    Browse, Item, Page, anonymous, browse, contains, no_items, playlists, strip_user_fields,
+};
 use crate::{ApiError, ApiResult, App, auth::User, library::MUSIC};
 use axum::{
     Extension, Json, Router,
@@ -25,26 +27,25 @@ pub(super) fn routes() -> Router<App> {
         .route("/MusicGenres", get(list).layer(Extension(GENRE)))
         .route("/Artists/{name}", get(named).layer(Extension(ARTIST)))
         .route("/MusicGenres/{name}", get(named).layer(Extension(GENRE)))
-        .route(
-            "/Artists/{id}/Similar",
-            get(similar).layer(Extension(ARTIST)),
-        )
-        .route("/Albums/{id}/Similar", get(similar).layer(Extension(ALBUM)))
-        .route(
-            "/Artists/{id}/InstantMix",
-            get(mix).layer(Extension(ARTIST)),
-        )
-        .route("/Albums/{id}/InstantMix", get(mix).layer(Extension(ALBUM)))
-        .route("/Songs/{id}/InstantMix", get(mix).layer(Extension("Audio")))
-        .route("/Items/{id}/InstantMix", get(mix).layer(Extension("")))
+        .route("/Artists/{id}/InstantMix", get(mix))
+        .route("/Albums/{id}/InstantMix", get(mix))
+        .route("/Songs/{id}/InstantMix", get(mix))
+        .route("/Items/{id}/InstantMix", get(mix))
         .route("/MusicGenres/{name}/InstantMix", get(genre_mix))
         .route("/MusicGenres/InstantMix", get(genre_mix_id))
 }
 
-// One membership per track and entity, even when both artist tags are identical.
-const MEMBERS: &str = "WITH songs AS (
-    SELECT * FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras)
-), members(item_id,id,name,kind) AS (
+// One membership per track and entity, even when both artist tags are identical. Artists,
+// albums and genres exist through the songs the account may see.
+fn members(sql: &mut Sql, user: &User) {
+    sql.push(
+        "WITH songs AS (SELECT * FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras)",
+    );
+    crate::access::restrict(sql, user.hidden(), "item_id");
+    sql.push(MEMBERS);
+}
+
+const MEMBERS: &str = "), members(item_id,id,name,kind) AS (
     SELECT item_id,item_id,title,'Audio' FROM songs
     UNION ALL SELECT item_id,album_id,album,'MusicAlbum' FROM songs WHERE album_id IS NOT NULL
     UNION ALL SELECT item_id,artist_id,artist,'MusicArtist' FROM songs WHERE artist_id IS NOT NULL
@@ -53,9 +54,22 @@ const MEMBERS: &str = "WITH songs AS (
     UNION ALL SELECT item_id,genre_id,genre,'MusicGenre' FROM songs WHERE genre_id IS NOT NULL
 ) ";
 
+pub(super) async fn counts(app: &App, user: &User) -> ApiResult<(i64, i64)> {
+    let mut sql = QueryBuilder::new("");
+    members(&mut sql, user);
+    sql.push(
+        " SELECT count(DISTINCT id) FILTER(WHERE kind='MusicArtist'),
+         count(DISTINCT id) FILTER(WHERE kind='MusicAlbum') FROM members",
+    );
+    Ok(sql.build_query_as().fetch_one(&app.db).await?)
+}
+
 pub(super) fn groups(q: &Browse, page: &Page) -> bool {
     if !matches!(page, Page::Library | Page::Hints | Page::Latest) {
         return false;
+    }
+    if q.hierarchy.global_suggestions || !q.hierarchy.nodes.is_empty() || q.hierarchy.music {
+        return true;
     }
     if !q.include_item_types.is_empty() {
         return [ARTIST, ALBUM, GENRE]
@@ -65,21 +79,103 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
     !q.ids.is_empty() || !q.search_term.is_empty() || matches!(page, Page::Hints)
 }
 
-pub(super) fn catalog(sql: &mut Sql, q: &Browse) {
-    sql.push(MEMBERS).push(", catalog AS (
-        SELECT rowid,id,name,search_name,joined_name,sort_name,kind,parent_id,series_id,season_number,episode_number FROM entries
-        UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,lower(min(name)),kind,")
-        .push_bind(MUSIC).push(",NULL,NULL,NULL FROM members WHERE kind IN (");
+pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
+    members(sql, user);
+    if q.hierarchy.global_suggestions || !q.hierarchy.nodes.is_empty() {
+        sql.push(", visible_entries(id) AS (SELECT id FROM entries WHERE id NOT IN (SELECT child FROM extras)");
+        crate::access::restrict(sql, user.hidden(), "id");
+        sql.push(")");
+    }
+    sql.push(
+        ", catalog AS (
+        SELECT rowid,id,name,search_name,joined_name,sort_name,",
+    );
+    if q.hierarchy.global_suggestions {
+        sql.push(
+            "CASE (SELECT kind FROM extras WHERE child=entries.id)
+            WHEN 'Trailer' THEN 'Trailer' WHEN 'ThemeSong' THEN 'Audio'
+            WHEN 'Soundtrack' THEN 'Audio' WHEN 'Part' THEN kind
+            ELSE CASE WHEN id IN (SELECT child FROM extras) THEN 'Video' ELSE kind END END AS kind",
+        );
+    } else {
+        sql.push("kind");
+    }
+    sql.push(
+        ",parent_id,series_id,season_number,episode_number FROM entries
+        UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,lower(min(name)),kind,",
+    )
+    .push_bind(MUSIC)
+    .push(",NULL,NULL,NULL FROM members WHERE kind IN (");
     let mut types = sql.separated(",");
     for kind in [ARTIST, ALBUM, GENRE] {
         if q.allows_type(kind)
+            && (!q.include_item_types.is_empty()
+                || !q.ids.is_empty()
+                || !q.search_term.is_empty()
+                || q.hierarchy.global_suggestions
+                || q.hierarchy.music && kind != GENRE)
+            && (q.media_types.is_empty() || super::contains(&q.media_types, "Unknown"))
             && !(kind == ARTIST && q.include_artists == Some(false))
             && !(kind == GENRE && q.include_genres == Some(false))
         {
             types.push_bind(kind);
         }
     }
-    sql.push(") GROUP BY id) ");
+    sql.push(") GROUP BY id");
+    if q.hierarchy.global_suggestions {
+        super::suggestions::append_facets(sql, q, user);
+    }
+    if !q.hierarchy.nodes.is_empty() {
+        sql.push(
+            " UNION ALL SELECT NULL,value->>'id',value->>'name',lower(value->>'name'),NULL,
+            lower(value->>'name'),value->>'kind',value->>'parent',NULL,NULL,NULL FROM json_each(",
+        )
+        .push_bind(json!(q.hierarchy.nodes).to_string())
+        .push(")");
+    }
+    sql.push(") ");
+}
+
+// Tracks inside a disc folder such as `Disc 2` sit under the album folder only indirectly, and
+// the reference server leaves them out of album filters. Prefixes follow its naming rules.
+const DISC_TRACKS: &str = "SELECT id FROM (
+    SELECT id,ltrim(substr(leaf,length(prefix)+1))||' ' rest FROM (
+        SELECT id,lower(substr(dir,length(rtrim(dir,replace(dir,'/','')))+1)) leaf FROM (
+            SELECT id,substr(path,1,length(rtrim(path,replace(path,'/','')))-1) dir FROM items WHERE kind='Audio'))
+    JOIN (SELECT 'cd' prefix UNION ALL SELECT 'digital media' UNION ALL SELECT 'disc'
+        UNION ALL SELECT 'disk' UNION ALL SELECT 'part') ON substr(leaf,1,length(prefix))=prefix)
+    WHERE substr(rest,1,instr(rest,' ')-1) GLOB '[0-9]*'
+        AND substr(rest,1,instr(rest,' ')-1) NOT GLOB '*[^0-9]*'";
+
+/// Comma-separated GUIDs. Like the reference model binder, values that are not GUIDs,
+/// including pipe-joined pairs, are dropped, and a list with none left filters nothing.
+fn guids(values: &str) -> Vec<String> {
+    values
+        .split(',')
+        .filter_map(|value| {
+            let value = value.trim().trim_matches(['{', '}']).replace('-', "");
+            (value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| value.to_ascii_lowercase())
+        })
+        .collect()
+}
+
+fn names(values: &str, delimiter: char) -> Vec<String> {
+    values
+        .split(delimiter)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn push_in(sql: &mut Sql, column: &str, values: &[String]) {
+    sql.push(column).push(" COLLATE NOCASE IN (");
+    let mut params = sql.separated(",");
+    for value in values {
+        params.push_bind(value.clone());
+    }
+    sql.push(")");
 }
 
 pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
@@ -87,32 +183,64 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     // Artists, albums and genres under any parent but the music library must share a track
     // with that parent. Tracks are scoped by the parent clause in `filtered`.
     let scoped = groups && !parent.is_empty() && parent != MUSIC;
+    let contributors = guids(&q.contributing_artist_ids);
+    let excluded = guids(&q.exclude_artist_ids);
+    // Each filter is one track condition: any of its columns holds any of its values.
     let artist_filters = [
-        ("artist", "album_artist", &q.artists, false),
-        ("artist_id", "album_artist_id", &q.artist_ids, true),
-        ("artist_id", "", &q.contributing_artist_ids, true),
-        ("album_artist_id", "", &q.album_artist_ids, true),
-        ("album", "", &q.albums, false),
-        ("album_id", "", &q.album_ids, true),
+        (&["m.artist", "m.album_artist"][..], names(&q.artists, '|')),
+        (
+            &["m.artist_id", "m.album_artist_id"][..],
+            guids(&q.artist_ids),
+        ),
+        (&["m.artist_id"][..], contributors.clone()),
+        (&["m.album_artist_id"][..], guids(&q.album_artist_ids)),
+        (&["m.album"][..], names(&q.albums, '|')),
+        (&["m.album_id"][..], guids(&q.album_ids)),
     ];
     let shared_filters = [
-        ("genre", "", &q.genres, false),
-        ("genre_id", "", &q.genre_ids, true),
-        ("year", "", &q.years, false),
+        (&["m.genre"][..], names(&q.genres, '|')),
+        (&["m.genre_id"][..], guids(&q.genre_ids)),
     ];
-    if !q.exclude_artist_ids.is_empty() {
-        sql.push(" AND entry.id NOT IN (");
-        facets::in_list(sql, &q.exclude_artist_ids, ',', true);
-        sql.push(" AND entry.id NOT IN (SELECT item_id FROM music_tracks WHERE artist_id IN (");
-        facets::in_list(sql, &q.exclude_artist_ids, ',', true);
-        sql.push(" OR album_artist_id IN (");
-        facets::in_list(sql, &q.exclude_artist_ids, ',', true);
+    let years: Vec<i64> = q
+        .years
+        .split(',')
+        .filter_map(|year| year.trim().parse().ok())
+        .collect();
+    // Songs belong to themselves; artists, albums and genres hold every track they appear on.
+    let tracks = if groups {
+        "SELECT member.id FROM members member JOIN songs m ON member.item_id=m.item_id WHERE "
+    } else {
+        "SELECT m.item_id FROM music_tracks m WHERE m.item_id NOT IN (SELECT child FROM extras) AND "
+    };
+    if !excluded.is_empty() {
+        sql.push(" AND (entry.kind!='MusicArtist' OR NOT ");
+        push_in(sql, "entry.id", &excluded);
+        sql.push(")");
+        sql.push(" AND entry.id NOT IN (").push(tracks).push("(");
+        push_in(sql, "m.artist_id", &excluded);
+        push_in(sql.push(" OR "), "m.album_artist_id", &excluded);
+        sql.push("))");
+    }
+    if !contributors.is_empty() {
+        // A contributor is credited on a track without being its album artist.
+        sql.push(" AND entry.id NOT IN (").push(tracks);
+        push_in(sql, "m.album_artist_id", &contributors);
         sql.push(")");
     }
-    let music_only = artist_filters.iter().any(|(_, _, v, _)| !v.is_empty())
+    let music_only = artist_filters.iter().any(|(_, v)| !v.is_empty())
         || q.album_artists_only
         || !q.related.is_empty();
-    if !music_only && !scoped && shared_filters.iter().all(|(_, _, v, _)| v.is_empty()) {
+    if music_only && q.include_item_types.is_empty() && q.hierarchy.music {
+        sql.push(" AND entry.kind!='MusicArtist'");
+        if !q.albums.is_empty() || !guids(&q.album_ids).is_empty() {
+            sql.push(" AND entry.kind!='MusicAlbum'");
+        }
+    }
+    if !music_only
+        && !scoped
+        && years.is_empty()
+        && shared_filters.iter().all(|(_, v)| v.is_empty())
+    {
         return;
     }
     sql.push(" AND (");
@@ -128,31 +256,42 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
             sql.push(
                 " AND (member.kind='Audio' OR m.item_id IN (SELECT item_id FROM members WHERE id=",
             )
-            .push_bind(parent)
-            .push("))");
+            .push_bind(parent.clone())
+            .push(") OR m.item_id IN (");
+            crate::environment::push_tracks(sql, &parent);
+            sql.push("))");
         }
     } else {
         sql.push("entry.id IN (SELECT m.item_id FROM music_tracks m WHERE m.item_id NOT IN (SELECT child FROM extras)");
     }
-    for (column, other, values, ids) in artist_filters.into_iter().chain(shared_filters) {
+    for (columns, values) in artist_filters.iter().chain(&shared_filters) {
         if values.is_empty() {
             continue;
         }
         sql.push(" AND (");
-        for key in [column, other] {
-            if key.is_empty() {
-                continue;
-            }
-            if key != column {
+        for (index, column) in columns.iter().enumerate() {
+            if index > 0 {
                 sql.push(" OR ");
             }
-            sql.push("m.").push(key).push(" COLLATE NOCASE IN (");
-            facets::in_list(
-                sql,
-                values,
-                if ids || column == "year" { ',' } else { '|' },
-                ids,
-            );
+            push_in(sql, column, values);
+        }
+        sql.push(")");
+        if columns[0].starts_with("m.album") && !columns[0].starts_with("m.album_artist") {
+            sql.push(" AND m.item_id NOT IN (")
+                .push(DISC_TRACKS)
+                .push(")");
+        }
+    }
+    if !years.is_empty() {
+        // An album's year is its earliest track's year, as `attach` reports it.
+        sql.push(if groups {
+            " AND CASE WHEN member.kind='MusicAlbum' THEN (SELECT min(year) FROM songs WHERE album_id=member.id) ELSE m.year END IN ("
+        } else {
+            " AND m.year IN ("
+        });
+        let mut params = sql.separated(",");
+        for year in years {
+            params.push_bind(year);
         }
         sql.push(")");
     }
@@ -185,10 +324,13 @@ struct Tags {
     songs: i64,
     albums: i64,
     ticks: Option<i64>,
+    track_ids: String,
+    group_ids: String,
 }
 
 pub(super) async fn attach<'a>(
     db: &mut SqliteConnection,
+    user: &User,
     rows: impl Iterator<Item = &'a mut Item>,
 ) -> ApiResult<()> {
     let mut items: Vec<_> = rows
@@ -200,26 +342,39 @@ pub(super) async fn attach<'a>(
         return Ok(());
     }
     let groups = items.iter().any(|i| i.kind != "Audio");
-    let ids: Vec<_> = items.iter().map(|i| &i.id).collect();
-    let (prefix, source) = if groups {
-        (
-            MEMBERS,
-            "members member JOIN music_tracks m ON m.item_id=member.item_id",
-        )
-    } else {
-        (
-            "",
-            "(SELECT DISTINCT value id,value item_id FROM json_each(?1)) member JOIN music_tracks m ON m.item_id=member.item_id",
-        )
-    };
-    let sql=format!("{prefix} SELECT member.id,m.artist,m.artist_id,m.album_artist,m.album_artist_id,m.album,m.album_id,
+    let ids = json!(items.iter().map(|i| &i.id).collect::<Vec<_>>()).to_string();
+    let mut sql = QueryBuilder::new("");
+    if groups {
+        members(&mut sql, user);
+    }
+    sql.push(" SELECT member.id,m.artist,m.artist_id,m.album_artist,m.album_artist_id,m.album,m.album_id,
         m.track,m.disc,min(m.year) year,count(*) songs,count(DISTINCT m.album_id) albums,sum(i.duration_ticks) ticks,
-        json_group_array(DISTINCT json_object('Name',m.genre,'Id',m.genre_id)) FILTER(WHERE m.genre_id IS NOT NULL) genres
-        FROM {source} JOIN items i ON i.id=m.item_id WHERE member.id IN (SELECT value FROM json_each(?1)) GROUP BY member.id");
-    let tags = sqlx::query_as::<_, Tags>(&sql)
-        .bind(json!(ids).to_string())
-        .fetch_all(db)
-        .await?;
+        json_group_array(DISTINCT json_object('Name',m.genre,'Id',m.genre_id)) FILTER(WHERE m.genre_id IS NOT NULL) genres,
+        coalesce(max(m.provider_ids),'{}') track_ids,
+        json_object('MusicBrainzArtist',coalesce(
+                max(iif(m.artist_id=member.id,m.provider_ids->>'MusicBrainzArtist',NULL)),
+                max(iif(m.album_artist_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))),
+            'MusicBrainzAlbum',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbum',NULL)),
+            'MusicBrainzReleaseGroup',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzReleaseGroup',NULL)),
+            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids
+        FROM ");
+    if groups {
+        sql.push("members member");
+    } else {
+        sql.push("(SELECT DISTINCT value id,value item_id FROM json_each(")
+            .push_bind(ids.clone())
+            .push(")) member");
+    }
+    sql.push(" JOIN music_tracks m ON m.item_id=member.item_id JOIN items i ON i.id=m.item_id WHERE member.id IN (SELECT value FROM json_each(")
+        .push_bind(ids)
+        .push(")) GROUP BY member.id");
+    let tags: Vec<Tags> = sql.build_query_as().fetch_all(&mut *db).await?;
+    let groups: Vec<&str> = items
+        .iter()
+        .filter(|item| item.kind != "Audio")
+        .map(|item| item.id.as_str())
+        .collect();
+    let stored = crate::providers::entity_details(db, &groups).await?;
     let by_id: std::collections::HashMap<_, _> = tags.iter().map(|t| (t.id.as_str(), t)).collect();
     for item in &mut items {
         let Some(t) = by_id.get(item.id.as_str()) else {
@@ -248,6 +403,7 @@ pub(super) async fn attach<'a>(
         if matches!(item.kind.as_str(), "Audio" | ALBUM) {
             if let Some(year) = t.year {
                 data["ProductionYear"] = json!(year);
+                data["PremiereDate"] = json!(format!("{year:04}-01-01T00:00:00Z"));
             }
             let (name, id) = if item.kind == ALBUM {
                 (&t.album_artist, &t.album_artist_id)
@@ -265,10 +421,31 @@ pub(super) async fn attach<'a>(
         }
         let genres: Vec<Value> = serde_json::from_str(&t.genres)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-        if !genres.is_empty() {
+        // Jellyfin reads artist and genre genres from their own metadata, never from tracks.
+        if !genres.is_empty() && matches!(item.kind.as_str(), "Audio" | ALBUM) {
             data["Genres"] = genres.iter().map(|g| g["Name"].clone()).collect();
             data["GenreItems"] = Value::Array(genres);
         }
+        let ids = if item.kind == "Audio" {
+            &t.track_ids
+        } else {
+            &t.group_ids
+        };
+        let mut ids: serde_json::Map<String, Value> = serde_json::from_str(ids).unwrap_or_default();
+        ids.retain(|_, id| id.is_string());
+        if let Some(found) = stored.get(item.id.as_str()) {
+            for (key, value) in found.as_object().into_iter().flatten() {
+                if key == "ProviderIds" {
+                    // Applied or looked-up ids win over file tags, as in Jellyfin.
+                    for (name, id) in value.as_object().into_iter().flatten() {
+                        ids.insert(name.clone(), id.clone());
+                    }
+                } else if data.get(key).is_none() || key == "Overview" {
+                    data[key] = value.clone();
+                }
+            }
+        }
+        data["ProviderIds"] = Value::Object(ids);
         item.music = Some(data);
     }
     Ok(())
@@ -280,30 +457,61 @@ async fn list(
     Extension(kind): Extension<&'static str>,
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
+    // Jellyfin 12.4 reads includeItemTypes and mediaTypes as the kinds of item an artist
+    // must have, and ignores person filters on artist lists.
+    let names_kind = |values: &str, kinds: &[&str]| {
+        values.is_empty() || kinds.iter().any(|kind| contains(values, kind))
+    };
+    if !names_kind(
+        &q.include_item_types,
+        &["Audio", "MusicAlbum", "MusicVideo"],
+    ) || !names_kind(&q.media_types, &["Audio"])
+    {
+        return Ok(Json(
+            json!({"Items":[],"TotalRecordCount":0,"StartIndex":q.start_index}),
+        ));
+    }
+    // Artist and genre endpoints accept the rating parameter but do not apply
+    // the /Items rating filter to these virtual entities.
+    q.min_community_rating = None;
+    q.person.clear();
+    q.person_ids.clear();
     q.album_artists_only = kind == "AlbumArtist";
     q.include_item_types = if q.album_artists_only { ARTIST } else { kind }.into();
-    browse(&app, &user, q, Page::Library).await
+    q.media_types.clear();
+    // Unlike /Items, artist lists suppress the count even when all rows fit on one page.
+    let suppress_count = kind != GENRE && q.enable_total_record_count == Some(false);
+    let Json(mut page) = browse(&app, &user, q, Page::Library).await?;
+    if suppress_count {
+        page["TotalRecordCount"] = json!(0);
+    }
+    Ok(Json(page))
 }
 
-async fn lookup(app: &App, key: &str, kind: &str, by_name: bool) -> ApiResult<(String, String)> {
-    let condition = if by_name {
-        "name=? COLLATE NOCASE"
+async fn lookup(
+    app: &App,
+    user: &User,
+    key: &str,
+    kind: &str,
+    by_name: bool,
+) -> ApiResult<(String, String)> {
+    let mut sql = QueryBuilder::new("");
+    members(&mut sql, user);
+    if by_name {
+        sql.push(" SELECT id,kind FROM members WHERE name COLLATE NOCASE=")
+            .push_bind(key.to_owned());
     } else {
-        "id=?"
-    };
-    let key = if by_name {
-        key.to_owned()
-    } else {
-        key.replace('-', "").to_ascii_lowercase()
-    };
-    sqlx::query_as(&format!(
-        "{MEMBERS} SELECT id,kind FROM members WHERE {condition} AND (?2='' OR kind=?2) LIMIT 1"
-    ))
-    .bind(key)
-    .bind(kind)
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or(NOT_FOUND)
+        sql.push(" SELECT id,kind FROM members WHERE id=")
+            .push_bind(key.replace('-', "").to_ascii_lowercase());
+    }
+    if !kind.is_empty() {
+        sql.push(" AND kind=").push_bind(kind.to_owned());
+    }
+    sql.push(" LIMIT 1")
+        .build_query_as()
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(NOT_FOUND)
 }
 
 async fn named(
@@ -311,55 +519,137 @@ async fn named(
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     Path(name): Path<String>,
+    query: Browse,
 ) -> ApiResult<Json<Value>> {
-    let (id, _) = lookup(&app, &name, kind, true).await?;
-    detail(&app, &user, &id).await?.ok_or(NOT_FOUND)
+    let (id, _) = lookup(&app, &user, &name, kind, true).await?;
+    let Json(mut item) = detail(&app, &user, &id, true).await?.ok_or(NOT_FOUND)?;
+    if anonymous(&app, &user, &query).await? {
+        strip_user_fields(&mut item);
+        item.as_object_mut().unwrap().remove("RecursiveItemCount");
+    }
+    Ok(Json(item))
 }
 
-pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Json<Value>>> {
+/// A music group as a list row (`detailed` false) or as a full item detail.
+pub(super) async fn detail(
+    app: &App,
+    user: &User,
+    id: &str,
+    detailed: bool,
+) -> ApiResult<Option<Json<Value>>> {
     let query = Browse {
         ids: id.to_owned(),
         include_item_types: "MusicArtist,MusicAlbum,MusicGenre".into(),
+        fields: if detailed { "*" } else { "" }.into(),
         ..Default::default()
     };
     let Json(mut page) = browse(app, user, query, Page::Library).await?;
-    Ok(page["Items"].as_array_mut().and_then(Vec::pop).map(Json))
+    let mut item = page["Items"].as_array_mut().and_then(Vec::pop);
+    if detailed && let Some(item) = &mut item {
+        complete_detail(item);
+    }
+    Ok(item.map(Json))
 }
 
-async fn similar(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Extension(kind): Extension<&'static str>,
-    Path(id): Path<String>,
-    q: Browse,
-) -> ApiResult<Json<Value>> {
-    related(&app, &user, &id, kind, q).await
+/// Shapes a detailed music group the way Jellyfin 12.4's item-by-name and folder DTOs do.
+fn complete_detail(item: &mut Value) {
+    let kind = item["Type"].as_str().unwrap_or_default().to_owned();
+    item["LocalTrailerCount"] = json!(0);
+    item["SpecialFeatureCount"] = json!(0);
+    if kind != ALBUM {
+        for (field, value) in [
+            ("TrailerCount", 0),
+            ("MovieCount", 0),
+            ("SeriesCount", 0),
+            ("ProgramCount", 0),
+            ("EpisodeCount", 0),
+            ("ArtistCount", 0),
+            ("MusicVideoCount", 0),
+        ] {
+            item[field] = json!(value);
+        }
+    }
+    let Some(fields) = item.as_object_mut() else {
+        return;
+    };
+    match kind.as_str() {
+        GENRE => {
+            for field in [
+                "IsFolder",
+                "RunTimeTicks",
+                "RecursiveItemCount",
+                "DateLastMediaAdded",
+            ] {
+                fields.remove(field);
+            }
+            fields.insert("ParentId".into(), Value::Null);
+        }
+        ALBUM => {
+            fields.remove("AlbumCount");
+            fields.remove("SongCount");
+            let artists = |field: &str, role: &str| -> Vec<Value> {
+                fields
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|artist| {
+                        json!({"Name":artist["Name"],"Id":artist["Id"],"Role":"","Type":role})
+                    })
+                    .collect()
+            };
+            let mut people = artists("AlbumArtists", "AlbumArtist");
+            people.extend(artists("ArtistItems", "Artist"));
+            fields.insert("People".into(), json!(people));
+        }
+        _ => {}
+    }
+    if kind != GENRE {
+        let ticks = fields.get("RunTimeTicks").cloned().unwrap_or(json!(0));
+        fields.insert("CumulativeRunTimeTicks".into(), ticks);
+    }
 }
 
 pub(super) async fn related(
     app: &App,
     user: &User,
     id: &str,
-    kind: &str,
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
-    let (id, kind) = lookup(app, id, kind, false).await?;
+    let (id, kind) = lookup(app, user, id, "", false).await?;
+    let artist = kind == ARTIST;
     q.include_item_types = kind;
     q.exclude_item_ids = id.clone();
-    q.related = id;
-    browse(app, user, q, Page::Library).await
+    q.related = id.clone();
+    let remote = if artist {
+        super::ranked_similar(app, user, "MusicArtist", &id, q.clone(), Page::Library).await?
+    } else {
+        None
+    };
+    match remote {
+        Some(found) => Ok(found),
+        None => browse(app, user, q, Page::Library).await,
+    }
 }
 
 async fn mix(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    Extension(kind): Extension<&'static str>,
     Path(id): Path<String>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
-    match lookup(&app, &id, kind, false).await {
+    // All four routes use the seed's actual type, even when it differs from the URL.
+    match lookup(&app, &user, &id, "", false).await {
         Ok(seed) => instant(&app, &user, seed, q).await,
-        Err(ApiError(StatusCode::NOT_FOUND)) if kind.is_empty() => {
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            let mut video = QueryBuilder::new(
+                "SELECT 1 FROM entries WHERE kind IN ('Movie','Episode','Series') AND id=",
+            );
+            video.push_bind(id.replace('-', "").to_ascii_lowercase());
+            crate::access::restrict(&mut video, user.hidden(), "id");
+            if video.build().fetch_optional(&app.db).await?.is_some() {
+                return Ok(no_items());
+            }
             playlists::mix_from_item(&app, &user, &id, q).await
         }
         Err(error) => Err(error),
@@ -372,7 +662,7 @@ async fn genre_mix(
     Path(name): Path<String>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
-    let seed = lookup(&app, &name, GENRE, true).await?;
+    let seed = lookup(&app, &user, &name, GENRE, true).await?;
     instant(&app, &user, seed, q).await
 }
 
@@ -380,9 +670,12 @@ async fn genre_mix_id(
     State(app): State<App>,
     Extension(user): Extension<User>,
     q: Browse,
-) -> ApiResult<Json<Value>> {
-    let seed = lookup(&app, &q.id, GENRE, false).await?;
-    instant(&app, &user, seed, q).await
+) -> crate::Reply<Json<Value>> {
+    if q.id.is_empty() {
+        return Err(crate::required_error("id"));
+    }
+    let seed = lookup(&app, &user, &q.id, GENRE, false).await?;
+    Ok(instant(&app, &user, seed, q).await?)
 }
 
 async fn instant(

@@ -1,0 +1,5058 @@
+{
+  "drift": {
+    "drift_final_ms": 0.04045049445267068,
+    "drift_max_ms": 0.04045049445267068,
+    "drift_min_ms": -0.035082951399090234,
+    "drift_slope_ms_per_second": 0.00023794270302769467,
+    "http_elapsed_ms": {
+      "count": 18,
+      "max_ms": 2.768860999822209,
+      "mean_ms": 0.9051189444764733,
+      "min_ms": 0.6195200003276113,
+      "p50_ms": 0.7210899998426612,
+      "p95_ms": 1.2935710001329426,
+      "p99_ms": 2.768860999822209
+    },
+    "missing_commands": 0,
+    "probes": 18,
+    "receive_after_emitted_ms": {
+      "count": 18,
+      "max_ms": 2.061128616333008,
+      "mean_ms": 0.7392300499810113,
+      "min_ms": 0.4112720489501953,
+      "p50_ms": 0.5643367767333984,
+      "p95_ms": 1.2881755828857422,
+      "p99_ms": 2.061128616333008
+    },
+    "valid_probes": 18
+  },
+  "drift_probes": [
+    {
+      "drift_ms": 0.0,
+      "emitted_at": "2026-12-14T14:23:31.914Z",
+      "http_elapsed_ms": 0.6195200003276113,
+      "http_status": 204,
+      "index": 0,
+      "member": "sync-0",
+      "position_seconds": 0.006260395050048828,
+      "position_ticks": 0,
+      "probe_offset_seconds": 2.122761975999765,
+      "receive_after_emitted_ms": 1.2602806091308594,
+      "received_unix": 1797258211.9152603,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": -0.0015676801012887154,
+      "emitted_at": "2026-12-14T14:23:41.915Z",
+      "http_elapsed_ms": 0.7189459997789527,
+      "http_status": 204,
+      "index": 1,
+      "member": "sync-1",
+      "position_seconds": 10.006528854370117,
+      "position_ticks": 0,
+      "probe_offset_seconds": 12.123032002999935,
+      "receive_after_emitted_ms": 0.5288124084472656,
+      "received_unix": 1797258221.9155288,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.032477049899171107,
+      "emitted_at": "2026-12-14T14:23:51.915Z",
+      "http_elapsed_ms": 0.8423180001955188,
+      "http_status": 204,
+      "index": 2,
+      "member": "sync-2",
+      "position_seconds": 20.006661415100098,
+      "position_ticks": 0,
+      "probe_offset_seconds": 22.123130518999915,
+      "receive_after_emitted_ms": 0.6613731384277344,
+      "received_unix": 1797258231.9156613,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.01574396037540282,
+      "emitted_at": "2026-12-14T14:24:01.915Z",
+      "http_elapsed_ms": 0.6551270003001264,
+      "http_status": 204,
+      "index": 3,
+      "member": "sync-3",
+      "position_seconds": 30.00641131401062,
+      "position_ticks": 0,
+      "probe_offset_seconds": 32.12289715099996,
+      "receive_after_emitted_ms": 0.4112720489501953,
+      "received_unix": 1797258241.9154112,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.00536868810740998,
+      "emitted_at": "2026-12-14T14:24:11.915Z",
+      "http_elapsed_ms": 0.768869000239647,
+      "http_status": 204,
+      "index": 4,
+      "member": "sync-4",
+      "position_seconds": 40.0065643787384,
+      "position_ticks": 0,
+      "probe_offset_seconds": 42.12306059100001,
+      "receive_after_emitted_ms": 0.5643367767333984,
+      "received_unix": 1797258251.9155643,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.018524138340580976,
+      "emitted_at": "2026-12-14T14:24:21.915Z",
+      "http_elapsed_ms": 0.7136760000321374,
+      "http_status": 204,
+      "index": 5,
+      "member": "sync-0",
+      "position_seconds": 50.00648546218872,
+      "position_ticks": 0,
+      "probe_offset_seconds": 52.122968519000096,
+      "receive_after_emitted_ms": 0.48542022705078125,
+      "received_unix": 1797258261.9154854,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.01840478762460407,
+      "emitted_at": "2026-12-14T14:24:31.915Z",
+      "http_elapsed_ms": 0.7134959996619727,
+      "http_status": 204,
+      "index": 6,
+      "member": "sync-1",
+      "position_seconds": 60.00650405883789,
+      "position_ticks": 0,
+      "probe_offset_seconds": 62.12298723499998,
+      "receive_after_emitted_ms": 0.5040168762207031,
+      "received_unix": 1797258271.915504,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": -0.003430686774663627,
+      "emitted_at": "2026-12-14T14:24:41.915Z",
+      "http_elapsed_ms": 0.9295609997934662,
+      "http_status": 204,
+      "index": 7,
+      "member": "sync-2",
+      "position_seconds": 70.0068085193634,
+      "position_ticks": 0,
+      "probe_offset_seconds": 72.1233135309999,
+      "receive_after_emitted_ms": 0.8084774017333984,
+      "received_unix": 1797258281.9158084,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.011878692475875141,
+      "emitted_at": "2026-12-14T14:24:51.915Z",
+      "http_elapsed_ms": 0.7049599998936174,
+      "http_status": 204,
+      "index": 8,
+      "member": "sync-3",
+      "position_seconds": 80.0065233707428,
+      "position_ticks": 0,
+      "probe_offset_seconds": 82.12301307300004,
+      "receive_after_emitted_ms": 0.5233287811279297,
+      "received_unix": 1797258291.9155233,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.0010830390237970278,
+      "emitted_at": "2026-12-14T14:25:01.915Z",
+      "http_elapsed_ms": 0.9106950001296354,
+      "http_status": 204,
+      "index": 9,
+      "member": "sync-4",
+      "position_seconds": 90.00676393508911,
+      "position_ticks": 0,
+      "probe_offset_seconds": 92.1232644329998,
+      "receive_after_emitted_ms": 0.7638931274414062,
+      "received_unix": 1797258301.9157639,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.02491373061275226,
+      "emitted_at": "2026-12-14T14:25:11.915Z",
+      "http_elapsed_ms": 0.9264150003218674,
+      "http_status": 204,
+      "index": 10,
+      "member": "sync-0",
+      "position_seconds": 100.00681900978088,
+      "position_ticks": 0,
+      "probe_offset_seconds": 102.12329567699999,
+      "receive_after_emitted_ms": 0.8189678192138672,
+      "received_unix": 1797258311.915819,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.033872941912704846,
+      "emitted_at": "2026-12-14T14:25:21.915Z",
+      "http_elapsed_ms": 0.7995170003596286,
+      "http_status": 204,
+      "index": 11,
+      "member": "sync-1",
+      "position_seconds": 110.00658559799194,
+      "position_ticks": 0,
+      "probe_offset_seconds": 112.12305330599975,
+      "receive_after_emitted_ms": 0.5855560302734375,
+      "received_unix": 1797258321.9155855,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.03776149242185056,
+      "emitted_at": "2026-12-14T14:25:31.915Z",
+      "http_elapsed_ms": 0.8633170000393875,
+      "http_status": 204,
+      "index": 12,
+      "member": "sync-2",
+      "position_seconds": 120.00665426254272,
+      "position_ticks": 0,
+      "probe_offset_seconds": 122.12311808200002,
+      "receive_after_emitted_ms": 0.6542205810546875,
+      "received_unix": 1797258331.9156542,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.010624442438711412,
+      "emitted_at": "2026-12-14T14:25:41.915Z",
+      "http_elapsed_ms": 0.6953110000722518,
+      "http_status": 204,
+      "index": 13,
+      "member": "sync-3",
+      "position_seconds": 130.00647139549255,
+      "position_ticks": 0,
+      "probe_offset_seconds": 132.12296235199983,
+      "receive_after_emitted_ms": 0.47135353088378906,
+      "received_unix": 1797258341.9154713,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.014209254459274234,
+      "emitted_at": "2026-12-14T14:25:51.915Z",
+      "http_elapsed_ms": 0.7210899998426612,
+      "http_status": 204,
+      "index": 14,
+      "member": "sync-4",
+      "position_seconds": 140.00648951530457,
+      "position_ticks": 0,
+      "probe_offset_seconds": 142.12297688699982,
+      "receive_after_emitted_ms": 0.4894733428955078,
+      "received_unix": 1797258351.9154894,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.007808912414475344,
+      "emitted_at": "2026-12-14T14:26:01.915Z",
+      "http_elapsed_ms": 0.6468909996328875,
+      "http_status": 204,
+      "index": 15,
+      "member": "sync-0",
+      "position_seconds": 150.00642609596252,
+      "position_ticks": 0,
+      "probe_offset_seconds": 152.12291986799983,
+      "receive_after_emitted_ms": 0.4260540008544922,
+      "received_unix": 1797258361.915426,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": -0.035082951399090234,
+      "emitted_at": "2026-12-14T14:26:11.916Z",
+      "http_elapsed_ms": 2.768860999822209,
+      "http_status": 204,
+      "index": 16,
+      "member": "sync-1",
+      "position_seconds": 160.00906109809875,
+      "position_ticks": 0,
+      "probe_offset_seconds": 162.12559776199987,
+      "receive_after_emitted_ms": 2.061128616333008,
+      "received_unix": 1797258371.918061,
+      "when": "2026-12-14T14:23:31.909Z"
+    },
+    {
+      "drift_ms": 0.04045049445267068,
+      "emitted_at": "2026-12-14T14:26:21.915Z",
+      "http_elapsed_ms": 1.2935710001329426,
+      "http_status": 204,
+      "index": 17,
+      "member": "sync-2",
+      "position_seconds": 170.00728821754456,
+      "position_ticks": 0,
+      "probe_offset_seconds": 172.12374934799982,
+      "receive_after_emitted_ms": 1.2881755828857422,
+      "received_unix": 1797258381.9162881,
+      "when": "2026-12-14T14:23:31.909Z"
+    }
+  ],
+  "errors": [],
+  "events": [
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": {
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "GroupName": "Stress watch",
+          "LastUpdatedAt": "2026-12-14T14:23:30.192Z",
+          "Participants": [
+            "viewer"
+          ],
+          "State": "Idle"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "GroupJoined"
+      },
+      "kind": "GroupJoined",
+      "message": {
+        "Data": {
+          "Data": {
+            "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+            "GroupName": "Stress watch",
+            "LastUpdatedAt": "2026-12-14T14:23:30.192Z",
+            "Participants": [
+              "viewer"
+            ],
+            "State": "Idle"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "GroupJoined"
+        },
+        "MessageId": "6cb71da280eb496ead7dca0d13b89cea",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.39045441000007486,
+      "received_perf": 3779.112558784,
+      "received_unix": 1797258210.1930208
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Stop",
+        "EmittedAt": "2026-12-14T14:23:30.192Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:30.192Z"
+      },
+      "kind": "Stop",
+      "message": {
+        "Data": {
+          "Command": "Stop",
+          "EmittedAt": "2026-12-14T14:23:30.192Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:30.192Z"
+        },
+        "MessageId": "062d5d034b4344c19a568aea1511edd0",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 0.39046776499981206,
+      "received_perf": 3779.112572139,
+      "received_unix": 1797258210.193034
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "GroupName": "Stress watch",
+          "LastUpdatedAt": "2026-12-14T14:23:30.193Z",
+          "Participants": [
+            "viewer",
+            "sync-1"
+          ],
+          "State": "Idle"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "GroupJoined"
+      },
+      "kind": "GroupJoined",
+      "message": {
+        "Data": {
+          "Data": {
+            "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+            "GroupName": "Stress watch",
+            "LastUpdatedAt": "2026-12-14T14:23:30.193Z",
+            "Participants": [
+              "viewer",
+              "sync-1"
+            ],
+            "State": "Idle"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "GroupJoined"
+        },
+        "MessageId": "30e2006c34234a0d87aecbde005c1c8c",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.39134608899985324,
+      "received_perf": 3779.113450463,
+      "received_unix": 1797258210.1939125
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Stop",
+        "EmittedAt": "2026-12-14T14:23:30.193Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:30.192Z"
+      },
+      "kind": "Stop",
+      "message": {
+        "Data": {
+          "Command": "Stop",
+          "EmittedAt": "2026-12-14T14:23:30.193Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:30.192Z"
+        },
+        "MessageId": "51789654c34a4486a30065b0bc9122a4",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 0.39135750100012956,
+      "received_perf": 3779.113461875,
+      "received_unix": 1797258210.193924
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": "sync-1",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-1",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "2aa374c19f9b40d1b7632548de72ced4",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.39158683999994537,
+      "received_perf": 3779.113691214,
+      "received_unix": 1797258210.1941533
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "GroupName": "Stress watch",
+          "LastUpdatedAt": "2026-12-14T14:23:30.194Z",
+          "Participants": [
+            "viewer",
+            "sync-1",
+            "sync-2"
+          ],
+          "State": "Idle"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "GroupJoined"
+      },
+      "kind": "GroupJoined",
+      "message": {
+        "Data": {
+          "Data": {
+            "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+            "GroupName": "Stress watch",
+            "LastUpdatedAt": "2026-12-14T14:23:30.194Z",
+            "Participants": [
+              "viewer",
+              "sync-1",
+              "sync-2"
+            ],
+            "State": "Idle"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "GroupJoined"
+        },
+        "MessageId": "d40b481c6de04d3aa3ac6fb6f3a68a61",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.3919821599997704,
+      "received_perf": 3779.114086534,
+      "received_unix": 1797258210.1945488
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Stop",
+        "EmittedAt": "2026-12-14T14:23:30.194Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:30.192Z"
+      },
+      "kind": "Stop",
+      "message": {
+        "Data": {
+          "Command": "Stop",
+          "EmittedAt": "2026-12-14T14:23:30.194Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:30.192Z"
+        },
+        "MessageId": "bdbad60a83694527b4d011da8a7a0ef1",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 0.39199825000014243,
+      "received_perf": 3779.114102624,
+      "received_unix": 1797258210.1945646
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": "sync-2",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-2",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "5f9ca056b20840b7819605331cc3f68d",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.3920558280001387,
+      "received_perf": 3779.114160202,
+      "received_unix": 1797258210.1946223
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": "sync-2",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-2",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "0000eadb53a9469daece7616250a477e",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.3920779089999087,
+      "received_perf": 3779.114182283,
+      "received_unix": 1797258210.1946445
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "GroupName": "Stress watch",
+          "LastUpdatedAt": "2026-12-14T14:23:30.194Z",
+          "Participants": [
+            "viewer",
+            "sync-1",
+            "sync-2",
+            "sync-3"
+          ],
+          "State": "Idle"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "GroupJoined"
+      },
+      "kind": "GroupJoined",
+      "message": {
+        "Data": {
+          "Data": {
+            "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+            "GroupName": "Stress watch",
+            "LastUpdatedAt": "2026-12-14T14:23:30.194Z",
+            "Participants": [
+              "viewer",
+              "sync-1",
+              "sync-2",
+              "sync-3"
+            ],
+            "State": "Idle"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "GroupJoined"
+        },
+        "MessageId": "57a15c934ae04da6a8b2f741bb8c6038",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.39261877199987794,
+      "received_perf": 3779.114723146,
+      "received_unix": 1797258210.1951852
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Stop",
+        "EmittedAt": "2026-12-14T14:23:30.194Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:30.192Z"
+      },
+      "kind": "Stop",
+      "message": {
+        "Data": {
+          "Command": "Stop",
+          "EmittedAt": "2026-12-14T14:23:30.194Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:30.192Z"
+        },
+        "MessageId": "8b2df85b0e9949d3bccdac7720807a97",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 0.39264221599978555,
+      "received_perf": 3779.11474659,
+      "received_unix": 1797258210.1952085
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": "sync-3",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-3",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "f3941d4155954a7c9e74385faa234277",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.39269863199979227,
+      "received_perf": 3779.114803006,
+      "received_unix": 1797258210.195265
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": "sync-3",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-3",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "6d54eca4d0d54b379e9032f1ee666dd2",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.392711115000111,
+      "received_perf": 3779.114815489,
+      "received_unix": 1797258210.1952775
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": "sync-3",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-3",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "7a3b84759c314750a4eb7ff22a455ef5",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.3927290090000497,
+      "received_perf": 3779.114833383,
+      "received_unix": 1797258210.1952956
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "15c30b1bb60a4b5e9cfb4d2ac8ac6c71",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.39315680999970937,
+      "received_perf": 3779.115261184,
+      "received_unix": 1797258210.1957233
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "GroupName": "Stress watch",
+          "LastUpdatedAt": "2026-12-14T14:23:30.195Z",
+          "Participants": [
+            "viewer",
+            "sync-1",
+            "sync-2",
+            "sync-3",
+            "sync-4"
+          ],
+          "State": "Idle"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "GroupJoined"
+      },
+      "kind": "GroupJoined",
+      "message": {
+        "Data": {
+          "Data": {
+            "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+            "GroupName": "Stress watch",
+            "LastUpdatedAt": "2026-12-14T14:23:30.195Z",
+            "Participants": [
+              "viewer",
+              "sync-1",
+              "sync-2",
+              "sync-3",
+              "sync-4"
+            ],
+            "State": "Idle"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "GroupJoined"
+        },
+        "MessageId": "c4441f11c5374e5dad56a7c07a82c15e",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.39319360899980893,
+      "received_perf": 3779.115297983,
+      "received_unix": 1797258210.1957598
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "1b8cef2c1d97470d935ee60d726a9d1a",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.39324267999973017,
+      "received_perf": 3779.115347054,
+      "received_unix": 1797258210.1958091
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "6ad0dafb3b6e4e76be8c186655b71647",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.3932692799999131,
+      "received_perf": 3779.115373654,
+      "received_unix": 1797258210.1958356
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "ee9a544bc1714aa4a67fe1103ed8c066",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.3932876049998413,
+      "received_perf": 3779.115391979,
+      "received_unix": 1797258210.1958537
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Stop",
+        "EmittedAt": "2026-12-14T14:23:30.195Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:30.192Z"
+      },
+      "kind": "Stop",
+      "message": {
+        "Data": {
+          "Command": "Stop",
+          "EmittedAt": "2026-12-14T14:23:30.195Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:30.192Z"
+        },
+        "MessageId": "0cbb178bddbb48a8afbd6efecb0975ce",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 0.3933015309999064,
+      "received_perf": 3779.115405905,
+      "received_unix": 1797258210.1958683
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "IsPlaying": false,
+          "LastUpdate": "2026-12-14T14:23:30.602Z",
+          "PlayingItemIndex": 0,
+          "Playlist": [
+            {
+              "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+              "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+            },
+            {
+              "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+              "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+            },
+            {
+              "ItemId": "a43c10ba77435917a367982f4cf38147",
+              "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+            },
+            {
+              "ItemId": "18cd0518179d58b0a1611cb465981308",
+              "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+            }
+          ],
+          "Reason": "NewPlaylist",
+          "RepeatMode": "RepeatNone",
+          "ShuffleMode": "Sorted",
+          "StartPositionTicks": 0
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "PlayQueue"
+      },
+      "kind": "PlayQueue",
+      "message": {
+        "Data": {
+          "Data": {
+            "IsPlaying": false,
+            "LastUpdate": "2026-12-14T14:23:30.602Z",
+            "PlayingItemIndex": 0,
+            "Playlist": [
+              {
+                "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+                "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+              },
+              {
+                "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+                "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+              },
+              {
+                "ItemId": "a43c10ba77435917a367982f4cf38147",
+                "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+              },
+              {
+                "ItemId": "18cd0518179d58b0a1611cb465981308",
+                "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+              }
+            ],
+            "Reason": "NewPlaylist",
+            "RepeatMode": "RepeatNone",
+            "ShuffleMode": "Sorted",
+            "StartPositionTicks": 0
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "PlayQueue"
+        },
+        "MessageId": "c5d791b1086c4e36a9cd71d5a35f8b98",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.7997867989997758,
+      "received_perf": 3779.521891173,
+      "received_unix": 1797258210.6023538
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "IsPlaying": false,
+          "LastUpdate": "2026-12-14T14:23:30.602Z",
+          "PlayingItemIndex": 0,
+          "Playlist": [
+            {
+              "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+              "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+            },
+            {
+              "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+              "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+            },
+            {
+              "ItemId": "a43c10ba77435917a367982f4cf38147",
+              "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+            },
+            {
+              "ItemId": "18cd0518179d58b0a1611cb465981308",
+              "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+            }
+          ],
+          "Reason": "NewPlaylist",
+          "RepeatMode": "RepeatNone",
+          "ShuffleMode": "Sorted",
+          "StartPositionTicks": 0
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "PlayQueue"
+      },
+      "kind": "PlayQueue",
+      "message": {
+        "Data": {
+          "Data": {
+            "IsPlaying": false,
+            "LastUpdate": "2026-12-14T14:23:30.602Z",
+            "PlayingItemIndex": 0,
+            "Playlist": [
+              {
+                "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+                "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+              },
+              {
+                "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+                "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+              },
+              {
+                "ItemId": "a43c10ba77435917a367982f4cf38147",
+                "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+              },
+              {
+                "ItemId": "18cd0518179d58b0a1611cb465981308",
+                "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+              }
+            ],
+            "Reason": "NewPlaylist",
+            "RepeatMode": "RepeatNone",
+            "ShuffleMode": "Sorted",
+            "StartPositionTicks": 0
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "PlayQueue"
+        },
+        "MessageId": "255127b8a1454d33b66b708830928325",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.7998625709997214,
+      "received_perf": 3779.521966945,
+      "received_unix": 1797258210.6024294
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "Reason": "Play",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Play",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "bc358975443d400eab65dc806f699360",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.7998917049999363,
+      "received_perf": 3779.521996079,
+      "received_unix": 1797258210.602458
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "IsPlaying": false,
+          "LastUpdate": "2026-12-14T14:23:30.602Z",
+          "PlayingItemIndex": 0,
+          "Playlist": [
+            {
+              "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+              "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+            },
+            {
+              "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+              "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+            },
+            {
+              "ItemId": "a43c10ba77435917a367982f4cf38147",
+              "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+            },
+            {
+              "ItemId": "18cd0518179d58b0a1611cb465981308",
+              "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+            }
+          ],
+          "Reason": "NewPlaylist",
+          "RepeatMode": "RepeatNone",
+          "ShuffleMode": "Sorted",
+          "StartPositionTicks": 0
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "PlayQueue"
+      },
+      "kind": "PlayQueue",
+      "message": {
+        "Data": {
+          "Data": {
+            "IsPlaying": false,
+            "LastUpdate": "2026-12-14T14:23:30.602Z",
+            "PlayingItemIndex": 0,
+            "Playlist": [
+              {
+                "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+                "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+              },
+              {
+                "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+                "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+              },
+              {
+                "ItemId": "a43c10ba77435917a367982f4cf38147",
+                "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+              },
+              {
+                "ItemId": "18cd0518179d58b0a1611cb465981308",
+                "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+              }
+            ],
+            "Reason": "NewPlaylist",
+            "RepeatMode": "RepeatNone",
+            "ShuffleMode": "Sorted",
+            "StartPositionTicks": 0
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "PlayQueue"
+        },
+        "MessageId": "a51be89810344c53a67c3b7307657efa",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.7999789289997352,
+      "received_perf": 3779.522083303,
+      "received_unix": 1797258210.6025455
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "Reason": "Play",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Play",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "f92af47a0b62403c947c0986452680a7",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.8000124010000036,
+      "received_perf": 3779.522116775,
+      "received_unix": 1797258210.6025786
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": {
+          "IsPlaying": false,
+          "LastUpdate": "2026-12-14T14:23:30.602Z",
+          "PlayingItemIndex": 0,
+          "Playlist": [
+            {
+              "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+              "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+            },
+            {
+              "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+              "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+            },
+            {
+              "ItemId": "a43c10ba77435917a367982f4cf38147",
+              "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+            },
+            {
+              "ItemId": "18cd0518179d58b0a1611cb465981308",
+              "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+            }
+          ],
+          "Reason": "NewPlaylist",
+          "RepeatMode": "RepeatNone",
+          "ShuffleMode": "Sorted",
+          "StartPositionTicks": 0
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "PlayQueue"
+      },
+      "kind": "PlayQueue",
+      "message": {
+        "Data": {
+          "Data": {
+            "IsPlaying": false,
+            "LastUpdate": "2026-12-14T14:23:30.602Z",
+            "PlayingItemIndex": 0,
+            "Playlist": [
+              {
+                "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+                "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+              },
+              {
+                "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+                "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+              },
+              {
+                "ItemId": "a43c10ba77435917a367982f4cf38147",
+                "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+              },
+              {
+                "ItemId": "18cd0518179d58b0a1611cb465981308",
+                "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+              }
+            ],
+            "Reason": "NewPlaylist",
+            "RepeatMode": "RepeatNone",
+            "ShuffleMode": "Sorted",
+            "StartPositionTicks": 0
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "PlayQueue"
+        },
+        "MessageId": "217417a3adce4af19fa85e252de08047",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.8000367770000594,
+      "received_perf": 3779.522141151,
+      "received_unix": 1797258210.6026032
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": {
+          "Reason": "Play",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Play",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "b9e3df2fb2f8484fadc86590b67e161e",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.8000517249997756,
+      "received_perf": 3779.522156099,
+      "received_unix": 1797258210.6026182
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "Reason": "Play",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Play",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "420b46b7570b4a01a8bd3308c7d56629",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.8001636650001274,
+      "received_perf": 3779.522268039,
+      "received_unix": 1797258210.60273
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "IsPlaying": false,
+          "LastUpdate": "2026-12-14T14:23:30.602Z",
+          "PlayingItemIndex": 0,
+          "Playlist": [
+            {
+              "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+              "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+            },
+            {
+              "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+              "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+            },
+            {
+              "ItemId": "a43c10ba77435917a367982f4cf38147",
+              "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+            },
+            {
+              "ItemId": "18cd0518179d58b0a1611cb465981308",
+              "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+            }
+          ],
+          "Reason": "NewPlaylist",
+          "RepeatMode": "RepeatNone",
+          "ShuffleMode": "Sorted",
+          "StartPositionTicks": 0
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "PlayQueue"
+      },
+      "kind": "PlayQueue",
+      "message": {
+        "Data": {
+          "Data": {
+            "IsPlaying": false,
+            "LastUpdate": "2026-12-14T14:23:30.602Z",
+            "PlayingItemIndex": 0,
+            "Playlist": [
+              {
+                "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+                "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+              },
+              {
+                "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+                "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+              },
+              {
+                "ItemId": "a43c10ba77435917a367982f4cf38147",
+                "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+              },
+              {
+                "ItemId": "18cd0518179d58b0a1611cb465981308",
+                "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+              }
+            ],
+            "Reason": "NewPlaylist",
+            "RepeatMode": "RepeatNone",
+            "ShuffleMode": "Sorted",
+            "StartPositionTicks": 0
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "PlayQueue"
+        },
+        "MessageId": "2e6ab130dc194e7cb0473f3a9d3757b3",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.8001823399999921,
+      "received_perf": 3779.522286714,
+      "received_unix": 1797258210.6027486
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "Reason": "Play",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Play",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "7d33bdb8032045dea9c12653e33a1dc1",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 0.8001888419998977,
+      "received_perf": 3779.522293216,
+      "received_unix": 1797258210.602755
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:23:31.109Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:23:31.109Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "7b926536332148ff978e7d6cf654a0e8",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 1.306793265000124,
+      "received_perf": 3780.028897639,
+      "received_unix": 1797258211.1093602
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "05bb937b00444bdb9ebbfe3381a902ea",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 1.3068074419998084,
+      "received_perf": 3780.028911816,
+      "received_unix": 1797258211.1093738
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:23:31.109Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:23:31.109Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "ebb575ac0e6045c4906f98272938a075",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 1.3068357649999598,
+      "received_perf": 3780.028940139,
+      "received_unix": 1797258211.1094024
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:23:31.109Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:23:31.109Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "bb35e4c8100040149602e5ca5f8f0aaf",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 1.3068601509999098,
+      "received_perf": 3780.028964525,
+      "received_unix": 1797258211.1094265
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "a902c2c570864d73877e91da0485773d",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 1.306869517999985,
+      "received_perf": 3780.028973892,
+      "received_unix": 1797258211.1094358
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "c160ff86c35349f58d8de9e288bdaa2c",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 1.3068776029999754,
+      "received_perf": 3780.028981977,
+      "received_unix": 1797258211.1094441
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:23:31.109Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:23:31.109Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "2e18cd79d0dc4043befdc0ebb648669a",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 1.306935091000014,
+      "received_perf": 3780.029039465,
+      "received_unix": 1797258211.1095016
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "43640e3c9bb44dd5a2e1fbac9fb38809",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 1.3069813379997868,
+      "received_perf": 3780.029085712,
+      "received_unix": 1797258211.1095479
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:23:31.109Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:23:31.109Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "30c8ab46cb174d17ba28e6dfb1ab60ce",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 1.3071159799997076,
+      "received_perf": 3780.029220354,
+      "received_unix": 1797258211.109682
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "c21392a4f6e0401bb246a07a5d397292",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 1.307123873999899,
+      "received_perf": 3780.029228248,
+      "received_unix": 1797258211.1096902
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:23:31.914Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:23:31.914Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "6bb467b6896849ba9c00de7c0a979073",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 2.1126933340001415,
+      "received_perf": 3780.834797708,
+      "received_unix": 1797258211.9152603
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:23:41.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:23:41.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "e96c955d613f4e27bd52ca210ae8ff65",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 12.112961655999698,
+      "received_perf": 3790.83506603,
+      "received_unix": 1797258221.9155288
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:23:51.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:23:51.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "367922d7b1334cf2bc970345da2dccc9",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 22.11309423700004,
+      "received_perf": 3800.835198611,
+      "received_unix": 1797258231.9156613
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:24:01.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:24:01.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "88f5f31287654822876606eadd13aaa6",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 32.11284438699977,
+      "received_perf": 3810.834948761,
+      "received_unix": 1797258241.9154112
+    },
+    {
+      "client": "sync-0",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "36780bd1e7b941ec84d29dd23bb1c6e9",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 32.12307399199972,
+      "received_perf": 3810.845178366,
+      "received_unix": 1797258241.9256408
+    },
+    {
+      "client": "sync-4",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "d3161db2cf134d008065074ccdfd5e17",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 32.123093658000016,
+      "received_perf": 3810.845198032,
+      "received_unix": 1797258241.9256601
+    },
+    {
+      "client": "sync-2",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "272dd3f891c24dd3b15bf4d28504a697",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 32.12311572999988,
+      "received_perf": 3810.845220104,
+      "received_unix": 1797258241.925682
+    },
+    {
+      "client": "sync-1",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "fde79072bd1740ee91abc3ac9994128c",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 32.123139463999905,
+      "received_perf": 3810.845243838,
+      "received_unix": 1797258241.925706
+    },
+    {
+      "client": "sync-3",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "63ba05f8c8e44c44b3e2461fb41e364b",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 32.12316027299994,
+      "received_perf": 3810.845264647,
+      "received_unix": 1797258241.9257267
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:24:11.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:24:11.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "064622923add4f9dbc652d6337f73c8e",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 42.11299684699998,
+      "received_perf": 3820.835101221,
+      "received_unix": 1797258251.9155643
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:24:21.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:24:21.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "778d97fa8cd2412194cc4436376bab8a",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 52.112918289999925,
+      "received_perf": 3830.835022664,
+      "received_unix": 1797258261.9154854
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:24:31.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:24:31.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "c14cd9939f634fc2a73716cc5da0bc9f",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 62.11293677399999,
+      "received_perf": 3840.835041148,
+      "received_unix": 1797258271.915504
+    },
+    {
+      "client": "sync-0",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "ce71268c651e4d77bc10d86c43539bc7",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 62.12318350199985,
+      "received_perf": 3840.845287876,
+      "received_unix": 1797258271.9257505
+    },
+    {
+      "client": "sync-4",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "fd0c7ab04805463a8cd2f0a09ea6a5d3",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 62.123204020999765,
+      "received_perf": 3840.845308395,
+      "received_unix": 1797258271.9257705
+    },
+    {
+      "client": "sync-3",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "6084e6e4136043da8bc72fa918b6897d",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 62.12321794699983,
+      "received_perf": 3840.845322321,
+      "received_unix": 1797258271.9257843
+    },
+    {
+      "client": "sync-1",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "0640336277954c568cfc70b9eb6c5589",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 62.12324339399993,
+      "received_perf": 3840.845347768,
+      "received_unix": 1797258271.9258099
+    },
+    {
+      "client": "sync-2",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "968b18deeb3543b88e53aa9b42a150e1",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 62.123263382000005,
+      "received_perf": 3840.845367756,
+      "received_unix": 1797258271.92583
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:24:41.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:24:41.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "c45fa3dd394f4c959e9fc3ae97cb39a5",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 72.11324069900002,
+      "received_perf": 3850.835345073,
+      "received_unix": 1797258281.9158084
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:24:51.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:24:51.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "251e85509f814e77af39915f34f24d29",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 82.11295643099993,
+      "received_perf": 3860.835060805,
+      "received_unix": 1797258291.9155233
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:25:01.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:25:01.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "f4abeae657e640aa81c79e18d03e126f",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 92.1131970399997,
+      "received_perf": 3870.835301414,
+      "received_unix": 1797258301.9157639
+    },
+    {
+      "client": "sync-0",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "4325ec7a32a843ca84e0fb3a0dfe2836",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 92.12350496399995,
+      "received_perf": 3870.845609338,
+      "received_unix": 1797258301.9260724
+    },
+    {
+      "client": "sync-3",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "f3a814021ecf4e7ab58052c737392cdf",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 92.12355626999988,
+      "received_perf": 3870.845660644,
+      "received_unix": 1797258301.926123
+    },
+    {
+      "client": "sync-2",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "e8abe8105a554003a05c27490e4de6e7",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 92.12360415900002,
+      "received_perf": 3870.845708533,
+      "received_unix": 1797258301.9261706
+    },
+    {
+      "client": "sync-4",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "7bdc802e90af426c9a1f3ec40e39a574",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 92.12363874399989,
+      "received_perf": 3870.845743118,
+      "received_unix": 1797258301.9262052
+    },
+    {
+      "client": "sync-1",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "ff64273f99c848ddb595d30bf0ac972b",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 92.12366749800003,
+      "received_perf": 3870.845771872,
+      "received_unix": 1797258301.9262338
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:25:11.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:25:11.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "671a1d8dda7a4dd6bb11d7dd8f59cef0",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 102.11325196999996,
+      "received_perf": 3880.835356344,
+      "received_unix": 1797258311.915819
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:25:21.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:25:21.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "12d9c773da304db6bbac6f50e4916dce",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 112.11301865399992,
+      "received_perf": 3890.835123028,
+      "received_unix": 1797258321.9155855
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:25:31.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:25:31.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "4ce06b7cc63a48feab761be3dbd6f2c2",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 122.11308714799998,
+      "received_perf": 3900.835191522,
+      "received_unix": 1797258331.9156542
+    },
+    {
+      "client": "sync-0",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "4308060812a34574991b9fc59985e7ca",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 122.22351798599993,
+      "received_perf": 3900.94562236,
+      "received_unix": 1797258332.0260856
+    },
+    {
+      "client": "sync-2",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "a09d4594afe54706b80df2ef6576bebb",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 122.22360331599975,
+      "received_perf": 3900.94570769,
+      "received_unix": 1797258332.0261703
+    },
+    {
+      "client": "sync-3",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "91719fe12f3749aa96c263c88789afac",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 122.22365469199985,
+      "received_perf": 3900.945759066,
+      "received_unix": 1797258332.0262213
+    },
+    {
+      "client": "sync-4",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "b220eecaa8a34315b7bee31ce3802c6a",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 122.22369179199995,
+      "received_perf": 3900.945796166,
+      "received_unix": 1797258332.0262585
+    },
+    {
+      "client": "sync-1",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "5c5d2ff4c6b44b199325401a8b92bca4",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 122.22372223899993,
+      "received_perf": 3900.945826613,
+      "received_unix": 1797258332.0262887
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:25:41.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:25:41.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "af64d26e11b142f1844a0dfffe723ce5",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 132.11290432099986,
+      "received_perf": 3910.835008695,
+      "received_unix": 1797258341.9154713
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:25:51.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:25:51.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "2012a014620f476082a46a82e8b8b860",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 142.11292234199982,
+      "received_perf": 3920.835026716,
+      "received_unix": 1797258351.9154894
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:01.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:01.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "3dab820c8a79493ca46c56bb91674ec4",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 152.11285872999997,
+      "received_perf": 3930.834963104,
+      "received_unix": 1797258361.915426
+    },
+    {
+      "client": "sync-4",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "a22fa8d941dc407788e3729a68a9d20d",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 152.32340668400002,
+      "received_perf": 3931.045511058,
+      "received_unix": 1797258362.1259735
+    },
+    {
+      "client": "sync-1",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "9d2eb24fc452466a94dfc3995432bd32",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 152.32343290300014,
+      "received_perf": 3931.045537277,
+      "received_unix": 1797258362.1259995
+    },
+    {
+      "client": "sync-0",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "4a330a7e0932494b808ee6fb7c8573a3",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 152.32346280899992,
+      "received_perf": 3931.045567183,
+      "received_unix": 1797258362.1260293
+    },
+    {
+      "client": "sync-3",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "1df207756aad4fdcb792010eec534c74",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 152.3234958600001,
+      "received_perf": 3931.045600234,
+      "received_unix": 1797258362.1260624
+    },
+    {
+      "client": "sync-2",
+      "data": {},
+      "kind": "KeepAlive",
+      "message": {
+        "MessageId": "c38c77f34aa04d68bd7cdf735e8798a7",
+        "MessageType": "KeepAlive"
+      },
+      "message_type": "KeepAlive",
+      "received_offset_seconds": 152.3235109389998,
+      "received_perf": 3931.045615313,
+      "received_unix": 1797258362.1260772
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:11.916Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:11.916Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "5d36252176d84ae8ab781f8a27dc38dc",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 162.1154930319999,
+      "received_perf": 3940.837597406,
+      "received_unix": 1797258371.918061
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:21.915Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 0,
+        "When": "2026-12-14T14:23:31.909Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:21.915Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 0,
+          "When": "2026-12-14T14:23:31.909Z"
+        },
+        "MessageId": "45223f186f28469abb5f7c556eb093f5",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 172.113719468,
+      "received_perf": 3950.835823842,
+      "received_unix": 1797258381.9162881
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserLeft"
+      },
+      "kind": "UserLeft",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserLeft"
+        },
+        "MessageId": "304134bbc84441f39c1beec6297f55e1",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.1129932419999,
+      "received_perf": 3960.835097616,
+      "received_unix": 1797258391.9155605
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserLeft"
+      },
+      "kind": "UserLeft",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserLeft"
+        },
+        "MessageId": "4551bfae8a1d49aba52e1b04be957460",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.11326400899998,
+      "received_perf": 3960.835368383,
+      "received_unix": 1797258391.9158309
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": "b4a8a4295d3b40e1859650a05634616b",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "GroupLeft"
+      },
+      "kind": "GroupLeft",
+      "message": {
+        "Data": {
+          "Data": "b4a8a4295d3b40e1859650a05634616b",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "GroupLeft"
+        },
+        "MessageId": "01cd9b3ca09a4e2fae633d4c67d10b01",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.1133091329998,
+      "received_perf": 3960.835413507,
+      "received_unix": 1797258391.9158757
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserLeft"
+      },
+      "kind": "UserLeft",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserLeft"
+        },
+        "MessageId": "330fb7df20e64f0494bbbb6b3cdff741",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.1133471349999,
+      "received_perf": 3960.835451509,
+      "received_unix": 1797258391.9159138
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserLeft"
+      },
+      "kind": "UserLeft",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserLeft"
+        },
+        "MessageId": "5aacf17687bf4d8db2ac21414222e851",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.11337936500013,
+      "received_perf": 3960.835483739,
+      "received_unix": 1797258391.9159458
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "8bf4811329864849a1aadc3d7e45e8c1",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.51705139299975,
+      "received_perf": 3961.239155767,
+      "received_unix": 1797258392.3196182
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "85807bafca3c42208102f815e76478af",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.517132555,
+      "received_perf": 3961.239236929,
+      "received_unix": 1797258392.3196993
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:32.319Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:32.319Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:32.319Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:32.319Z"
+        },
+        "MessageId": "db70017e6261431698b99f6cbd44c513",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 182.51715110899977,
+      "received_perf": 3961.239255483,
+      "received_unix": 1797258392.3197176
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "Reason": "Buffer",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Buffer",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "fb35db921a6e4406bb32d7a8e723715b",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.5172128549998,
+      "received_perf": 3961.239317229,
+      "received_unix": 1797258392.3197794
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "4229ebebc70040c88d36aac7682eb3ec",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.51726534299996,
+      "received_perf": 3961.239369717,
+      "received_unix": 1797258392.3198323
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:32.319Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:32.319Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:32.319Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:32.319Z"
+        },
+        "MessageId": "83b4f7504dc3474ca53022b554bbd5ab",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 182.51729318499974,
+      "received_perf": 3961.239397559,
+      "received_unix": 1797258392.3198595
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "GroupName": "Stress watch",
+          "LastUpdatedAt": "2026-12-14T14:26:32.319Z",
+          "Participants": [
+            "viewer",
+            "sync-1",
+            "sync-2",
+            "sync-3",
+            "sync-4"
+          ],
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "GroupJoined"
+      },
+      "kind": "GroupJoined",
+      "message": {
+        "Data": {
+          "Data": {
+            "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+            "GroupName": "Stress watch",
+            "LastUpdatedAt": "2026-12-14T14:26:32.319Z",
+            "Participants": [
+              "viewer",
+              "sync-1",
+              "sync-2",
+              "sync-3",
+              "sync-4"
+            ],
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "GroupJoined"
+        },
+        "MessageId": "020b2a4cc4da4e1b96420377514948f0",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.5174210549999,
+      "received_perf": 3961.239525429,
+      "received_unix": 1797258392.3199878
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "IsPlaying": false,
+          "LastUpdate": "2026-12-14T14:23:30.602Z",
+          "PlayingItemIndex": 0,
+          "Playlist": [
+            {
+              "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+              "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+            },
+            {
+              "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+              "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+            },
+            {
+              "ItemId": "a43c10ba77435917a367982f4cf38147",
+              "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+            },
+            {
+              "ItemId": "18cd0518179d58b0a1611cb465981308",
+              "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+            }
+          ],
+          "Reason": "NewPlaylist",
+          "RepeatMode": "RepeatNone",
+          "ShuffleMode": "Sorted",
+          "StartPositionTicks": 1804099040
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "PlayQueue"
+      },
+      "kind": "PlayQueue",
+      "message": {
+        "Data": {
+          "Data": {
+            "IsPlaying": false,
+            "LastUpdate": "2026-12-14T14:23:30.602Z",
+            "PlayingItemIndex": 0,
+            "Playlist": [
+              {
+                "ItemId": "8d8f19cb07c7530db573bbc1ca230033",
+                "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e"
+              },
+              {
+                "ItemId": "ab8ce1d4f30f57a9a3d882017306f7a5",
+                "PlaylistItemId": "e0acb5559254406689fa105f46326814"
+              },
+              {
+                "ItemId": "a43c10ba77435917a367982f4cf38147",
+                "PlaylistItemId": "bdd519fdd96d46df8aa44a8e45698e65"
+              },
+              {
+                "ItemId": "18cd0518179d58b0a1611cb465981308",
+                "PlaylistItemId": "1f463ef7d74f4881a4bfcbbcd6e36388"
+              }
+            ],
+            "Reason": "NewPlaylist",
+            "RepeatMode": "RepeatNone",
+            "ShuffleMode": "Sorted",
+            "StartPositionTicks": 1804099040
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "PlayQueue"
+        },
+        "MessageId": "34bf6b9f567743da9771b3d90bdaae9f",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.51745468799982,
+      "received_perf": 3961.239559062,
+      "received_unix": 1797258392.320021
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:32.319Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:32.319Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:32.319Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:32.319Z"
+        },
+        "MessageId": "5c93a1287a22414b90e8e39672eab816",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 182.51749693700003,
+      "received_perf": 3961.239601311,
+      "received_unix": 1797258392.320063
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "Reason": "Buffer",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Buffer",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "4b6e3669c949425685bd2eb0383e91f3",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.5175048609999,
+      "received_perf": 3961.239609235,
+      "received_unix": 1797258392.3200712
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "Reason": "Buffer",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Buffer",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "1ec79cbd143a4c1baf9282417cdfba72",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.5175519899999,
+      "received_perf": 3961.239656364,
+      "received_unix": 1797258392.3201182
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": "sync-4",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserJoined"
+      },
+      "kind": "UserJoined",
+      "message": {
+        "Data": {
+          "Data": "sync-4",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserJoined"
+        },
+        "MessageId": "ccdd2c398f3a410daee7f6abbbe28f2d",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.51757891999978,
+      "received_perf": 3961.239683294,
+      "received_unix": 1797258392.3201454
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:32.319Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:32.319Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:32.319Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:32.319Z"
+        },
+        "MessageId": "5032ce18943c419590b50a47ddbc9134",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 182.51759341699972,
+      "received_perf": 3961.239697791,
+      "received_unix": 1797258392.3201597
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": {
+          "Reason": "Buffer",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Buffer",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "bdd9c2042e824c12a8dd2df4c908ad29",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.51760467799977,
+      "received_perf": 3961.239709052,
+      "received_unix": 1797258392.320171
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:32.319Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:32.319Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:32.319Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:32.319Z"
+        },
+        "MessageId": "672dfee4f85d4f6b8e4ba2fc6cd8023a",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 182.51763892200006,
+      "received_perf": 3961.239743296,
+      "received_unix": 1797258392.3202055
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "Reason": "Buffer",
+          "State": "Waiting"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Buffer",
+            "State": "Waiting"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "4f1f839196874387b2b6d8af81009a72",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 182.51766161499972,
+      "received_perf": 3961.239765989,
+      "received_unix": 1797258392.3202279
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:32.823Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.823Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:32.823Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.823Z"
+        },
+        "MessageId": "f140abf33197445fb3cf1a367355d587",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.02108930699978,
+      "received_perf": 3961.743193681,
+      "received_unix": 1797258392.8236566
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "d485ef4111fb491a99c854e2d55cca53",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.02112666699986,
+      "received_perf": 3961.743231041,
+      "received_unix": 1797258392.823693
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:32.823Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.823Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:32.823Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.823Z"
+        },
+        "MessageId": "6ca4afe640a84394a255859e1b132e9e",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.02118219099975,
+      "received_perf": 3961.743286565,
+      "received_unix": 1797258392.8237486
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "a54ab6d2749340308914cd6c52ce0e28",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.02121129499983,
+      "received_perf": 3961.743315669,
+      "received_unix": 1797258392.8237774
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:32.823Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.823Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:32.823Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.823Z"
+        },
+        "MessageId": "685c97d34e424f55ba4a4613804dd20f",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.02124911600004,
+      "received_perf": 3961.74335349,
+      "received_unix": 1797258392.8238153
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "0a71d875fac948fe894bdaa4d9a8905b",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.0212795530001,
+      "received_perf": 3961.743383927,
+      "received_unix": 1797258392.8238459
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:32.823Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.823Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:32.823Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.823Z"
+        },
+        "MessageId": "3edd01938c274ccdbe3d51a5d0e2fd83",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.0213063629999,
+      "received_perf": 3961.743410737,
+      "received_unix": 1797258392.8238728
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:32.823Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.823Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:32.823Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.823Z"
+        },
+        "MessageId": "722647d2a9b2454298662ba75ffd151f",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.02133337399982,
+      "received_perf": 3961.743437748,
+      "received_unix": 1797258392.8239
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "47d0a7fde95a4d4d8c74919fcf934ee1",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.02134709899974,
+      "received_perf": 3961.743451473,
+      "received_unix": 1797258392.8239136
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "Reason": "Ready",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Ready",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "60de5cdc6de54d76a1fcd884f7e5a6f2",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.02136038399976,
+      "received_perf": 3961.743464758,
+      "received_unix": 1797258392.8239267
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:33.630Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.630Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:33.630Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.630Z"
+        },
+        "MessageId": "544f76913db94c6dad0f07397780f99a",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.82786970899997,
+      "received_perf": 3962.549974083,
+      "received_unix": 1797258393.6304364
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "Reason": "Pause",
+          "State": "Paused"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Pause",
+            "State": "Paused"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "19128289e4914c06bf293c709bdca00b",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.8278848770001,
+      "received_perf": 3962.549989251,
+      "received_unix": 1797258393.6304512
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:33.630Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.630Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:33.630Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.630Z"
+        },
+        "MessageId": "e2fcbb314439498e90b1ca1cdd71fe39",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.8280355689999,
+      "received_perf": 3962.550139943,
+      "received_unix": 1797258393.630602
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:33.630Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.630Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:33.630Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.630Z"
+        },
+        "MessageId": "5a7fb2c2b9b94fcbb7db25597be97cd7",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.8280936179999,
+      "received_perf": 3962.550197992,
+      "received_unix": 1797258393.63066
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "Reason": "Pause",
+          "State": "Paused"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Pause",
+            "State": "Paused"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "73951b43c99d467cabcd694afd987d8d",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.82813549599996,
+      "received_perf": 3962.55023987,
+      "received_unix": 1797258393.6307018
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:33.630Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.630Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:33.630Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.630Z"
+        },
+        "MessageId": "a85727567e9b4d97b747fc75bb42f5aa",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.82815158599988,
+      "received_perf": 3962.55025596,
+      "received_unix": 1797258393.630718
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "Reason": "Pause",
+          "State": "Paused"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Pause",
+            "State": "Paused"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "4fc0f1cd2667408aa6afe376f34a64d4",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.8281893469998,
+      "received_perf": 3962.550293721,
+      "received_unix": 1797258393.6307557
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": {
+          "Reason": "Pause",
+          "State": "Paused"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Pause",
+            "State": "Paused"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "ce95eef4b8c844e5aa2d31d2e16bf39a",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.8282240919998,
+      "received_perf": 3962.550328466,
+      "received_unix": 1797258393.6307907
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:33.630Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:33.630Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:33.630Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:33.630Z"
+        },
+        "MessageId": "770d1e6f038a484e89957a4cce5e5c27",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 183.82824255700007,
+      "received_perf": 3962.550346931,
+      "received_unix": 1797258393.6308088
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "Reason": "Pause",
+          "State": "Paused"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Pause",
+            "State": "Paused"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "a32fb07e8beb4976b68ed375b67ec434",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 183.828252325,
+      "received_perf": 3962.550356699,
+      "received_unix": 1797258393.6308186
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:34.133Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:35.133Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:34.133Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:35.133Z"
+        },
+        "MessageId": "f9254dffc019436f9a0019ffdeb51c66",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 184.33162293199985,
+      "received_perf": 3963.053727306,
+      "received_unix": 1797258394.13419
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:34.133Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:35.133Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:34.133Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:35.133Z"
+        },
+        "MessageId": "0842717dcbb94ec58dc3b7e698568a6d",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 184.3316809009998,
+      "received_perf": 3963.053785275,
+      "received_unix": 1797258394.1342475
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "Reason": "Unpause",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Unpause",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "3bb766c0556c474ab256fea440d3e8d9",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 184.3317132510001,
+      "received_perf": 3963.053817625,
+      "received_unix": 1797258394.1342797
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:34.133Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:35.133Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:34.133Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:35.133Z"
+        },
+        "MessageId": "c3c11eaf541f40519c4f32abe6784a98",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 184.33174763599982,
+      "received_perf": 3963.05385201,
+      "received_unix": 1797258394.134314
+    },
+    {
+      "client": "sync-0",
+      "data": {
+        "Data": {
+          "Reason": "Unpause",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Unpause",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "fe8129ea121f42e5b3a7a91f502dba14",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 184.33178544600014,
+      "received_perf": 3963.05388982,
+      "received_unix": 1797258394.134352
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "Reason": "Unpause",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Unpause",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "a7c8247320af42898c3491ffec87418d",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 184.33179984299977,
+      "received_perf": 3963.053904217,
+      "received_unix": 1797258394.1343663
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:34.133Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:35.133Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:34.133Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:35.133Z"
+        },
+        "MessageId": "16c3551205c64ce7a7f379056c9c22d8",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 184.3318313919999,
+      "received_perf": 3963.053935766,
+      "received_unix": 1797258394.1343977
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "Reason": "Unpause",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Unpause",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "4fd1996147de4ac6bb68fe1dffc171f8",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 184.33184654099978,
+      "received_perf": 3963.053950915,
+      "received_unix": 1797258394.1344128
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:34.133Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1804099040,
+        "When": "2026-12-14T14:26:35.133Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:34.133Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1804099040,
+          "When": "2026-12-14T14:26:35.133Z"
+        },
+        "MessageId": "61086f0dd9e041f19ced615a8fc84ef9",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 184.3318760459997,
+      "received_perf": 3963.05398042,
+      "received_unix": 1797258394.1344426
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "Reason": "Unpause",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Unpause",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "8b9fa6852b3f436788e19d1076dd9597",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 184.33189216599976,
+      "received_perf": 3963.05399654,
+      "received_unix": 1797258394.1344583
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": "viewer",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserLeft"
+      },
+      "kind": "UserLeft",
+      "message": {
+        "Data": {
+          "Data": "viewer",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserLeft"
+        },
+        "MessageId": "c947be5cdfa34b71bc459828018a746b",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 184.835705211,
+      "received_perf": 3963.557809585,
+      "received_unix": 1797258394.6382723
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": "viewer",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserLeft"
+      },
+      "kind": "UserLeft",
+      "message": {
+        "Data": {
+          "Data": "viewer",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserLeft"
+        },
+        "MessageId": "1483f87fe60a4e0cba64435f5ba628ec",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 184.83574517599982,
+      "received_perf": 3963.55784955,
+      "received_unix": 1797258394.638312
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": "viewer",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserLeft"
+      },
+      "kind": "UserLeft",
+      "message": {
+        "Data": {
+          "Data": "viewer",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserLeft"
+        },
+        "MessageId": "56ff88e357d848d68ceb91fbfb4f4272",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 184.83595358599996,
+      "received_perf": 3963.55805796,
+      "received_unix": 1797258394.63852
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": "viewer",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "UserLeft"
+      },
+      "kind": "UserLeft",
+      "message": {
+        "Data": {
+          "Data": "viewer",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "UserLeft"
+        },
+        "MessageId": "4ff1288a4f364e2eb04399cdd9a15d7d",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 184.8359708580001,
+      "received_perf": 3963.558075232,
+      "received_unix": 1797258394.6385372
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:35.343Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1806192330,
+        "When": "2026-12-14T14:26:35.343Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:35.343Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1806192330,
+          "When": "2026-12-14T14:26:35.343Z"
+        },
+        "MessageId": "c95bb36d1baa44f8a771ce0b574f883a",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 185.5407579429998,
+      "received_perf": 3964.262862317,
+      "received_unix": 1797258395.343325
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "Reason": "Pause",
+          "State": "Paused"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Pause",
+            "State": "Paused"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "de0df48e4a024f6a8327e9c8ba0b4cd2",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 185.54079112499994,
+      "received_perf": 3964.262895499,
+      "received_unix": 1797258395.3433573
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:35.343Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1806192330,
+        "When": "2026-12-14T14:26:35.343Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:35.343Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1806192330,
+          "When": "2026-12-14T14:26:35.343Z"
+        },
+        "MessageId": "56c123f27c2b413c94588e3e7e4a13e7",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 185.54082084999982,
+      "received_perf": 3964.262925224,
+      "received_unix": 1797258395.3433874
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "Reason": "Pause",
+          "State": "Paused"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Pause",
+            "State": "Paused"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "dc65e259d79a4db5807fb837e4839929",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 185.54085546499982,
+      "received_perf": 3964.262959839,
+      "received_unix": 1797258395.3434217
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:35.343Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1806192330,
+        "When": "2026-12-14T14:26:35.343Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:35.343Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1806192330,
+          "When": "2026-12-14T14:26:35.343Z"
+        },
+        "MessageId": "da8a16d9dfd541aaa93a09e4b87226f4",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 185.5409758400001,
+      "received_perf": 3964.263080214,
+      "received_unix": 1797258395.3435423
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "Reason": "Pause",
+          "State": "Paused"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Pause",
+            "State": "Paused"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "96b45c2dc5e043f7b3ce480c30b98224",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 185.54098784300004,
+      "received_perf": 3964.263092217,
+      "received_unix": 1797258395.343554
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Pause",
+        "EmittedAt": "2026-12-14T14:26:35.343Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1806192330,
+        "When": "2026-12-14T14:26:35.343Z"
+      },
+      "kind": "Pause",
+      "message": {
+        "Data": {
+          "Command": "Pause",
+          "EmittedAt": "2026-12-14T14:26:35.343Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1806192330,
+          "When": "2026-12-14T14:26:35.343Z"
+        },
+        "MessageId": "fdb2a76b5d4f4f8cb9ee0ba9cdf660a8",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 185.5410144929997,
+      "received_perf": 3964.263118867,
+      "received_unix": 1797258395.343581
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "Reason": "Pause",
+          "State": "Paused"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Pause",
+            "State": "Paused"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "c15f5f34d65e4cf59de6866b2ecd2451",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 185.54102743700014,
+      "received_perf": 3964.263131811,
+      "received_unix": 1797258395.3435938
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:35.846Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1806192330,
+        "When": "2026-12-14T14:26:36.846Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:35.846Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1806192330,
+          "When": "2026-12-14T14:26:36.846Z"
+        },
+        "MessageId": "ef77d2619f7c47b8ba814e792e1d3e4d",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 186.04435944399984,
+      "received_perf": 3964.766463818,
+      "received_unix": 1797258395.8469267
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:35.846Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1806192330,
+        "When": "2026-12-14T14:26:36.846Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:35.846Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1806192330,
+          "When": "2026-12-14T14:26:36.846Z"
+        },
+        "MessageId": "2e26261de3064af8a26469e1ce53b28d",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 186.04444659699993,
+      "received_perf": 3964.766550971,
+      "received_unix": 1797258395.8470132
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:35.846Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1806192330,
+        "When": "2026-12-14T14:26:36.846Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:35.846Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1806192330,
+          "When": "2026-12-14T14:26:36.846Z"
+        },
+        "MessageId": "9661905601154f6491dbc8b072982df0",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 186.04451887200003,
+      "received_perf": 3964.766623246,
+      "received_unix": 1797258395.8470852
+    },
+    {
+      "client": "sync-4",
+      "data": {
+        "Data": {
+          "Reason": "Unpause",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Unpause",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "0935e90c1b444623b1b0222f7692377f",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 186.0445522949999,
+      "received_perf": 3964.766656669,
+      "received_unix": 1797258395.847119
+    },
+    {
+      "client": "sync-3",
+      "data": {
+        "Data": {
+          "Reason": "Unpause",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Unpause",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "595e4c81bce344d59270526eb3c3cd31",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 186.04457579900009,
+      "received_perf": 3964.766680173,
+      "received_unix": 1797258395.8471422
+    },
+    {
+      "client": "sync-1",
+      "data": {
+        "Data": {
+          "Reason": "Unpause",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Unpause",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "15bcaafbea1e4b0da557cf54906f8d9a",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 186.0446004749997,
+      "received_perf": 3964.766704849,
+      "received_unix": 1797258395.8471668
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Command": "Unpause",
+        "EmittedAt": "2026-12-14T14:26:35.846Z",
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+        "PositionTicks": 1806192330,
+        "When": "2026-12-14T14:26:36.846Z"
+      },
+      "kind": "Unpause",
+      "message": {
+        "Data": {
+          "Command": "Unpause",
+          "EmittedAt": "2026-12-14T14:26:35.846Z",
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "PlaylistItemId": "440857c91e584b63ad11ae384b06bb3e",
+          "PositionTicks": 1806192330,
+          "When": "2026-12-14T14:26:36.846Z"
+        },
+        "MessageId": "62bb7c188ed1409f97c8d4f6b59a215e",
+        "MessageType": "SyncPlayCommand"
+      },
+      "message_type": "SyncPlayCommand",
+      "received_offset_seconds": 186.04461510200008,
+      "received_perf": 3964.766719476,
+      "received_unix": 1797258395.8471816
+    },
+    {
+      "client": "sync-2",
+      "data": {
+        "Data": {
+          "Reason": "Unpause",
+          "State": "Playing"
+        },
+        "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+        "Type": "StateUpdate"
+      },
+      "kind": "StateUpdate",
+      "message": {
+        "Data": {
+          "Data": {
+            "Reason": "Unpause",
+            "State": "Playing"
+          },
+          "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+          "Type": "StateUpdate"
+        },
+        "MessageId": "81be5d04eca74eb782e2a53622ac2065",
+        "MessageType": "SyncPlayGroupUpdate"
+      },
+      "message_type": "SyncPlayGroupUpdate",
+      "received_offset_seconds": 186.0446239089997,
+      "received_perf": 3964.766728283,
+      "received_unix": 1797258395.8471904
+    }
+  ],
+  "finished_at": "2026-12-14T14:26:36.349665+00:00",
+  "leave_rejoin": {
+    "join_status": 204,
+    "leave_status": 204,
+    "ready_status": 204,
+    "seconds_to_resume_after_join": 0.5048681179996493,
+    "state_after_join": {
+      "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+      "GroupName": "Stress watch",
+      "LastUpdatedAt": "2026-12-14T14:26:32.319Z",
+      "Participants": [
+        "viewer",
+        "sync-1",
+        "sync-2",
+        "sync-3",
+        "sync-4"
+      ],
+      "State": "Waiting"
+    },
+    "state_after_leave": {
+      "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+      "GroupName": "Stress watch",
+      "LastUpdatedAt": "2026-12-14T14:26:31.915Z",
+      "Participants": [
+        "viewer",
+        "sync-1",
+        "sync-2",
+        "sync-3"
+      ],
+      "State": "Playing"
+    },
+    "state_after_ready": {
+      "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+      "GroupName": "Stress watch",
+      "LastUpdatedAt": "2026-12-14T14:26:32.823Z",
+      "Participants": [
+        "viewer",
+        "sync-1",
+        "sync-2",
+        "sync-3",
+        "sync-4"
+      ],
+      "State": "Playing"
+    },
+    "unpause_spread_after_rejoin": {
+      "clients": 5,
+      "command": "Unpause",
+      "events": 5,
+      "playlist_item_id": "440857c91e584b63ad11ae384b06bb3e",
+      "position_ticks": 1804099040,
+      "receipt_after_emitted_ms": {
+        "count": 5,
+        "max_ms": 0.9000301361083984,
+        "mean_ms": 0.7987022399902344,
+        "min_ms": 0.6566047668457031,
+        "p50_ms": 0.8153915405273438,
+        "p95_ms": 0.9000301361083984,
+        "p99_ms": 0.9000301361083984
+      },
+      "receive_spread_ms": 0.24406700003964943,
+      "samples": [
+        {
+          "client": "sync-0",
+          "received_offset_seconds": 183.02118219099975
+        },
+        {
+          "client": "sync-1",
+          "received_offset_seconds": 183.02108930699978
+        },
+        {
+          "client": "sync-2",
+          "received_offset_seconds": 183.02133337399982
+        },
+        {
+          "client": "sync-3",
+          "received_offset_seconds": 183.0213063629999
+        },
+        {
+          "client": "sync-4",
+          "received_offset_seconds": 183.02124911600004
+        }
+      ],
+      "when_minus_emitted_ms": 1000.0
+    }
+  },
+  "machine": {
+    "logical_cpus": 8
+  },
+  "owner_disconnect": {
+    "control_after_owner_status": 204,
+    "logout_status": 204,
+    "owner": "sync-0",
+    "participants_after": [
+      "sync-1",
+      "sync-2",
+      "sync-3",
+      "sync-4"
+    ],
+    "pause_spread_after_owner": {
+      "clients": 4,
+      "command": "Pause",
+      "events": 4,
+      "playlist_item_id": "440857c91e584b63ad11ae384b06bb3e",
+      "position_ticks": 1806192330,
+      "receipt_after_emitted_ms": {
+        "count": 4,
+        "max_ms": 0.5810260772705078,
+        "mean_ms": 0.4589557647705078,
+        "min_ms": 0.3249645233154297,
+        "p50_ms": 0.5424022674560547,
+        "p95_ms": 0.5810260772705078,
+        "p99_ms": 0.5810260772705078
+      },
+      "receive_spread_ms": 0.2565499999036547,
+      "samples": [
+        {
+          "client": "sync-1",
+          "received_offset_seconds": 185.54082084999982
+        },
+        {
+          "client": "sync-2",
+          "received_offset_seconds": 185.5407579429998
+        },
+        {
+          "client": "sync-3",
+          "received_offset_seconds": 185.5409758400001
+        },
+        {
+          "client": "sync-4",
+          "received_offset_seconds": 185.5410144929997
+        }
+      ],
+      "when_minus_emitted_ms": 0.0
+    },
+    "resume_after_owner_status": 204,
+    "state_after": {
+      "GroupId": "b4a8a4295d3b40e1859650a05634616b",
+      "GroupName": "Stress watch",
+      "LastUpdatedAt": "2026-12-14T14:26:34.638Z",
+      "Participants": [
+        "sync-1",
+        "sync-2",
+        "sync-3",
+        "sync-4"
+      ],
+      "State": "Playing"
+    },
+    "user_left_events": 4
+  },
+  "parameters": {
+    "binary": "/scratch/cache/swe-stress/target/release/jelly",
+    "clients": 5,
+    "duration": 180.0,
+    "media_root": "/scratch/cache/swe-stress/media/syncplay-20261214-142329-291644",
+    "media_seconds": 660,
+    "output": "benchmarks/stress_syncplay.json",
+    "port": 18142,
+    "run_dir": "/scratch/cache/swe-stress/run/syncplay-20261214-142329-291644",
+    "sample_interval": 10.0,
+    "templates": "/scratch/cache/swe-stress/media/templates"
+  },
+  "scenario": "syncplay",
+  "socket_reconnect": {
+    "member": "sync-3",
+    "pause_spread": {
+      "clients": 5,
+      "command": "Pause",
+      "events": 5,
+      "playlist_item_id": "440857c91e584b63ad11ae384b06bb3e",
+      "position_ticks": 1804099040,
+      "receipt_after_emitted_ms": {
+        "count": 5,
+        "max_ms": 0.8087158203125,
+        "mean_ms": 0.6449222564697266,
+        "min_ms": 0.4363059997558594,
+        "p50_ms": 0.659942626953125,
+        "p95_ms": 0.8087158203125,
+        "p99_ms": 0.8087158203125
+      },
+      "receive_spread_ms": 0.37284800009729224,
+      "samples": [
+        {
+          "client": "sync-1",
+          "received_offset_seconds": 183.82786970899997
+        },
+        {
+          "client": "sync-0",
+          "received_offset_seconds": 183.8280355689999
+        },
+        {
+          "client": "sync-2",
+          "received_offset_seconds": 183.82815158599988
+        },
+        {
+          "client": "sync-3",
+          "received_offset_seconds": 183.82824255700007
+        },
+        {
+          "client": "sync-4",
+          "received_offset_seconds": 183.8280936179999
+        }
+      ],
+      "when_minus_emitted_ms": 0.0
+    },
+    "pause_status": 204,
+    "reader_error_after_reconnect": null,
+    "unpause_spread": {
+      "clients": 5,
+      "command": "Unpause",
+      "events": 5,
+      "playlist_item_id": "440857c91e584b63ad11ae384b06bb3e",
+      "position_ticks": 1804099040,
+      "receipt_after_emitted_ms": {
+        "count": 5,
+        "max_ms": 1.4426708221435547,
+        "mean_ms": 1.318502426147461,
+        "min_ms": 1.190185546875,
+        "p50_ms": 1.3141632080078125,
+        "p95_ms": 1.4426708221435547,
+        "p99_ms": 1.4426708221435547
+      },
+      "receive_spread_ms": 0.2531139998609433,
+      "samples": [
+        {
+          "client": "sync-0",
+          "received_offset_seconds": 184.33162293199985
+        },
+        {
+          "client": "sync-1",
+          "received_offset_seconds": 184.3316809009998
+        },
+        {
+          "client": "sync-2",
+          "received_offset_seconds": 184.3318313919999
+        },
+        {
+          "client": "sync-3",
+          "received_offset_seconds": 184.33174763599982
+        },
+        {
+          "client": "sync-4",
+          "received_offset_seconds": 184.3318760459997
+        }
+      ],
+      "when_minus_emitted_ms": 1000.0
+    },
+    "unpause_status": 204
+  },
+  "started_at": "2026-12-14T14:23:29.802516+00:00",
+  "startup": {
+    "group_id": "b4a8a4295d3b40e1859650a05634616b",
+    "initial_unpause_spread": {
+      "clients": 5,
+      "command": "Unpause",
+      "events": 5,
+      "playlist_item_id": "440857c91e584b63ad11ae384b06bb3e",
+      "position_ticks": 0,
+      "receipt_after_emitted_ms": {
+        "count": 5,
+        "max_ms": 0.6821155548095703,
+        "mean_ms": 0.4745960235595703,
+        "min_ms": 0.36025047302246094,
+        "p50_ms": 0.4265308380126953,
+        "p95_ms": 0.6821155548095703,
+        "p99_ms": 0.6821155548095703
+      },
+      "receive_spread_ms": 0.3227149995836953,
+      "samples": [
+        {
+          "client": "sync-2",
+          "received_offset_seconds": 1.306793265000124
+        },
+        {
+          "client": "sync-3",
+          "received_offset_seconds": 1.3068357649999598
+        },
+        {
+          "client": "sync-1",
+          "received_offset_seconds": 1.3068601509999098
+        },
+        {
+          "client": "sync-0",
+          "received_offset_seconds": 1.306935091000014
+        },
+        {
+          "client": "sync-4",
+          "received_offset_seconds": 1.3071159799997076
+        }
+      ],
+      "when_minus_emitted_ms": 799.9999523162842
+    },
+    "playing_item": "440857c91e584b63ad11ae384b06bb3e",
+    "queue_items": [
+      "8d8f19cb07c7530db573bbc1ca230033",
+      "ab8ce1d4f30f57a9a3d882017306f7a5",
+      "a43c10ba77435917a367982f4cf38147",
+      "18cd0518179d58b0a1611cb465981308"
+    ]
+  },
+  "syncplay_http": {
+    "count": 42,
+    "max_ms": 2.768860999822209,
+    "mean_ms": 0.7597677857098634,
+    "min_ms": 0.2786009999908856,
+    "operations": [
+      {
+        "elapsed_ms": 0.7709729998168768,
+        "error": null,
+        "member": "sync-0",
+        "path": "/SyncPlay/New",
+        "status": 200
+      },
+      {
+        "elapsed_ms": 0.8793759998297901,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Join",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.613417999829835,
+        "error": null,
+        "member": "sync-2",
+        "path": "/SyncPlay/Join",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.3875760003211326,
+        "error": null,
+        "member": "sync-3",
+        "path": "/SyncPlay/Join",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.525342999935674,
+        "error": null,
+        "member": "sync-4",
+        "path": "/SyncPlay/Join",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.7134960001167201,
+        "error": null,
+        "member": "sync-0",
+        "path": "/SyncPlay/Ping",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.3710949999913282,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Ping",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.39261499978238135,
+        "error": null,
+        "member": "sync-2",
+        "path": "/SyncPlay/Ping",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.3524700000525627,
+        "error": null,
+        "member": "sync-3",
+        "path": "/SyncPlay/Ping",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.3685799997583672,
+        "error": null,
+        "member": "sync-4",
+        "path": "/SyncPlay/Ping",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.8599499997217208,
+        "error": null,
+        "member": "sync-0",
+        "path": "/SyncPlay/SetNewQueue",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.7298470000023372,
+        "error": null,
+        "member": "sync-0",
+        "path": "/SyncPlay/Ready",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 1.6379670000787883,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Ready",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.3634610002336558,
+        "error": null,
+        "member": "sync-2",
+        "path": "/SyncPlay/Ready",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.2786009999908856,
+        "error": null,
+        "member": "sync-3",
+        "path": "/SyncPlay/Ready",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.6376840001394157,
+        "error": null,
+        "member": "sync-4",
+        "path": "/SyncPlay/Ready",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.6195200003276113,
+        "error": null,
+        "member": "sync-0",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.7189459997789527,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.8423180001955188,
+        "error": null,
+        "member": "sync-2",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.6551270003001264,
+        "error": null,
+        "member": "sync-3",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.768869000239647,
+        "error": null,
+        "member": "sync-4",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.7136760000321374,
+        "error": null,
+        "member": "sync-0",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.7134959996619727,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.9295609997934662,
+        "error": null,
+        "member": "sync-2",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.7049599998936174,
+        "error": null,
+        "member": "sync-3",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.9106950001296354,
+        "error": null,
+        "member": "sync-4",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.9264150003218674,
+        "error": null,
+        "member": "sync-0",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.7995170003596286,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.8633170000393875,
+        "error": null,
+        "member": "sync-2",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.6953110000722518,
+        "error": null,
+        "member": "sync-3",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.7210899998426612,
+        "error": null,
+        "member": "sync-4",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.6468909996328875,
+        "error": null,
+        "member": "sync-0",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 2.768860999822209,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 1.2935710001329426,
+        "error": null,
+        "member": "sync-2",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.855191000027844,
+        "error": null,
+        "member": "sync-4",
+        "path": "/SyncPlay/Leave",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.6741709999005252,
+        "error": null,
+        "member": "sync-4",
+        "path": "/SyncPlay/Join",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.41959500003940775,
+        "error": null,
+        "member": "sync-4",
+        "path": "/SyncPlay/Ready",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.4631969995898544,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Pause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.729626000065764,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 1.2863269998888427,
+        "error": null,
+        "member": "sync-0",
+        "path": "/Sessions/Logout",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.6087790002311522,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Pause",
+        "status": 204
+      },
+      {
+        "elapsed_ms": 0.6987679998928797,
+        "error": null,
+        "member": "sync-1",
+        "path": "/SyncPlay/Unpause",
+        "status": 204
+      }
+    ],
+    "p50_ms": 0.7134959996619727,
+    "p95_ms": 1.2935710001329426,
+    "p99_ms": 2.768860999822209,
+    "requests": 42,
+    "statuses": {
+      "200": 1,
+      "204": 41
+    }
+  }
+}

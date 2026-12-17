@@ -1,0 +1,263 @@
+//! Which catalog entries an account may see.
+//!
+//! `Limits` holds the `UserPolicy` fields that hide items: library folders, the parental rating
+//! ceiling, unrated item types and tags. Each request turns them into one JSON document, and
+//! `HIDDEN` reads that document to list the entries the account may not see. Every query over
+//! `entries` excludes that list, and a lookup of a hidden id answers 404, as Jellyfin 12.4 does.
+//! An account without limits gets no document, and its queries are unchanged.
+//!
+//! The rules follow Jellyfin 12.4, administrators included. An item uses its own
+//! `OfficialRating`, else its season's, else its series'. Tags add up the same way, and extras use
+//! their owner's. Movies belong to the Movies library, songs to Music, and shows to TV Shows. An
+//! extra library holds the files under its paths.
+
+mod ratings;
+
+use crate::{
+    ApiError, ApiResult,
+    library::{MOVIES, MUSIC, TV},
+};
+use axum::http::StatusCode;
+use serde_json::json;
+use sqlx::{QueryBuilder, Sqlite, SqliteExecutor};
+use std::sync::{Arc, LazyLock};
+
+pub use ratings::score;
+
+/// `BlockUnratedItems` values Jelly can enforce.
+pub const UNRATED_KINDS: [&str; 6] = ["Movie", "Trailer", "Series", "Music", "Book", "Other"];
+
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub struct Limits {
+    pub all_folders: bool,
+    #[sqlx(json)]
+    pub enabled_folders: Vec<String>,
+    pub max_parental_rating: Option<i32>,
+    pub max_parental_sub_rating: Option<i32>,
+    #[sqlx(json)]
+    pub block_unrated_items: Vec<String>,
+    #[sqlx(json)]
+    pub blocked_tags: Vec<String>,
+    #[sqlx(json)]
+    pub allowed_tags: Vec<String>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            all_folders: true,
+            enabled_folders: Vec::new(),
+            max_parental_rating: None,
+            max_parental_sub_rating: None,
+            block_unrated_items: Vec::new(),
+            blocked_tags: Vec::new(),
+            allowed_tags: Vec::new(),
+        }
+    }
+}
+
+/// Columns of `users` that hold `Limits`, for `ALTER TABLE` and `SELECT`.
+pub const COLUMNS: [(&str, &str); 7] = [
+    ("all_folders", "INTEGER NOT NULL DEFAULT 1"),
+    ("enabled_folders", "TEXT NOT NULL DEFAULT '[]'"),
+    ("max_parental_rating", "INTEGER"),
+    ("max_parental_sub_rating", "INTEGER"),
+    ("block_unrated_items", "TEXT NOT NULL DEFAULT '[]'"),
+    ("blocked_tags", "TEXT NOT NULL DEFAULT '[]'"),
+    ("allowed_tags", "TEXT NOT NULL DEFAULT '[]'"),
+];
+
+impl Limits {
+    fn is_open(&self) -> bool {
+        self.all_folders
+            && self.max_parental_rating.is_none()
+            && self.block_unrated_items.is_empty()
+            && self.blocked_tags.is_empty()
+            && self.allowed_tags.is_empty()
+    }
+
+    /// Whether a library view, the Collections folder included, is open to the account.
+    pub fn folder(&self, id: &str) -> bool {
+        self.all_folders || self.enabled_folders.iter().any(|folder| folder == id)
+    }
+
+    /// The document `HIDDEN` reads, or `None` when every entry is visible. Rating names are
+    /// scored here, so the query compares the names the catalog holds right now.
+    pub async fn document(&self, db: impl SqliteExecutor<'_>) -> sqlx::Result<Option<Arc<str>>> {
+        if self.is_open() {
+            return Ok(None);
+        }
+        let names: Vec<String> =
+            if self.max_parental_rating.is_some() || !self.block_unrated_items.is_empty() {
+                sqlx::query_scalar("SELECT DISTINCT name FROM facets WHERE kind='OfficialRating'")
+                    .fetch_all(db)
+                    .await?
+            } else {
+                Vec::new()
+            };
+        let (mut unrated, mut allowed) = (Vec::new(), Vec::new());
+        for name in names {
+            match score(&name) {
+                None => unrated.push(name),
+                Some(score) => {
+                    if ratings::allows(
+                        self.max_parental_rating,
+                        self.max_parental_sub_rating,
+                        score,
+                    ) {
+                        allowed.push(name);
+                    }
+                }
+            }
+        }
+        let tags = |names: &[String]| -> Vec<String> {
+            names
+                .iter()
+                .map(|name| crate::metadata::facet_id("Tag", name))
+                .collect()
+        };
+        let document = json!({
+            "folders": (!self.all_folders).then_some(&self.enabled_folders),
+            "unrated": unrated,
+            "allowed": self.max_parental_rating.map(|_| allowed),
+            "block": self.block_unrated_items,
+            "blocked": tags(&self.blocked_tags),
+            "tags": tags(&self.allowed_tags),
+        });
+        Ok(Some(document.to_string().into()))
+    }
+}
+
+// The entries hidden by the document bound between HEAD and TAIL. `x.chain` lists the entry, the
+// extra's owner, the season and the series, whose tags the entry inherits. `x.rating` is the first
+// rating along that chain.
+const HEAD: &str = "SELECT x.id FROM (SELECT e.id, p.doc, coalesce(o.kind,e.kind) subject,
+    CASE WHEN ex.kind='Trailer' THEN 'Trailer' WHEN ex.child IS NOT NULL THEN 'Other'
+        WHEN e.kind IN ('Series','Season','Episode') THEN 'Series'
+        WHEN e.kind='Audio' THEN 'Music' ELSE 'Movie' END unrated,
+    json_array(e.id, o.id,
+        CASE WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END,
+        coalesce(o.series_id,e.series_id)) chain,
+    coalesce((SELECT name FROM facets WHERE owner=e.id AND kind='OfficialRating'),
+        (SELECT name FROM facets WHERE owner=o.id AND kind='OfficialRating'),
+        (SELECT name FROM facets WHERE kind='OfficialRating' AND owner=CASE
+            WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END),
+        (SELECT name FROM facets WHERE owner=coalesce(o.series_id,e.series_id) AND kind='OfficialRating')) rating
+    FROM entries e LEFT JOIN extras ex ON ex.child=e.id LEFT JOIN entries o ON o.id=ex.owner,
+    (SELECT ";
+
+static TAIL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        " AS doc) p) x WHERE (
+    (json_type(x.doc,'$.folders')='array'
+        AND CASE x.subject WHEN 'Movie' THEN '{MOVIES}' WHEN 'Audio' THEN '{MUSIC}' ELSE '{TV}' END
+            NOT IN (SELECT value FROM json_each(x.doc,'$.folders'))
+        AND NOT EXISTS(SELECT 1 FROM virtual_folders f JOIN json_each(f.paths) path
+            JOIN entries m ON m.id=x.id OR m.series_id=x.id OR m.parent_id=x.id
+            JOIN items i ON i.id=m.id AND instr(i.path,path.value || '/')=1
+            WHERE f.id IN (SELECT value FROM json_each(x.doc,'$.folders')) AND f.options->>'Enabled'=1
+            AND (f.kind='unknown' OR f.kind='movies' AND m.kind='Movie'
+                OR f.kind='music' AND m.kind='Audio' OR f.kind='tvshows' AND m.kind='Episode')))
+    OR EXISTS(SELECT 1 FROM json_each(x.chain) c JOIN facets t ON t.owner=c.value AND t.kind='Tag'
+        WHERE t.entity_id IN (SELECT value FROM json_each(x.doc,'$.blocked')))
+    OR (json_array_length(x.doc,'$.tags')>0 AND NOT EXISTS(SELECT 1 FROM json_each(x.chain) c
+        JOIN facets t ON t.owner=c.value AND t.kind='Tag'
+        WHERE t.entity_id IN (SELECT value FROM json_each(x.doc,'$.tags'))))
+    OR CASE WHEN x.rating IS NULL OR x.rating IN (SELECT value FROM json_each(x.doc,'$.unrated'))
+        THEN x.unrated IN (SELECT value FROM json_each(x.doc,'$.block'))
+        ELSE json_type(x.doc,'$.allowed')='array'
+            AND x.rating NOT IN (SELECT value FROM json_each(x.doc,'$.allowed')) END)"
+    )
+});
+
+/// `AND column NOT IN (hidden entries)` for queries written as text, reading the document from
+/// `parameter`, such as `?` or `?5`.
+pub fn clause(column: &str, parameter: &str) -> String {
+    format!(" AND {column} NOT IN ({HEAD}{parameter}{})", TAIL.as_str())
+}
+
+/// Adds `AND column NOT IN (hidden entries)` when the account has limits.
+pub fn restrict(sql: &mut QueryBuilder<'_, Sqlite>, hidden: Option<&Arc<str>>, column: &str) {
+    if let Some(document) = hidden {
+        sql.push(" AND ")
+            .push(column)
+            .push(" NOT IN (")
+            .push(HEAD)
+            .push_bind(document.to_string())
+            .push(TAIL.as_str())
+            .push(")");
+    }
+}
+
+/// 404 when `id` is an entry the account may not see. Other ids pass.
+pub async fn check(
+    db: impl SqliteExecutor<'_>,
+    hidden: Option<&Arc<str>>,
+    id: &str,
+) -> ApiResult<()> {
+    let Some(document) = hidden else {
+        return Ok(());
+    };
+    let found: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS({HEAD}?{} AND x.id=?)",
+        TAIL.as_str()
+    ))
+    .bind(document.to_string())
+    .bind(id.replace('-', "").to_ascii_lowercase())
+    .fetch_one(db)
+    .await?;
+    if found {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    Ok(())
+}
+
+/// The item a request path names, such as `/Videos/{id}/stream` or `/Users/{userId}/Items/{id}`.
+/// The session middleware checks it, so every item route answers 404 for a hidden entry.
+pub fn path_item(path: &str) -> Option<String> {
+    let mut parts = path.trim_start_matches('/').split('/');
+    let first = parts.next()?.to_ascii_lowercase();
+    let id = match first.as_str() {
+        "items" | "videos" | "audio" | "useritems" | "userfavoriteitems" | "userplayeditems"
+        | "mediasegments" | "shows" | "movies" | "trailers" | "songs" => parts.next()?,
+        "users" => {
+            parts.next()?;
+            match parts.next()?.to_ascii_lowercase().as_str() {
+                "items" | "favoriteitems" | "playeditems" | "playingitems" => parts.next()?,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    uuid::Uuid::parse_str(id)
+        .ok()
+        .map(|id| id.simple().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_routes_name_their_item() {
+        let id = "7a0c5a42c34541b1b27f3dc265cad5f5";
+        for path in [
+            "/Videos/7A0C5A42-C345-41B1-B27F-3DC265CAD5F5/stream.mp4",
+            "/Items/7a0c5a42c34541b1b27f3dc265cad5f5",
+            "/Users/ab/Items/7a0c5a42c34541b1b27f3dc265cad5f5/Intros",
+            "/UserPlayedItems/7a0c5a42c34541b1b27f3dc265cad5f5",
+            "/Audio/7a0c5a42c34541b1b27f3dc265cad5f5/universal",
+            "/Shows/7a0c5a42c34541b1b27f3dc265cad5f5/Episodes",
+        ] {
+            assert_eq!(path_item(path).as_deref(), Some(id), "{path}");
+        }
+        for path in [
+            "/Items/Latest",
+            "/Shows/NextUp",
+            "/Users/Me",
+            "/Library/MediaFolders",
+        ] {
+            assert_eq!(path_item(path), None, "{path}");
+        }
+    }
+}

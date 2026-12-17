@@ -1,0 +1,1045 @@
+{
+  "bytes_total": 344064,
+  "confirmation": {
+    "bytes_total": 229376,
+    "elapsed_seconds": 9.103344039000149,
+    "first_byte_ms": {
+      "count": 2,
+      "max_ms": 43.45892299988918,
+      "mean_ms": 22.343360500144627,
+      "min_ms": 1.227798000400071,
+      "p50_ms": 1.227798000400071,
+      "p95_ms": 43.45892299988918,
+      "p99_ms": 43.45892299988918
+    },
+    "header_ms": {
+      "count": 2,
+      "max_ms": 36.746636999851034,
+      "mean_ms": 18.947939000099723,
+      "min_ms": 1.149241000348411,
+      "p50_ms": 1.149241000348411,
+      "p95_ms": 36.746636999851034,
+      "p99_ms": 36.746636999851034
+    },
+    "statuses": {
+      "200": 2
+    },
+    "stream_errors": 0,
+    "streams": [
+      {
+        "bytes": 163840,
+        "chunks": 10,
+        "effective_bytes_per_second": 19669.294166588938,
+        "headers": {
+          "accept-ranges": "bytes",
+          "content-length": "12363733",
+          "content-type": "video/mp4",
+          "date": "Mon, 14 Dec 2026 14:41:23 GMT"
+        },
+        "label": "direct-0",
+        "path": "/Videos/8d8f19cb07c7530db573bbc1ca230033/stream.mp4",
+        "seconds": 8.329734591000488,
+        "status": 200,
+        "time_to_first_byte_ms": 1.227798000400071,
+        "time_to_headers_ms": 1.149241000348411
+      },
+      {
+        "bytes": 65536,
+        "chunks": 4,
+        "effective_bytes_per_second": 7199.934891477224,
+        "headers": {
+          "cache-control": "no-store",
+          "content-type": "audio/mpeg",
+          "date": "Mon, 14 Dec 2026 14:41:23 GMT",
+          "transfer-encoding": "chunked"
+        },
+        "label": "transcode-0",
+        "path": "/Audio/2124f742bc115c5ca34c08128769d3d1/universal",
+        "seconds": 9.102304533000279,
+        "status": 200,
+        "time_to_first_byte_ms": 43.45892299988918,
+        "time_to_headers_ms": 36.746636999851034
+      }
+    ]
+  },
+  "direct": [
+    {
+      "bytes": 245760,
+      "chunks": 15,
+      "effective_bytes_per_second": 19669.42153074244,
+      "headers": {
+        "accept-ranges": "bytes",
+        "content-length": "12363733",
+        "content-type": "video/mp4",
+        "date": "Mon, 14 Dec 2026 14:41:04 GMT"
+      },
+      "label": "direct-0",
+      "path": "/Videos/8d8f19cb07c7530db573bbc1ca230033/stream.mp4",
+      "seconds": 12.494520981000278,
+      "status": 200,
+      "time_to_first_byte_ms": 4.027658999802952,
+      "time_to_headers_ms": 3.8767759997426765
+    }
+  ],
+  "elapsed_seconds": 13.660049050999987,
+  "errors": [],
+  "finished_at": "2026-12-14T14:41:38.790153+00:00",
+  "first_byte_ms": {
+    "count": 2,
+    "max_ms": 46.37073199955921,
+    "mean_ms": 25.199195499681082,
+    "min_ms": 4.027658999802952,
+    "p50_ms": 4.027658999802952,
+    "p95_ms": 46.37073199955921,
+    "p99_ms": 46.37073199955921
+  },
+  "header_ms": {
+    "count": 2,
+    "max_ms": 40.560624999670836,
+    "mean_ms": 22.218700499706756,
+    "min_ms": 3.8767759997426765,
+    "p50_ms": 3.8767759997426765,
+    "p95_ms": 40.560624999670836,
+    "p99_ms": 40.560624999670836
+  },
+  "machine": {
+    "load_average": [
+      1.35888671875,
+      1.19677734375,
+      1.8603515625
+    ],
+    "logical_cpus": 8
+  },
+  "machine_at_finish": {
+    "load_average": [
+      2.310546875,
+      1.48291015625,
+      1.93310546875
+    ],
+    "logical_cpus": 8
+  },
+  "monitor_samples": [
+    {
+      "cpu_ticks": 5,
+      "fd_count": 16,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 36148,
+      "threads": 13,
+      "time": 1797259263.024117
+    },
+    {
+      "cpu_ticks": 5,
+      "fd_count": 16,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 36148,
+      "threads": 13,
+      "time": 1797259263.5254972
+    },
+    {
+      "cpu_ticks": 6,
+      "fd_count": 16,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 36664,
+      "threads": 13,
+      "time": 1797259264.027786
+    },
+    {
+      "cpu_ticks": 11,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "R",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259264.5291102
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259265.0304484
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259265.532041
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259266.0335245
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259266.5352705
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259267.0366266
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259267.5382378
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259268.0397184
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259268.541213
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259269.0426507
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259269.5439885
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259270.0454016
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259270.5481644
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259271.0504827
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259271.5528908
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259272.054209
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259272.555614
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259273.056959
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38200,
+      "threads": 15,
+      "time": 1797259273.5582206
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259274.0598295
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259274.5613897
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259275.0629554
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259275.564283
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259276.0657036
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 23,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259276.567016
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 23,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259277.0682778
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 23,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259277.5695643
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259278.0709538
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259278.5844328
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259279.0857797
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259279.58707
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259280.088431
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259280.589924
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259281.0913765
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259281.5929182
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259282.0941973
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259282.5954578
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259283.0968144
+    },
+    {
+      "cpu_ticks": 14,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "Z",
+      "missing": false,
+      "rss_kib": 38328,
+      "threads": 13,
+      "time": 1797259283.5980814
+    },
+    {
+      "cpu_ticks": 18,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "R",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259284.0994964
+    },
+    {
+      "cpu_ticks": 21,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "R",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259284.6006753
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259285.1019883
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259285.6034405
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259286.1047723
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259286.6061778
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259287.107359
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259287.608558
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259288.109813
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259288.610966
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259289.1122646
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259289.6134717
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259290.114537
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259290.6158335
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259291.117141
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 25,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259291.6183748
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 23,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259292.1196263
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 23,
+      "fd_size": 64,
+      "ffmpeg_children": 1,
+      "ffmpeg_states": "S",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259292.6211972
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259293.1223567
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 15,
+      "time": 1797259293.6235483
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259294.1248982
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259294.6261175
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259295.1275067
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259295.6288347
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259296.1300492
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259296.631352
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259297.1324277
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259297.6335442
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259298.1347928
+    },
+    {
+      "cpu_ticks": 23,
+      "fd_count": 20,
+      "fd_size": 64,
+      "ffmpeg_children": 0,
+      "ffmpeg_states": "",
+      "missing": false,
+      "rss_kib": 38756,
+      "threads": 13,
+      "time": 1797259298.6363335
+    }
+  ],
+  "parameters": {
+    "audio_bitrate": 64000,
+    "binary": "/scratch/cache/swe-stress/target/release/jelly",
+    "confirmation_seconds": 8.0,
+    "direct_streams": 1,
+    "duration": 12.0,
+    "media_root": "/scratch/cache/swe-stress/media/playback-20261214-144102-310035",
+    "media_seconds": 660,
+    "monitor_interval": 0.5,
+    "output": "/scratch/cache/swe-stress/run/playback-zombie-repeat.json",
+    "port": 18145,
+    "run_dir": "/scratch/cache/swe-stress/run/playback-20261214-144102-310035",
+    "settle_seconds": 6.0,
+    "templates": "/scratch/cache/swe-stress/media/templates",
+    "transcodes": 1
+  },
+  "resources": {
+    "after_first_burst": {
+      "fd_count": 20,
+      "rss_kib": 38328,
+      "samples": 2,
+      "threads": 13
+    },
+    "baseline": {
+      "fd_count": 16,
+      "rss_kib": 36148,
+      "samples": 1,
+      "threads": 13
+    },
+    "delta_baseline_to_final": {
+      "fd_count": 4,
+      "rss_kib": 2608,
+      "threads": 0
+    },
+    "delta_first_burst_to_repeated_final": {
+      "fd_count": 0,
+      "rss_kib": 428,
+      "threads": 0
+    },
+    "ffmpeg_zero_confirmed": true,
+    "final": {
+      "fd_count": 20,
+      "rss_kib": 38756,
+      "samples": 2,
+      "threads": 13
+    },
+    "monitor": {
+      "final_fd_count": 20,
+      "final_rss_kib": 38756,
+      "final_threads": 13,
+      "peak_fd_count": 25,
+      "peak_ffmpeg_children": 1,
+      "peak_rss_kib": 38756,
+      "peak_threads": 15,
+      "samples": 72,
+      "samples_with_zombie_ffmpeg": 12
+    },
+    "seconds_until_no_ffmpeg_after_close": 0.3325529098510742,
+    "seconds_until_no_ffmpeg_after_main_close": 15.43613600730896
+  },
+  "scenario": "sustained_playback",
+  "server_log": {
+    "contains_database_error": false,
+    "contains_ffmpeg_error": false,
+    "contains_panic": false
+  },
+  "started_at": "2026-12-14T14:41:02.879998+00:00",
+  "statuses": {
+    "200": 2
+  },
+  "stream_errors": 0,
+  "streams": [
+    {
+      "bytes": 245760,
+      "chunks": 15,
+      "effective_bytes_per_second": 19669.42153074244,
+      "headers": {
+        "accept-ranges": "bytes",
+        "content-length": "12363733",
+        "content-type": "video/mp4",
+        "date": "Mon, 14 Dec 2026 14:41:04 GMT"
+      },
+      "label": "direct-0",
+      "path": "/Videos/8d8f19cb07c7530db573bbc1ca230033/stream.mp4",
+      "seconds": 12.494520981000278,
+      "status": 200,
+      "time_to_first_byte_ms": 4.027658999802952,
+      "time_to_headers_ms": 3.8767759997426765
+    },
+    {
+      "bytes": 98304,
+      "chunks": 6,
+      "effective_bytes_per_second": 7199.947713368023,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "audio/mpeg",
+        "date": "Mon, 14 Dec 2026 14:41:04 GMT",
+        "transfer-encoding": "chunked"
+      },
+      "label": "transcode-0",
+      "path": "/Audio/2124f742bc115c5ca34c08128769d3d1/universal",
+      "seconds": 13.65343248499994,
+      "status": 200,
+      "time_to_first_byte_ms": 46.37073199955921,
+      "time_to_headers_ms": 40.560624999670836
+    }
+  ],
+  "transcode": [
+    {
+      "bytes": 98304,
+      "chunks": 6,
+      "effective_bytes_per_second": 7199.947713368023,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "audio/mpeg",
+        "date": "Mon, 14 Dec 2026 14:41:04 GMT",
+        "transfer-encoding": "chunked"
+      },
+      "label": "transcode-0",
+      "path": "/Audio/2124f742bc115c5ca34c08128769d3d1/universal",
+      "seconds": 13.65343248499994,
+      "status": 200,
+      "time_to_first_byte_ms": 46.37073199955921,
+      "time_to_headers_ms": 40.560624999670836
+    }
+  ],
+  "video_fixture": {
+    "bytes": 12363733,
+    "duration_seconds": 660.0
+  }
+}

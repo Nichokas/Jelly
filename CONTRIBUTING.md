@@ -45,6 +45,21 @@ To compare ordered search results, movie metadata, and genre, studio, and people
 JFRS_UPSTREAM=/path/to/jellyfin python3 scripts/search_parity.py
 ```
 
+With the release build available, compare playback, library access, TV navigation, music ordering and client requests on both servers.
+
+```bash
+export JFRS_UPSTREAM=/path/to/jellyfin
+python3 scripts/check_profiles.py
+python3 scripts/check_track_preferences.py
+python3 scripts/check_library_access.py
+python3 scripts/check_hls.py
+python3 scripts/check_next_up.py
+python3 scripts/check_music_order.py
+python3 scripts/check_client_flows.py --out /scratch/cache/client-report.json
+```
+
+The parental rating table comes from the same release. Regenerate it with `python3 -I scripts/extract_ratings.py /path/to/jellyfin > src/access/ratings.json`. The HLS check prints each difference in playback decisions, conversion URLs, playlists and segment streams.
+
 To test the unmodified Jellyfin Web 12.4 application, install Python Playwright and Chromium. Point `JFRS_WEB` at the directory containing `index.html`. Jelly serves the assets and the API from one isolated process.
 
 ```bash
@@ -53,5 +68,7 @@ JFRS_WEB=/path/to/jellyfin-web python scripts/web_smoke.py
 ```
 
 The browser test signs in, searches for an episode by substring, loads a poster, checks the NFO title, plot and actor, and plays a movie and a selected episode. It checks that the video has dimensions, the playback clock advances, and a subtitle cue appears. It also opens a private playlist and a shared collection and checks the movie in each. Optional requests can still return 404. The test does not establish compatibility with other devices or codecs.
+
+To compare the same browser scenarios on Jelly and Jellyfin 12.4, point `JFRS_UPSTREAM` at the Jellyfin server binary and run `scripts/web_e2e.py` the same way. It runs in a new network namespace with only loopback, so Linux must allow unprivileged user namespaces. It writes a report per server and a diff to `$JF_SCRATCH/web-e2e`. The [findings](findings/web_e2e.md) list the remaining differences.
 
 For performance changes, include the hardware limits, library size, sample count, and spread. See the [benchmark procedure](benchmarks/README.md#reproduce).

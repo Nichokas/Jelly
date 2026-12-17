@@ -2,6 +2,7 @@
 disabled accounts, deletion, the environment account and sessions from older databases."""
 
 import base64
+from datetime import datetime
 import hashlib
 import http.client
 import secrets
@@ -99,29 +100,64 @@ def run(check, directory):
         # Creation.
         created = request(address, '/Users/New', admin, data={'Name': 'alice', 'Password': alice_password})
         alice_id = created['Id']
+        assert 'LastLoginDate' not in created and 'LastActivityDate' not in created
+        assert 'AudioLanguagePreference' not in created['Configuration']
+        assert created['Configuration']['SubtitleLanguagePreference'] == ''
+        assert created['Configuration']['CastReceiverId'] == 'F007D354'
+        sign_in(address, 'alice', alice_password + '!', status=401)
+        assert 'LastLoginDate' not in request(address, f'/Users/{alice_id}', admin)
         assert created['Name'] == 'alice' and created['Policy']['IsAdministrator'] is False
         assert created['Policy']['IsDisabled'] is False and created['HasPassword'] is True
         for body in [{'Name': 'ALICE', 'Password': 'x'}, {'Name': 'bob'}, {'Name': 'bob', 'Password': ''},
                      {'Name': ' bob', 'Password': 'x'}, {'Password': 'x'}]:
             request(address, '/Users/New', admin, data=body, status=400)
-        alice = sign_in(address, 'alice', alice_password)['AccessToken']
-        assert me(address, alice)['Id'] == alice_id and me(address, alice)['PrimaryImageTag'] is None
+        signed_in = sign_in(address, 'alice', alice_password)
+        alice = signed_in['AccessToken']
+        assert signed_in['SessionInfo']['Capabilities']['PlayableMediaTypes'] == ['Video', 'Audio']
+        assert signed_in['SessionInfo']['RemoteEndPoint'] == '127.0.0.1'
+        assert 'MaxParentalRating' not in signed_in['User']['Policy']
+        assert 'MaxParentalSubRating' not in signed_in['User']['Policy']
+        first_login = signed_in['User']['LastLoginDate']
+        assert datetime.fromisoformat(first_login.replace('Z', '+00:00')).tzinfo
+        assert signed_in['User']['LastActivityDate'] == first_login
+        assert me(address, alice)['LastLoginDate'] == first_login
+        assert me(address, alice)['Id'] == alice_id and 'PrimaryImageTag' not in me(address, alice)
 
         # The profile image tag appears in every account view and goes away with the image.
         upload_avatar(check, address, admin, directory, alice_id)
         tag = me(address, alice)['PrimaryImageTag']
         assert tag and request(address, f'/Users/{alice_id}', admin)['PrimaryImageTag'] == tag
-        assert {user['Name']: user['PrimaryImageTag'] for user in request(address, '/Users', admin)}['alice'] == tag
+        assert next(user for user in request(address, '/Users', admin) if user['Id'] == alice_id)['PrimaryImageTag'] == tag
         assert sign_in(address, 'alice', alice_password, 'laptop')['User']['PrimaryImageTag'] == tag
         request(address, f'/UserImage?userId={alice_id}', alice, method='DELETE', status=204)
-        assert me(address, alice)['PrimaryImageTag'] is None
+        assert 'PrimaryImageTag' not in me(address, alice)
         upload_avatar(check, address, alice, directory, alice_id)
 
         # Policy: enforced flags change, anything else must repeat what is reported.
         policy(address, admin, alice_id, {})
-        policy(address, admin, alice_id, {'EnableContentDeletion': True}, status=400)
-        policy(address, admin, alice_id, {'MaxActiveSessions': 2}, status=400)
+        policy(address, admin, alice_id, {'EnableAllDevices': False}, status=400)
+        policy(address, admin, alice_id, {'BlockedChannels': [alice_id]}, status=400)
+        policy(address, admin, alice_id, {'BlockedMediaFolders': [alice_id]}, status=400)
+        policy(address, admin, alice_id, {'MaxActiveSessions': 2})
+        assert me(address, alice)['Policy']['MaxActiveSessions'] == 2
+        sign_in(address, 'alice', alice_password, 'tablet', status=403)
+        sign_in(address, 'alice', alice_password, 'phone', status=403)
+        assert me(address, alice)['Id'] == alice_id
+        policy(address, admin, alice_id, {'MaxActiveSessions': 2**31}, status=400)
+        pending = request(address, '/QuickConnect/Initiate', method='POST', Authorization=client('tv'))
+        request(address, '/QuickConnect/Authorize?code=' + pending['Code'], alice, method='POST')
+        request(address, '/Users/AuthenticateWithQuickConnect', data={'Secret': pending['Secret']},
+                status=403, Authorization=client('tv'))
+        laptop = next(row for row in request(address, '/Sessions', admin)
+                      if row['DeviceId'] == 'laptop' and row['UserId'] == alice_id)
+        request(address, '/Devices?id=' + laptop['DeviceId'], admin, method='DELETE', status=204)
+        tablet = sign_in(address, 'alice', alice_password, 'tablet')['AccessToken']
+        request(address, '/Sessions/Logout', tablet, method='POST', status=204)
+        sign_in(address, 'alice', alice_password, 'laptop')
         policy(address, admin, alice_id, {'PasswordResetProviderId': 'Default'}, status=400)
+        # Jellyfin Web saves an empty provider when GET /Auth/PasswordResetProviders lists none.
+        policy(address, admin, alice_id, {'PasswordResetProviderId': ''})
+        assert request(address, f'/Users/{alice_id}', admin)['Policy']['PasswordResetProviderId'] == 'Disabled'
         policy(address, admin, alice_id, {'MaxActiveSessions': 0, 'BlockedTags': [], 'EnableLiveTvAccess': False})
         policy(address, admin, alice_id, {'EnableContentDownloading': True, 'IsHidden': False})
         assert me(address, alice)['Policy']['EnableContentDownloading'] is True
@@ -169,9 +205,14 @@ def run(check, directory):
         # Configuration is replaced as a whole and validated.
         view = str(uuid.uuid4())
         request(address, '/Users/Configuration', alice,
-                data={'SubtitleMode': 'Always', 'OrderedViews': [view], 'Unknown': 1}, status=204)
+                data={'SubtitleMode': 'Always', 'OrderedViews': [view], 'Unknown': 1,
+                      'CastReceiverId': '1234ABCD', 'AudioLanguagePreference': 'eng',
+                      'SubtitleLanguagePreference': 'spa'}, status=204)
         configuration = me(address, alice)['Configuration']
         assert configuration['SubtitleMode'] == 'Always' and configuration['OrderedViews'] == [view]
+        assert configuration['CastReceiverId'] == 'F007D354'
+        assert configuration['AudioLanguagePreference'] == 'eng'
+        assert configuration['SubtitleLanguagePreference'] == 'spa'
         assert configuration['PlayDefaultAudioTrack'] is True and 'Unknown' not in configuration
         for body in [{'SubtitleMode': 'Loud'}, {'OrderedViews': ['x']}, {'EnableLocalPassword': True}, []]:
             request(address, '/Users/Configuration', alice, data=body, status=400)
@@ -189,7 +230,9 @@ def run(check, directory):
         assert request(address, '/QuickConnect/Authorize?code=' + started['Code'], alice, method='POST') is True
         policy(address, admin, admin_id, {})
         policy(address, alice, alice_id, {'IsDisabled': True}, status=403)
+        last_login = me(address, alice)['LastLoginDate']
         policy(address, admin, alice_id, {'IsDisabled': True})
+        assert request(address, f'/Users/{alice_id}', admin)['LastLoginDate'] == last_login
         me(address, alice, status=401)
         sign_in(address, 'alicia', alice_password, status=401)
         request(address, '/Users/AuthenticateWithQuickConnect', data={'Secret': started['Secret']},
@@ -219,6 +262,7 @@ def run(check, directory):
         request(address, '/Users/ForgotPassword', data={}, status=400)
         assert request(address, '/Users/ForgotPassword/Pin', data={'Pin': '1234'}) == {'Success': False, 'UsersReset': []}
         assert request(address, '/Auth/PasswordResetProviders', admin) == []
+        last_login = me(address, alice)['LastLoginDate']
         dumped = str(request(address, '/Users', admin))
         for secret in [alice_password, admin_password, admin, alice, 'argon2', 'not-a-hash', 'AccessToken']:
             assert secret not in dumped
@@ -231,6 +275,7 @@ def run(check, directory):
         admin = sign_in(address, 'admin', rotated)['AccessToken']
         me(address, alice)
         stored = request(address, f'/Users/{alice_id}', admin)
+        assert stored['LastLoginDate'] == last_login
         assert stored['Name'] == 'Alicia' and stored['Configuration']['SubtitleMode'] == 'Always'
         assert stored['Policy']['IsHidden'] is False and stored['Policy']['EnableContentDownloading'] is True
         assert stored['Policy']['IsAdministrator'] is True and stored['PrimaryImageTag']

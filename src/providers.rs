@@ -1,0 +1,613 @@
+//! Remote metadata and image providers that Jellyfin 12.4 ships in core, besides TMDb.
+//!
+//! Persons, studios, genres, artists and albums are derived from item metadata and music tags,
+//! so they have no `entries` row. Their provider ids and overview live in `entity_metadata` and
+//! their downloaded images in `entity_images`, which `catalog_images` serves like any other
+//! item image. A background worker fills both and merges OMDb ratings into item metadata.
+//! Every provider can point at a loopback gateway that serves the same paths, for tests.
+
+mod itunes;
+mod music;
+mod omdb;
+mod options;
+mod people;
+mod remote;
+mod search;
+mod similar;
+mod studios;
+
+use crate::{ApiError, ApiResult, App, editor::Record, metadata, tmdb};
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    middleware,
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::SqliteConnection;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::sync::Notify;
+use uuid::Uuid;
+
+pub(crate) use options::{
+    available as available_type_options, store as store_type_options, stored as type_options,
+};
+pub(crate) use remote::{Picture, Remote};
+pub(crate) use similar::similar;
+
+const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS entity_metadata(
+    entity_id TEXT PRIMARY KEY,
+    details TEXT NOT NULL CHECK(json_type(details) = 'object'),
+    pending TEXT NOT NULL DEFAULT '[]' CHECK(json_type(pending) = 'array')
+);
+CREATE TABLE IF NOT EXISTS entity_images(
+    entity_id TEXT NOT NULL,
+    image_type TEXT NOT NULL,
+    path TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY(entity_id, image_type)
+);
+CREATE TABLE IF NOT EXISTS provider_checks(
+    owner TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    PRIMARY KEY(owner, provider)
+);
+-- Music lookups before MusicBrainz details were checked under this name.
+DELETE FROM provider_checks WHERE provider='music';
+DROP VIEW IF EXISTS catalog_images;
+CREATE VIEW catalog_images AS
+    SELECT owner,image_type,path,tag,size,1 AS downloaded FROM downloaded_images
+    UNION ALL
+    SELECT owner,image_type,path,tag,size,0 FROM artwork a
+    WHERE NOT EXISTS (SELECT 1 FROM downloaded_images d WHERE d.owner=a.owner AND d.image_type=a.image_type)
+    UNION ALL
+    SELECT entity_id,image_type,path,tag,size,3 FROM entity_images;
+";
+
+/// Creates the entity tables and rebuilds `catalog_images` over them. Run inside the schema
+/// transaction before `artwork::migrate`, whose `item_images` view reads `catalog_images`.
+pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    let tagged: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('music_tracks') WHERE name='provider_ids')",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    if !tagged {
+        // Rows without the column are probed again on the next scan.
+        sqlx::query("ALTER TABLE music_tracks ADD COLUMN provider_ids TEXT")
+            .execute(&mut *db)
+            .await?;
+    }
+    sqlx::raw_sql(SCHEMA).execute(&mut *db).await?;
+    sqlx::raw_sql(options::SCHEMA).execute(db).await?;
+    Ok(())
+}
+
+/// The optional providers. Each one is off unless its key, opt-in flag or gateway is set.
+pub struct Providers {
+    omdb: Option<Remote>,
+    audiodb: Option<Remote>,
+    musicbrainz: Option<Remote>,
+    artwork: Option<Remote>,
+    listenbrainz: Option<Remote>,
+    itunes: Option<itunes::Store>,
+    signal: Notify,
+}
+
+impl Providers {
+    pub fn configured() -> anyhow::Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            omdb: omdb::configured()?,
+            audiodb: music::audiodb()?,
+            musicbrainz: music::musicbrainz()?,
+            artwork: studios::configured()?,
+            listenbrainz: music::listenbrainz()?,
+            itunes: itunes::Store::configured()?,
+            signal: Notify::new(),
+        }))
+    }
+}
+
+/// Wakes the worker after a scan, an identification or an edit.
+pub fn notify(app: &App) {
+    app.providers.signal.notify_one();
+}
+
+pub fn start(app: &App) {
+    let app = app.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(error) = run(&app).await {
+                eprintln!("Metadata providers paused: {}", error.0);
+            }
+            app.providers.signal.notified().await;
+        }
+    });
+}
+
+async fn run(app: &App) -> ApiResult<()> {
+    let providers = &app.providers;
+    if let Some(remote) = &providers.omdb {
+        omdb::fill_gaps(app, remote).await?;
+    }
+    if let Some(remote) = &providers.artwork {
+        studios::fill_gaps(app, remote).await?;
+    }
+    if providers.musicbrainz.is_some() || providers.audiodb.is_some() {
+        music::fill_gaps(app).await?;
+    }
+    download_pending(app).await
+}
+
+/// The server's preferred metadata language and country, in lowercase.
+async fn preferences(db: &mut SqliteConnection) -> sqlx::Result<(String, String)> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT value->>'PreferredMetadataLanguage',value->>'MetadataCountryCode' FROM settings
+         WHERE key='configuration'",
+    )
+    .fetch_optional(db)
+    .await?;
+    let (language, country) = row.unwrap_or_default();
+    let pick = |value: Option<String>, fallback: &str| {
+        value
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| fallback.into())
+            .to_ascii_lowercase()
+    };
+    Ok((pick(language, "en"), pick(country, "us")))
+}
+
+/// Marks `owner` as looked up by `provider` for this version of its data.
+async fn checked(
+    db: &mut SqliteConnection,
+    owner: &str,
+    provider: &str,
+    fingerprint: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT OR REPLACE INTO provider_checks(owner,provider,fingerprint) VALUES(?,?,?)")
+        .bind(owner)
+        .bind(provider)
+        .bind(fingerprint)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// A derived item: a person, studio or genre from item metadata, or an artist or album from
+/// music tags.
+pub(crate) struct Entity {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+}
+
+impl Entity {
+    pub async fn load(db: &mut SqliteConnection, id: &str) -> ApiResult<Option<Self>> {
+        let id = id.replace('-', "").to_ascii_lowercase();
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT kind,name FROM facets WHERE entity_id=?1 AND kind IN ('Genre','Studio','Person')
+             UNION ALL SELECT 'MusicArtist',iif(artist_id=?1,artist,album_artist) FROM music_tracks
+                WHERE artist_id=?1 OR album_artist_id=?1
+             UNION ALL SELECT 'MusicAlbum',album FROM music_tracks WHERE album_id=?1
+             UNION ALL SELECT 'MusicGenre',genre FROM music_tracks WHERE genre_id=?1
+             LIMIT 1",
+        )
+        .bind(&id)
+        .fetch_optional(db)
+        .await?;
+        Ok(row.map(|(kind, name)| Self { id, kind, name }))
+    }
+}
+
+/// What an item id names: a scanned entry or a derived entity.
+pub(crate) enum Target {
+    Entry(Record),
+    Entity(Entity),
+}
+
+impl Target {
+    pub async fn load(db: &mut SqliteConnection, id: &str) -> ApiResult<Self> {
+        match Record::load(db, id).await {
+            Ok(record) => Ok(Self::Entry(record)),
+            Err(ApiError(StatusCode::NOT_FOUND)) => Entity::load(db, id)
+                .await?
+                .map(Self::Entity)
+                .ok_or(ApiError(StatusCode::NOT_FOUND)),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn kind(&self) -> &str {
+        match self {
+            Self::Entry(record) => &record.kind,
+            Self::Entity(entity) => &entity.kind,
+        }
+    }
+}
+
+/// The stored details of entities, keyed by id.
+pub(crate) async fn entity_details(
+    db: &mut SqliteConnection,
+    ids: &[&str],
+) -> sqlx::Result<HashMap<String, Value>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT entity_id,details FROM entity_metadata WHERE entity_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(json!(ids).to_string())
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, details)| Some((id, serde_json::from_str(&details).ok()?)))
+        .collect())
+}
+
+/// Copies stored entity details onto entity DTOs.
+pub(crate) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
+    let ids: Vec<&str> = items
+        .iter()
+        .filter_map(|item| item["Id"].as_str())
+        .collect();
+    let details = entity_details(&mut *app.db.acquire().await?, &ids).await?;
+    for item in items {
+        let Some(found) = item["Id"].as_str().and_then(|id| details.get(id)) else {
+            continue;
+        };
+        for (key, value) in found.as_object().into_iter().flatten() {
+            if key == "ProviderIds" {
+                for (name, id) in value.as_object().into_iter().flatten() {
+                    item["ProviderIds"][name] = id.clone();
+                }
+            } else {
+                item[key] = value.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Merges provider data into an entity's details. Fields named in its `LockedFields`, and all
+/// fields when `LockData` is set, keep their value.
+pub(crate) async fn merge_entity(
+    db: &mut SqliteConnection,
+    id: &str,
+    update: &Value,
+    pending: &[Value],
+) -> sqlx::Result<()> {
+    let mut details = entity_details(&mut *db, &[id])
+        .await?
+        .remove(id)
+        .unwrap_or_else(|| json!({}));
+    if details["LockData"] == true {
+        return Ok(());
+    }
+    for (key, value) in update.as_object().into_iter().flatten() {
+        if metadata::locked(&details, key) {
+            continue;
+        }
+        if key == "ProviderIds" {
+            for (name, id) in value.as_object().into_iter().flatten() {
+                details["ProviderIds"][name] = id.clone();
+            }
+        } else {
+            details[key] = value.clone();
+        }
+    }
+    sqlx::query(
+        "INSERT INTO entity_metadata(entity_id,details,pending) VALUES(?1,?2,?3)
+         ON CONFLICT(entity_id) DO UPDATE SET details=?2,
+         pending=(SELECT json_group_array(json(value)) FROM (SELECT value FROM json_each(pending)
+            UNION SELECT value FROM json_each(?3)))",
+    )
+    .bind(id)
+    .bind(details.to_string())
+    .bind(json!(pending).to_string())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Replaces an entity's details with an edit.
+pub(crate) async fn store_entity(
+    db: &mut SqliteConnection,
+    id: &str,
+    details: &Value,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO entity_metadata(entity_id,details) VALUES(?1,?2)
+         ON CONFLICT(entity_id) DO UPDATE SET details=?2",
+    )
+    .bind(id)
+    .bind(details.to_string())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Downloads images providers queued for entities, one entity at a time.
+async fn download_pending(app: &App) -> ApiResult<()> {
+    loop {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT entity_id,pending FROM entity_metadata WHERE pending<>'[]' LIMIT 1",
+        )
+        .fetch_optional(&app.db)
+        .await?;
+        let Some((id, pending)) = row else {
+            return Ok(());
+        };
+        let queued: Vec<Value> = serde_json::from_str(&pending).unwrap_or_default();
+        let mut pictures = Vec::new();
+        for image in &queued {
+            let (Some(provider), Some(kind), Some(url)) = (
+                image["Provider"].as_str(),
+                image["Type"].as_str(),
+                image["Url"].as_str(),
+            ) else {
+                continue;
+            };
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM entity_images WHERE entity_id=? AND image_type=?)",
+            )
+            .bind(&id)
+            .bind(kind)
+            .fetch_one(&app.db)
+            .await?;
+            if exists {
+                continue;
+            }
+            match fetch(app, provider, kind, url).await {
+                Ok(picture) => pictures.push(picture),
+                Err(ApiError(StatusCode::TOO_MANY_REQUESTS)) => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    return Ok(());
+                }
+                Err(error) => eprintln!("Skipping {provider} image for {id}: {}", error.0),
+            }
+        }
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        for picture in pictures {
+            picture.save_entity(&mut tx, &id).await?;
+        }
+        sqlx::query("UPDATE entity_metadata SET pending='[]' WHERE entity_id=? AND pending=?")
+            .bind(&id)
+            .bind(&pending)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+}
+
+/// One image a provider offers, in the shape of Jellyfin's `RemoteImageInfo`.
+fn remote_image(provider: &str, kind: &str, url: &str) -> Value {
+    json!({"ProviderName":provider,"Type":kind,"Url":url,"RatingType":"Score"})
+}
+
+/// Downloads one remote image with the provider that offered it.
+async fn fetch(app: &App, provider: &str, kind: &str, url: &str) -> ApiResult<Picture> {
+    let remote = match provider {
+        tmdb::PROVIDER => return tmdb::picture(app, kind, url).await,
+        omdb::NAME => &app.providers.omdb,
+        music::AUDIODB => &app.providers.audiodb,
+        studios::NAME => &app.providers.artwork,
+        _ => &None,
+    };
+    let remote = remote.as_ref().ok_or(INVALID)?;
+    remote.picture(kind, url).await
+}
+
+/// The provider that offers images at `url`.
+fn provider_of<'a>(app: &App, url: &str) -> Option<&'a str> {
+    if url.starts_with(tmdb::IMAGE_ROOT) {
+        return Some(tmdb::PROVIDER);
+    }
+    let providers = &app.providers;
+    [
+        (&providers.omdb, omdb::NAME),
+        (&providers.audiodb, music::AUDIODB),
+        (&providers.artwork, studios::NAME),
+    ]
+    .into_iter()
+    .find(|(remote, _)| remote.as_ref().is_some_and(|remote| remote.serves(url)))
+    .map(|(_, name)| name)
+}
+
+pub fn routes(app: &App) -> Router<App> {
+    let remote_search =
+        |sources: &'static [search::Source]| post(search::search).layer(Extension(sources));
+    Router::new()
+        .route("/Items/{id}/RemoteImages/Download", post(download))
+        .route("/Items/RemoteSearch/Apply/{id}", post(search::apply))
+        .route("/Items/RemoteSearch/Person", remote_search(search::PERSON))
+        .route_layer(middleware::from_fn_with_state(
+            app.clone(),
+            crate::editor::require_admin,
+        ))
+        .route("/Items/{id}/RemoteImages", get(list))
+        .route("/Items/{id}/RemoteImages/Providers", get(image_providers))
+        .route("/Items/RemoteSearch/Movie", remote_search(search::MOVIE))
+        .route("/Items/RemoteSearch/Series", remote_search(search::SERIES))
+        .route(
+            "/Items/RemoteSearch/Trailer",
+            remote_search(search::TRAILER),
+        )
+        .route("/Items/RemoteSearch/BoxSet", remote_search(search::BOX_SET))
+        .route(
+            "/Items/RemoteSearch/MusicArtist",
+            remote_search(search::ARTIST),
+        )
+        .route(
+            "/Items/RemoteSearch/MusicAlbum",
+            remote_search(search::ALBUM),
+        )
+        .route("/Items/RemoteSearch/Book", remote_search(search::BOOK))
+        .route(
+            "/Items/RemoteSearch/MusicVideo",
+            remote_search(search::MUSIC_VIDEO),
+        )
+}
+
+/// The image providers for an item kind, in Jellyfin's order, with the image types each
+/// supports.
+fn image_sources(app: &App, kind: &str) -> Vec<(&'static str, &'static [&'static str])> {
+    let mut sources = Vec::new();
+    if app.tmdb.is_some() {
+        let types = tmdb::image_types(kind);
+        if !types.is_empty() {
+            sources.push((tmdb::PROVIDER, types));
+        }
+    }
+    if app.providers.omdb.is_some() && matches!(kind, "Movie" | "Series" | "Episode") {
+        sources.push((omdb::NAME, &["Primary"][..]));
+    }
+    if app.providers.audiodb.is_some() {
+        match kind {
+            "MusicArtist" => sources.push((music::AUDIODB, &music::ARTIST_IMAGES[..])),
+            "MusicAlbum" => sources.push((music::AUDIODB, &music::ALBUM_IMAGES[..])),
+            _ => (),
+        }
+    }
+    if app.providers.artwork.is_some() && kind == "Studio" {
+        sources.push((studios::NAME, &["Thumb"][..]));
+    }
+    sources
+}
+
+async fn image_providers(
+    State(app): State<App>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<Value>>> {
+    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+    Ok(Json(
+        image_sources(&app, target.kind())
+            .into_iter()
+            .map(|(name, types)| json!({"Name":name,"SupportedImages":types}))
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct ImageOptions {
+    #[serde(rename = "type", alias = "Type")]
+    pub kind: Option<String>,
+    #[serde(alias = "ProviderName")]
+    provider_name: Option<String>,
+    #[serde(alias = "StartIndex")]
+    start_index: usize,
+    #[serde(alias = "Limit")]
+    limit: Option<usize>,
+    #[serde(alias = "IncludeAllLanguages")]
+    pub include_all_languages: bool,
+}
+
+impl ImageOptions {
+    pub(crate) fn wants(&self, kind: &str) -> bool {
+        self.kind
+            .as_deref()
+            .is_none_or(|filter| filter.eq_ignore_ascii_case(kind))
+    }
+}
+
+async fn list(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Query(query): Query<ImageOptions>,
+) -> ApiResult<Json<Value>> {
+    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+    let mut images = Vec::new();
+    let mut names = Vec::new();
+    for (name, types) in image_sources(&app, target.kind()) {
+        // Jellyfin lists every provider of the requested type, whichever one is queried.
+        if !types.iter().any(|kind| query.wants(kind)) {
+            continue;
+        }
+        names.push(name);
+        if query
+            .provider_name
+            .as_deref()
+            .is_some_and(|wanted| !wanted.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        let found = match name {
+            tmdb::PROVIDER => tmdb::remote_images(&app, &target, &query).await,
+            omdb::NAME => omdb::images(&app, &target).await,
+            music::AUDIODB => music::images(&app, &target).await,
+            studios::NAME => studios::images(&app, &target).await,
+            _ => Ok(Vec::new()),
+        };
+        // As in Jellyfin, a failing provider lists no images and leaves the others'.
+        let found = found.unwrap_or_else(|error| {
+            eprintln!("{name} images failed: {}", error.0);
+            Vec::new()
+        });
+        images.extend(
+            found
+                .into_iter()
+                .filter(|image| image["Type"].as_str().is_some_and(|kind| query.wants(kind))),
+        );
+    }
+    let count = images.len();
+    let images: Vec<_> = images
+        .into_iter()
+        .skip(query.start_index)
+        .take(query.limit.unwrap_or(count))
+        .collect();
+    Ok(Json(
+        json!({"Images":images,"Providers":names,"TotalRecordCount":count}),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Download {
+    #[serde(rename = "type", alias = "Type")]
+    kind: String,
+    #[serde(rename = "imageUrl", alias = "ImageUrl")]
+    url: String,
+}
+
+async fn download(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Query(query): Query<Download>,
+) -> ApiResult<StatusCode> {
+    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+    let provider = provider_of(&app, &query.url).ok_or(INVALID)?;
+    let kind = image_sources(&app, target.kind())
+        .into_iter()
+        .filter(|(name, _)| *name == provider)
+        .flat_map(|(_, types)| types.iter())
+        .find(|kind| kind.eq_ignore_ascii_case(&query.kind))
+        .ok_or(INVALID)?;
+    let picture = fetch(&app, provider, kind, &query.url).await?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    match &target {
+        Target::Entry(item) => {
+            if Record::load(&mut tx, &item.id).await?.details != item.details {
+                return Err(ApiError(StatusCode::CONFLICT));
+            }
+            picture.save(&mut tx, &item.id).await?;
+        }
+        Target::Entity(entity) => picture.save_entity(&mut tx, &entity.id).await?,
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The tag of downloaded image bytes, which changes with the content.
+fn tag(bytes: &[u8]) -> String {
+    Uuid::new_v5(&Uuid::NAMESPACE_URL, bytes)
+        .simple()
+        .to_string()
+}

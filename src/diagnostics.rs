@@ -1,15 +1,12 @@
-use crate::{
-    ApiError, ApiResult, App,
-    auth::User,
-    library::{MOVIES, MUSIC, TV},
-    scan::Stats,
-};
+pub(crate) mod activity;
+
+use crate::{ApiError, ApiResult, App, auth::User, catalog::libraries, scan::Stats};
 use axum::{
     Json, Router,
     extract::{FromRequestParts, Query, State},
     http::{StatusCode, header, request::Parts},
     response::IntoResponse,
-    routing::get,
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -22,12 +19,17 @@ const LOG_NAME: &str = "startup.log";
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/System/ActivityLog/Entries", get(activity::entries))
         .route("/System/Info/Storage", get(storage))
+        .route(
+            "/ClientLog/Document",
+            post(upload).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
+        )
         .route("/System/Logs", get(logs))
         .route("/System/Logs/Log", get(download))
 }
 
-struct Admin;
+pub(crate) struct Admin;
 
 impl FromRequestParts<App> for Admin {
     type Rejection = ApiError;
@@ -72,6 +74,10 @@ pub async fn startup(app: &App, stats: &Stats) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub async fn scan_completed(app: &App, stats: &Stats) -> sqlx::Result<()> {
+    activity::record(app, stats, "LibraryScanCompleted", "Library scan completed").await
+}
+
 async fn read_log(app: &App) -> ApiResult<(String, String)> {
     let value: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='startup_log'")
         .fetch_one(&app.db)
@@ -87,11 +93,52 @@ async fn read_log(app: &App) -> ApiResult<(String, String)> {
     Ok((date, text))
 }
 
-async fn logs(_: Admin, State(app): State<App>) -> ApiResult<Json<Value>> {
+async fn upload(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    text: String,
+) -> ApiResult<Json<Value>> {
+    if !headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|s| {
+            s.split(';')
+                .next()
+                .is_some_and(|ty| ty.trim().eq_ignore_ascii_case("text/plain"))
+        })
+    {
+        return Err(ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE));
+    }
+    let name = format!("client-{}.log", uuid::Uuid::new_v4().simple());
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query("INSERT INTO client_logs VALUES (?,?,?)")
+        .bind(&name)
+        .bind(Utc::now().to_rfc3339())
+        .bind(text)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM client_logs WHERE rowid NOT IN (SELECT rowid FROM client_logs ORDER BY rowid DESC LIMIT 20)")
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"FileName":name})))
+}
+
+async fn logs(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
     let (date, text) = read_log(&app).await?;
-    Ok(Json(json!([{
+    let mut items = vec![json!({
         "Name":LOG_NAME, "Size":text.len(), "DateCreated":date, "DateModified":date
-    }])))
+    })];
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT name,created,length(CAST(content AS BLOB)) FROM client_logs ORDER BY rowid DESC",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    items.extend(rows.into_iter().map(|(name, date, size)| {
+        json!({
+            "Name":name,"Size":size,"DateCreated":date,"DateModified":date
+        })
+    }));
+    Ok(Json(items))
 }
 
 #[derive(Deserialize)]
@@ -105,10 +152,15 @@ async fn download(
     State(app): State<App>,
     Query(query): Query<LogQuery>,
 ) -> ApiResult<impl IntoResponse> {
-    if query.name != LOG_NAME {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
-    let (_, text) = read_log(&app).await?;
+    let text = if query.name == LOG_NAME {
+        read_log(&app).await?.1
+    } else {
+        sqlx::query_scalar("SELECT content FROM client_logs WHERE name=?")
+            .bind(query.name)
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?
+    };
     Ok(([(header::CACHE_CONTROL, "no-store")], text))
 }
 
@@ -157,17 +209,10 @@ async fn storage(_: Admin, State(app): State<App>) -> ApiResult<Json<Value>> {
         .map_err(|_| UNAVAILABLE)?;
     let data = folder(filename.parent().ok_or(UNAVAILABLE)?).await?;
     let media = folder(&app.root).await?;
-    let mut sources = vec![(MOVIES, "Movies"), (MUSIC, "Music")];
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE parent_id=?)")
-        .bind(TV)
-        .fetch_one(&app.db)
-        .await?
-    {
-        sources.push((TV, "TV Shows"));
-    }
+    let sources = libraries(&app).await?;
     let libraries: Vec<_> = sources
         .into_iter()
-        .map(|(id, name)| json!({"Id":id,"Name":name,"Folders":[media]}))
+        .map(|(id, name, _)| json!({"Id":id,"Name":name,"Folders":[media]}))
         .collect();
 
     // Caches live in memory and transcoding uses a pipe. No disk folder exists.

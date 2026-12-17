@@ -14,6 +14,16 @@ CREATE TABLE IF NOT EXISTS items(
 CREATE INDEX IF NOT EXISTS by_name ON items(name, id);
 CREATE INDEX IF NOT EXISTS by_kind ON items(kind, name, id);
 CREATE INDEX IF NOT EXISTS by_added ON items(added DESC, id);
+CREATE TABLE IF NOT EXISTS video_versions(
+    alternate TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    main TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    CHECK(main <> alternate)
+);
+CREATE INDEX IF NOT EXISTS video_versions_main ON video_versions(main);
+CREATE TABLE IF NOT EXISTS lyrics(
+    owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    content TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS music_tracks(
     item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     title TEXT,
@@ -27,13 +37,13 @@ CREATE TABLE IF NOT EXISTS music_tracks(
     artist_id TEXT,
     album_artist_id TEXT,
     album_id TEXT,
-    genre_id TEXT
+    genre_id TEXT,
+    provider_ids TEXT
 );
 CREATE INDEX IF NOT EXISTS music_artist ON music_tracks(artist_id);
 CREATE INDEX IF NOT EXISTS music_album_artist ON music_tracks(album_artist_id);
 CREATE INDEX IF NOT EXISTS music_album ON music_tracks(album_id);
 CREATE INDEX IF NOT EXISTS music_genre ON music_tracks(genre_id);
-CREATE INDEX IF NOT EXISTS music_year ON music_tracks(year) WHERE year IS NOT NULL;
 CREATE TABLE IF NOT EXISTS subtitles(
     owner TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
     stream_index INTEGER NOT NULL,
@@ -41,6 +51,13 @@ CREATE TABLE IF NOT EXISTS subtitles(
     stream TEXT NOT NULL,
     PRIMARY KEY(owner,stream_index)
 );
+CREATE TABLE IF NOT EXISTS subtitle_uploads(
+    id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    stream TEXT NOT NULL,
+    content TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS subtitle_uploads_owner ON subtitle_uploads(owner);
 CREATE VIEW IF NOT EXISTS track_languages AS
     SELECT items.id AS owner, value->>'Type' AS kind, value->>'Language' AS language
         FROM items, json_each(items.streams)
@@ -58,7 +75,14 @@ CREATE TABLE IF NOT EXISTS progress(
     PRIMARY KEY(user_id, item_id)
 );
 CREATE INDEX IF NOT EXISTS by_resume ON progress(user_id, last_played DESC) WHERE position > 0;
-CREATE INDEX IF NOT EXISTS by_played ON progress(user_id, played, last_played DESC) WHERE played = 1;
+
+CREATE TABLE IF NOT EXISTS track_selections(
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    audio INTEGER,
+    subtitle INTEGER,
+    PRIMARY KEY(user_id, item_id)
+);
 
 CREATE TABLE IF NOT EXISTS entries(
     rowid INTEGER PRIMARY KEY,
@@ -75,10 +99,10 @@ CREATE TABLE IF NOT EXISTS entries(
     parent_id TEXT NOT NULL,
     series_id TEXT,
     season_number INTEGER,
-    episode_number INTEGER
+    episode_number INTEGER,
+    year INTEGER
 );
 CREATE INDEX IF NOT EXISTS entry_name ON entries(sort_name,name,id);
-CREATE INDEX IF NOT EXISTS entry_kind ON entries(kind,sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_parent ON entries(parent_id,sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_series ON entries(series_id,kind,season_number,episode_number);
 CREATE TABLE IF NOT EXISTS extras(
@@ -116,7 +140,6 @@ CREATE TABLE IF NOT EXISTS facets(
 );
 CREATE INDEX IF NOT EXISTS facet_name ON facets(kind,name,owner);
 CREATE INDEX IF NOT EXISTS facet_id ON facets(entity_id,owner);
-CREATE INDEX IF NOT EXISTS facet_kind_entity ON facets(kind,entity_id,owner);
 CREATE TABLE IF NOT EXISTS artwork(
     owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
     image_type TEXT NOT NULL,
@@ -134,8 +157,50 @@ CREATE TABLE IF NOT EXISTS downloaded_images(
     data BLOB NOT NULL,
     PRIMARY KEY(owner,image_type)
 );
-CREATE VIEW IF NOT EXISTS catalog_images AS
-    SELECT owner,image_type,path,tag,size,1 AS downloaded FROM downloaded_images
-    UNION ALL
-    SELECT owner,image_type,path,tag,size,0 FROM artwork a
-    WHERE NOT EXISTS (SELECT 1 FROM downloaded_images d WHERE d.owner=a.owner AND d.image_type=a.image_type);
+CREATE TABLE IF NOT EXISTS activity_log(
+    id INTEGER PRIMARY KEY,
+    created_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    overview TEXT NOT NULL,
+    severity TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS virtual_folders(
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    kind TEXT NOT NULL,
+    options TEXT NOT NULL,
+    paths TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS client_logs(
+    name TEXT PRIMARY KEY,
+    created TEXT NOT NULL,
+    content TEXT NOT NULL
+);
+
+-- Activate the dashboard packages queued for this launch in the schema transaction.
+INSERT OR REPLACE INTO settings(key,value)
+    SELECT replace(key,'dashboard:pending:','dashboard:installed:'),value FROM settings
+    WHERE key GLOB 'dashboard:pending:*';
+DELETE FROM settings WHERE key GLOB 'dashboard:pending:*';
+
+-- Books and photos exist only in explicitly configured libraries. Keeping them
+-- separate from AV items prevents the playback pipeline from probing them.
+CREATE TABLE IF NOT EXISTS library_files(
+    id TEXT PRIMARY KEY,
+    library TEXT NOT NULL REFERENCES virtual_folders(id) ON DELETE CASCADE,
+    root TEXT NOT NULL,
+    parent TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('Book','Photo','PhotoAlbum')),
+    name TEXT NOT NULL COLLATE NOCASE,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    tag TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS library_files_parent ON library_files(parent);
+CREATE INDEX IF NOT EXISTS library_files_library ON library_files(library);
+CREATE VIEW IF NOT EXISTS active_library_files AS
+    SELECT d.* FROM library_files d JOIN virtual_folders f ON f.id=d.library
+    WHERE f.options->>'Enabled'=1
+        AND f.kind=CASE WHEN d.kind='Book' THEN 'books' ELSE 'homevideos' END
+        AND d.root IN (SELECT value FROM json_each(f.paths));

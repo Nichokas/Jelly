@@ -10,7 +10,7 @@ use crate::{ApiError, ApiResult, App};
 use axum::{
     Extension, Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
     response::Response,
     routing::{get, post},
@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
@@ -91,6 +92,10 @@ fn misses() -> std::sync::MutexGuard<'static, Misses> {
 
 static ENABLED: LazyLock<bool> =
     LazyLock::new(|| std::env::var("JFRS_QUICKCONNECT").as_deref() == Ok("1"));
+
+pub(super) fn available() -> bool {
+    *ENABLED
+}
 
 fn enabled(status: StatusCode) -> ApiResult<()> {
     if *ENABLED {
@@ -302,7 +307,12 @@ struct QuickConnectDto {
     secret: String,
 }
 
-async fn redeem(State(app): State<App>, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+async fn redeem(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
     enabled(StatusCode::UNAUTHORIZED)?;
     let dto: QuickConnectDto =
         serde_json::from_slice(&body).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
@@ -330,9 +340,11 @@ async fn redeem(State(app): State<App>, headers: HeaderMap, body: Bytes) -> ApiR
         client,
         version,
     };
+    super::check_session_limit(&mut tx, &user_id).await?;
     let grant = grant(&mut tx, &user_id, &info, None).await?;
+    let response = authentication(&app, grant, peer, &mut tx).await?;
     tx.commit().await?;
-    Ok(authentication(&app, grant, &info))
+    Ok(response)
 }
 
 #[cfg(test)]

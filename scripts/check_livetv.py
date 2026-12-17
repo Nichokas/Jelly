@@ -82,6 +82,7 @@ def run(check, directory):
         check.request(address, '/LiveTv/Programs', status=401)
         check.request(address, '/LiveTv/Channels', status=401)
         token = check.login(address, password)
+        assert not check.request(address, '/Users/Me', token)['Policy']['EnableLiveTvManagement']
 
         def get(route, status=200):
             return check.request(address, route, token, status=status)
@@ -119,7 +120,8 @@ def run(check, directory):
         detail = get(f'/LiveTv/Channels/{ids["Movie Max"]}')
         assert detail['Name'] == 'Movie Max' and detail['CurrentProgram']['Name'] == 'Big Film'
         get(f'/LiveTv/Channels/{uuid.uuid4().hex}', status=404)
-        get('/LiveTv/Channels/not-an-id', status=404)
+        # Jellyfin 12.4's GUID model binding rejects a malformed channel id.
+        get('/LiveTv/Channels/not-an-id', status=400)
 
         everything = get('/LiveTv/Programs')
         # The stale airing and the programme on an undeclared channel are dropped.
@@ -185,7 +187,11 @@ def run(check, directory):
         assert get('/LiveTv/Programs?seriesTimerId=abc')['TotalRecordCount'] == 0
         user = get('/Users/Me')['Id']
         assert len(programs(f'userId={user}')) == 9
-        get(f'/LiveTv/Programs?userId={uuid.uuid4().hex}', status=403)
+        unknown = uuid.uuid4().hex
+        for route in ['Channels', 'Programs', 'Programs/Recommended', 'Recordings',
+                      f'Channels/{ids["Movie Max"]}', f'Programs/{first["Id"]}']:
+            get(f'/LiveTv/{route}?userId={unknown}', status=403)
+            get(f'/LiveTv/{route}?userId=invalid', status=400)
         for query in ['isMovie=maybe', 'minStartDate=yesterday', 'channelIds=nope', 'limit=-1',
                       'startIndex=x', 'librarySeriesId=nope']:
             get('/LiveTv/Programs?' + query, status=400)
@@ -215,6 +221,9 @@ def run(check, directory):
         assert detail['Name'] == 'Night Shift' and detail['Overview'] == 'A long night & a short fuse.'
         assert detail['ChannelName'] == 'News One' and detail['Type'] == 'Program'
         get(f'/LiveTv/Programs/{uuid.uuid4().hex}', status=404)
+        # Jellyfin Web opens a program or channel details page through the item routes.
+        assert get(f'/Items/{first["Id"]}') == detail
+        assert get(f'/Items/{ids["Movie Max"]}')['Name'] == 'Movie Max'
 
         recommended = get('/LiveTv/Programs/Recommended')
         assert 'Morning News' not in names(recommended) and recommended['TotalRecordCount'] == 8
@@ -261,5 +270,270 @@ def run(check, directory):
             path.write_text(guide(now))
             assert get('/LiveTv/Channels')['TotalRecordCount'] == 3, label
             path.unlink()
+    timers(check, directory, password, path, now)
     print('PASS: XMLTV channels, programs, filters, paging, POST query, series airings, '
           'recommendations, guide info, reload and unsafe guide refusal')
+    print('PASS: Live TV timers, series timers, defaults, guide matching, cancellation, '
+          'administrator-only changes, honest status and persistence')
+
+
+# Later airings of Night Shift: one in the same time slot that the library already has,
+# one in another slot, and one on another channel in the same slot.
+def later_airings(now):
+    def airing(channel, start, body=''):
+        return (f'<programme start="{xmltv_time(now + start)}" stop="{xmltv_time(now + start + HOUR / 2)}" '
+                f'channel="{channel}"><title>Night Shift</title><category>Drama</category>{body}</programme>')
+    return (airing('news.example', 24.5 * HOUR, '<episode-num system="xmltv_ns">0.0.</episode-num>')
+            + airing('news.example', 51 * HOUR) + airing('kids.example', 48.5 * HOUR))
+
+
+def timers(check, directory, password, path, now):
+    path.write_text(guide(now, later_airings(now)))
+    days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+    with check.server(directory, password) as (address, _):
+        token = check.login(address, password)
+        programs = check.request(address, '/LiveTv/Programs', token)['Items']
+        feature = next(p for p in programs if p['Name'] == 'Second Feature')
+        # Anyone may read timers. Only administrators may change them.
+        assert check.request(address, '/LiveTv/Timers', token) == {
+            'Items': [], 'TotalRecordCount': 0, 'StartIndex': 0}
+        assert check.request(address, '/LiveTv/SeriesTimers', token)['TotalRecordCount'] == 0
+        assert check.request(address, f'/LiveTv/Timers/Defaults?programId={feature["Id"]}',
+                             token)['Name'] == 'Second Feature'
+        some = uuid.uuid4().hex
+        for route, method in [('/LiveTv/Timers', 'POST'), (f'/LiveTv/Timers/{some}', 'POST'),
+                              (f'/LiveTv/Timers/{some}', 'DELETE'), ('/LiveTv/SeriesTimers', 'POST'),
+                              (f'/LiveTv/SeriesTimers/{some}', 'POST'),
+                              (f'/LiveTv/SeriesTimers/{some}', 'DELETE')]:
+            data = {'ProgramId': feature['Id']} if method == 'POST' else None
+            check.request(address, route, token, method=method, data=data, status=403)
+        assert check.request(address, '/LiveTv/Timers', token)['TotalRecordCount'] == 0
+
+    admin = {'JFRS_ADMIN': '1'}
+    with check.server(directory, password, settings=admin) as (address, _):
+        token = check.login(address, password)
+        # Administrators manage Live TV whatever EnableLiveTvManagement reports, as in Jellyfin.
+        assert check.request(address, '/Users/Me', token)['Policy']['IsAdministrator']
+        # Without Live TV access a guide program is not an item either.
+        viewer = check.request(address, '/Users/New', token, data={'Name': 'nolive', 'Password': password})['Id']
+        check.request(address, f'/Users/{viewer}/Policy', token, status=204, data=dict(
+            check.request(address, f'/Users/{viewer}', token)['Policy'], EnableLiveTvAccess=False))
+        nolive = check.login(address, password, 'nolive')
+        airing = check.request(address, '/LiveTv/Programs?limit=1', token)['Items'][0]['Id']
+        check.request(address, f'/Items/{airing}', nolive, status=404)
+
+        def get(route, status=200):
+            return check.request(address, route, token, status=status)
+
+        def post(route, body, status=204):
+            return check.request(address, route, token, data=body, status=status)
+
+        def delete(route, status=204):
+            return check.request(address, route, token, method='DELETE', status=status)
+
+        def listed(route='/LiveTv/Timers'):
+            result = get(route)
+            assert result['TotalRecordCount'] == len(result['Items']) and result['StartIndex'] == 0
+            return result['Items']
+
+        def program(name, channel=None, start=None):
+            return next(p for p in get('/LiveTv/Programs')['Items'] if p['Name'] == name
+                        and (channel is None or p['ChannelName'] == channel)
+                        and (start is None or p['StartDate'] == iso(now + start)))
+
+        channels = {c['Name']: c['Id'] for c in get('/LiveTv/Channels')['Items']}
+        feature, film = program('Second Feature'), program('Big Film')
+        repeat = program('Night Shift', start=HOUR / 2)
+        owned = program('Night Shift', start=24.5 * HOUR)
+        other_slot = program('Night Shift', start=51 * HOUR)
+        other_channel = program('Night Shift', 'Kids Two')
+
+        # Jellyfin treats a missing user as an unpersonalized guide for admins.
+        unknown = str(uuid.uuid4())
+        for route in ['Channels', 'Programs', f'Channels/{channels["Movie Max"]}', f'Programs/{film["Id"]}']:
+            assert get(f'/LiveTv/{route}?userId={unknown}') == get(f'/LiveTv/{route}')
+        for route in ['Channels', 'Programs']:
+            get(f'/LiveTv/{route}/{uuid.uuid4().hex}?userId={unknown}', status=404)
+        assert post('/LiveTv/Programs', {'UserId': unknown}, 200) == get('/LiveTv/Programs')
+        recommended = '/LiveTv/Programs/Recommended'
+        assert get(recommended)['Items'][0]['Name'] == 'Night Shift'
+        assert get(f'{recommended}?userId={unknown}')['Items'][0]['Name'] == 'Big Film'
+        recordings = path.parent / 'Recordings'
+        recordings.mkdir(exist_ok=True)
+        sample = recordings / 'Sample.mp4'
+        sample.hardlink_to(directory / 'media' / 'A film.mp4')
+        recording, = get(f'/LiveTv/Recordings?userId={unknown}')['Items']
+        assert recording['Name'] == 'Sample' and not recording['CanDelete']
+        sample.unlink()
+        for route in ['Channels', 'Programs', 'Programs/Recommended', 'Recordings']:
+            get(f'/LiveTv/{route}?userId={viewer}', status=403)
+            check.request(address, f'/LiveTv/{route}?userId={unknown}', nolive, status=403)
+
+        # Defaults start from the program. A repeat does not default to new airings only.
+        defaults = get(f'/LiveTv/Timers/Defaults?programId={repeat["Id"]}')
+        assert (defaults['Name'], defaults['ChannelId'], defaults['ProgramId']) == (
+            'Night Shift', channels['News One'], repeat['Id']), defaults
+        assert (defaults['StartDate'], defaults['EndDate']) == (repeat['StartDate'], repeat['EndDate'])
+        assert defaults['Days'] == days and defaults['DayPattern'] == 'Daily'
+        assert defaults['RecordAnyTime'] and not defaults['RecordAnyChannel']
+        assert not defaults['RecordNewOnly'] and not defaults['SkipEpisodesInLibrary']
+        assert (defaults['PrePaddingSeconds'], defaults['PostPaddingSeconds'], defaults['KeepUntil'],
+                defaults['KeepUpTo'], defaults['Type']) == (0, 0, 'UntilDeleted', 0, 'SeriesTimer')
+        assert 'Id' not in defaults
+        assert get(f'/LiveTv/Timers/Defaults?programId={feature["Id"]}')['RecordNewOnly']
+        plain = get('/LiveTv/Timers/Defaults')
+        assert 'Name' not in plain and 'ProgramId' not in plain and plain['RecordNewOnly']
+        assert get(f'/LiveTv/Timers/Defaults?programId={uuid.uuid4().hex}') == plain
+
+        # A single timer copies the guide program and reports that it has not recorded yet.
+        post('/LiveTv/Timers', {'ProgramId': feature['Id'], 'PrePaddingSeconds': 60})
+        [timer] = listed()
+        assert (timer['ProgramId'], timer['ChannelId'], timer['ChannelName'], timer['Name']) == (
+            feature['Id'], channels['Movie Max'], 'Movie Max', 'Second Feature'), timer
+        assert (timer['StartDate'], timer['EndDate'], timer['Status'], timer['Type']) == (
+            feature['StartDate'], feature['EndDate'], 'New', 'Timer')
+        assert timer['PrePaddingSeconds'] == 60 and 'SeriesTimerId' not in timer
+        assert timer['ProgramInfo']['Id'] == feature['Id'] and timer['ProgramInfo']['TimerId'] == timer['Id']
+        assert get(f'/LiveTv/Timers/{timer["Id"]}') == timer
+        assert get(f'/LiveTv/Programs/{feature["Id"]}')['TimerId'] == timer['Id']
+        assert program('Second Feature')['TimerId'] == timer['Id']
+        assert 'TimerId' not in program('Big Film')
+        assert get(f'/LiveTv/Channels/{channels["Movie Max"]}')['CurrentProgram'].get('TimerId') is None
+        # A program records once, and a program that has ended or is unknown is refused.
+        post('/LiveTv/Timers', {'ProgramId': feature['Id']}, status=400)
+        post('/LiveTv/Timers', {'ProgramId': program('Morning News')['Id']}, status=400)
+        post('/LiveTv/Timers', {'ProgramId': uuid.uuid4().hex}, status=400)
+        # A program on the air records from now, as in Jellyfin. With no tuner for its
+        # channel, the recording fails at once.
+        post('/LiveTv/Timers', {'ProgramId': film['Id']})
+        airing = next(t for t in listed() if t['Name'] == 'Big Film')
+        assert airing['Status'] == 'Error' and 'TimerId' not in get(f'/LiveTv/Programs/{film["Id"]}')
+        delete(f'/LiveTv/Timers/{airing["Id"]}')
+
+        # A manual timer needs a known channel and a sensible window.
+        start, end = now + 10 * HOUR, now + 11 * HOUR
+        manual = {'ChannelId': channels['Kids Two'], 'StartDate': iso(start), 'EndDate': iso(end),
+                  'Name': 'Manual block', 'KeepUntil': 'UntilWatched'}
+        post('/LiveTv/Timers', manual)
+        for change in [{'ChannelId': uuid.uuid4().hex}, {'ChannelId': 'nope'}, {'EndDate': iso(start)},
+                       {'EndDate': iso(start + 25 * HOUR)},
+                       {'StartDate': iso(now - 3 * HOUR), 'EndDate': iso(now - 2 * HOUR)},
+                       {'StartDate': None}, {'KeepUntil': 'Forever'}, {'PrePaddingSeconds': -5},
+                       {'Priority': 'high'}]:
+            post('/LiveTv/Timers', {**manual, **change}, status=400)
+        post('/LiveTv/Timers', [manual], status=400)
+        block = next(t for t in listed() if t['Name'] == 'Manual block')
+        assert 'ProgramId' not in block and 'ProgramInfo' not in block and block['KeepUntil'] == 'UntilWatched'
+        assert [t['Name'] for t in listed()] == ['Second Feature', 'Manual block']
+        assert [t['Name'] for t in listed(f'/LiveTv/Timers?channelId={channels["Kids Two"]}')] == ['Manual block']
+        assert listed('/LiveTv/Timers?isActive=true') == []
+        assert len(listed('/LiveTv/Timers?isScheduled=true')) == 2
+        get('/LiveTv/Timers?isScheduled=maybe', status=400)
+        get('/LiveTv/Timers?channelId=nope', status=400)
+
+        # Updates change recording settings. A timer that becomes due fires at once and, with
+        # no tuner for its channel, reports an error.
+        post(f'/LiveTv/Timers/{timer["Id"]}', {'PostPaddingSeconds': 30, 'IsPostPaddingRequired': True})
+        updated = get(f'/LiveTv/Timers/{timer["Id"]}')
+        assert (updated['PrePaddingSeconds'], updated['PostPaddingSeconds'], updated['IsPostPaddingRequired'],
+                updated['StartDate']) == (60, 30, True, timer['StartDate'])
+        post(f'/LiveTv/Timers/{timer["Id"]}', {'PrePaddingSeconds': 2 * 3600})
+        assert get(f'/LiveTv/Timers/{timer["Id"]}')['Status'] == 'Error'
+        assert [t['Name'] for t in listed('/LiveTv/Timers?isScheduled=false')] == ['Second Feature']
+        post(f'/LiveTv/Timers/{timer["Id"]}', {'PrePaddingSeconds': 86401}, status=400)
+        post(f'/LiveTv/Timers/{uuid.uuid4().hex}', {'Priority': 1}, status=404)
+        delete(f'/LiveTv/Timers/{block["Id"]}')
+        get(f'/LiveTv/Timers/{block["Id"]}', status=404)
+        delete(f'/LiveTv/Timers/{block["Id"]}', status=404)
+        delete('/LiveTv/Timers/not-an-id', status=404)
+
+        # A series timer saved from the defaults records every upcoming airing on its channel.
+        post('/LiveTv/SeriesTimers', defaults)
+        [series] = listed('/LiveTv/SeriesTimers')
+        sid = series['Id']
+        assert (series['Name'], series['ChannelId'], series['ProgramId'], series['Days']) == (
+            'Night Shift', channels['News One'], repeat['Id'], days)
+        assert get(f'/LiveTv/SeriesTimers/{sid}') == series
+        get(f'/LiveTv/SeriesTimers/{uuid.uuid4().hex}', status=404)
+
+        def recorded():
+            found = [t for t in listed() if t.get('SeriesTimerId') == sid]
+            assert found == listed(f'/LiveTv/Timers?seriesTimerId={sid}')
+            assert all(t['Status'] == 'New' and t['Name'] == 'Night Shift' for t in found)
+            return [t['ProgramId'] for t in found]
+
+        assert recorded() == [repeat['Id'], owned['Id'], other_slot['Id']]
+        assert get(f'/LiveTv/Programs/{repeat["Id"]}')['SeriesTimerId'] == sid
+        assert len(get(f'/LiveTv/Programs?seriesTimerId={sid}')['Items']) == 5
+        assert get(f'/LiveTv/Programs?seriesTimerId={uuid.uuid4().hex}')['TotalRecordCount'] == 0
+        assert listed(f'/LiveTv/Timers?seriesTimerId={uuid.uuid4().hex}') == []
+
+        post(f'/LiveTv/SeriesTimers/{sid}', {'RecordAnyChannel': True, 'RecordAnyTime': False, 'Priority': 9})
+        assert recorded() == [repeat['Id'], owned['Id'], other_channel['Id']]
+        post(f'/LiveTv/SeriesTimers/{sid}', {'RecordNewOnly': True, 'SkipEpisodesInLibrary': True})
+        assert recorded() == [other_channel['Id']]
+        post(f'/LiveTv/SeriesTimers/{sid}', {'Days': []})
+        assert recorded() == []
+        assert get(f'/LiveTv/SeriesTimers/{sid}')['Days'] == [] and 'DayPattern' not in get(
+            f'/LiveTv/SeriesTimers/{sid}')
+        post(f'/LiveTv/SeriesTimers/{sid}', {'DayPattern': 'Daily', 'RecordNewOnly': False,
+                                              'SkipEpisodesInLibrary': False})
+        assert recorded() == [repeat['Id'], owned['Id'], other_channel['Id']]
+        saved = get(f'/LiveTv/SeriesTimers/{sid}')
+        assert (saved['Priority'], saved['RecordAnyChannel'], saved['RecordAnyTime']) == (9, True, False)
+        post(f'/LiveTv/SeriesTimers/{sid}', saved)
+        assert get(f'/LiveTv/SeriesTimers/{sid}') == saved
+        for change in [{'Days': ['Funday']}, {'KeepUpTo': -1}, {'ChannelId': uuid.uuid4().hex},
+                       {'ProgramId': uuid.uuid4().hex}, {'RecordAnyTime': 'often'}]:
+            post(f'/LiveTv/SeriesTimers/{sid}', change, status=400)
+        post(f'/LiveTv/SeriesTimers/{uuid.uuid4().hex}', saved, status=404)
+
+        # Cancelling one airing keeps it cancelled. Recording it on its own brings it back.
+        airing = next(t for t in listed() if t.get('ProgramId') == owned['Id'])
+        delete(f'/LiveTv/Timers/{airing["Id"]}')
+        assert recorded() == [repeat['Id'], other_channel['Id']]
+        get(f'/LiveTv/Timers/{airing["Id"]}', status=404)
+        assert 'TimerId' not in get(f'/LiveTv/Programs/{owned["Id"]}')
+        post('/LiveTv/Timers', {'ProgramId': owned['Id']})
+        single = next(t for t in listed() if t.get('ProgramId') == owned['Id'])
+        assert 'SeriesTimerId' not in single and single['Id'] != airing['Id']
+        delete(f'/LiveTv/Timers/{single["Id"]}')
+        assert recorded() == [repeat['Id'], other_channel['Id']]
+        assert 'TimerId' not in get(f'/LiveTv/Programs/{owned["Id"]}')
+        post('/LiveTv/Timers', {'ProgramId': owned['Id']})
+
+        # Series timers need a title and a channel, unless any channel will do.
+        for body in [{}, {'Name': ' ', 'ChannelId': channels['News One'], 'RecordAnyTime': True},
+                     {'Name': 'Late News', 'RecordAnyTime': True},
+                     {'Name': 'Late News', 'ChannelId': 'nope', 'RecordAnyTime': True},
+                     {'Name': 'Late News', 'ChannelId': channels['News One']},
+                     {'ProgramId': uuid.uuid4().hex, 'RecordAnyTime': True}]:
+            post('/LiveTv/SeriesTimers', body, status=400)
+        post('/LiveTv/SeriesTimers', {'Name': 'Late News', 'ChannelId': channels['News One'],
+                                      'RecordAnyTime': True, 'Priority': 5,
+                                      'ChannelName': 'ignored', 'Id': 'ignored'})
+        assert [s['Name'] for s in listed('/LiveTv/SeriesTimers')] == ['Late News', 'Night Shift']
+        assert [s['Name'] for s in listed('/LiveTv/SeriesTimers?sortBy=Priority&sortOrder=Descending')] == [
+            'Night Shift', 'Late News']
+        get('/LiveTv/SeriesTimers?sortOrder=Sideways', status=400)
+        late = next(s for s in listed('/LiveTv/SeriesTimers') if s['Name'] == 'Late News')
+        assert [t['Name'] for t in listed(f'/LiveTv/Timers?seriesTimerId={late["Id"]}')] == ['Late News']
+
+    # Timers survive a restart. Cancelling a series timer removes its airings only.
+    with check.server(directory, password, settings=admin) as (address, _):
+        token = check.login(address, password)
+        before = check.request(address, '/LiveTv/Timers', token)['Items']
+        assert [t['Name'] for t in before] == [
+            'Night Shift', 'Second Feature', 'Late News', 'Night Shift', 'Night Shift'], before
+        check.request(address, f'/LiveTv/SeriesTimers/{sid}', token, method='DELETE', status=204)
+        check.request(address, f'/LiveTv/SeriesTimers/{sid}', token, status=404)
+        after = check.request(address, '/LiveTv/Timers', token)['Items']
+        assert [t['Name'] for t in after] == ['Second Feature', 'Late News', 'Night Shift']
+        assert all(t.get('SeriesTimerId') != sid for t in after)
+        assert check.request(address, f'/LiveTv/Programs?seriesTimerId={sid}', token)['TotalRecordCount'] == 0
+        # Without a guide, single timers stay listed and series airings that have not started go.
+        path.unlink()
+        assert [t['Name'] for t in check.request(address, '/LiveTv/Timers', token)['Items']] == [
+            'Second Feature', 'Night Shift']
+        assert check.request(address, '/LiveTv/SeriesTimers', token)['TotalRecordCount'] == 1
