@@ -8,6 +8,7 @@ use uuid::Uuid;
 pub(super) struct Hierarchy {
     pub nodes: Vec<Value>,
     pub music: bool,
+    pub global_suggestions: bool,
 }
 
 fn folder(name: &str, parent: &str) -> Value {
@@ -18,7 +19,7 @@ fn folder(name: &str, parent: &str) -> Value {
     json!({"id":id.simple().to_string(),"name":name,"kind":"Folder","parent":parent})
 }
 
-async fn roots(app: &App, user: Option<&User>) -> ApiResult<Vec<Value>> {
+pub(super) async fn roots(app: &App, user: Option<&User>) -> ApiResult<Vec<Value>> {
     // A mixed root with loose files has no separate library directories.
     // Infer a directory only when the entire library has the same first
     // component. A movie folder or a single show's directory is not a library.

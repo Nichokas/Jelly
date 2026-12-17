@@ -68,7 +68,7 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
     if !matches!(page, Page::Library | Page::Hints | Page::Latest) {
         return false;
     }
-    if !q.hierarchy.nodes.is_empty() || q.hierarchy.music {
+    if q.hierarchy.global_suggestions || !q.hierarchy.nodes.is_empty() || q.hierarchy.music {
         return true;
     }
     if !q.include_item_types.is_empty() {
@@ -81,21 +81,38 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
 
 pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
     members(sql, user);
-    if !q.hierarchy.nodes.is_empty() {
+    if q.hierarchy.global_suggestions || !q.hierarchy.nodes.is_empty() {
         sql.push(", visible_entries(id) AS (SELECT id FROM entries WHERE id NOT IN (SELECT child FROM extras)");
         crate::access::restrict(sql, user.hidden(), "id");
         sql.push(")");
     }
-    sql.push(", catalog AS (
-        SELECT rowid,id,name,search_name,joined_name,sort_name,kind,parent_id,series_id,season_number,episode_number FROM entries
-        UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,lower(min(name)),kind,")
-        .push_bind(MUSIC).push(",NULL,NULL,NULL FROM members WHERE kind IN (");
+    sql.push(
+        ", catalog AS (
+        SELECT rowid,id,name,search_name,joined_name,sort_name,",
+    );
+    if q.hierarchy.global_suggestions {
+        sql.push(
+            "CASE (SELECT kind FROM extras WHERE child=entries.id)
+            WHEN 'Trailer' THEN 'Trailer' WHEN 'ThemeSong' THEN 'Audio'
+            WHEN 'Soundtrack' THEN 'Audio' WHEN 'Part' THEN kind
+            ELSE CASE WHEN id IN (SELECT child FROM extras) THEN 'Video' ELSE kind END END AS kind",
+        );
+    } else {
+        sql.push("kind");
+    }
+    sql.push(
+        ",parent_id,series_id,season_number,episode_number FROM entries
+        UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,lower(min(name)),kind,",
+    )
+    .push_bind(MUSIC)
+    .push(",NULL,NULL,NULL FROM members WHERE kind IN (");
     let mut types = sql.separated(",");
     for kind in [ARTIST, ALBUM, GENRE] {
         if q.allows_type(kind)
             && (!q.include_item_types.is_empty()
                 || !q.ids.is_empty()
                 || !q.search_term.is_empty()
+                || q.hierarchy.global_suggestions
                 || q.hierarchy.music && kind != GENRE)
             && (q.media_types.is_empty() || super::contains(&q.media_types, "Unknown"))
             && !(kind == ARTIST && q.include_artists == Some(false))
@@ -105,6 +122,9 @@ pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
         }
     }
     sql.push(") GROUP BY id");
+    if q.hierarchy.global_suggestions {
+        super::suggestions::append_facets(sql, q, user);
+    }
     if !q.hierarchy.nodes.is_empty() {
         sql.push(
             " UNION ALL SELECT NULL,value->>'id',value->>'name',lower(value->>'name'),NULL,

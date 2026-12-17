@@ -68,12 +68,13 @@ async fn download(
     let id = video.replace('-', "").to_ascii_lowercase();
     match attachment(app.clone(), video, source.clone(), index).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
-            let known: Option<i64> = sqlx::query_scalar("SELECT 1 FROM items WHERE id=?")
+            let known: Option<String> = sqlx::query_scalar("SELECT kind FROM entries WHERE id=?")
                 .bind(id)
                 .fetch_optional(&app.db)
                 .await
                 .map_err(ApiError::from)?;
-            Err(match known {
+            Err(match known.as_deref() {
+                Some("Series" | "Season") => crate::exception(StatusCode::BAD_REQUEST),
                 Some(_) => crate::not_found(format!(
                     "MediaSource {} has no attachment with stream index {index}",
                     source.replace('-', "")

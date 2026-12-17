@@ -63,14 +63,15 @@ async fn segments(
     State(app): State<App>,
     Path(id): Path<String>,
     Query(params): Query<Vec<(String, String)>>,
-) -> ApiResult<Json<Value>> {
+) -> crate::Reply<Json<Value>> {
     let item = Uuid::parse_str(&id).map_err(|_| MISSING)?;
     let id = item.simple().to_string();
     let (path, duration): (String, Option<i64>) =
         sqlx::query_as("SELECT path,duration_ticks FROM items WHERE id=?")
             .bind(&id)
             .fetch_optional(&app.db)
-            .await?
+            .await
+            .map_err(ApiError::from)?
             .ok_or(MISSING)?;
     let filters: Vec<_> = params
         .iter()
@@ -83,16 +84,17 @@ async fn segments(
                 .copied()
                 .find(|kind| kind.eq_ignore_ascii_case(value))
                 .or_else(|| KINDS.get(value.parse::<usize>().ok()?).copied())
-                .ok_or(ApiError(StatusCode::BAD_REQUEST))
+                .ok_or_else(|| crate::validation_error("includeSegmentTypes", value))
         })
-        .collect::<ApiResult<_>>()?;
+        .collect::<crate::Reply<_>>()?;
     let mut segments = load(app.clone(), path).await?;
     let detected: Vec<(String, i64, i64)> = sqlx::query_as(
         "SELECT kind,start_ticks,end_ticks FROM intro_skipper_segments WHERE item_id=?",
     )
     .bind(&id)
     .fetch_all(&app.db)
-    .await?;
+    .await
+    .map_err(ApiError::from)?;
     segments.extend(
         detected
             .into_iter()

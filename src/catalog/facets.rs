@@ -175,7 +175,7 @@ pub(super) async fn options(
     Ok(result)
 }
 
-fn dto(app: &App, (kind, id, name): (String, String, String), detailed: bool) -> Value {
+pub(super) fn dto(app: &App, (kind, id, name): (String, String, String), detailed: bool) -> Value {
     let mut item = json!({"Type":kind, "Id":id, "Name":name, "ServerId":app.server_id,
         "MediaType":"Unknown","LocationType":"FileSystem","ChannelId":Value::Null,
         "ImageTags":{},"ImageBlurHashes":{},"BackdropImageTags":[]});

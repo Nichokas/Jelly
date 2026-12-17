@@ -218,8 +218,8 @@ async fn list(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
 async fn image(
     State(app): State<App>,
     Path((id, version)): Path<(String, String)>,
-) -> ApiResult<Response> {
-    Uuid::parse_str(&id).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+) -> crate::Reply<Response> {
+    Uuid::parse_str(&id).map_err(|_| crate::validation_error("pluginId", &id))?;
     let plugin = find(&app, &id, Some(&version)).await?;
     Ok((
         [

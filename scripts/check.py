@@ -691,7 +691,7 @@ if __name__ == '__main__':
         cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras
         file_libraries filter_combinations fonts guide_providers guide_times hierarchy hls image_edits images intro_skipper library_access lifecycle live_playback livetv localization lyrics media_ranges
         metadata_providers missing_ids music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
-        remote_search remote_subtitles resume_sequences routing segments sessions similar_types subtitle_edits syncplay tasks tmdb
+        remote_search remote_subtitles resume_sequences routing segments sessions similar_types subtitle_edits suggestions syncplay tasks tmdb
         track_preferences transcoding_policy trickplay tuners unicode_search users versions video_progressive view_preferences years
     """.split()
     for name in suites:

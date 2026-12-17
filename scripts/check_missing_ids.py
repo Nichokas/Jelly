@@ -35,6 +35,11 @@ def run(check, directory):
         assert get('/Items/Filters' + query)['Genres'] == ['Comedy', 'Drama', 'Mystery', 'Soundtrack']
         artist = get('/Artists/Example%20Artist' + query)
         assert 'RecursiveItemCount' not in artist and 'UserData' not in artist
+        physical = get(f'/Items/{movie}/Ancestors' + query)
+        assert [(r['Type'], r['Name']) for r in physical] == [('Folder', 'movies'), ('AggregateFolder', 'root')]
+        assert physical[0]['ParentId'] == physical[1]['Id'] and all('UserData' not in r for r in physical)
+        assert get(f'/Items/{series}/Ancestors')[-1]['Type'] == 'UserRootFolder'
+        get(f'/Videos/{series}/{movie}/Attachments/0', 400)
         year = get('/Years/2024' + query)
         assert year['Name'] == '2024' and 'UserData' not in year
         for wrong in (missing, movie):

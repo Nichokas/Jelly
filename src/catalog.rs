@@ -10,6 +10,7 @@ mod latest;
 mod music;
 mod next_up;
 mod playlists;
+mod suggestions;
 mod years;
 
 use crate::{
@@ -44,7 +45,7 @@ pub fn routes() -> Router<App> {
         .route("/Library/MediaFolders", get(media_folders))
         .route("/Items", get(list).delete(delete_groups))
         .route("/Items/Root", get(root))
-        .route("/Items/Suggestions", get(suggestions))
+        .route("/Items/Suggestions", get(suggestions::list))
         .route("/Shows/{id}/Seasons", get(seasons))
         .route("/Shows/{id}/Episodes", get(episodes))
         .route("/Search/Hints", get(hints))
@@ -244,6 +245,16 @@ fn as_folder(view: &mut Value) {
     }
 }
 
+// The physical catalog root is distinct from the signed-in user's views.
+static AGGREGATE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| crate::metadata::facet_id("AggregateFolder", "root"));
+
+fn aggregate_root(app: &App) -> Value {
+    json!({"Id":AGGREGATE.as_str(),"Name":"root","ServerId":app.server_id,
+        "Type":"AggregateFolder","IsFolder":true,"MediaType":"Unknown",
+        "LocationType":"FileSystem","ImageTags":{},"CanDelete":false,"CanDownload":false})
+}
+
 pub(crate) const ROOT: &str = "df669d811b67485585d42af438320d77";
 
 /// Latest items and filter lists treat an unknown `parentId` as absent, as in Jellyfin 12.4.
@@ -259,7 +270,8 @@ async fn ignore_unknown_parent(app: &App, query: &mut Browse) -> ApiResult<()> {
 /// filtered by access, and reveals nothing about its contents.
 pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
     let id = id.replace('-', "").to_ascii_lowercase();
-    if matches!(id.as_str(), ROOT | playlists::FOLDER | collections::FOLDER)
+    if id == *AGGREGATE
+        || matches!(id.as_str(), ROOT | playlists::FOLDER | collections::FOLDER)
         || artwork::owner_name(app, &id).await?.is_some()
         || hierarchy::known(app, &id).await?
     {
@@ -297,22 +309,6 @@ async fn root_item(app: &App, user: &User) -> ApiResult<Json<Value>> {
         fields.remove("DateLastMediaAdded");
     }
     Ok(Json(root))
-}
-
-async fn suggestions(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    mut query: Browse,
-) -> ApiResult<Json<Value>> {
-    query.enable_total_record_count.get_or_insert(false);
-    query.is_played = Some(false);
-    query.recursive = true;
-    query.sort_by = "DateCreated".into();
-    query.sort_order = "Descending".into();
-    if query.include_item_types.is_empty() {
-        query.include_item_types = "Movie,Episode,Audio".into();
-    }
-    browse(&app, &user, query, Page::Library).await
 }
 
 #[derive(Deserialize)]
@@ -514,7 +510,7 @@ impl Item {
     pub fn media_type(&self) -> &'static str {
         match self.kind.as_str() {
             "Audio" => "Audio",
-            "Movie" | "Episode" => "Video",
+            "Movie" | "Episode" | "Trailer" | "Video" => "Video",
             _ => "Unknown",
         }
     }
@@ -675,6 +671,14 @@ impl Item {
     }
 
     fn dto(&self, app: &App, user: &User, fields: &str) -> ApiResult<Value> {
+        if matches!(self.kind.as_str(), "Person" | "Genre" | "Studio") {
+            let id = crate::metadata::facet_id(&self.kind, &self.name);
+            return Ok(facets::dto(
+                app,
+                (self.kind.clone(), id, self.name.clone()),
+                false,
+            ));
+        }
         let detailed = fields == "*";
         let mut dto = json!({"Id":self.id,"Name":self.name,"ServerId":app.server_id,"Type":self.kind,
             "IsFolder":self.child_count.is_some(), "MediaType":self.media_type(), "LocationType":"FileSystem",
@@ -1279,7 +1283,7 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
     CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id)
-    WHEN entry.kind IN ('Playlist','ManualPlaylistsFolder','BoxSet','Folder') THEN 0 END child_count,
+    WHEN entry.kind IN ('Playlist','ManualPlaylistsFolder','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
     items.mtime_ns,
     (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
@@ -1403,11 +1407,16 @@ fn filtered(
     let items = matches!(projection, Projection::Items);
     if items {
         let (metadata, streams) = item_columns(&query.fields);
-        sql.push(if !query.ids.is_empty() || query.requests_trailers() {
-            EXTRA_COLUMNS
-        } else {
-            "NULL extra_kind,NULL extra_owner,"
-        });
+        sql.push(
+            if query.hierarchy.global_suggestions
+                || !query.ids.is_empty()
+                || query.requests_trailers()
+            {
+                EXTRA_COLUMNS
+            } else {
+                "NULL extra_kind,NULL extra_owner,"
+            },
+        );
         sql.push(metadata).push(streams);
         if grouped {
             sql.push(", ").push(latest::PARENT).push(" AS latest_parent, count(*) OVER family AS latest_count,
@@ -1481,7 +1490,9 @@ fn filtered(
     if contains(&query.filters, "IsNotFolder") {
         sql.push(" AND entry.kind IN ('Movie','Audio','Episode')");
     }
-    extras::restrict(&mut sql, query);
+    if !query.hierarchy.global_suggestions {
+        extras::restrict(&mut sql, query);
+    }
     facets::restrict(&mut sql, query);
     item_filters::restrict(&mut sql, query, groups);
     music::restrict(&mut sql, query, groups);
@@ -1607,12 +1618,15 @@ fn filtered(
     }
     for (kind, media) in [
         ("Movie", "Video"),
+        ("Trailer", "Video"),
+        ("Video", "Video"),
         ("Audio", "Audio"),
         ("Series", "Unknown"),
         ("Season", "Unknown"),
         ("Episode", "Video"),
     ] {
-        let with_trailers = kind == "Movie" && query.requests_trailers();
+        let with_trailers =
+            kind == "Movie" && !query.hierarchy.global_suggestions && query.requests_trailers();
         if (!query.media_types.is_empty() && !contains(&query.media_types, media))
             || (!query.allows_type(kind) && !with_trailers)
         {
@@ -2172,7 +2186,8 @@ async fn list(
             json!({"Items":views,"TotalRecordCount":views.len(),"StartIndex":0}),
         ));
     }
-    if query.parent_id.replace('-', "") == ROOT {
+    let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
+    if parent == ROOT || parent == *AGGREGATE {
         if let Some(id) = &query.user_id {
             check_legacy_user(&user, id)?;
         }
@@ -2404,6 +2419,7 @@ async fn ancestors(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
+    Query(query): Query<UserQuery>,
 ) -> ApiResult<Json<Vec<Value>>> {
     let mut ancestors = Vec::new();
     if let Some(mut file) = files::get(&app, &user, &id).await? {
@@ -2452,6 +2468,27 @@ async fn ancestors(
         ancestors.push(folder.dto(&app, &user, "*")?);
         parent = folder.parent_id;
     }
+    if let Some(target) = query.user_id
+        && unknown_user(&app, &user, &target).await?
+    {
+        for folder in &mut ancestors {
+            strip_user_fields(folder);
+        }
+        if let Some(node) = hierarchy::roots(&app, Some(&user))
+            .await?
+            .iter()
+            .find(|n| n["parent"] == parent)
+        {
+            if let Some(last) = ancestors.last_mut() {
+                last["ParentId"] = node["id"].clone();
+            }
+            ancestors.push(json!({"Id":node["id"], "Name":node["name"],"ServerId":app.server_id,
+                "ParentId":AGGREGATE.as_str(), "Type":"Folder","IsFolder":true,"MediaType":"Unknown",
+                "LocationType":"FileSystem","ImageTags":{}}));
+        }
+        ancestors.push(aggregate_root(&app));
+        return Ok(Json(ancestors));
+    }
     artwork::attach(&app, &mut ancestors).await?;
     ancestors.extend(
         folders(&app, &user)
@@ -2478,6 +2515,9 @@ async fn detail(
         && unknown_user(&app, &user, &target).await?
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    if id.replace('-', "").eq_ignore_ascii_case(&AGGREGATE) {
+        return Ok(Json(aggregate_root(&app)));
     }
     if id.replace('-', "") == ROOT {
         return root_item(&app, &user).await;

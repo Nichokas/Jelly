@@ -115,9 +115,12 @@ def run(check, directory):
         assert raw(address, 'GET', '/Users/00000000000000000000000000000001/Views', token)[0] == 404
         assert raw(address, 'GET', legacy + '/GroupingOptions', token)[1] == get('/UserViews/GroupingOptions')
         assert raw(address, 'GET', legacy + '/Items/Root', token)[1] == get('/Items/Root')
-        for path in ('/Items/Latest?limit=5', '/Items/Suggestions?limit=5'):
-            assert raw(address, 'GET', legacy + path.replace('/Items/Suggestions', '/Suggestions'), token)[1] \
-                == get(path), path
+        assert raw(address, 'GET', legacy + '/Items/Latest?limit=5', token)[1] == get('/Items/Latest?limit=5')
+        # Each request reshuffles the candidates. Compare the complete sets on this small library.
+        old = raw(address, 'GET', legacy + '/Suggestions', token)[1]
+        current = get('/Items/Suggestions?userId=' + user)
+        assert old['TotalRecordCount'] == current['TotalRecordCount'] > 0
+        assert {r['Id'] for r in old['Items']} == {r['Id'] for r in current['Items']}
         status, marked = raw(address, 'POST', f'{legacy}/PlayedItems/{film["Id"]}', token)
         assert status == 200 and marked['Played'], (status, marked)
         assert raw(address, 'GET', f'{legacy}/Items/{film["Id"]}/UserData', token)[1]['Played']
