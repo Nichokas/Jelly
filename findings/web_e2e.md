@@ -14,6 +14,10 @@ uv run --no-project --python 3.12 --with playwright python scripts/web_e2e.py
 
 `--targets jelly` reruns one server and `--diff` rewrites `diff.md` from saved reports. Intro Skipper runs on Jelly only, because the upstream plugin cannot be installed offline.
 
+## December 17 activity and playback retest
+
+Jelly `16cd68e` passed all 45 scenarios using `--targets jelly` in Chromium with the official 12.4 web client. These included the activity dashboard, server logs, direct playback, resume after reload, live TV recording and SyncPlay. The [parameter comparison](params.md) measures response differences separately.
+
 ## December 16 catalog and session retest
 
 Jelly passed all 45 scenarios after the catalog, similarity and session updates. After adding the client address to sign-in responses, a focused run on the final binary passed all five scenarios it ran. These covered the setup wizard, password sign-in, library creation and scan, Quick Connect and sign-out.

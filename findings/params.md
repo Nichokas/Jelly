@@ -16,12 +16,17 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | December 16 recursive browsing, collections and latest media | 1,908 | 76.29% | 593 | 201 |
 | December 16 progressive playback, subtitles and ID handling | 2,063 | 82.49% | 438 | 121 |
 | December 16 catalog filters, similar items and sessions | 2,090 | 83.57% | 411 | 94 |
+| December 17 activity, suggestions, TV and playback `16cd68e` | 2,122 | 84.85% | 379 | 64 |
 
-The two latest runs added 182 matches with the same 2,501 cases and the same allowlist. The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method. Progressive audio and video now negotiate output containers when an encoder is available. The regression checks inspect the resulting media with ffprobe.
+The December 17 run added 32 matches with the same 2,501 cases and the same allowlist. All activity log cases now match. Jelly records downloads with user and item IDs and keeps restart diagnostics in `startup.log`. The [audio check](../scripts/check_audio_progressive.py) uses ffprobe to verify that requesting a movie soundtrack returns a single audio stream. The [subtitle check](../scripts/check_subtitle_edits.py) verifies both the default HLS media type from the running server and the explicitly requested OpenAPI type.
+
+The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method. Progressive audio and video now negotiate output containers when an encoder is available. The regression checks inspect the resulting media with ffprobe.
 
 All 266 `GetItems` cases matched. The [hierarchy check](../scripts/check_hierarchy.py) covers recursive view scope, parental ratings, premiere dates and video resolution classes. For the same genre name, a playlist links to the general genre ID and its tracks link to the music genre ID. The [similarity check](../scripts/check_similar_types.py) compares 48 combinations of six routes and eight item IDs, including one missing ID. All six routes use the actual seed type.
 
-The largest remaining groups outside the allowlist are suggestions (9), activity log entries (8), remote images (7) and scheduled tasks (5). Of the 317 differences covered by the allowlist, 225 came from the reference trailer controller returning HTTP 500 and 46 from year queries. All 317 still count against the reported match rate. The fixture cannot establish behavior for every plugin, library or client.
+Of the 64 differences outside the allowlist, the largest groups are suggestions (9), remote images (7), scheduled tasks (5), latest media (4) and library options (4). Of the 315 accepted differences, 225 came from the reference trailer controller returning HTTP 500 and 46 from year queries. All 379 differences count against the match rate.
+
+The [suggestions check](../scripts/check_suggestions.py) separately checks the candidate set, private playlists, library restrictions and page counts. Random order can differ even when the sets match. The four latest-media cases returned the same movies in a different order. All four files are hard links with identical timestamps. Repeating the scan on clean 12.4 servers produced several different orders. Jelly breaks this tie by descending sort name. The comparison still checks exact order.
 
 The reference server once reported successful collection creation but returned no members. That run matched 1,863 cases. The harness now waits up to 15 seconds for the reference collection to contain both requested movies before comparing responses. A timeout stops the run. This readiness check changes neither the 2,501 cases nor the allowlist.
 

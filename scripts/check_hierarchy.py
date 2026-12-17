@@ -100,6 +100,12 @@ def run(check, directory):
         songs = get('/Items/Latest?groupItems=false&includeItemTypes=Audio')
         assert {row['Name'] for row in songs} == {'First Song', 'Second Song', 'Finale'}
         views = {row['Name']: row['Id'] for row in get('/UserViews')['Items']}
+        # All four movies share one inode and timestamp. The reference scan can
+        # break the tie differently on each run. Check membership and local stability.
+        latest = '/Items/Latest?parentId=' + views['Movies']
+        ordered = [ids[name] for name in ['Gamma Lake', 'Feature', 'Beta Crossing', 'Alpha River']]
+        for options in ['', '&includeItemTypes=Movie', '&fields=Overview,Genres', '&isPlayed=false']:
+            assert [r['Id'] for r in get(latest + options)] == ordered, options
         assert [r['Name'] for r in get('/UserViews/GroupingOptions')] == ['Movies', 'TV Shows']
         for view, folder, count in [('Movies', 'movies', 5), ('Music', 'music', 6), ('TV Shows', 'tv', 7)]:
             result = page('recursive=true&parentId=' + views[view])
