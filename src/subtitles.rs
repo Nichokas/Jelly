@@ -277,7 +277,13 @@ fn convert(text: &str, format: &str, timing: Timing) -> ApiResult<String> {
     Ok(output)
 }
 
-async fn playlist(app: &App, id: &str, index: u32, length: Option<u32>) -> ApiResult<Response> {
+async fn playlist(
+    app: &App,
+    id: &str,
+    index: u32,
+    length: Option<u32>,
+    headers: &axum::http::HeaderMap,
+) -> ApiResult<Response> {
     let length = length
         .filter(|&n| n > 0)
         .ok_or(ApiError(StatusCode::BAD_REQUEST))?;
@@ -307,7 +313,20 @@ async fn playlist(app: &App, id: &str, index: u32, length: Option<u32>) -> ApiRe
         start = end;
     }
     manifest.push_str("#EXT-X-ENDLIST\n");
-    Ok(([(header::CONTENT_TYPE, "application/x-mpegURL")], manifest).into_response())
+    // 12.4 serves the Apple media type but publishes the legacy type in OpenAPI.
+    let mime = if headers
+        .get(header::ACCEPT)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"application/x-mpegURL"))
+    {
+        "application/x-mpegURL"
+    } else {
+        "application/vnd.apple.mpegurl"
+    };
+    Ok((
+        [(header::CONTENT_TYPE, mime), (header::VARY, "Accept")],
+        manifest,
+    )
+        .into_response())
 }
 
 /// Loads a text subtitle track as its stored codec and contents.
@@ -365,6 +384,7 @@ pub async fn stream(
     Path(track): Path<Track>,
     Query(mut timing): Query<Timing>,
     Query(query): Query<StreamQuery>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Response> {
     let id = track.item.replace('-', "").to_ascii_lowercase();
     let resource = track.resource.to_ascii_lowercase();
@@ -375,7 +395,7 @@ pub async fn stream(
         let Some(length) = timing.segment_length else {
             return Ok(crate::required_error("segmentLength"));
         };
-        return playlist(&app, &id, track.index, Some(length)).await;
+        return playlist(&app, &id, track.index, Some(length), &headers).await;
     }
     let Some(route_format) = resource.strip_prefix("stream.") else {
         return Err(ApiError(StatusCode::NOT_FOUND));

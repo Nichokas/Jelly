@@ -52,8 +52,8 @@ def run(check, directory):
     with check.server(directory, password) as (address, _):
         token = check.login(address, password)
 
-        def get(path, status=200):
-            return check.request(address, path, token, status=status)
+        def get(path, status=200, **headers):
+            return check.request(address, path, token, status=status, **headers)
 
         def text(path, status=200):
             return get(path, status)[1].decode()
@@ -107,7 +107,7 @@ def run(check, directory):
         assert clipped_srt.startswith('1\n00:00:00,000 --> 00:00:01,000\nHello\n'), clipped_srt
         get(base + '1/Stream.vtt?startPositionTicks=30000000&endPositionTicks=10000000', 400)
 
-        headers, manifest = get(base + '1/subtitles.m3u8?segmentLength=4')
+        headers, manifest = get(base + '1/subtitles.m3u8?segmentLength=4', Accept='application/x-mpegURL')
         assert headers['Content-Type'] == 'application/x-mpegURL'
         segments = [line for line in manifest.decode().splitlines() if line.startswith('Stream.vtt')]
         assert segments == [
@@ -142,7 +142,7 @@ def run(check, directory):
             assert text(stream + 'Stream.srt') == srt
             assert json.loads(text(stream + 'Stream.js'))['TrackEvents'] == events
             assert text(stream + '20000000/Stream.vtt?endPositionTicks=45000000') == clipped
-            assert get(stream + 'subtitles.m3u8?segmentLength=4')[1] == manifest
+            assert get(stream + 'subtitles.m3u8?segmentLength=4', Accept='application/x-mpegURL')[1] == manifest
             assert text(stream + segments[1]) == second
             if ext == 'mp4':
                 mp4_id = owner

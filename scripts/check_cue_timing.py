@@ -130,7 +130,7 @@ def run(check, directory):
 
         def playlist(track, length, expected_segments):
             playlist_url = urljoin(track['DeliveryUrl'], f'subtitles.m3u8?segmentLength={length}')
-            headers, body = check.request(address, playlist_url, token)
+            headers, body = check.request(address, playlist_url, token, Accept='application/x-mpegURL')
             assert headers.get_content_type() == 'application/x-mpegurl'
             lines = body.decode().splitlines()
             assert lines[:5] == [
