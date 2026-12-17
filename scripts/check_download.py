@@ -2,7 +2,7 @@
 import http.client
 import secrets
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 def run(check, directory):
@@ -77,6 +77,19 @@ def run(check, directory):
         allow(False)
         for item, _, _, _ in cases:
             denied(item)
+
+        activity = '/System/ActivityLog/Entries'
+        downloads = get(activity + '?type=UserDownloadingContent')
+        assert downloads['TotalRecordCount'] == 4, downloads
+        for entry in [video, audio]:
+            item = entry['Id']
+            rows = get(activity + '?itemId=' + str(UUID(item)).upper())['Items']
+            assert len(rows) == 2, rows
+            for row in rows:
+                assert row['UserId'] == alice_id and row['ItemId'] == item
+                assert row['Name'] == 'alice is downloading ' + entry['Name'], row
+                assert row['ShortOverview'] == 'App: Unknown, Device: Unknown', row
+        get(activity + '?itemId=bad', status=400)
 
         for item, path, mime, direct in cases:
             data = path.read_bytes()

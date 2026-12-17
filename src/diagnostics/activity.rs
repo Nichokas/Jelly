@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sqlx::{QueryBuilder, SqliteConnection};
 
 pub(crate) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
-    for column in ["user_id", "short_overview"] {
+    for column in ["user_id", "short_overview", "item_id"] {
         let present: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('activity_log') WHERE name = ?)",
         )
@@ -58,6 +58,31 @@ pub(crate) async fn password_changed(
     .await
 }
 
+pub(crate) async fn download(
+    app: &App,
+    user: &crate::auth::User,
+    id: &str,
+    filename: &str,
+) -> sqlx::Result<()> {
+    let mut tx = app.db.begin().await?;
+    sqlx::query(
+        "INSERT INTO activity_log(created_ms, kind, name, overview, severity, user_id, short_overview, item_id)
+         SELECT ?, 'UserDownloadingContent', ? || ' is downloading ' || coalesce(e.name, ?),
+                '', 'Information', s.user_id, 'App: ' || s.client || ', Device: ' || s.device_name, ?
+         FROM sessions s LEFT JOIN entries e ON e.id = ? WHERE s.id = ?",
+    )
+    .bind(Utc::now().timestamp_millis())
+    .bind(&user.name)
+    .bind(filename)
+    .bind(id)
+    .bind(id)
+    .bind(user.session_id())
+    .execute(&mut *tx)
+    .await?;
+    trim(&mut tx).await?;
+    tx.commit().await
+}
+
 async fn trim(db: &mut SqliteConnection) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM activity_log WHERE id <= (SELECT max(id) - 500 FROM activity_log)")
         .execute(db)
@@ -100,6 +125,7 @@ struct Entry {
     severity: String,
     user_id: Option<String>,
     short_overview: Option<String>,
+    item_id: Option<String>,
 }
 
 pub(super) async fn entries(
@@ -156,7 +182,9 @@ pub(super) async fn entries(
             }
             "hasuserid" => return Err(bad()),
             "itemid" if !value.is_empty() => {
-                sql.push(" AND 0");
+                let id = uuid::Uuid::parse_str(value).map_err(|_| bad())?;
+                sql.push(" AND a.item_id = ")
+                    .push_bind(id.simple().to_string());
             }
             "sortby" => {
                 for key in value.split(',') {
@@ -217,6 +245,9 @@ pub(super) async fn entries(
         }
         if let Some(short) = row.short_overview {
             item["ShortOverview"] = json!(short);
+        }
+        if let Some(id) = row.item_id {
+            item["ItemId"] = json!(id);
         }
         items.push(item);
     }

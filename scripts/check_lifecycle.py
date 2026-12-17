@@ -16,18 +16,24 @@ def run(check, directory):
     with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, pid):
         token = check.login(address, password)
         history = '/System/ActivityLog/Entries'
-        count = check.request(address, history, token)['TotalRecordCount']
+        before = check.request(address, history, token)
+
+        def startup_time():
+            return check.request(address, '/System/Logs', token)[0]['DateModified']
+
+        started = startup_time()
         check.request(address, '/System/Restart', token, method='POST', status=204)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             try:
-                if check.request(address, history, token)['TotalRecordCount'] > count:
+                if startup_time() != started:
                     break
             except OSError:
                 pass
             time.sleep(.05)
         else:
             raise AssertionError('The new server did not record startup')
+        assert check.request(address, history, token) == before
         check.request(address, '/System/Shutdown', token, method='POST', status=204)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

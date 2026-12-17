@@ -81,14 +81,24 @@ async fn serve(
         .and_then(|name| name.to_str())
         .unwrap_or("download")
         .to_owned();
-    let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+    let media_dir = app.media_dir.clone();
+    let (file, size) = task::spawn_blocking(move || open_media(&media_dir, &path))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
     let mut response = Response::builder();
     if let Disposition::Attachment = disposition {
         response = response.header(header::CONTENT_DISPOSITION, attachment(&name));
     }
-    Ok(send_file(file, size, mime(&container), &method, &headers, response).await?)
+    let response = send_file(file, size, mime(&container), &method, &headers, response).await?;
+    if matches!(disposition, Disposition::Attachment)
+        && method == Method::GET
+        && response.status().is_success()
+    {
+        crate::diagnostics::activity::download(&app, &user, &id, &name)
+            .await
+            .map_err(ApiError::from)?;
+    }
+    Ok(response)
 }
 
 /// RFC 6266 value with an ASCII fallback and an RFC 8187 UTF-8 name.

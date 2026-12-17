@@ -82,19 +82,16 @@ def run(check, directory):
         assert user_events['Items'][0]['ShortOverview'] == 'IP address: 127.0.0.1'
         assert all(secret not in str(user_events) for secret in [password, admin, reader])
 
-        startup = entries(type='SystemStarted')
-        assert startup['TotalRecordCount'] == 2
-        assert all(row['Name'] == 'Server started' for row in startup['Items'])
+        assert server_events()['TotalRecordCount'] == 0
         check.request(address, '/Library/Refresh', admin, method='POST', status=204)
         latest = server_events(limit=1)
-        assert latest['StartIndex'] == 0 and latest['TotalRecordCount'] == 3
+        assert latest['StartIndex'] == 0 and latest['TotalRecordCount'] == 1
         scan, = latest['Items']
         assert scan['Type'] == 'LibraryScanCompleted' and 'unchanged=2' in scan['Overview']
         assert scan['Severity'] == 'Information'
         assert all(secret not in str(scan) for secret in [password, admin, str(directory), movie.name])
-        assert server_events(startIndex=1)['Items'] == startup['Items']
-        assert server_events(startIndex=3)['Items'] == []
-        assert entries(limit=0)['TotalRecordCount'] == 8
+        assert server_events(startIndex=1)['Items'] == []
+        assert entries(limit=0)['TotalRecordCount'] == 6
         assert entries(sortBy='DateCreated', sortOrder='Ascending')['Items'][-1] == scan
         assert entries(sortBy=['Name', 'Type'], sortOrder='Ascending')['Items'][0] == scan
         assert entries(minDate=scan['Date'], maxDate=scan['Date'], name='SCAN',
@@ -131,10 +128,7 @@ def run(check, directory):
     with check.server(directory, password, settings=settings) as (address, _):
         admin = check.login(address, password)
         assert 'removed=1' in startup_log(address, admin)
-        history = server_events()
-        assert history['TotalRecordCount'] == 4
-        assert history['Items'][1] == scan
-        assert 'removed=1' in history['Items'][0]['Overview']
+        assert server_events()['Items'] == [scan]
         assert check.request(address, storage, admin)['WebFolder']['Path'] == ''
         payload = 'Prueba de reproducción\n'.encode()
         response = check.request(address, '/ClientLog/Document', admin, method='POST', raw=payload,

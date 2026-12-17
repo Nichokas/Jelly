@@ -71,7 +71,6 @@ pub async fn startup(app: &App, stats: &Stats) -> anyhow::Result<()> {
         .bind(serde_json::to_string(&record)?)
         .execute(&app.db)
         .await?;
-    activity::record(app, stats, "SystemStarted", "Server started").await?;
     Ok(())
 }
 
