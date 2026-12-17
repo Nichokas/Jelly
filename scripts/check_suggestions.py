@@ -67,4 +67,18 @@ def run(check, directory):
             data={'Name': 'Diff Playlist', 'IsPublic': False})
         assert names(sample('mediaType=Audio')) == songs | {('Playlist', 'Diff Playlist')}
         assert ('Genre', 'Soundtrack') in names(sample('type=Genre'))
+        pw = secrets.token_urlsafe()
+        reader = get('/Users/New', data={'Name': 'Reader', 'Password': pw})
+        admin = token
+        token = check.login(address, pw, 'Reader')
+        assert names(sample('mediaType=Audio')) == songs
+        assert ('Genre', 'Soundtrack') not in names(sample('type=Genre'))
+
+        view, = [row for row in get('/UserViews')['Items'] if row['Name'] == 'Movies']
+        policy = dict(reader['Policy'], EnableAllFolders=False, EnabledFolders=[view['Id']])
+        check.request(address, '/Users/' + reader['Id'] + '/Policy', admin, data=policy, status=204)
+        token = check.login(address, pw, 'Reader')
+        assert not sample('mediaType=Audio')
+        assert names(sample('userId=' + reader['Id'])) == movies | {('Folder', 'movies')}
+        assert ('Person', 'Example Artist') not in names(sample('type=Person'))
     print('PASS: global and user suggestions, played movies, extras, genres and page counts')
