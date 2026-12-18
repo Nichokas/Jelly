@@ -30,9 +30,13 @@ def run(check, directory):
             assert get('/Items/' + key)['Type'] == 'Folder'
             children = page('recursive=true&parentId=' + key)
             assert children['TotalRecordCount'] == count, children
+        assert get('/Years')['TotalRecordCount'] == 19
         get('/Collections?name=Diff%20Collection&ids=' + ids['Alpha River'] + ',' + ids['Feature'], method='POST')
         get('/Playlists?name=Diff%20Playlist&mediaType=Audio&ids=' + ids['First Song'] + ',' + ids['Finale'],
             data={'Name': 'Diff Playlist', 'IsPublic': False})
+        for query, count in [('', 26), ('mediaTypes=Video', 9), ('includeItemTypes=Movie', 6),
+                             ('excludeItemTypes=Episode', 23), ('startIndex=1&limit=1', 26)]:
+            assert get('/Years?' + query)['TotalRecordCount'] == count, query
         expected = ['Behind the scenes', 'Specials', 'Season 1', 'First Song', 'Second Song', 'Finale',
                     'Pilot', 'Second Pilot', 'Alpha River', 'Beta Crossing', 'collections', 'Diff Collection',
                     'Diff Playlist', 'Example Album', 'Example Artist', 'Feature', 'Gamma Lake',
@@ -127,6 +131,8 @@ def run(check, directory):
         pw = secrets.token_urlsafe()
         reader = get('/Users/New', data={'Name': 'Reader', 'Password': pw})
         guest = check.login(address, pw, 'Reader')
+        # A private playlist and its two links do not contribute to another user's count.
+        assert check.request(address, '/Years', guest)['TotalRecordCount'] == 23
         shared = check.request(address, '/Items?recursive=true', guest)
         assert {r['Name'] for r in shared['Items']} == set(expected) - {'Diff Playlist', 'Playlists'}
         assert shared['TotalRecordCount'] == len(expected) - 2

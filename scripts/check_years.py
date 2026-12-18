@@ -47,7 +47,7 @@ def run(check, directory):
 
         def years(path):
             page = get(path)
-            assert page['TotalRecordCount'] == len(page['Items']), path
+            assert len(page['Items']) == len({item['Id'] for item in page['Items']}), path
             return [int(item['Name']) for item in page['Items']]
 
         for path in ('/Years', '/Years/2004'):
@@ -57,18 +57,24 @@ def run(check, directory):
         get('/Years/1999', status=404)
 
         result = get('/Years')
-        assert result['StartIndex'] == 0 and result['TotalRecordCount'] == 4
+        # 3 movies, 3 TV entries, 4 songs, 3 albums, 2 artists and 4 library views.
+        assert result['StartIndex'] == 0 and result['TotalRecordCount'] == 19, result
+        assert get('/Years?recursive=false') == {'Items': [], 'StartIndex': 0, 'TotalRecordCount': 0}
+        assert get('/Years?includeItemTypes=Movie')['TotalRecordCount'] == 3
+        assert get('/Years?mediaTypes=Audio')['TotalRecordCount'] == 4
         assert len({item['Id'] for item in result['Items']}) == 4
         # Jellyfin 12.4 lists years sparsely and details them with more fields.
         for item in result['Items']:
             detail = get('/Years/' + item['Name'])
             assert item['Type'] == 'Year' and detail['Id'] == item['Id'] and detail['Name'] == item['Name']
+        projected = get('/Years?sortBy=SortName&fields=Overview,Genres')
+        assert projected['Items'] == [dict(row, Genres=[], GenreItems=[]) for row in result['Items']]
         rows = {int(item['Name']): item for item in result['Items']}
         assert list(rows) == [2001, 2004, 2010, 2019]
         page = get('/Years?sortBy=ProductionYear&sortOrder=Descending&startIndex=1&limit=1')
-        assert page == {'Items': [rows[2010]], 'StartIndex': 1, 'TotalRecordCount': 4}
-        assert get('/Years?startIndex=4') == {'Items': [], 'StartIndex': 4, 'TotalRecordCount': 4}
-        assert get('/Years?limit=0') == {'Items': [], 'StartIndex': 0, 'TotalRecordCount': 4}
+        assert page == {'Items': [rows[2010]], 'StartIndex': 1, 'TotalRecordCount': 19}
+        assert get('/Years?startIndex=4') == {'Items': [], 'StartIndex': 4, 'TotalRecordCount': 19}
+        assert get('/Years?limit=0') == {'Items': [], 'StartIndex': 0, 'TotalRecordCount': 19}
         assert get('/Years?includeItemTypes=Movie')['Items'] == [rows[2004]]
         assert years('/Years?excludeItemTypes=Movie') == [2001, 2004, 2010, 2019]
         assert years('/Years?excludeItemTypes=Movie,Audio') == [2019]

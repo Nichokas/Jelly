@@ -22,6 +22,10 @@ def run(check, directory):
 
         check.request(address, '/Channels', status=401)
         assert get('/Channels')['Items'] == []
+        assert get('/Channels?startIndex=0')['Items'] == []
+        headers, body = get('/Channels?startIndex=1', status=400)
+        assert headers.get_content_type() == 'text/plain' and body == b'Error processing request.'
+        get('/Channels?startIndex=1&limit=0', status=400)
         assert get('/Channels/Features') == []
         latest = '/Channels/Items/Latest'
         unknown = latest + '?userId=' + str(uuid4())
@@ -38,6 +42,9 @@ def run(check, directory):
         assert all(c['Type'] == 'Channel' and c['IsFolder'] for c in channels['Items'])
         assert get('/Channels?limit=1&startIndex=1') == {
             'Items': [second], 'StartIndex': 1, 'TotalRecordCount': 2}
+        assert get('/Channels?startIndex=2') == {'Items': [], 'StartIndex': 2, 'TotalRecordCount': 2}
+        get('/Channels?startIndex=3', status=400)
+        get('/Channels?supportsMediaDeletion=true&startIndex=1', status=400)
         assert not get('/Channels?supportsMediaDeletion=true')['Items']
         assert not get('/Channels?supportsLatestItems=false')['Items']
         channel = '/Channels/' + str(UUID(first['Id']))
