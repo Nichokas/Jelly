@@ -29,12 +29,11 @@ const MIME_TYPES: [&str; 10] = [
     "application/wasm",
 ];
 
-/// Whether the client prefers gzip to an uncompressed body. Follows
-/// `ResponseCompressionProvider.GetCompressionProvider`: a malformed header or a
-/// zero quality rules an encoding out, `*` stands for gzip, and on equal
-/// quality gzip beats `identity`.
+/// A wildcard supplies gzip's quality only if the client never named gzip.
+/// On equal positive quality gzip beats identity.
 fn prefers_gzip(value: &str) -> bool {
     let mut gzip: Option<f64> = None;
+    let mut wildcard: Option<f64> = None;
     let mut identity: Option<f64> = None;
     for item in value.split(',') {
         let mut parts = item.split(';');
@@ -54,16 +53,19 @@ fn prefers_gzip(value: &str) -> bool {
                 }
             }
         }
-        if quality < f64::EPSILON {
-            continue;
-        }
-        if coding.eq_ignore_ascii_case("gzip") || coding == "*" {
-            gzip = Some(gzip.map_or(quality, |q: f64| q.max(quality)));
+        let preference = if coding.eq_ignore_ascii_case("gzip") {
+            &mut gzip
+        } else if coding == "*" {
+            &mut wildcard
         } else if coding.eq_ignore_ascii_case("identity") {
-            identity = Some(identity.map_or(quality, |q: f64| q.max(quality)));
-        }
+            &mut identity
+        } else {
+            continue;
+        };
+        *preference = Some(preference.map_or(quality, |q| q.max(quality)));
     }
-    gzip.is_some_and(|g| identity.is_none_or(|i| g >= i))
+    gzip.or(wildcard)
+        .is_some_and(|g| g > 0.0 && identity.is_none_or(|i| g >= i))
 }
 
 fn compressible(headers: &HeaderMap) -> bool {
@@ -148,7 +150,7 @@ mod tests {
     use tower_service::Service;
 
     #[test]
-    fn negotiation_matches_aspnet_with_one_gzip_provider() {
+    fn negotiation_respects_explicit_encoding_preferences() {
         for (value, expected) in [
             ("gzip", true),
             ("gzip, deflate, br", true),
@@ -156,7 +158,10 @@ mod tests {
             ("*", true),
             ("GZIP;q=0.5", true),
             ("gzip;q=0", false),
-            ("gzip;q=0, *", true),
+            ("gzip;q=0, *", false),
+            ("*, GZIP;q=0", false),
+            ("gzip;q=0.3, *, identity;q=0.6", false),
+            ("*;q=0, gzip", true),
             ("identity", false),
             ("gzip;q=0.5, identity", false),
             ("gzip, identity", true),
@@ -228,7 +233,7 @@ mod tests {
 
     #[tokio::test]
     async fn varies_without_compressing_when_gzip_is_refused() {
-        let response = call("/json", Method::GET, Some("gzip;q=0")).await;
+        let response = call("/json", Method::GET, Some("gzip;q=0, *")).await;
         assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
         assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
         assert_eq!(body(response).await, b"{\"a\":1}");

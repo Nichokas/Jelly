@@ -50,7 +50,7 @@ async fn asset(
     State(root): State<Arc<Dir>>,
     Path(path): Path<String>,
     method: Method,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
 ) -> ApiResult<Response> {
     let mime = mime_guess::from_path(&path).first_or_octet_stream();
     let no_cache = path == "index.html";
@@ -72,6 +72,12 @@ async fn asset(
     match validators.precondition(&headers) {
         // `send_file` adds Content-Type, Accept-Ranges and the range handling.
         Precondition::Process => {
+            if headers.contains_key(header::RANGE)
+                && let Some(value) = headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok())
+                && !validators.allows_range(value.trim())
+            {
+                headers.remove(header::RANGE);
+            }
             send_file(
                 File::from_std(file),
                 length,
@@ -125,6 +131,14 @@ impl Validators {
             .unwrap_or_default()
             .format("%a, %d %b %Y %H:%M:%S GMT")
             .to_string()
+    }
+
+    fn allows_range(&self, value: &str) -> bool {
+        if value.starts_with('"') || value.starts_with("W/") {
+            return value == self.etag;
+        }
+        // Jellyfin ignores an unparseable date and accepts dates after the file's mtime.
+        DateTime::parse_from_rfc2822(value).map_or(true, |date| date.timestamp() >= self.seconds)
     }
 
     fn precondition(&self, headers: &HeaderMap) -> Precondition {
@@ -230,6 +244,36 @@ mod tests {
             );
         }
         assert!(!response.headers().contains_key(header::CACHE_CONTROL));
+        let etag = response.headers()[header::ETAG].to_str().unwrap();
+        let modified = response.headers()[header::LAST_MODIFIED].to_str().unwrap();
+        let weak = format!("W/{etag}");
+        for (validator, partial) in [
+            (etag, true),
+            (&weak, false),
+            ("\"stale\"", false),
+            (modified, true),
+            ("Thu, 01 Jan 1970 00:00:00 GMT", false),
+            ("invalid", true),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-2"));
+            headers.insert(header::IF_RANGE, HeaderValue::from_str(validator).unwrap());
+            let result = get(headers).await.unwrap();
+            let (status, expected) = if partial {
+                (StatusCode::PARTIAL_CONTENT, "let")
+            } else {
+                (StatusCode::OK, "let a = 1;")
+            };
+            assert_eq!(result.status(), status, "{validator}");
+            assert_eq!(
+                result.headers().contains_key(header::CONTENT_RANGE),
+                partial
+            );
+            assert_eq!(
+                axum::body::to_bytes(result.into_body(), 10).await.unwrap(),
+                expected
+            );
+        }
         let mut headers = HeaderMap::new();
         headers.insert(
             header::IF_NONE_MATCH,
