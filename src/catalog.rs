@@ -1318,6 +1318,7 @@ enum Projection {
     /// Bare entry ids, for scoping another query.
     Ids,
     Count,
+    YearCount,
     Languages,
     Facets,
     FacetCount,
@@ -1400,6 +1401,7 @@ fn filtered(
     sql.push(match projection {
         Projection::Items => COLUMNS,
         Projection::Count => "SELECT count(*)",
+        Projection::YearCount => "SELECT count(*) + coalesce(sum(links.extra),0)",
         Projection::Ids => "SELECT entry.id",
         Projection::Languages => "SELECT DISTINCT tracks.kind, tracks.language",
         Projection::Facets => "SELECT facet.kind,min(facet.entity_id),min(facet.name)",
@@ -1462,6 +1464,7 @@ fn filtered(
             UNION ALL SELECT item_id,'Year','',CAST(year AS TEXT) FROM music_tracks WHERE year IS NOT NULL
         ) facet ON facet.owner=entry.id"),
         Projection::Count => &mut sql,
+        Projection::YearCount => years::join_links(&mut sql, user),
     };
     if items
         || matches!(projection, Projection::Ids)

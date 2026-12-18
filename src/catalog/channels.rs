@@ -99,7 +99,7 @@ async fn channels(
     Extension(user): Extension<User>,
     Query(options): Query<Options>,
     q: Browse,
-) -> ApiResult<Json<Value>> {
+) -> crate::Reply<Json<Value>> {
     if let Some(id) = &q.user_id
         && !super::unknown_user(&app, &user, id).await?
     {
@@ -114,6 +114,9 @@ async fn channels(
         load(&app).await?
     };
     let total = feed.len();
+    if q.start_index as usize > total {
+        return Err(crate::exception(StatusCode::BAD_REQUEST));
+    }
     let items: Vec<_> = feed
         .into_iter()
         .skip(q.start_index as usize)

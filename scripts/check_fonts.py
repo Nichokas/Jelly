@@ -1,7 +1,9 @@
 """Check subtitle fallback fonts served from real font files under media/.jelly/Fonts."""
 
+import http.client
 import secrets
 import shutil
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -33,8 +35,16 @@ def run(check, directory):
         token = check.login(address, password)
         assert check.request(address, listing, token) == []
 
+        # With no folder, 12.4 sends no Content-Type, outside the documented font/* response.
+        with closing(http.client.HTTPConnection(address, timeout=15)) as client:
+            client.request('GET', f'{listing}/Missing.ttf', headers={'X-Emby-Token': token})
+            response = client.getresponse()
+            assert response.status == 200 and response.read() == b''
+            assert 'Content-Type' not in response.headers
+
         fonts = media / '.jelly' / 'Fonts'
         fonts.mkdir(parents=True)
+        check.request(address, f'{listing}/Missing.ttf', token, status=404)
         shutil.copyfile(ttf, fonts / 'Sans.ttf')
         shutil.copyfile(otf, fonts / 'Serif.OTF')
         (fonts / 'readme.txt').write_text('not a font')

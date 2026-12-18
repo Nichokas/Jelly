@@ -55,24 +55,24 @@ fn timestamp(time: std::io::Result<cap_std::time::SystemTime>) -> String {
     DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// Fonts sorted by name. A missing or symlinked folder has no fonts.
-fn fonts(media: &Dir) -> Vec<FontFile> {
-    let folder = || {
-        let (parent, name) = FOLDER.split_once('/')?;
-        if !media.symlink_metadata(parent).ok()?.is_dir() {
-            return None;
+/// Only a missing font directory means the server has no fallback font configuration.
+fn fonts(media: &Dir) -> Option<Vec<FontFile>> {
+    let mut folder = media;
+    let mut child;
+    for part in FOLDER.split('/') {
+        match folder.symlink_metadata(part) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Ok(info) if info.is_dir() => (),
+            _ => return Some(Vec::new()),
         }
-        let parent = media.open_dir(parent).ok()?;
-        if !parent.symlink_metadata(name).ok()?.is_dir() {
-            return None;
-        }
-        parent.open_dir(name).ok()
-    };
-    let Some(folder) = folder() else {
-        return Vec::new();
-    };
+        let Ok(dir) = folder.open_dir(part) else {
+            return Some(Vec::new());
+        };
+        child = dir;
+        folder = &child;
+    }
     let Ok(entries) = folder.entries() else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let mut fonts: Vec<FontFile> = entries
         .flatten()
@@ -91,10 +91,10 @@ fn fonts(media: &Dir) -> Vec<FontFile> {
         .take(MAX_FONTS)
         .collect();
     fonts.sort_by(|a, b| a.name.cmp(&b.name));
-    fonts
+    Some(fonts)
 }
 
-async fn listing(app: &App) -> ApiResult<Vec<FontFile>> {
+async fn listing(app: &App) -> ApiResult<Option<Vec<FontFile>>> {
     let media = app.media_dir.clone();
     task::spawn_blocking(move || fonts(&media))
         .await
@@ -102,11 +102,13 @@ async fn listing(app: &App) -> ApiResult<Vec<FontFile>> {
 }
 
 async fn list(State(app): State<App>) -> ApiResult<Json<Vec<FontFile>>> {
-    Ok(Json(listing(&app).await?))
+    Ok(Json(listing(&app).await?.unwrap_or_default()))
 }
 
 async fn font(State(app): State<App>, Path(name): Path<String>) -> ApiResult<Response> {
-    let fonts = listing(&app).await?;
+    let Some(fonts) = listing(&app).await? else {
+        return Ok(StatusCode::OK.into_response());
+    };
     let found = fonts
         .iter()
         .find(|font| font.name == name)

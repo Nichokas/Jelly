@@ -295,6 +295,8 @@ Refresh the library after an edit. Each scan reads and hashes NFO files up to 1 
 
 Use `/Genres`, `/Studios`, `/Persons`, and `/Years` to discover names and IDs. Try `/Items?genres=Drama&years=2024` or `/Items?personIds=<id>`. Request `fields=Overview&fields=People` to include plots and cast in lists.
 
+Like Jellyfin 12.4, `/Years` reports the number of catalog entries before it selects distinct years. Entries without a year and links in visible playlists and collections can increase this count. Stop paging when the server returns a short or empty page. Use `parentId` to restrict the query to one library.
+
 ### Edit a catalog entry
 
 An administrator can use `POST /Items/{id}` to update titles, dates, overviews, community and critic ratings, credits, genres, tags, studios, production locations and provider IDs. Omitted fields keep their values. An empty provider ID removes it. `LockData` stops providers from changing the entry. `LockedFields` protects individual fields, such as `Overview` or `Cast`, when TMDb, OMDb or TheAudioDB data arrives. People, studios, artists and albums accept edits to their overview, provider IDs and locks. Their names come from item metadata and tags. `GET /Items/{id}/MetadataEditor` returns the Jellyfin 12.4 country, culture and rating lists and the external IDs for the item type. Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Other accounts have read-only access to these metadata fields.
@@ -418,7 +420,7 @@ Clients can download fallback fonts to render styled subtitles. In Jellyfin Web,
     Fonts/DejaVuSans.ttf
 ```
 
-Jelly accepts TTF, OTF, WOFF, and WOFF2 files, matched by extension in any case. It lists at most 1024 fonts and serves files up to 64 MiB each. Jelly ignores subfolders, symlinked files, and a symlinked `.jelly` or `Fonts` folder. Changes take effect without a library refresh. Signed-in clients list fonts with `/FallbackFont/Fonts` and download one with `/FallbackFont/Fonts/{name}`.
+Jelly accepts TTF, OTF, WOFF, and WOFF2 files, matched by extension in any case. It lists at most 1024 fonts and serves files up to 64 MiB each. Jelly ignores subfolders, symlinked files, and a symlinked `.jelly` or `Fonts` folder. Changes take effect without a library refresh. Signed-in clients list fonts with `/FallbackFont/Fonts` and download one with `/FallbackFont/Fonts/{name}`. Without a configured folder the download returns an empty 200 response. A missing font in an existing folder returns 404.
 
 ## Search behavior
 

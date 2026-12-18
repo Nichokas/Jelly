@@ -70,6 +70,58 @@ fn dto(app: &App, year: i32, images: bool, user_data: bool) -> Value {
     item
 }
 
+// Jellyfin counts catalog appearances before dropping missing and duplicate years.
+// A movie in a box set or a song in a visible playlist can appear more than once.
+pub(super) fn join_links<'a>(
+    sql: &'a mut sqlx::QueryBuilder<'static, sqlx::Sqlite>,
+    user: &User,
+) -> &'a mut sqlx::QueryBuilder<'static, sqlx::Sqlite> {
+    sql.push(
+        " LEFT JOIN (SELECT linked_id,count(*) extra FROM (
+        SELECT entry_id linked_id FROM collection_items WHERE ",
+    )
+    .push_bind(user.sees_folder(super::collections::FOLDER))
+    .push(" UNION ALL SELECT item_id FROM playlist_entries WHERE ")
+    .push_bind(user.sees_folder(super::playlists::FOLDER))
+    .push(" AND playlist_id IN (SELECT p.id FROM playlists p WHERE p.is_public OR p.owner_id=")
+    .push_bind(user.id.clone())
+    .push(" OR p.id IN (SELECT playlist_id FROM playlist_users WHERE user_id=")
+    .push_bind(user.id.clone())
+    .push("))) GROUP BY linked_id) links ON links.linked_id=entry.id")
+}
+
+async fn count(app: &App, user: &User, mut scope: Browse) -> ApiResult<i64> {
+    let root = scope.parent_id.is_empty();
+    if root {
+        super::hierarchy::prepare(app, user, &mut scope).await?;
+        scope
+            .hierarchy
+            .nodes
+            .retain(|node| matches!(node["kind"].as_str(), Some("BoxSet" | "Playlist")));
+        scope.hierarchy.music = scope.include_item_types.is_empty();
+        if scope.media_types.is_empty() || contains(&scope.media_types, "Unknown") {
+            for mut view in super::root_folders(app, user).await? {
+                super::as_folder(&mut view);
+                if scope.allows_type(view["Type"].as_str().unwrap_or_default()) {
+                    scope
+                        .hierarchy
+                        .nodes
+                        .push(json!({"id":view["Id"],"kind":view["Type"],"name":view["Name"]}));
+                }
+            }
+        }
+    }
+    let projection = if root {
+        Projection::YearCount
+    } else {
+        Projection::Count
+    };
+    Ok(filtered(&scope, &Page::Library, user, projection)
+        .build_query_scalar()
+        .fetch_one(&app.db)
+        .await?)
+}
+
 async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
@@ -80,6 +132,12 @@ async fn list(
         check_legacy_user(&user, id)?;
     }
     query.recursive = options.recursive.unwrap_or(true);
+    if !query.recursive && query.parent_id.is_empty() {
+        return Ok(Json(
+            json!({"Items":[],"StartIndex":query.start_index,"TotalRecordCount":0}),
+        ));
+    }
+    let total = count(&app, &user, query.clone()).await?;
     music_scope(&mut query);
     let mut sql = filtered(&query, &Page::Library, &user, Projection::FilterOptions);
     sql.push(" AND facet.kind='Year' ORDER BY ");
@@ -99,18 +157,23 @@ async fn list(
         .filter_map(|(_, _, name)| name.parse::<i32>().ok())
         .filter(|year| seen.insert(*year))
         .collect();
-    let total = years.len();
+
     let mut items: Vec<_> = years
         .into_iter()
         .skip(query.start_index as usize)
         .take(query.limit.unwrap_or(100).min(500) as usize)
         .map(|year| {
-            dto(
+            let mut item = dto(
                 &app,
                 year,
                 options.enable_images.unwrap_or(true),
                 query.enable_user_data.unwrap_or(true),
-            )
+            );
+            if contains(&query.fields, "Genres") {
+                item["Genres"] = json!([]);
+                item["GenreItems"] = json!([]);
+            }
+            item
         })
         .collect();
     crate::artwork::apply_image_options(
