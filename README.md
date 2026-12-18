@@ -11,7 +11,7 @@ Jelly is an independent Rust media server for Jellyfin clients. It targets the [
 
 ## Progress toward Jellyfin 12.4
 
-[![Done and remaining. OpenAPI operations 364/364, Jellyfin Web 12.4 scenarios 45/45, clients with no blocking step 5/5, and parameter and error cases matching Jellyfin 12.4 2,124/2,501 (84.93%, 377 left). The match rate rose from 30.11% to 84.93% over ten integration runs.](findings/progress.png)](findings/params.md)
+[![Done and remaining. OpenAPI operations 364/364, Jellyfin Web 12.4 scenarios 45/45, client replays with no blocking step 5/5, and parameter and error cases matching Jellyfin 12.4 2,140/2,501 (85.57%, 361 left). The match rate rose from 30.11% to 85.57% over eleven integration runs.](findings/progress.png)](findings/params.md)
 
 **Figure 1.** (a) Done and remaining per measure. (b) Share of the 2,501 fixed-seed parameter, error and ID cases that get the same answer from Jelly and Jellyfin 12.4.0, per integration run.
 
@@ -19,10 +19,10 @@ Jelly is an independent Rust media server for Jellyfin clients. It targets the [
 | --- | ---: | ---: |
 | [OpenAPI 12.4.0 operations](docs/operations.tsv) | 364/364 (100%) | 0 |
 | [Jellyfin Web 12.4.0 scenarios in Chromium](findings/web_e2e.md) | 45/45 (100%) | 0 |
-| [Clients with no blocking step](findings/clients.md): Android, Android TV, Swiftfin, Kodi, Infuse | 5/5 | 0 blocking, 104 degraded responses |
-| [Parameter and error cases matching 12.4](findings/params.md) | 2,124/2,501 (84.93%) | 377, of which 62 are outside the allowlist |
+| [Client replays with no blocking step](findings/clients.md): Android, Android TV, Swiftfin, Kodi, Infuse | 5/5 | 0 blocking, 102 degraded field or response differences |
+| [Parameter and error cases matching 12.4](findings/params.md) | 2,140/2,501 (85.57%) | 361 (14.43%), including 94 outside the allowlist |
 
-The spec is fully covered. Behavior parity is measured as the last row; the allowlist holds upstream defects and nondeterminism that Jelly does not copy. Regenerate the figure with `uv run scripts/progress_figure.py`.
+The suite exercised every OpenAPI operation at least once. Only Jellyfin Web ran as a real client. The other five tests replayed requests. The match rate covers the sampled cases, including 255 where Jellyfin returned HTTP 500. Excluding just those errors leaves 106 differences in 2,246 cases (95.28% matched). Regenerate the figure with `uv run scripts/progress_figure.py`.
 
 ## HTTP benchmarks
 

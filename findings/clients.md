@@ -28,6 +28,21 @@ CARGO_TARGET_DIR=/scratch/cache/opus-clients/target JFRS_UPSTREAM=/path/to/jelly
 
 The servers listen on 127.0.0.1:18121 (Jelly) and 127.0.0.1:18122 (Jellyfin). The script re-runs itself in a user and network namespace that has only loopback. A full run takes about 15 minutes. `--recompare report.json` re-diffs saved observations without starting the servers. [client-flows.json](client-flows.json) holds the per-step differences of the run described here, at base d5078b2.
 
+## December 18 client replays
+
+The five request sequences completed without a blocking difference on `b60c3ae`. A repeat with gzip, web validators and image cache changes also recorded 102 degraded differences, with the same totals per client. Cosmetic differences varied from 1,430 to 1,428 across the two runs.
+
+| Client | Blocking | Degraded | Cosmetic on `b60c3ae` |
+| --- | ---: | ---: | ---: |
+| Android | 0 | 21 | 182 |
+| Android TV | 0 | 34 | 207 |
+| Infuse | 0 | 11 | 162 |
+| Kodi | 0 | 21 | 386 |
+| Swiftfin | 0 | 15 | 493 |
+| **Total** | **0** | **102** | **1,430** |
+
+The replays count each field difference at each step. In the second run, 32 of the 102 degraded differences concerned `Container`. Jelly returned `mp4` where Jellyfin returned `mov,mp4,m4a,3gp,3g2,mj2` (20 times) or `mov` (12 times). The replays cannot determine whether those values change playback on a device.
+
 ## Client integration retest
 
 The December 15 replay used the same five fixtures and Jellyfin Server 12.4.0. The table counts individual response differences at every step. Repeated omissions count each time they occur. The earlier summary below groups findings by cause.
