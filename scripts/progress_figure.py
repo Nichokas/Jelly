@@ -14,7 +14,7 @@ FINDINGS = Path(__file__).resolve().parents[1] / 'findings'
 MEASURES = [
     ('OpenAPI operations\n(docs/operations.tsv)', 364, 364),
     ('Jellyfin Web 12.4 scenarios\n(scripts/web_e2e.py)', 45, 45),
-    ('Clients with no blocking step\n(scripts/check_client_flows.py)', 5, 5),
+    ('Replays with no blocking step\n(scripts/check_client_flows.py)', 5, 5),
 ]
 
 

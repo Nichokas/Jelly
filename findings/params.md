@@ -18,8 +18,9 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | December 16 catalog filters, similar items and sessions | 2,090 | 83.57% | 411 | 94 |
 | December 17 activity, suggestions, TV and playback `16cd68e` | 2,122 | 84.85% | 379 | 64 |
 | December 17 playlist mixes `031a9cf` | 2,124 | 84.93% | 377 | 62 |
+| December 18 years, channels and fonts `b60c3ae` | 2,140 | 85.57% | 361 | 94 |
 
-![Matches rose from 30.11% to 84.93%. Differences outside the allowlist fell from 1,488 to 62.](parity.png)
+![Matches rose from 30.11% to 85.57%. Differences outside the allowlist fell from 1,488 to 94.](parity.png)
 
 *Figure 1. Each point and bar corresponds to one row above, in order. The left panel counts all 2,501 comparisons. The right panel uses a logarithmic scale and excludes accepted differences. Rebuild with `uv run scripts/parity_figure.py`.*
 
@@ -29,7 +30,11 @@ The [operation inventory](../docs/operations.tsv) separately counts successful c
 
 All 266 `GetItems` cases matched. The [hierarchy check](../scripts/check_hierarchy.py) covers recursive view scope, parental ratings, premiere dates and video resolution classes. For the same genre name, a playlist links to the general genre ID and its tracks link to the music genre ID. The [similarity check](../scripts/check_similar_types.py) compares 48 combinations of six routes and eight item IDs, including one missing ID. All six routes use the actual seed type.
 
-Of the 62 differences outside the allowlist, the largest groups are suggestions (9), remote images (7), scheduled tasks (5), latest media (4) and library options (4). Of the 315 accepted differences, 225 came from the reference trailer controller returning HTTP 500 and 46 from year queries. All 377 differences count against the match rate.
+The December 18 run gained 16 matches and lost none. Fourteen were year queries, one requested a channel page beyond the last result and one requested a font without a configured font directory. Year counts now include visible catalog entries and linked items before the server groups them by year.
+
+Removing 48 obsolete exceptions exposed 33 year ordering and pagination differences that the old count exceptions had hidden. The reference server can return different year orders across fresh scans. The comparison still checks exact page contents and order. Of the 94 differences outside the allowlist, the largest groups were years (33), suggestions (9), remote images (7), scheduled tasks (5), latest media (4) and library options (4).
+
+The other 267 differences include 255 cases where Jellyfin returned HTTP 500. These came from trailers (225), universal audio (20) and other operations (10). Jelly does not reproduce those failures. Excluding only those 255 cases gives 2,140 matches out of 2,246 (95.28%). The chart retains all 2,501 cases, including the 12 other accepted differences.
 
 The [suggestions check](../scripts/check_suggestions.py) separately checks the candidate set, private playlists, library restrictions and page counts. Random order can differ even when the sets match. The four latest-media cases returned the same movies in a different order. All four files are hard links with identical timestamps. Repeating the scan on clean 12.4 servers produced several different orders. Jelly breaks this tie by descending sort name. The comparison still checks exact order.
 
