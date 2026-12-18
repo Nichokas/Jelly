@@ -1082,6 +1082,7 @@ dependencies = [
  "blurhash",
  "cap-std",
  "chrono",
+ "flate2",
  "futures-util",
  "http-range-header",
  "hyper",

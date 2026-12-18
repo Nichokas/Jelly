@@ -114,10 +114,25 @@ impl Variant {
     }
 }
 
+/// Rendered variants, newest last. Lookups take the short `entries` lock, so a
+/// cached variant is served while another variant renders. Renders take the
+/// `render` lock, so only one image is decoded and resized at a time, and a
+/// request that waited for it finds the variant if the render before it made one.
 #[derive(Clone, Default)]
-pub(super) struct Cache(Arc<Mutex<VecDeque<(Variant, Bytes)>>>);
+pub(super) struct Cache {
+    entries: Arc<std::sync::Mutex<VecDeque<(Variant, Bytes)>>>,
+    render: Arc<Mutex<()>>,
+}
 
 impl Cache {
+    fn get(&self, variant: &Variant) -> Option<Bytes> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .iter()
+            .find(|(key, _)| key == variant)
+            .map(|(_, bytes)| bytes.clone())
+    }
+
     pub async fn render(
         self,
         variant: Variant,
@@ -128,14 +143,19 @@ impl Cache {
         if length > MAX_INPUT {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
-        let mut entries = self.0.lock_owned().await;
-        if let Some((_, bytes)) = entries.iter().find(|(key, _)| *key == variant) {
-            return Ok(bytes.clone());
+        if let Some(bytes) = self.get(&variant) {
+            return Ok(bytes);
+        }
+        let turn = self.render.clone().lock_owned().await;
+        if let Some(bytes) = self.get(&variant) {
+            return Ok(bytes);
         }
         let input = input.await?;
         task::spawn_blocking(move || {
+            let _turn = turn;
             let bytes = variant.encode(source, input)?;
             if bytes.len() <= CACHE_BYTES {
+                let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
                 let mut total = entries.iter().map(|(_, b)| b.len()).sum::<usize>() + bytes.len();
                 while entries.len() >= CACHE_ENTRIES || total > CACHE_BYTES {
                     total -= entries.pop_front().unwrap().1.len();
@@ -146,5 +166,68 @@ impl Cache {
         })
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn variant(width: u32) -> Variant {
+        Variant {
+            tag: "tag".to_owned(),
+            format: ImageFormat::Png,
+            width,
+            height: 0,
+            max_width: 0,
+            max_height: 0,
+        }
+    }
+
+    fn png() -> Vec<u8> {
+        let mut output = Vec::new();
+        DynamicImage::new_rgb8(8, 8)
+            .write_to(&mut Cursor::new(&mut output), ImageFormat::Png)
+            .unwrap();
+        output
+    }
+
+    #[tokio::test]
+    async fn cached_variant_is_served_while_another_renders() {
+        let cache = Cache::default();
+        let input = png();
+        let length = input.len() as u64;
+        let first = cache
+            .clone()
+            .render(variant(4), ImageFormat::Png, async { Ok(input) }, length)
+            .await
+            .unwrap();
+
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let slow = tokio::spawn(cache.clone().render(
+            variant(2),
+            ImageFormat::Png,
+            async move {
+                let _ = wait.await;
+                Ok(png())
+            },
+            length,
+        ));
+        tokio::task::yield_now().await;
+
+        let hit = tokio::time::timeout(
+            Duration::from_secs(5),
+            cache
+                .clone()
+                .render(variant(4), ImageFormat::Png, std::future::pending(), length),
+        )
+        .await
+        .expect("a cache hit must not wait for another render")
+        .unwrap();
+        assert_eq!(hit, first);
+
+        release.send(()).unwrap();
+        slow.await.unwrap().unwrap();
     }
 }

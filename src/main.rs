@@ -8,6 +8,7 @@ mod backup;
 mod branding;
 mod catalog;
 mod child;
+mod compress;
 mod configuration;
 mod diagnostics;
 mod editor;
@@ -488,7 +489,8 @@ async fn main() -> anyhow::Result<()> {
     let encoder = app.encoder.clone();
     let routes = router(app.clone(), address, control)
         .merge(web)
-        .layer(middleware::from_fn_with_state(app, configuration::access));
+        .layer(middleware::from_fn_with_state(app, configuration::access))
+        .layer(middleware::from_fn(compress::gzip));
     // A layer on the outer router runs before the inner router matches the path.
     let routes = Router::new()
         .fallback_service(routes)
