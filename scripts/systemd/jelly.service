@@ -2,7 +2,9 @@
 [Unit]
 Description=Jelly in place of Jellyfin
 Wants=network-online.target
-After=network-online.target jellyfin.service
+# No After=jellyfin.service. Systemd would then hold back Jellyfin until this unit has stopped, while
+# this unit waits for Jellyfin before it stops.
+After=network-online.target
 RequiresMountsFor=/srv/media
 
 [Service]
