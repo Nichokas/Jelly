@@ -35,7 +35,10 @@ def run(check, directory):
         video = item['Id']
         source, = item['MediaSources']
         tracks = source['MediaStreams']
-        assert [(s['Type'], s['Index']) for s in tracks] == [('Video', 0), ('Subtitle', 3)]
+        # The external subtitle precedes video. Attachments keep FFmpeg's
+        # original indices in their separate endpoint.
+        assert [(s['Type'], s['Index']) for s in tracks] == [('Subtitle', 0), ('Video', 1)]
+        assert b'Hello' in get(check.subtitle_url(video, tracks[0]))[1]
         entries = source['MediaAttachments']
         assert [(a['Index'], a['FileName'], a['MimeType']) for a in entries] == [
             (1, 'Outside.ttf', 'application/x-truetype-font'), (2, 'note.txt', 'text/plain')]

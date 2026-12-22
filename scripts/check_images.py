@@ -92,3 +92,86 @@ def run(check, directory):
             source.unlink()
             get(url + '?format=Png', status=404)
     print('PASS: item image dimensions, conversion, long paths, validators, cookies and refresh')
+    local_extractors(check, directory / 'extractors')
+
+
+def local_extractors(check, directory):
+    """Only explicit library fetchers extract primary images. Changing them invalidates the cache."""
+    import subprocess
+    import time
+    from check_chapter_images import pixel
+    from urllib.parse import urlencode
+
+    media = directory / 'media'
+    media.mkdir(parents=True)
+    cover = directory / 'cover.png'
+    check.make_poster(cover)
+    for file, source in [('Movie.mp4', 'color=red:s=160x90:r=8:d=2'), ('Track.mp3', 'sine=d=2')]:
+        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', source, '-i', cover,
+                        '-map', '0', '-map', '1', '-threads', '1', '-c:1', 'copy', '-disposition:1',
+                        'attached_pic', media / file], check=True)
+    season = media / 'Series' / 'Season 01'
+    season.mkdir(parents=True)
+    (season / 'S01E01 - Pilot.mp4').write_bytes((media / 'Movie.mp4').read_bytes())
+    password = secrets.token_urlsafe()
+    with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        token = check.login(address, password)
+
+        def get(path, **kwargs):
+            return check.request(address, path, token, **kwargs)
+
+        ids = {item['Type']: item['Id'] for item in get('/Items?recursive=true')['Items']}
+        folders = {f['Name']: f['ItemId'] for f in get('/Library/VirtualFolders')}
+
+        def save(kind, fetchers, limit=1):
+            library = {'Audio': 'Music', 'Episode': 'TV Shows', 'Movie': 'Movies'}[kind]
+            opts = dict(Type=kind, ImageFetchers=fetchers, ImageFetcherOrder=fetchers,
+                        ImageOptions=[dict(Type='Primary', Limit=limit)])
+            get('/Library/VirtualFolders/LibraryOptions', data=dict(Id=folders[library],
+                LibraryOptions=dict(TypeOptions=[opts])), status=204)
+
+        def image(kind, expected):
+            path = '/Items/' + ids[kind]
+            deadline = time.monotonic() + 10
+            while not get(path)['ImageTags'].get('Primary'):
+                assert time.monotonic() < deadline, kind
+                time.sleep(.05)
+            info, = get(path + '/Images')
+            assert (info['Width'], info['Height']) == expected and 'Path' not in info, info
+            _, data = get(path + '/Images/Primary')
+            assert pixel(data)[:2] == expected
+
+        assert not get('/Items/' + ids['Movie'])['ImageTags']
+        assert not get('/Items/' + ids['Audio'])['ImageTags']
+        save('Movie', ['Embedded Image Extractor', 'Screen Grabber'])
+        save('Audio', ['Image Extractor'])
+        save('Episode', ['Screen Grabber'])
+        get('/Library/Refresh', method='POST', status=204)
+        image('Movie', (64, 96))
+        image('Audio', (64, 96))
+        image('Episode', (160, 90))
+        save('Movie', ['Screen Grabber', 'Embedded Image Extractor'])
+        save('Audio', [])
+        get('/Library/Refresh', method='POST', status=204)
+        image('Movie', (160, 90))
+        assert not get('/Items/' + ids['Audio'])['ImageTags']
+        save('Movie', ['Screen Grabber'], limit=0)
+        get('/Library/Refresh', method='POST', status=204)
+        assert not get('/Items/' + ids['Movie'])['ImageTags']
+        # A video can have a library-specific type. A custom fetcher must never apply
+        # to other files in the built-in movie library.
+        clips = media / 'Other'
+        clips.mkdir()
+        (clips / 'Concert.mp4').write_bytes((media / 'Movie.mp4').read_bytes())
+        for library_kind, kind in [('music', 'MusicVideo'), ('homevideos', 'Video')]:
+            params = urlencode(dict(name='Custom', paths=str(clips), collectionType=library_kind,
+                                    refreshLibrary='true'))
+            opts = dict(Type=kind, ImageFetchers=['Screen Grabber'])
+            get('/Library/VirtualFolders?' + params, data=dict(LibraryOptions=dict(TypeOptions=[opts])), status=204)
+            ids[kind] = next(item['Id'] for item in get('/Items?recursive=true')['Items'] if item['Name'] == 'Concert')
+            image(kind, (160, 90))
+            assert not get('/Items/' + ids['Movie'])['ImageTags']
+            get('/Library/VirtualFolders?name=Custom', method='DELETE', status=204)
+            assert not get('/Items/' + ids[kind])['ImageTags']
+        assert sorted(p.name for p in media.iterdir()) == ['Movie.mp4', 'Other', 'Series', 'Track.mp3']
+    print('PASS: primary image extraction, order, limits and opt-in for video and audio')

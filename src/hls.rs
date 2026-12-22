@@ -1,4 +1,5 @@
 //! Jellyfin's HLS video routes: master and media playlists, segments and encoding cleanup.
+mod bitrate;
 use crate::{
     ApiError, ApiResult, App,
     auth::User,
@@ -13,7 +14,6 @@ use axum::{
     routing::{delete, get},
 };
 use std::{fmt::Write, sync::Arc};
-use tokio_util::io::ReaderStream;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -23,6 +23,10 @@ pub fn routes() -> Router<App> {
         .route("/Videos/ActiveEncodings", delete(stop))
 }
 
+/// Jellyfin 12.4 starts MPEG-TS ten seconds into the transport clock, keeping
+/// early decode timestamps positive. WebVTT maps media time zero to this PTS.
+pub(crate) const TS_OFFSET_SECONDS: u32 = 10;
+
 const PLAYLIST: &str = "application/vnd.apple.mpegurl";
 
 /// The conversion a playlist or segment request describes, with its segment start times.
@@ -31,6 +35,7 @@ struct Prepared {
     plan: Plan,
     boundaries: Arc<[f64]>,
     length: f64,
+    mux_length: f64,
     params: Params,
 }
 
@@ -50,14 +55,24 @@ async fn prepare(
     let mut plan = Plan::configured(app, &media, &params, output).await?;
     let length = params
         .number::<f64>("SegmentLength")?
-        .unwrap_or(3.0)
-        .clamp(1.0, 30.0);
-    let boundaries = encodings.boundaries(app, &media, &mut plan, length).await?;
+        .unwrap_or_else(|| plan.default_segment_length(&media));
+    if !length.is_finite() {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let length = length.clamp(1.0, 30.0);
+    let (boundaries, mux_length) = encodings.boundaries(app, &media, &mut plan, length).await?;
+    // Apply the level after keyframe analysis, which may turn a copy into an encode.
+    if !plan.video.copy
+        && let Some(level) = params.get("h264-level").and_then(|v| v.parse().ok())
+    {
+        plan.video.constrain_avc_level(level);
+    }
     Ok(Prepared {
         media,
         plan,
         boundaries,
         length,
+        mux_length,
         params,
     })
 }
@@ -84,16 +99,45 @@ async fn master(
 ) -> ApiResult<Response> {
     let prepared = prepare(&app, &user, &id, query).await?;
     let (plan, video) = (&prepared.plan, &prepared.plan.video);
-    let audio = plan.audio.as_ref().map_or(0, |audio| audio.bitrate);
-    let picture = if video.copy {
-        prepared.media.bitrate().unwrap_or(u64::from(video.bitrate))
-    } else {
-        u64::from(video.bitrate)
-    };
-    let bandwidth = picture + u64::from(audio);
+    let bandwidth = bitrate::bandwidth(&prepared);
+    let mut body = String::from("#EXTM3U\n");
+    let mut subtitles = "";
+    if prepared
+        .params
+        .get("SubtitleMethod")
+        .is_some_and(|v| v.eq_ignore_ascii_case("Hls"))
+        && let Some(index) = prepared.params.number::<u32>("SubtitleStreamIndex")?
+        && let Some(track) = prepared.media.track("Subtitle", index)
+        && track["IsTextSubtitleStream"] == true
+        && track["DeliveryUrl"].is_string()
+    {
+        let name = crate::streams::display_title(track)
+            .unwrap_or_default()
+            .replace(['"', '\r', '\n'], " ");
+        let forced = if track["IsForced"] == true {
+            "YES"
+        } else {
+            "NO"
+        };
+        let key = crate::subtitles::playlist_key(
+            prepared
+                .params
+                .get("ApiKey")
+                .or_else(|| prepared.params.get("api_key")),
+        );
+        let owner = &prepared.media.id;
+        let length = prepared.length.ceil() as u32;
+        let container = if plan.output == Output::Fmp4 {
+            "&segmentContainer=mp4"
+        } else {
+            ""
+        };
+        writeln!(body, "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"{name}\",DEFAULT=YES,FORCED={forced},AUTOSELECT=YES,URI=\"{owner}/Subtitles/{index}/subtitles.m3u8?segmentLength={length}{container}{key}\"").unwrap();
+        subtitles = ",SUBTITLES=\"subs\"";
+    }
     playlist(format!(
-        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},\
-         VIDEO-RANGE={},CODECS=\"{}\",RESOLUTION={}x{},FRAME-RATE={}\nmain.m3u8?{}\n",
+        "{body}#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},\
+         VIDEO-RANGE={},CODECS=\"{}\",RESOLUTION={}x{},FRAME-RATE={}{subtitles}\nmain.m3u8?{}\n",
         video.range,
         plan.codecs(),
         video.width,
@@ -150,6 +194,7 @@ async fn main(
 }
 
 async fn segment(
+    method: axum::http::Method,
     State(app): State<App>,
     Extension(user): Extension<User>,
     headers: HeaderMap,
@@ -184,7 +229,7 @@ async fn segment(
             prepared.media,
             prepared.plan,
             prepared.boundaries,
-            prepared.length,
+            prepared.mux_length,
         )
         .await?;
     let file = job.segment(&encodings, &app, index).await?;
@@ -193,18 +238,15 @@ async fn segment(
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
         .len();
-    Response::builder()
-        .header(
-            header::CONTENT_TYPE,
-            if fmp4 { "video/mp4" } else { "video/mp2t" },
-        )
-        .header(header::CONTENT_LENGTH, length)
-        .header(header::CACHE_CONTROL, "no-store")
-        .body(Body::from_stream(ReaderStream::with_capacity(
-            file,
-            64 * 1024,
-        )))
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+    crate::stream::send_file(
+        file,
+        length,
+        if fmp4 { "video/mp4" } else { "video/mp2t" },
+        &method,
+        &headers,
+        Response::builder().header(header::CACHE_CONTROL, "no-store"),
+    )
+    .await
 }
 
 /// `DELETE /Videos/ActiveEncodings` ends the caller's conversions for a play session.

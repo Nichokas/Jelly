@@ -34,7 +34,10 @@ def run(check, directory):
 
     with check.server(directory, password) as (address, _):
         token = check.login(address, password)
-        assert not get('/LiveTv/Info')['IsEnabled']
+        info = get('/LiveTv/Info')
+        assert info['IsEnabled'] and not info['EnabledUsers']
+        assert info['Services'] == [{'Name': 'Emby', 'Status': 'Ok', 'IsVisible': False,
+                                     'HasUpdateAvailable': False, 'Tuners': []}]
         defaults = get(base + '/Default')
         assert defaults == {
             'EnabledTuners': [], 'EnableAllTuners': True,
@@ -64,7 +67,9 @@ def run(check, directory):
         assert get(base + '/Default') == defaults
         assert available['Id'] == selected['Id']
         assert get(lineups + '?id=' + selected['Id']) == [available]
-        get(countries, status=404)
+        builtin = get(countries)
+        assert any(country['shortName'] == 'USA' for country in builtin['North America'])
+        assert any(country['shortName'] == 'ESP' for country in builtin['Europe'])
         mirror.write_text('[]')
         get(countries, status=503)
         data = {'Europe': [{'fullName': 'Spain', 'shortName': 'ESP', 'postalCodeExample': '28001'}]}

@@ -277,6 +277,7 @@ async fn load(
         LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?1
         WHERE entry.kind='Episode' AND entry.series_id IN (SELECT value FROM json_each(?2))
             AND entry.season_number IS NOT 0
+            AND entry.id NOT IN (SELECT id FROM tmdb_virtual_episodes)
             AND entry.id NOT IN (SELECT alternate FROM video_versions)
             AND entry.id NOT IN (SELECT child FROM extras){}",
         user.visible("entry.id", "?3")

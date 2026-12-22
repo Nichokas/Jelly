@@ -48,7 +48,8 @@ def render():
     right.minorticks_off()
     right.bar(x, outside, width=.68, edgecolor='black', lw=.5, **SERVERS['Jellyfin'])
     for i, count in zip(x, outside):
-        right.text(i, count * 1.12, f'{count:,}', ha='center', size=6.7)
+        # Zero has no bar on a logarithmic scale.
+        right.text(i, max(count, 10) * 1.12, f'{count:,}', ha='center', size=6.7)
     fig.savefig(FINDINGS / 'parity.png')
 
 

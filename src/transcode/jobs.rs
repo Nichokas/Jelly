@@ -2,8 +2,8 @@
 //!
 //! An HLS [`Job`] owns a directory of finished segments. Each FFmpeg run writes into its own
 //! subdirectory, starting at the segment a client asked for, so a seek far ahead restarts the
-//! encoder there instead of waiting. Every keyframe the run writes starts a segment, which keeps
-//! segment boundaries identical across runs. Runs stop when the client stops, deletes the
+//! encoder near it instead of waiting. Remuxes restart at a keyframe aligned to the segment clock.
+//! Runs stop when the client stops, deletes the
 //! encoding, goes idle, or gets far ahead of playback.
 use super::{Media, Output, Plan, Run, ffmpeg};
 use crate::{ApiError, ApiResult, App, scan::DEMUXERS};
@@ -30,9 +30,6 @@ const BEHIND: f64 = 60.0;
 /// A request this many seconds past the encoder's progress restarts it there.
 const GAP: f64 = 24.0;
 
-/// Keyframe times of a file, keyed by item and size.
-type Keyframes = Arc<[f64]>;
-
 /// Who a conversion belongs to. Each owner has at most one conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owner {
@@ -48,11 +45,14 @@ pub struct Encodings {
     max_jobs: usize,
     jobs: Mutex<Vec<Arc<Job>>>,
     streams: Mutex<HashMap<u64, (Owner, Run)>>,
-    keyframes: Mutex<HashMap<(String, i64), Keyframes>>,
     next: AtomicU64,
 }
 
 impl Encodings {
+    pub(crate) fn directory(&self) -> &Path {
+        &self.root
+    }
+
     /// Prepares the cache directory, removing what an earlier process left there.
     pub fn new(root: PathBuf, slots: usize, idle: Duration) -> anyhow::Result<Arc<Self>> {
         std::fs::create_dir_all(&root)?;
@@ -71,7 +71,6 @@ impl Encodings {
             max_jobs: slots * 2 + 2,
             jobs: Mutex::default(),
             streams: Mutex::default(),
-            keyframes: Mutex::default(),
             next: AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&encodings);
@@ -204,7 +203,12 @@ impl Encodings {
     ) -> ApiResult<Arc<Job>> {
         let find = |jobs: &[Arc<Job>], owner: &Owner, media: &Media, plan: &Plan| {
             jobs.iter()
-                .find(|job| job.owner == *owner && job.media == *media && job.plan == *plan)
+                .find(|job| {
+                    job.owner == *owner
+                        && job.media == *media
+                        && job.plan == *plan
+                        && job.length == length
+                })
                 .cloned()
         };
         if let Some(job) = find(&self.jobs.lock().unwrap(), &owner, &media, &plan) {
@@ -252,17 +256,17 @@ impl Encodings {
         Ok(job)
     }
 
-    /// Segment start times. Remuxed video follows its keyframes; encoded video uses `length`.
+    /// Start times and the FFmpeg segment clock for this run.
     pub async fn boundaries(
         &self,
         app: &App,
         media: &Media,
         plan: &mut Plan,
         length: f64,
-    ) -> ApiResult<Arc<[f64]>> {
+    ) -> ApiResult<(Arc<[f64]>, f64)> {
         let duration = media.seconds().ok_or(ApiError(StatusCode::BAD_REQUEST))?;
         if plan.video.copy {
-            let starts = self.keyframes(app, media).await?;
+            let starts = keyframes(app, &media.id, media.open(app).await?, PLAYBACK_PROBE).await?;
             let mut starts: Vec<f64> = starts
                 .iter()
                 .copied()
@@ -276,58 +280,12 @@ impl Encodings {
                 .all(|(a, b)| b - a <= 12.0)
                 && duration - starts[starts.len() - 1] <= 12.0;
             if usable {
-                return Ok(starts.into());
+                return Ok(remux_segments(starts, length));
             }
             plan.encode_video(media);
         }
         let count = (duration / length).ceil().max(1.0) as usize;
-        Ok((0..count).map(|k| k as f64 * length).collect())
-    }
-
-    async fn keyframes(&self, app: &App, media: &Media) -> ApiResult<Arc<[f64]>> {
-        let key = (media.id.clone(), media.size);
-        if let Some(found) = self.keyframes.lock().unwrap().get(&key) {
-            return Ok(found.clone());
-        }
-        let file = media.open(app).await?;
-        let mut command = Command::new("ffprobe");
-        command.env_clear();
-        if let Some(path) = std::env::var_os("PATH") {
-            command.env("PATH", path);
-        }
-        command
-            .kill_on_drop(true)
-            .stdin(file)
-            .stderr(Stdio::null())
-            .args([
-                "-v",
-                "error",
-                "-protocol_whitelist",
-                "file",
-                "-format_whitelist",
-            ])
-            .args([DEMUXERS, "-select_streams", "v:0", "-show_entries"])
-            .args(["packet=pts_time,flags", "-of", "csv=p=0", "/proc/self/fd/0"]);
-        let output = tokio::time::timeout(Duration::from_secs(120), command.output())
-            .await
-            .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT))?
-            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-        let mut times: Vec<f64> = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| {
-                let (time, flags) = line.split_once(',')?;
-                flags.contains('K').then(|| time.parse().ok())?
-            })
-            .collect();
-        times.sort_by(f64::total_cmp);
-        times.dedup();
-        let times: Arc<[f64]> = times.into();
-        let mut cache = self.keyframes.lock().unwrap();
-        if cache.len() >= 32 {
-            cache.clear();
-        }
-        cache.insert(key, times.clone());
-        Ok(times)
+        Ok(((0..count).map(|k| k as f64 * length).collect(), length))
     }
 
     /// Ends idle jobs, pauses runs far ahead of playback and drops old segments.
@@ -485,7 +443,63 @@ impl State {
     }
 }
 
+impl Plan {
+    /// Keep the remux cadence for bitrate-only conversions. Burning captions,
+    /// resizing, or changing the video codec uses shorter encoded segments.
+    pub(crate) fn default_segment_length(&self, media: &Media) -> f64 {
+        if self.video.copy
+            || (self.burn.is_none()
+                && self.video.fps.is_none()
+                && media.video().is_some_and(|track| {
+                    track["Codec"] == self.video.codec
+                        && track["Width"] == self.video.width
+                        && track["Height"] == self.video.height
+                }))
+        {
+            6.0
+        } else {
+            3.0
+        }
+    }
+}
+
+const EVERY_KEYFRAME: f64 = 0.001;
+
+/// Like FFmpeg's HLS muxer, pick the first keyframe at or after each
+/// cumulative deadline. A four-second GOP and six-second target yield
+/// alternating eight- and four-second segments. If there is no nearby
+/// aligned seek point, retain individual GOPs to bound seek latency.
+fn remux_segments(starts: Vec<f64>, length: f64) -> (Arc<[f64]>, f64) {
+    let mut grouped = vec![0.0];
+    let mut anchor = 0.0;
+    for &start in &starts[1..] {
+        let deadline = grouped.len() as f64 * length;
+        if start < deadline {
+            continue;
+        }
+        if start == deadline {
+            anchor = start;
+        } else if start - anchor > GAP {
+            return (starts.into(), EVERY_KEYFRAME);
+        }
+        grouped.push(start);
+    }
+    (grouped.into(), length)
+}
+
 impl Job {
+    fn restart_index(&self, requested: usize) -> usize {
+        if !self.plan.video.copy || self.length == EVERY_KEYFRAME {
+            return requested;
+        }
+        // FFmpeg counts deadlines from its first packet. Starting on an
+        // off-grid keyframe could shift all subsequent segments after a seek.
+        (0..=requested)
+            .rev()
+            .find(|&i| self.boundaries[i] == i as f64 * self.length)
+            .unwrap_or(0)
+    }
+
     fn touch(&self) {
         *self.touched.lock().unwrap() = Instant::now();
     }
@@ -535,13 +549,14 @@ impl Job {
                         self.boundaries[wanted] - self.boundaries[state.frontier()],
                     )
                 });
+                let restart = self.restart_index(wanted);
                 match running {
                     Some((start, None, ahead)) if start <= wanted && ahead <= GAP => {}
-                    Some((start, Some(_), _)) if start == wanted => {
+                    Some((start, Some(_), _)) if start == restart => {
                         state.halt().await;
                         return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
                     }
-                    _ => self.start(&mut state, encodings, app, wanted).await?,
+                    _ => self.start(&mut state, encodings, app, restart).await?,
                 }
             }
             if Instant::now() > deadline {
@@ -586,8 +601,13 @@ impl Job {
                 "0",
             ])
             .args(["-max_muxing_queue_size", "2048", "-f", "hls"])
-            // Every keyframe starts a segment, so runs started anywhere agree on boundaries.
-            .args(["-hls_time", "0.001", "-hls_list_size", "0"])
+            // Encoded keyframes are already forced at the requested cadence.
+            .args([
+                "-hls_time",
+                &if copy { self.length } else { EVERY_KEYFRAME }.to_string(),
+                "-hls_list_size",
+                "0",
+            ])
             .args(["-hls_playlist_type", "event", "-start_number"])
             .arg(index.to_string());
         if self.plan.output == Output::Fmp4 {
@@ -598,7 +618,11 @@ impl Job {
                 "init.mp4",
             ]);
         } else {
-            command.args(["-hls_segment_type", "mpegts"]);
+            // Apply the transport offset after decoding and filtering. Seek
+            // points, forced keyframes and burned subtitles remain in media time.
+            command
+                .args(["-hls_segment_type", "mpegts", "-output_ts_offset"])
+                .arg(crate::hls::TS_OFFSET_SECONDS.to_string());
         }
         command
             .arg("-hls_segment_filename")
@@ -616,5 +640,217 @@ impl Job {
             process: Run::spawn(child, slot),
         });
         Ok(())
+    }
+}
+
+// Keyframe extraction, shared by remuxed HLS playlists and the Keyframe Extractor task.
+
+/// Seconds a playlist request may wait for FFprobe to list a file's keyframes.
+const PLAYBACK_PROBE: Duration = Duration::from_secs(120);
+/// Seconds the scheduled task gives one file, which may be large or on slow storage.
+const TASK_PROBE: Duration = Duration::from_secs(1800);
+/// Keyframes kept for one file. Files with more, such as all-intra video, would remux into
+/// segments too short to be useful, so they are cached empty and converted instead.
+const MAX_KEYFRAMES: usize = 100_000;
+/// Longest FFprobe output line accepted, which in practice is a time and its flags.
+const MAX_LINE: u64 = 256;
+/// Items the task reads from the database before it probes them.
+const TASK_PAGE: i64 = 64;
+
+/// Size and modification time in nanoseconds of an opened file, which identify its contents
+/// for the keyframe cache.
+fn stamp(file: &std::fs::File) -> ApiResult<(i64, i64)> {
+    let failure = |_| ApiError(StatusCode::INTERNAL_SERVER_ERROR);
+    let metadata = file.metadata().map_err(failure)?;
+    let modified = metadata.modified().map_err(failure)?;
+    let nanos = match modified.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),
+        Err(before) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |n| -n),
+    };
+    Ok((i64::try_from(metadata.len()).unwrap_or(i64::MAX), nanos))
+}
+
+fn encode(times: &[f64]) -> Vec<u8> {
+    times.iter().flat_map(|time| time.to_le_bytes()).collect()
+}
+
+fn decode(blob: &[u8]) -> Arc<[f64]> {
+    let (chunks, _) = blob.as_chunks::<8>();
+    chunks
+        .iter()
+        .take(MAX_KEYFRAMES)
+        .map(|bytes| f64::from_le_bytes(*bytes))
+        .filter(|time| time.is_finite())
+        .collect()
+}
+
+/// Keyframe times of an indexed video's first video track, sorted, from the persistent cache
+/// while the opened file keeps the size and modification time it was probed with. A miss
+/// probes `file` and replaces the item's entry. No database connection is held while probing.
+pub(super) async fn keyframes(
+    app: &App,
+    id: &str,
+    file: std::fs::File,
+    limit: Duration,
+) -> ApiResult<Arc<[f64]>> {
+    let (size, mtime) = stamp(&file)?;
+    let cached: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT times FROM keyframes WHERE item_id=? AND size=? AND mtime_ns=?")
+            .bind(id)
+            .bind(size)
+            .bind(mtime)
+            .fetch_optional(&app.db)
+            .await?;
+    if let Some(blob) = cached {
+        return Ok(decode(&blob));
+    }
+    let times = probe(file, limit).await?;
+    // The item may have been removed while it was probed; then there is nothing to cache.
+    sqlx::query(
+        "INSERT INTO keyframes(item_id,size,mtime_ns,times) SELECT id,?,?,? FROM items WHERE id=?
+         ON CONFLICT(item_id) DO UPDATE SET size=excluded.size, mtime_ns=excluded.mtime_ns,
+             times=excluded.times",
+    )
+    .bind(size)
+    .bind(mtime)
+    .bind(encode(&times))
+    .bind(id)
+    .execute(&app.db)
+    .await?;
+    Ok(times.into())
+}
+
+/// Lists keyframe packet times with FFprobe, reading its output a line at a time. A file with
+/// more than [`MAX_KEYFRAMES`] keyframes yields none, so its video is converted.
+async fn probe(file: std::fs::File, limit: Duration) -> ApiResult<Vec<f64>> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let unavailable = || ApiError(StatusCode::SERVICE_UNAVAILABLE);
+    let mut command = Command::new("ffprobe");
+    command.env_clear();
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command
+        .kill_on_drop(true)
+        .stdin(file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-format_whitelist",
+        ])
+        .args([DEMUXERS, "-threads", "1", "-select_streams", "v:0"])
+        .args(["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0"])
+        .arg("/proc/self/fd/0");
+    let mut child = command.spawn().map_err(|_| unavailable())?;
+    let stdout = child.stdout.take().ok_or_else(unavailable)?;
+    let read = async {
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        let mut times = Vec::new();
+        loop {
+            line.clear();
+            let read = (&mut reader)
+                .take(MAX_LINE)
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|_| unavailable())?;
+            if read == 0 {
+                break;
+            }
+            if line.last() != Some(&b'\n') && read as u64 == MAX_LINE {
+                return Err(unavailable());
+            }
+            let Some(time) = std::str::from_utf8(&line).ok().and_then(keyframe) else {
+                continue;
+            };
+            if times.len() == MAX_KEYFRAMES {
+                return Ok(Vec::new());
+            }
+            times.push(time);
+        }
+        let status = child.wait().await.map_err(|_| unavailable())?;
+        if !status.success() {
+            return Err(unavailable());
+        }
+        Ok(times)
+    };
+    let mut times = tokio::time::timeout(limit, read)
+        .await
+        .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT))??;
+    times.sort_by(f64::total_cmp);
+    times.dedup();
+    Ok(times)
+}
+
+/// The time of a keyframe packet in a `pts_time,flags` line.
+fn keyframe(line: &str) -> Option<f64> {
+    let (time, flags) = line.trim_end().split_once(',')?;
+    let time: f64 = time.parse().ok()?;
+    (flags.contains('K') && time.is_finite()).then_some(time)
+}
+
+/// Jellyfin's Keyframe Extractor: caches the keyframes of every indexed video, so remuxed
+/// HLS playlists need no probe at playback. It runs one probe at a time and takes no
+/// conversion slot, so it works with conversion disabled and never delays playback. A file
+/// that cannot be opened or probed is skipped, as Jellyfin does.
+pub(crate) async fn extract_keyframes(app: &App) -> ApiResult<()> {
+    let mut after = String::new();
+    loop {
+        let page: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id,path FROM items WHERE kind='Movie' AND id>? ORDER BY id LIMIT ?",
+        )
+        .bind(&after)
+        .bind(TASK_PAGE)
+        .fetch_all(&app.db)
+        .await?;
+        let Some((last, _)) = page.last() else {
+            return Ok(());
+        };
+        after = last.clone();
+        for (id, path) in page {
+            let opened = super::open_path(app, &path).await;
+            let result = match opened {
+                Ok(file) => keyframes(app, &id, file, TASK_PROBE).await.map(drop),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                eprintln!("Keyframe Extractor: skipped {path}: {}", error.0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod keyframe_tests {
+    use super::*;
+
+    #[test]
+    fn remux_follows_cumulative_deadlines_and_bounds_seeks() {
+        let keys = vec![0., 4., 8., 12., 16., 20., 24.];
+        let (starts, length) = remux_segments(keys, 6.);
+        assert_eq!(&*starts, &[0., 8., 12., 20., 24.]);
+        assert_eq!(length, 6.);
+        let irregular = vec![0., 3., 6.1, 11., 13., 19., 23., 25.];
+        let (starts, length) = remux_segments(irregular.clone(), 6.);
+        assert_eq!(&*starts, &irregular);
+        assert_eq!(length, EVERY_KEYFRAME);
+    }
+
+    #[test]
+    fn keyframe_lines_and_cache_encoding() {
+        assert_eq!(keyframe("3.000000,K__\n"), Some(3.0));
+        assert_eq!(keyframe("3.041667,___\n"), None);
+        assert_eq!(keyframe("N/A,K__\n"), None);
+        assert_eq!(keyframe("nan,K__"), None);
+        assert_eq!(keyframe("garbage"), None);
+        let times = [0.0, 3.0, 6.5];
+        assert_eq!(&*decode(&encode(&times)), &times);
+        let mut corrupt = encode(&[1.0, f64::NAN]);
+        corrupt.push(7);
+        assert_eq!(&*decode(&corrupt), &[1.0]);
     }
 }

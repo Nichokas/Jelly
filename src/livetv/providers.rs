@@ -124,15 +124,24 @@ impl Provider {
 }
 
 async fn info(State(app): State<App>) -> ApiResult<Json<Value>> {
-    let guide = xmltv::load(&app).await;
-    let enabled = !guide.channels.is_empty();
-    let tuners = super::tuners::host_ids(&app).await?;
+    let has_tuners = super::tuners::has_hosts(&app).await?;
+    let enabled_users: Vec<String> = if !has_tuners {
+        Vec::new()
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM users WHERE NOT is_disabled AND
+             (live_tv OR is_admin OR name = ? COLLATE NOCASE) ORDER BY rowid",
+        )
+        .bind(app.admin.as_deref())
+        .fetch_all(&app.db)
+        .await?
+    };
     Ok(Json(json!({
-        "IsEnabled": enabled,
+        "IsEnabled": true,
+        "EnabledUsers": enabled_users,
         "Services": [{
-            "Name": "XMLTV", "IsVisible": enabled,
-            "Status": if enabled { "Ok" } else { "Unavailable" },
-            "Tuners": tuners
+            "Name": super::SERVICE, "IsVisible": false, "Status": "Ok",
+            "HasUpdateAvailable": false, "Tuners": []
         }]
     })))
 }
@@ -375,7 +384,8 @@ async fn lineups(
     Ok(Json(result))
 }
 
-// Return the operator's local Schedules Direct country catalog verbatim.
+// A local override takes priority over the public Schedules Direct country table
+// distributed with this build. Never contact an external service on a dashboard read.
 async fn countries(
     _: Admin,
     State(app): State<App>,
@@ -383,9 +393,19 @@ async fn countries(
     const PATH: &str = ".jelly/LiveTv/SchedulesDirectCountries.json";
     const LIMIT: u64 = 1024 * 1024;
     const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE);
-    let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, PATH))
+    let opened = task::spawn_blocking(move || open_media(&app.media_dir, PATH))
         .await
-        .map_err(|_| UNAVAILABLE)??;
+        .map_err(|_| UNAVAILABLE)?;
+    let (file, size) = match opened {
+        Ok(pair) => pair,
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            return Ok((
+                [(header::CONTENT_TYPE, "application/json")],
+                include_bytes!("sd-countries.json").to_vec(),
+            ));
+        }
+        Err(error) => return Err(error),
+    };
     if size > LIMIT {
         return Err(UNAVAILABLE);
     }

@@ -176,18 +176,18 @@ impl Index {
                 }
             }
             if let Some(series) = series {
-                let (show, nested) = crate::library::show_directory(dir);
+                let place = crate::library::place(dir);
                 if let Some(owner) = self
                     .targets
-                    .get_mut(show)
+                    .get_mut(place.show)
                     .and_then(|targets| targets.get_mut(&None))
                 {
                     owner.observe(&series);
                 }
-                if nested
+                if let Some(season) = place.season
                     && let Some(owner) = self
                         .targets
-                        .get_mut(dir)
+                        .get_mut(season)
                         .and_then(|targets| targets.get_mut(&None))
                 {
                     owner.observe(&parent);
@@ -270,13 +270,13 @@ mod tests {
             sqlx::query_scalar("SELECT name FROM entries WHERE kind='Episode'")
                 .fetch_all(&mut db)
                 .await?;
-        assert_eq!(episodes, ["Interview"]);
+        assert_eq!(episodes, ["S01E01 - Interview"]);
         let owner: String = sqlx::query_scalar(
             "SELECT name FROM entries JOIN extras ON owner=id WHERE extras.kind='Trailer'",
         )
         .fetch_one(&mut db)
         .await?;
-        assert_eq!(owner, "Interview");
+        assert_eq!(owner, "S01E01 - Interview");
         Ok(())
     }
 

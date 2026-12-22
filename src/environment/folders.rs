@@ -1,17 +1,20 @@
 //! Extra libraries select files from the existing media index. Only their
 //! relative directory names are persisted, never a second copy of the media.
 use super::{Admin, ApiError, ApiResult, App, MISSING, relative};
-use crate::catalog::libraries;
+use crate::catalog::managed_libraries;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Query, State},
     http::StatusCode,
     routing::{get, post},
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use sqlx::{QueryBuilder, Sqlite, types::Json as DbJson};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 use uuid::Uuid;
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
@@ -39,44 +42,240 @@ struct Folder {
     id: String,
     name: String,
     kind: String,
-    options: DbJson<Options>,
+    options: DbJson<Map<String, Value>>,
     paths: DbJson<Vec<String>>,
 }
 
-/// Jellyfin Web sends every `LibraryOptions` field. Jelly reads the fields below and keeps the
-/// rest, so the library dialog shows what was saved.
-#[derive(Deserialize, Serialize, Default)]
-#[serde(default, rename_all = "PascalCase")]
+/// Jellyfin 12.4's `LibraryOptions` defaults, for fields a library never saved.
+static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
+    let Value::Object(map) = json!({
+        "Enabled":true, "EnablePhotos":true, "EnableRealtimeMonitor":false, "EnableLUFSScan":false,
+        "EnableChapterImageExtraction":false, "ExtractChapterImagesDuringLibraryScan":false,
+        "EnableTrickplayImageExtraction":false, "ExtractTrickplayImagesDuringLibraryScan":false,
+        "SaveLocalMetadata":false, "EnableInternetProviders":false,
+        "EnableAutomaticSeriesGrouping":true, "EnableEmbeddedTitles":false,
+        "EnableEmbeddedExtrasTitles":false, "EnableEmbeddedEpisodeInfos":false,
+        "AutomaticRefreshIntervalDays":0, "SeasonZeroDisplayName":"Specials",
+        "DisabledLocalMetadataReaders":[], "DisabledSubtitleFetchers":[], "SubtitleFetcherOrder":[],
+        "DisabledMediaSegmentProviders":[], "MediaSegmentProviderOrder":[],
+        "SkipSubtitlesIfEmbeddedSubtitlesPresent":false, "SkipSubtitlesIfAudioTrackMatches":true,
+        "RequirePerfectSubtitleMatch":true, "SaveSubtitlesWithMedia":true,
+        "SaveLyricsWithMedia":false, "SaveTrickplayWithMedia":false, "DisabledLyricFetchers":[],
+        "LyricFetcherOrder":[], "PreferNonstandardArtistsTag":false, "UseCustomTagDelimiters":false,
+        "CustomTagDelimiters":["/","|",";","\\"], "DelimiterWhitelist":[],
+        "AutomaticallyAddToCollection":false, "AllowEmbeddedSubtitles":"AllowAll"
+    }) else {
+        unreachable!()
+    };
+    map
+});
+
+/// Nullable `LibraryOptions` fields. Jellyfin omits them until a value is saved.
+const NULLABLE_STRINGS: [&str; 2] = ["PreferredMetadataLanguage", "MetadataCountryCode"];
+const NULLABLE_LISTS: [&str; 3] = [
+    "MetadataSavers",
+    "LocalMetadataReaderOrder",
+    "SubtitleDownloadLanguages",
+];
+const SUBTITLE_MODES: [&str; 4] = ["AllowAll", "AllowText", "AllowImage", "AllowNone"];
+/// The lists of a `TypeOptions` entry, which Jellyfin returns empty when not saved.
+const TYPE_LISTS: [&str; 7] = [
+    "MetadataFetchers",
+    "MetadataFetcherOrder",
+    "ImageFetchers",
+    "ImageFetcherOrder",
+    "ImageOptions",
+    "SimilarItemProviders",
+    "SimilarItemProviderOrder",
+];
+
+/// A saved `LibraryOptions` object. As in Jellyfin, a save replaces the previous options.
+/// `TypeOptions` go to the providers, which read them. `PathInfos` only edit custom libraries'
+/// locations, which the response always reflects.
 struct Options {
-    #[serde(alias = "enabled", skip_serializing_if = "Option::is_none")]
-    enabled: Option<bool>,
-    #[serde(
-        alias = "preferredMetadataLanguage",
-        skip_serializing_if = "Option::is_none"
-    )]
-    preferred_metadata_language: Option<String>,
-    #[serde(alias = "metadataCountryCode", skip_serializing_if = "Option::is_none")]
-    metadata_country_code: Option<String>,
-    #[serde(alias = "pathInfos", skip_serializing)]
-    path_infos: Option<Vec<Location>>,
-    /// Stored by the providers, which read the built-in libraries' options.
-    #[serde(alias = "typeOptions", skip_serializing)]
-    type_options: Option<Value>,
-    #[serde(flatten)]
-    other: serde_json::Map<String, Value>,
+    fields: Map<String, Value>,
+    paths: Option<Vec<PathBuf>>,
+    types: Value,
 }
 
-#[derive(Deserialize)]
-struct Location {
-    #[serde(rename = "Path", alias = "path")]
-    path: PathBuf,
+/// A string as Jellyfin reads it, which also accepts a number.
+fn string(value: Value) -> Option<Value> {
+    match value {
+        Value::String(_) => Some(value),
+        Value::Number(number) => Some(Value::String(number.to_string())),
+        _ => None,
+    }
+}
+
+/// The value of the known field `name` as Jellyfin stores it, if Jellyfin accepts it.
+fn coerce(name: &str, value: Value) -> Option<Value> {
+    match name {
+        // Jellyfin reads enums by case-insensitive name or by number.
+        "AllowEmbeddedSubtitles" => {
+            let mode = match &value {
+                Value::String(text) => SUBTITLE_MODES
+                    .iter()
+                    .find(|mode| mode.eq_ignore_ascii_case(text)),
+                Value::Number(number) => number
+                    .as_u64()
+                    .and_then(|index| SUBTITLE_MODES.get(usize::try_from(index).ok()?)),
+                _ => None,
+            };
+            mode.map(|mode| json!(mode))
+        }
+        // Jellyfin also reads numbers from strings.
+        "AutomaticRefreshIntervalDays" => match &value {
+            Value::Number(number) => number.as_i64(),
+            Value::String(text) => text.parse().ok(),
+            _ => None,
+        }
+        .and_then(|days| i32::try_from(days).ok())
+        .map(|days| json!(days)),
+        _ if NULLABLE_STRINGS.contains(&name) => string(value),
+        _ => match DEFAULTS.get(name) {
+            Some(Value::Bool(_)) => value.is_boolean().then_some(value),
+            Some(Value::String(_)) => string(value),
+            _ => match value {
+                Value::Array(list) => list.into_iter().map(string).collect(),
+                _ => None,
+            },
+        },
+    }
+}
+
+impl Options {
+    /// Parses a `LibraryOptions` body. Property names match case-insensitively and unknown
+    /// properties are ignored, as in Jellyfin. Only nullable fields accept null.
+    fn parse(body: Option<Value>) -> ApiResult<Self> {
+        let mut options = Self {
+            fields: Map::new(),
+            paths: None,
+            types: json!([]),
+        };
+        let body = match body {
+            None | Some(Value::Null) => return Ok(options),
+            Some(Value::Object(body)) => body,
+            Some(_) => return Err(INVALID),
+        };
+        let known = DEFAULTS
+            .keys()
+            .map(String::as_str)
+            .chain(NULLABLE_STRINGS)
+            .chain(NULLABLE_LISTS)
+            .chain(["PathInfos", "TypeOptions"]);
+        let known: Vec<&str> = known.collect();
+        for (key, value) in body {
+            let Some(&name) = known.iter().find(|name| name.eq_ignore_ascii_case(&key)) else {
+                continue;
+            };
+            if value.is_null() {
+                if NULLABLE_STRINGS.contains(&name) || NULLABLE_LISTS.contains(&name) {
+                    continue;
+                }
+                return Err(INVALID);
+            }
+            match name {
+                "PathInfos" => {
+                    let list = value.as_array().ok_or(INVALID)?;
+                    let paths = list.iter().map(|info| {
+                        let info = info.as_object().ok_or(INVALID)?;
+                        let path = info
+                            .iter()
+                            .find(|(key, _)| key.eq_ignore_ascii_case("Path"));
+                        Ok(PathBuf::from(
+                            path.and_then(|(_, p)| p.as_str()).ok_or(INVALID)?,
+                        ))
+                    });
+                    options.paths = Some(paths.collect::<ApiResult<_>>()?);
+                }
+                "TypeOptions" => options.types = value,
+                _ => {
+                    let value = coerce(name, value).ok_or(INVALID)?;
+                    options.fields.insert(name.into(), value);
+                }
+            }
+        }
+        Ok(options)
+    }
+
+    fn enabled(fields: &Map<String, Value>) -> bool {
+        fields.get("Enabled") != Some(&Value::Bool(false))
+    }
+}
+
+/// The `LibraryOptions` a library returns: its saved fields over Jellyfin's defaults.
+fn library_options(saved: &Map<String, Value>, locations: &[PathBuf], types: Value) -> Value {
+    let mut options = DEFAULTS.clone();
+    for (key, value) in saved {
+        let known = DEFAULTS.contains_key(key)
+            || NULLABLE_STRINGS.contains(&key.as_str())
+            || NULLABLE_LISTS.contains(&key.as_str());
+        if known && !value.is_null() {
+            options.insert(key.clone(), value.clone());
+        }
+    }
+    let infos = locations.iter().map(|path| json!({"Path":path})).collect();
+    options.insert("PathInfos".into(), Value::Array(infos));
+    let mut types = types;
+    for entry in types.as_array_mut().into_iter().flatten() {
+        // Jellyfin omits a list saved as null and returns an omitted one empty.
+        if let Some(entry) = entry.as_object_mut() {
+            for key in TYPE_LISTS {
+                match entry.get(key) {
+                    Some(Value::Null) => drop(entry.remove(key)),
+                    None => drop(entry.insert(key.into(), json!([]))),
+                    Some(_) => (),
+                }
+            }
+        }
+    }
+    options.insert("TypeOptions".into(), types);
+    Value::Object(options)
+}
+
+/// Jellyfin reports a library as refreshing while a scan runs. Jelly scans every library at
+/// once, under the scan lock.
+fn refresh_status(app: &App) -> &'static str {
+    if app.scan_lock.try_lock().is_ok() {
+        "Idle"
+    } else {
+        "Active"
+    }
+}
+
+/// The wire name of a stored library kind. Mixed libraries are stored as `unknown`.
+fn collection_type(kind: &str) -> &str {
+    if kind == "unknown" { "mixed" } else { kind }
+}
+
+fn builtin_key(id: &str) -> String {
+    format!("library_options:{id}")
+}
+
+/// The saved options of a built-in library, which has no `virtual_folders` row.
+async fn builtin_options(
+    db: &mut sqlx::SqliteConnection,
+    id: &str,
+) -> ApiResult<Map<String, Value>> {
+    let text: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key=?")
+        .bind(builtin_key(id))
+        .fetch_optional(db)
+        .await?;
+    Ok(text
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default())
 }
 
 impl Folder {
     fn view(&self, app: &App) -> Value {
-        json!({"Name":self.name,"Id":self.id,"ServerId":app.server_id,
-            "Type":"CollectionFolder","CollectionType":self.kind,"IsFolder":true,
-            "MediaType":"Unknown","DisplayPreferencesId":self.id,"ImageTags":{},"BackdropImageTags":[]})
+        let mut view = json!({"Name":self.name,"Id":self.id,"ServerId":app.server_id,
+            "Type":"CollectionFolder","IsFolder":true,
+            "MediaType":"Unknown","DisplayPreferencesId":self.id,"ImageTags":{},"BackdropImageTags":[]});
+        // Jellyfin's mixed library view has no collection type.
+        if self.kind != "unknown" {
+            view["CollectionType"] = json!(self.kind);
+        }
+        view
     }
 
     fn locations(&self, app: &App) -> Vec<PathBuf> {
@@ -85,11 +284,9 @@ impl Folder {
 
     fn info(self, app: &App, types: Value) -> Value {
         let locations = self.locations(app);
-        let mut options = json!(self.options.0);
-        options["PathInfos"] =
-            Value::Array(locations.iter().map(|path| json!({"Path":path})).collect());
-        options["TypeOptions"] = types;
-        json!({"Name":self.name,"ItemId":self.id,"CollectionType":self.kind,"Locations":locations,"LibraryOptions":options})
+        let options = library_options(&self.options, &locations, types);
+        json!({"Name":self.name,"ItemId":self.id,"CollectionType":collection_type(&self.kind),
+            "Locations":locations,"LibraryOptions":options,"RefreshStatus":refresh_status(app)})
     }
 }
 
@@ -105,7 +302,7 @@ pub(crate) async fn views(app: &App) -> ApiResult<Vec<Value>> {
     Ok(all(app)
         .await?
         .iter()
-        .filter(|folder| folder.options.enabled != Some(false))
+        .filter(|folder| Options::enabled(&folder.options))
         .map(|folder| folder.view(app))
         .collect())
 }
@@ -167,27 +364,56 @@ pub(crate) fn include_members(
     );
 }
 
-async fn physical(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<PathBuf>>> {
-    let mut paths = vec![(*app.root).clone()];
-    for folder in all(&app).await? {
-        paths.extend(folder.locations(&app));
+pub(crate) async fn storage_libraries(app: &App) -> ApiResult<Vec<(String, String, Vec<PathBuf>)>> {
+    let mut sources: Vec<_> = managed_libraries(app)
+        .await?
+        .into_iter()
+        .map(|((id, name, _), paths)| (id.to_owned(), name.to_owned(), paths))
+        .collect();
+    for folder in all(app).await? {
+        let paths = folder.locations(app);
+        sources.push((folder.id, folder.name, paths));
     }
+    Ok(sources)
+}
+
+async fn physical(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<PathBuf>>> {
+    let mut paths: Vec<_> = storage_libraries(&app)
+        .await?
+        .into_iter()
+        .flat_map(|(_, _, paths)| paths)
+        .collect();
     paths.sort();
     paths.dedup();
     Ok(Json(paths))
 }
 
-async fn folders(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
+async fn folders(
+    _: Admin,
+    State(app): State<App>,
+    Extension(user): Extension<crate::auth::User>,
+) -> ApiResult<Json<Vec<Value>>> {
     let mut result = Vec::new();
+    let libraries = managed_libraries(&app).await?;
+    let custom = all(&app).await?;
+    // Jellyfin names the library itself when it has a primary image, as the library views do.
+    let mut views: Vec<_> = libraries
+        .iter()
+        .map(|((id, ..), _)| json!({"Id":id}))
+        .collect();
+    crate::artwork::attach_views(&app, &user, &mut views).await?;
     let mut db = app.db.acquire().await?;
-    for (id, name, kind) in libraries(&app).await? {
+    for (((id, name, kind), paths), view) in libraries.into_iter().zip(views) {
         let types = crate::providers::type_options(&mut db, id).await?;
-        result.push(
-            json!({"Name":name,"ItemId":id,"CollectionType":kind,"Locations":[*app.root],
-            "LibraryOptions":{"TypeOptions":types}}),
-        );
+        let options = library_options(&builtin_options(&mut db, id).await?, &paths, types);
+        let mut folder = json!({"Name":name,"ItemId":id,"CollectionType":kind,"Locations":paths,
+            "LibraryOptions":options,"RefreshStatus":refresh_status(&app)});
+        if view["ImageTags"]["Primary"].is_string() {
+            folder["PrimaryImageItemId"] = json!(id);
+        }
+        result.push(folder);
     }
-    for folder in all(&app).await? {
+    for folder in custom {
         let types = crate::providers::type_options(&mut db, &folder.id).await?;
         result.push(folder.info(&app, types));
     }
@@ -247,7 +473,7 @@ struct Configuration {
     #[serde(alias = "id")]
     id: Option<String>,
     #[serde(alias = "libraryOptions")]
-    library_options: Option<Options>,
+    library_options: Option<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -285,8 +511,8 @@ async fn create(
     Query(params): Query<Vec<(String, String)>>,
     body: Option<Json<Configuration>>,
 ) -> ApiResult<StatusCode> {
-    let mut options = body.and_then(|b| b.0.library_options).unwrap_or_default();
-    options.enabled.get_or_insert(true);
+    let mut options = Options::parse(body.and_then(|b| b.0.library_options))?;
+    options.fields.entry("Enabled").or_insert(Value::Bool(true));
     let mut paths = Vec::new();
     let mut title = "";
     let mut kind = "unknown";
@@ -306,31 +532,21 @@ async fn create(
             _ => (),
         }
     }
-    paths.extend(
-        options
-            .path_infos
-            .take()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.path),
-    );
+    paths.extend(options.paths.take().unwrap_or_default());
     let paths = locations(&app, paths)?;
     let id = Uuid::new_v4().simple().to_string();
-    let types = options.type_options.take();
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     check_write(
         sqlx::query("INSERT INTO virtual_folders(id,name,kind,options,paths) VALUES(?,?,?,?,?)")
             .bind(&id)
             .bind(name(title)?)
             .bind(kind)
-            .bind(DbJson(options))
+            .bind(DbJson(&options.fields))
             .bind(DbJson(paths))
             .execute(&mut *tx)
             .await,
     )?;
-    if let Some(types) = types {
-        crate::providers::store_type_options(&mut tx, &id, &types).await?;
-    }
+    crate::providers::store_type_options(&mut tx, &id, &options.types).await?;
     tx.commit().await?;
     changed(app, refresh).await
 }
@@ -369,46 +585,50 @@ async fn configure(
     State(app): State<App>,
     Json(body): Json<Configuration>,
 ) -> ApiResult<StatusCode> {
-    let mut opts = body.library_options.ok_or(INVALID)?;
-    let paths = opts
-        .path_infos
-        .take()
-        .map(|infos| locations(&app, infos.into_iter().map(|p| p.path)))
-        .transpose()?;
+    let mut opts = Options::parse(Some(body.library_options.ok_or(INVALID)?))?;
     let id = Uuid::parse_str(body.id.as_deref().ok_or(INVALID)?).map_err(|_| INVALID)?;
     let id = id.simple().to_string();
-    let builtin = libraries(&app)
+    let builtin = managed_libraries(&app)
         .await?
         .iter()
-        .any(|(library, ..)| *library == id);
-    if let Some(types) = opts.type_options.take() {
-        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM virtual_folders WHERE id=?)")
-                .bind(&id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if !builtin && !exists {
-            return Err(MISSING);
-        }
-        crate::providers::store_type_options(&mut tx, &id, &types).await?;
-        tx.commit().await?;
-    }
+        .any(|((library, ..), _)| *library == id);
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     if builtin {
-        return Ok(StatusCode::NO_CONTENT);
+        // The media directory defines built-in libraries, so they stay enabled at their paths.
+        if !Options::enabled(&opts.fields) {
+            return Err(INVALID);
+        }
+        sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)")
+            .bind(builtin_key(&id))
+            .bind(Value::Object(opts.fields).to_string())
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        let paths = opts
+            .paths
+            .take()
+            .map(|paths| locations(&app, paths))
+            .transpose()?;
+        // Saved options keep `Enabled`, which views and access rules read in SQL.
+        opts.fields.entry("Enabled").or_insert(Value::Bool(true));
+        check_write(
+            sqlx::query("UPDATE virtual_folders SET options=?,paths=coalesce(?,paths) WHERE id=?")
+                .bind(DbJson(&opts.fields))
+                .bind(paths.map(DbJson))
+                .bind(&id)
+                .execute(&mut *tx)
+                .await,
+        )?;
     }
-    check_write(
-        sqlx::query(
-            "UPDATE virtual_folders SET options=json_patch(options,?),paths=coalesce(?,paths)
-             WHERE id=?",
-        )
-        .bind(DbJson(opts))
-        .bind(paths.map(DbJson))
-        .bind(id)
-        .execute(&app.db)
-        .await,
-    )?;
+    crate::providers::store_type_options(&mut tx, &id, &opts.types).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Location {
+    #[serde(rename = "Path", alias = "path")]
+    path: PathBuf,
 }
 
 #[derive(Deserialize)]

@@ -90,19 +90,30 @@ fn misses() -> std::sync::MutexGuard<'static, Misses> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-static ENABLED: LazyLock<bool> =
-    LazyLock::new(|| std::env::var("JFRS_QUICKCONNECT").as_deref() == Ok("1"));
+pub(crate) static OVERRIDE: LazyLock<Option<bool>> =
+    LazyLock::new(|| std::env::var_os("JFRS_QUICKCONNECT").map(|v| v == "1"));
 
-pub(super) fn available() -> bool {
-    *ENABLED
+async fn available<'a>(db: impl sqlx::SqliteExecutor<'a>) -> ApiResult<bool> {
+    if let Some(value) = *OVERRIDE {
+        return Ok(value);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce(value->>'QuickConnectAvailable',0) FROM settings WHERE key='configuration'",
+    )
+    .fetch_one(db)
+    .await?)
 }
 
-fn enabled(status: StatusCode) -> ApiResult<()> {
-    if *ENABLED {
+async fn enabled<'a>(db: impl sqlx::SqliteExecutor<'a>) -> ApiResult<()> {
+    if available(db).await? {
         Ok(())
     } else {
-        Err(ApiError(status))
+        Err(ApiError(StatusCode::UNAUTHORIZED))
     }
+}
+
+async fn status(State(app): State<App>) -> ApiResult<Json<bool>> {
+    Ok(Json(available(&app.db).await?))
 }
 
 pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
@@ -118,8 +129,11 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
             user_id TEXT REFERENCES users(id) ON DELETE CASCADE
         );",
     )
-    .execute(db)
+    .execute(&mut *db)
     .await?;
+    if *OVERRIDE == Some(false) {
+        sqlx::query("DELETE FROM quick_connect").execute(db).await?;
+    }
     Ok(())
 }
 
@@ -135,7 +149,7 @@ pub(super) async fn revoke(db: &mut SqliteConnection, user_id: &str) -> sqlx::Re
 pub(super) fn public_routes() -> Router<App> {
     let redeem = post(redeem).layer(DefaultBodyLimit::max(4 * 1024));
     Router::new()
-        .route("/QuickConnect/Enabled", get(|| async { Json(*ENABLED) }))
+        .route("/QuickConnect/Enabled", get(status))
         .route("/QuickConnect/Initiate", post(initiate))
         .route("/QuickConnect/Connect", get(state))
         .route("/Users/AuthenticateWithQuickConnect", redeem)
@@ -172,13 +186,13 @@ fn secret_hash(secret: &str) -> Vec<u8> {
 }
 
 async fn initiate(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Value>> {
-    enabled(StatusCode::UNAUTHORIZED)?;
     let info = ClientInfo::from_headers(&headers);
     let device_id = match (&info.device_id, super::parameter(&headers, "Client")) {
         (Some(device_id), Some(_)) => device_id.clone(),
         _ => return Err(ApiError(StatusCode::UNAUTHORIZED)),
     };
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    enabled(&mut *tx).await?;
     sqlx::query("DELETE FROM quick_connect WHERE created_at <= unixepoch() - ?")
         .bind(TTL_SECONDS)
         .execute(&mut *tx)
@@ -221,8 +235,16 @@ struct SecretQuery {
     secret: String,
 }
 
-async fn state(State(app): State<App>, Query(query): Query<SecretQuery>) -> ApiResult<Json<Value>> {
-    enabled(StatusCode::UNAUTHORIZED)?;
+async fn state(
+    State(app): State<App>,
+    Query(query): Query<SecretQuery>,
+) -> crate::Reply<Json<Value>> {
+    // Jellyfin 12.4 answers with this JSON string, not the ProblemDetails its OpenAPI file documents.
+    let unknown = || {
+        use axum::response::IntoResponse;
+        (StatusCode::NOT_FOUND, Json("Unknown secret")).into_response()
+    };
+    enabled(&app.db).await?;
     let request: Request = sqlx::query_as(
         "SELECT code, device_id, device_name, client, version, created_at,
                 user_id IS NOT NULL AS authorized
@@ -231,8 +253,9 @@ async fn state(State(app): State<App>, Query(query): Query<SecretQuery>) -> ApiR
     .bind(secret_hash(&query.secret))
     .bind(TTL_SECONDS)
     .fetch_optional(&app.db)
-    .await?
-    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    .await
+    .map_err(ApiError::from)?
+    .ok_or_else(unknown)?;
     Ok(Json(request.dto(&query.secret)))
 }
 
@@ -254,7 +277,7 @@ async fn authorize(
     Extension(user): Extension<User>,
     Query(query): Query<AuthorizeQuery>,
 ) -> ApiResult<Json<bool>> {
-    enabled(StatusCode::FORBIDDEN)?;
+    enabled(&app.db).await?;
     let target = match query.user_id.as_deref().filter(|id| !id.is_empty()) {
         None => user.id.clone(),
         Some(id) => {
@@ -313,7 +336,7 @@ async fn redeem(
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Response> {
-    enabled(StatusCode::UNAUTHORIZED)?;
+    enabled(&app.db).await?;
     let dto: QuickConnectDto =
         serde_json::from_slice(&body).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
     if dto.secret.is_empty() {
@@ -321,6 +344,7 @@ async fn redeem(
     }
     let caller = ClientInfo::from_headers(&headers);
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    enabled(&mut *tx).await?;
     let approved: Option<(String, String, String, String, String)> = sqlx::query_as(
         "DELETE FROM quick_connect
          WHERE secret_hash = ? AND created_at > unixepoch() - ? AND user_id IS NOT NULL

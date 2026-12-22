@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from check_livetv import assert_missing_timer
+
 # 0 picks a free loopback port, so concurrent suite runs don't collide.
 STREAM_PORT = int(os.environ.get('JFRS_DVR_STREAM_PORT', '0'))
 SECOND = timedelta(seconds=1)
@@ -223,7 +225,7 @@ def run(check, directory):
         assert timer(clash)['Status'] == 'New'  # Jellyfin 12.4 reports a tuner clash as New
         assert recording(clash) is None
         # A completed timer is hidden, as in Jellyfin. Its recording carries the guide data.
-        api(f'/LiveTv/Timers/{news}', status=404)
+        assert_missing_timer(address, token, news)
         done = recording(news)
         assert (done['Status'], done['Name'], done['Overview'], done['Genres'], done['ChannelName'],
                 done['IsNews'], done['Type']) == ('Completed', 'Morning News', 'Top stories.', ['News'],
@@ -256,7 +258,7 @@ def run(check, directory):
         api(f'/LiveTv/Timers/{long_show}', method='DELETE', status=204)
         stopped = wait_for(lambda: (recording(long_show) or {}).get('Status') == 'Completed'
                            and recording(long_show), 10, 'the cancelled recording')
-        api(f'/LiveTv/Timers/{long_show}', status=404)
+        assert_missing_timer(address, token, long_show)
         long_file, = (recordings / 'Long Show').glob('*.ts')
         assert 2 <= duration(long_file) <= 7, duration(long_file)
         size = long_file.stat().st_size

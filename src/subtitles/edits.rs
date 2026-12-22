@@ -84,6 +84,25 @@ async fn upload(
 }
 
 pub(super) async fn store(app: &App, item: &str, upload: Upload) -> ApiResult<StatusCode> {
+    save(app, item, upload, false).await
+}
+
+pub(super) async fn has_language(
+    db: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    owner: &str,
+    language: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM subtitles WHERE owner=? AND stream->>'Language'=? COLLATE NOCASE)"
+    ).bind(owner).bind(language).fetch_one(db).await
+}
+
+pub(super) async fn save(
+    app: &App,
+    item: &str,
+    upload: Upload,
+    missing_only: bool,
+) -> ApiResult<StatusCode> {
     let owner = item.replace('-', "");
     let codec = upload.format.to_ascii_lowercase();
     let language = upload.language.to_ascii_lowercase();
@@ -111,6 +130,9 @@ pub(super) async fn store(app: &App, item: &str, upload: Upload) -> ApiResult<St
     })
     .to_string();
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if missing_only && has_language(&mut *tx, &owner, &language).await? {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO subtitle_uploads(owner,stream,content)
          SELECT id,?,? FROM items WHERE id=? AND kind='Movie' RETURNING id",
@@ -133,6 +155,10 @@ async fn remove(
 ) -> ApiResult<StatusCode> {
     let owner = item.replace('-', "");
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let index = crate::streams::StreamOrder::load(&mut *tx, &owner)
+        .await?
+        .stored(index)
+        .ok_or(MISSING)?;
     let path: String =
         sqlx::query_scalar("SELECT path FROM subtitles WHERE owner=? AND stream_index=?")
             .bind(&owner)
@@ -146,6 +172,11 @@ async fn remove(
     sqlx::query("DELETE FROM subtitle_uploads WHERE id=? AND owner=?")
         .bind(id)
         .bind(&owner)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE track_selections SET subtitle=NULL WHERE item_id=? AND subtitle=?")
+        .bind(&owner)
+        .bind(index)
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM subtitles WHERE owner=? AND stream_index=?")

@@ -23,11 +23,12 @@ fn sources(kind: &str) -> &'static [(&'static str, &'static str, &'static str)] 
     }
 }
 
-/// The types Jellyfin 12.4 lists for TMDb. It lists `Thumb` for movies and series but offers
-/// no such images.
+/// The types Jellyfin 12.4 lists for TMDb. It lists `Thumb` where supported but offers no
+/// such images.
 pub(crate) fn image_types(kind: &str) -> &'static [&'static str] {
     match kind {
-        "Movie" | "Series" => &["Primary", "Backdrop", "Logo", "Thumb"],
+        "Movie" | "Series" | "Trailer" => &["Primary", "Backdrop", "Logo", "Thumb"],
+        "BoxSet" => &["Primary", "Backdrop", "Thumb"],
         "Season" | "Episode" | "Person" => &["Primary"],
         _ => &[],
     }

@@ -9,6 +9,7 @@ pub(super) struct Hierarchy {
     pub nodes: Vec<Value>,
     pub music: bool,
     pub global_suggestions: bool,
+    pub suggestion_facets: bool,
 }
 
 fn folder(name: &str, parent: &str) -> Value {
@@ -145,17 +146,83 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
     if id.as_bytes().get(12) != Some(&b'5') {
         return Ok(None);
     }
-    Ok(roots(app, Some(user))
+    let Some(node) = roots(app, Some(user))
         .await?
         .into_iter()
         .find(|n| n["id"] == id)
-        .map(|n| {
-            json!({
-                "Id":id,"Name":n["name"],"ParentId":n["parent"],"ServerId":app.server_id,
-                "Type":"Folder","IsFolder":true,"MediaType":"Unknown","LocationType":"FileSystem",
-                "UserData":super::blank_user_data(id),"ImageTags":{},"BackdropImageTags":[]
-            })
-        }))
+    else {
+        return Ok(None);
+    };
+    let mut folder = json!({"Id":id,"Name":node["name"],"ParentId":node["parent"],"Type":"Folder"});
+    if node["parent"] == collections::FOLDER {
+        // Jelly keeps collections in SQLite, so this folder has no path.
+        let sets: i64 = sqlx::query_scalar("SELECT count(*) FROM collections")
+            .fetch_one(&app.db)
+            .await?;
+        folder["ChildCount"] = json!(sets);
+    } else {
+        folder["Path"] = json!(app.root.join(node["name"].as_str().unwrap_or_default()));
+        let library = node["parent"].as_str().unwrap_or_default();
+        folder["ChildCount"] = json!(super::library_children(app, user, library).await?);
+    }
+    complete(app, user, folder).await.map(Some)
+}
+
+/// Fills in everything a detail page sends for a folder, playlist or collection. The counts,
+/// genres and watched state come from the query behind recursive lists, so the two agree.
+pub(super) async fn complete(app: &App, user: &User, summary: Value) -> ApiResult<Value> {
+    let id = summary["Id"].as_str().unwrap_or_default();
+    let mut query = Browse {
+        recursive: true,
+        ids: id.to_owned(),
+        include_item_types: summary["Type"].as_str().unwrap_or_default().to_owned(),
+        fields: "*".into(),
+        ..Default::default()
+    };
+    prepare(app, user, &mut query).await?;
+    let super::Json(mut page) = super::browse(app, user, query, super::Page::Library).await?;
+    let mut item = page["Items"]
+        .as_array_mut()
+        .and_then(Vec::pop)
+        .unwrap_or_else(|| json!({}));
+    let playlist = summary["Type"] == "Playlist";
+    let Value::Object(mut defaults) =
+        super::folder_dto(app, id, summary["Name"].as_str().unwrap_or_default())
+    else {
+        unreachable!()
+    };
+    defaults.insert(
+        "PlayAccess".into(),
+        json!(if user.can_play() { "Full" } else { "None" }),
+    );
+    defaults.insert("UserData".into(), super::blank_user_data(id));
+    let fields = item.as_object_mut().expect("items are objects");
+    for (key, value) in summary.as_object().into_iter().flatten() {
+        // The list row knows how much of a collection is watched. The summary knows the rest.
+        if key != "UserData" || playlist {
+            fields.insert(key.clone(), value.clone());
+        }
+    }
+    for (key, value) in defaults {
+        fields.entry(key).or_insert(value);
+    }
+    let children = fields.get("ChildCount").cloned().unwrap_or(json!(0));
+    fields
+        .entry("RecursiveItemCount")
+        .and_modify(|count| {
+            if *count == 0 {
+                *count = children.clone();
+            }
+        })
+        .or_insert(children);
+    let added = fields["DateCreated"].clone();
+    fields.entry("DateLastMediaAdded").or_insert(added);
+    if playlist {
+        let ticks = fields.get("RunTimeTicks").cloned().unwrap_or(json!(0));
+        fields.insert("CumulativeRunTimeTicks".into(), ticks);
+        fields.remove("CollectionType");
+    }
+    Ok(item)
 }
 
 // Folder-level filters use the same visible descendants as the list. A

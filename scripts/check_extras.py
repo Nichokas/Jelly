@@ -51,7 +51,7 @@ def run(check, directory):
             get('/Library/Refresh', method='POST', status=204)
 
         movies = get('/Items?includeItemTypes=Movie')['Items']
-        assert {row['Name'] for row in movies} == {'Local movie', 'Long - cd1'}, movies
+        assert {row['Name'] for row in movies} == {'Local movie', 'Long'}, movies
         counts = get('/Items/Counts')
         assert counts['MovieCount'] == 2 and counts['SongCount'] == 0 and counts['EpisodeCount'] == 1
         assert not get('/Items?searchTerm=Outtake')['Items']

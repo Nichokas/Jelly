@@ -29,6 +29,8 @@ def run(check, directory):
             get('/Library/VirtualFolders?' + query, data={'LibraryOptions': {}}, status=204)
         get('/Library/Refresh', method='POST', status=204)
         views = {v['Name']: v['Id'] for v in get('/UserViews')['Items']}
+        counts = get('/Items/Counts')
+        assert counts['BookCount'] == 1 and counts['ItemCount'] == 5, counts
         volume, = get('/Items?parentId=' + views['Books'])['Items']
         album, = get('/Items?parentId=' + views['Photos'])['Items']
         photo, = get('/Items?parentId=' + album['Id'])['Items']
@@ -62,13 +64,21 @@ def run(check, directory):
         limited = check.login(address, pw, 'Reader')
         assert check.request(address, '/Items?includeItemTypes=Photo', limited)['TotalRecordCount'] == 0
         assert check.request(address, '/Items?includeItemTypes=Book', limited)['TotalRecordCount'] == 1
+        counts = check.request(address, '/Items/Counts', limited)
+        assert counts['BookCount'] == 1 and counts['ItemCount'] == 2, counts
+        assert get('/Items/Counts?userId=' + reader['Id']) == counts
+        assert not any(get('/Items/Counts?userId=' + reader['Id'] + '&isFavorite=true').values())
+        check.request(address, '/Items/Counts?userId=' + get('/Users/Me')['Id'], limited, status=403)
+        check.request(address, '/Items/Counts?userId=' + 'f' * 32, limited, status=403)
         for suffix in ['', '/Download', '/Images/Primary']:
             check.request(address, image + suffix, limited, status=404)
     with check.server(directory, password, settings=settings) as (address, _):
         token = check.login(address, password)
         assert get(image)['Name'] == 'Beach'
+        book.unlink()
         beach.unlink()
         get('/Library/Refresh', method='POST', status=204)
         get(image, status=404)
+        assert get('/Items/Counts')['BookCount'] == 0
         assert get('/Items?parentId=' + views['Photos'])['Items'] == []
     print('PASS: book and photo browsing, downloads, library limits, restart and refresh')

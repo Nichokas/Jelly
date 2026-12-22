@@ -68,17 +68,41 @@ enum Access {
     Owner,
 }
 
-pub(super) const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit FROM playlists p
+pub(super) const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit,
+    EXISTS(SELECT 1 FROM entity_favorites f WHERE f.user_id=?1 AND f.entity_id=p.id) favorite
+    FROM playlists p
     LEFT JOIN playlist_users u ON p.id=u.playlist_id AND u.user_id=?1
     WHERE (p.owner_id=?1 OR p.is_public OR u.user_id IS NOT NULL)";
 
 pub(super) const FOLDER: &str = "bf79f3055bed4a178d65bcf7439fde81";
 
 pub(super) async fn has_visible(app: &App, user: &User) -> ApiResult<bool> {
+    if !user.sees_folder(FOLDER) {
+        return Ok(false);
+    }
     Ok(sqlx::query_scalar(&format!("SELECT EXISTS({VISIBLE})"))
         .bind(&user.id)
         .fetch_one(&app.db)
         .await?)
+}
+
+fn user_data(id: &str, favorite: bool) -> Value {
+    let mut data = super::blank_user_data(id);
+    data["IsFavorite"] = json!(favorite);
+    data
+}
+
+pub(super) async fn favorite_data(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> {
+    if !user.sees_folder(FOLDER) {
+        return Ok(None);
+    }
+    let id = id.replace('-', "").to_ascii_lowercase();
+    let favorite = sqlx::query_scalar(&format!("SELECT favorite FROM ({VISIBLE} AND p.id=?2)"))
+        .bind(&user.id)
+        .bind(&id)
+        .fetch_optional(&app.db)
+        .await?;
+    Ok(favorite.map(|value| user_data(&id, value)))
 }
 
 impl Playlist {
@@ -423,6 +447,10 @@ async fn update(
 
 pub(super) async fn delete(db: &mut SqliteConnection, user: &User, id: &str) -> ApiResult<()> {
     let playlist = Playlist::load(db, user, id, Access::Owner).await?;
+    sqlx::query("DELETE FROM entity_preferences WHERE entity_id=?")
+        .bind(&playlist.id)
+        .execute(&mut *db)
+        .await?;
     sqlx::query("DELETE FROM playlists WHERE id=?")
         .bind(playlist.id)
         .execute(db)
@@ -689,7 +717,7 @@ async fn tracks(
     let hidden = user.visible("entry.id", "?5");
     let (metadata, streams) = item_columns(&query.fields);
     let sql = format!(
-        "{COLUMNS}{extra_columns}{metadata}{streams},{entry_id} AS entry_id
+        "{COLUMNS}coalesce(progress.favorite,0) AS favorite,{extra_columns}{metadata}{streams},{entry_id} AS entry_id
         FROM entries entry JOIN items ON items.id=entry.id
         LEFT JOIN metadata ON metadata.owner=entry.id
         LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?1
@@ -762,15 +790,20 @@ struct Summary {
     playlist: Playlist,
     child_count: i64,
     ticks: i64,
+    favorite: bool,
 }
 
 impl Summary {
-    fn dto(&self, app: &App, user: &User) -> Value {
+    fn dto(&self, app: &App, user: &User, include_user_data: bool) -> Value {
         let p = &self.playlist;
-        json!({"Id":p.id,"Name":p.name,"Type":"Playlist","IsFolder":true,"MediaType":p.media_type,
+        let mut dto = json!({"Id":p.id,"Name":p.name,"Type":"Playlist","IsFolder":true,"MediaType":p.media_type,
             "ServerId":app.server_id,"ParentId":FOLDER,"ChildCount":self.child_count,"RunTimeTicks":self.ticks,
             "DisplayPreferencesId":p.id,"ImageTags":{},"BackdropImageTags":[],
-            "CanDelete":user.id==p.owner_id,"CanDownload":false,"PlayAccess":"Full"})
+            "CanDelete":user.id==p.owner_id,"CanDownload":false,"PlayAccess":"Full"});
+        if include_user_data {
+            dto["UserData"] = user_data(&p.id, self.favorite);
+        }
+        dto
     }
 }
 
@@ -780,13 +813,16 @@ const SUMMARY: &str =
     LEFT JOIN items i ON i.id=pe.item_id GROUP BY visible.id";
 
 pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Json<Value>>> {
+    if !user.sees_folder(FOLDER) {
+        return Ok(None);
+    }
     let sql = format!("WITH visible AS ({VISIBLE} AND p.id=?2) {SUMMARY}");
     let row = sqlx::query_as::<_, Summary>(&sql)
         .bind(&user.id)
         .bind(id.replace('-', "").to_ascii_lowercase())
         .fetch_optional(&app.db)
         .await?;
-    Ok(row.map(|row| Json(row.dto(app, user))))
+    Ok(row.map(|row| Json(row.dto(app, user, true))))
 }
 
 /// Other playlists the caller can see, ranked by how many media items they share with `id`, or
@@ -797,6 +833,9 @@ pub(super) async fn similar(
     id: &str,
     query: &Browse,
 ) -> ApiResult<Option<Json<Value>>> {
+    if !user.sees_folder(FOLDER) {
+        return Ok(None);
+    }
     let Ok(id) = uuid(id) else { return Ok(None) };
     let mut tx = app.db.begin().await?;
     let visible: bool = sqlx::query_scalar(&format!("SELECT EXISTS({VISIBLE} AND p.id=?2)"))
@@ -826,7 +865,7 @@ pub(super) async fn similar(
         .iter()
         .skip(query.start_index as usize)
         .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user))
+        .map(|row| row.dto(app, user, query.enable_user_data != Some(false)))
         .collect();
     Ok(Some(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
@@ -834,6 +873,11 @@ pub(super) async fn similar(
 }
 
 pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Json<Value>> {
+    if !user.sees_folder(FOLDER) {
+        return Ok(Json(
+            json!({"Items":[],"TotalRecordCount":0,"StartIndex":query.start_index}),
+        ));
+    }
     let sort = if contains(&query.sort_by, "DateCreated") {
         "created"
     } else {
@@ -853,9 +897,14 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
         .await?;
     let term = search_key(&query.search_term);
     let ids = query.ids.replace('-', "");
+    let favorite = query.is_favorite.or_else(|| {
+        (contains(&query.filters, "IsFavorite") || contains(&query.filters, "IsFavoriteOrLikes"))
+            .then_some(true)
+    });
     rows.retain(|row| {
         let p = &row.playlist;
-        (term.is_empty() || search_key(&p.name).contains(&term))
+        favorite.is_none_or(|wanted| wanted == row.favorite)
+            && (term.is_empty() || search_key(&p.name).contains(&term))
             && (ids.is_empty() || contains(&ids, &p.id))
             && (query.media_types.is_empty() || contains(&query.media_types, &p.media_type))
             && !contains(&query.exclude_item_types, "Playlist")
@@ -864,7 +913,7 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
         .iter()
         .skip(query.start_index as usize)
         .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user))
+        .map(|row| row.dto(app, user, query.enable_user_data != Some(false)))
         .collect();
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),

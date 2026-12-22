@@ -38,9 +38,12 @@ pub(super) async fn resolve_ratings(app: &crate::App, query: &mut Browse) -> cra
 }
 
 pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
+    if let Some(missing) = query.is_missing {
+        sql.push(" AND (entry.id IN (SELECT id FROM tmdb_virtual_episodes WHERE air_date <= date('now')))=")
+            .push_bind(missing);
+    }
     // Filters that only Live TV programs, placeholders, or locked items satisfy.
     let nothing = [
-        query.is_missing,
         query.is_3d,
         query.is_locked,
         query.is_place_holder,

@@ -173,10 +173,10 @@ def answers(png):
 
 
 @contextmanager
-def fake(png, certificate=None):
+def fake(png, certificate=None, *, extra=()):
     """Serves the answers to loopback gateways and, given a certificate, to an HTTPS proxy."""
     log = []
-    table = answers(png)
+    table = [*extra, *answers(png)]
     context = None
     if certificate:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -255,7 +255,11 @@ SEARCHES = [
 IMAGE_QUERIES = ['/RemoteImages/Providers', '/RemoteImages', '/RemoteImages?type=Primary',
                  '/RemoteImages?includeAllLanguages=true&type=Primary&startIndex=1&limit=2',
                  '/RemoteImages?providerName=The%20Open%20Movie%20Database', '/RemoteImages?type=Backdrop&limit=1',
-                 '/RemoteImages?type=Disc']
+                 '/RemoteImages?type=Disc', '/RemoteImages?providerName=x', '/RemoteImages?providerName=',
+                 '/RemoteImages?type=', '/RemoteImages?type=primary', '/RemoteImages?startIndex=&limit=',
+                 '/RemoteImages?type=Primary&includeAllLanguages=true&startIndex=-1',
+                 '/RemoteImages?type=Primary&includeAllLanguages=true&limit=-1',
+                 '/RemoteImages?type=Primary&includeAllLanguages=True']
 
 
 def observe(get, post, ids):
@@ -552,6 +556,9 @@ def run(check, directory):
             post(f"/Items/RemoteSearch/Apply/{ids['meadow']}", APPLY_MEADOW, status=204)
             seen = observe(get, post, ids)
             check_answers(seen)
+            invalid = get(f"/Items/{ids['movie']}/RemoteImages?type=NoSuch", status=400)
+            assert invalid['title'] == 'One or more validation errors occurred.'
+            assert invalid['errors']['type'] == ["The value 'NoSuch' is not valid."]
             # The worker merges OMDb data after a TMDb apply, so wait for each expected state.
             for key, expected in APPLIED.items():
                 language, name = key
@@ -595,8 +602,21 @@ def run(check, directory):
     served = {path for _, path, _ in log}
     known = {path for _, path, _, _ in answers(png)}
     assert all(path in known or path.startswith(('/images/', '/t/p/')) for path in served), served - known
+
+    with check.server(directory, password, 'editor') as (address, _):
+        token = check.login(address, password, 'editor')
+        catalog = check.request(address, f"/Items/{ids['movie']}/RemoteImages/Providers", token)
+        names = [provider['Name'] for provider in catalog]
+        assert names == ['TheMovieDb', 'The Open Movie Database'], catalog
+        for value, expected in [('0', names), ('2', ['TheMovieDb']), ('13', []), ('-1', [])]:
+            result = check.request(address, f"/Items/{ids['movie']}/RemoteImages?type={value}", token)
+            assert result['Providers'] == expected, (value, result)
+        for query in ['/RemoteImages', '/RemoteImages?providerName=x']:
+            offline = check.request(address, f"/Items/{ids['movie']}{query}", token)
+            assert offline['Providers'] == names, offline
+            assert offline['Images'] == [] and offline['TotalRecordCount'] == 0, offline
     print('PASS: remote search merging, OMDb, TMDb, person and music apply rules, remote images, library '
-          'options, TMDb and ListenBrainz similar items')
+          'options, provider catalog, TMDb and ListenBrainz similar items')
 
 
 def check_answers(seen):
@@ -619,9 +639,37 @@ def check_answers(seen):
     assert album['AlbumArtist'] == {'Name': 'Sam Kit', 'ProviderIds': {'MusicBrainzArtist': ARTIST}, 'Artists': []}
     assert [artist['Name'] for artist in album['Artists']] == ['Sam Kit', 'Guest']
     images = seen['movie/RemoteImages']
-    assert [image['Url'].rsplit('/', 1)[1] for image in images['Images']] == [
-        'p1.png', 'b1.png', 'p3.png', 'poster.png'], images
+    def filenames(result):
+        return [image['Url'].rsplit('/', 1)[1] for image in result['Images']]
+    assert filenames(images) == ['p1.png', 'b1.png', 'p3.png', 'poster.png'], images
+    assert images['TotalRecordCount'] == 4 and images['Providers'] == ['TheMovieDb', 'The Open Movie Database']
     assert images['Images'][1]['Language'] == '' and images['Images'][1]['ThumbnailUrl'].endswith('/w780/b1.png')
+    assert seen['movie/RemoteImages/Providers'] == [
+        {'Name': 'TheMovieDb', 'SupportedImages': ['Primary', 'Backdrop', 'Logo', 'Thumb']},
+        {'Name': 'The Open Movie Database', 'SupportedImages': ['Primary']}]
+    primary = seen['movie/RemoteImages?type=Primary']
+    assert filenames(primary) == ['p1.png', 'p3.png', 'poster.png'] and primary['TotalRecordCount'] == 3
+    paged = seen['movie/RemoteImages?includeAllLanguages=true&type=Primary&startIndex=1&limit=2']
+    assert filenames(paged) == ['p3.png', 'p2.png'] and paged['TotalRecordCount'] == 4, paged
+    unknown = seen['movie/RemoteImages?providerName=x']
+    assert unknown == {'Images': [], 'Providers': images['Providers'], 'TotalRecordCount': 0}, unknown
+    assert seen['movie/RemoteImages?providerName='] == images
+    assert seen['movie/RemoteImages?type='] == images
+    assert seen['movie/RemoteImages?type=primary'] == primary
+    assert seen['movie/RemoteImages?startIndex=&limit='] == images
+    negative_start = seen['movie/RemoteImages?type=Primary&includeAllLanguages=true&startIndex=-1']
+    assert filenames(negative_start) == ['p1.png', 'p3.png', 'p2.png', 'poster.png']
+    assert negative_start['TotalRecordCount'] == 4
+    negative_limit = seen['movie/RemoteImages?type=Primary&includeAllLanguages=true&limit=-1']
+    assert negative_limit['Images'] == [] and negative_limit['TotalRecordCount'] == 4
+    uppercase = seen['movie/RemoteImages?type=Primary&includeAllLanguages=True']
+    assert filenames(uppercase) == filenames(negative_start)
+    named = seen['movie/RemoteImages?providerName=The%20Open%20Movie%20Database']
+    assert filenames(named) == ['poster.png'] and named['TotalRecordCount'] == 1
+    assert named['Providers'] == images['Providers']
+    backdrop = seen['movie/RemoteImages?type=Backdrop&limit=1']
+    assert filenames(backdrop) == ['b1.png'] and backdrop['Providers'] == ['TheMovieDb']
+    assert backdrop['TotalRecordCount'] == 1
     assert seen['movie/RemoteImages?type=Disc'] == {'Images': [], 'Providers': [], 'TotalRecordCount': 0}
     backdrops = [image for image in seen['artist/RemoteImages']['Images'] if image['Type'] == 'Backdrop']
     assert len(backdrops) == 3

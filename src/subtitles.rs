@@ -1,6 +1,7 @@
 mod edits;
 pub mod embedded;
 mod remote;
+pub(crate) use remote::download_missing;
 
 pub fn routes() -> axum::Router<App> {
     edits::routes().merge(remote::routes())
@@ -29,6 +30,31 @@ pub fn fingerprint(paths: &BTreeSet<String>) -> String {
 }
 
 pub async fn sync(db: &mut SqliteConnection, paths: &BTreeSet<String>) -> sqlx::Result<()> {
+    // An added sidecar can move both other sidecars and uploads. Keep a
+    // remembered external choice attached to its path across the rebuild.
+    sqlx::query(
+        "CREATE TEMP TABLE remembered_subtitles AS
+         SELECT t.rowid AS selection, s.owner, s.path
+         FROM track_selections t JOIN subtitles s
+           ON s.owner=t.item_id AND s.stream_index=t.subtitle",
+    )
+    .execute(&mut *db)
+    .await?;
+    rebuild(db, paths).await?;
+    sqlx::query(
+        "UPDATE track_selections SET subtitle=s.stream_index
+         FROM remembered_subtitles r LEFT JOIN subtitles s ON s.owner=r.owner AND s.path=r.path
+         WHERE track_selections.rowid=r.selection AND subtitle IS NOT s.stream_index",
+    )
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("DROP TABLE temp.remembered_subtitles")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+async fn rebuild(db: &mut SqliteConnection, paths: &BTreeSet<String>) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM subtitles")
         .execute(&mut *db)
         .await?;
@@ -79,7 +105,7 @@ pub async fn sync(db: &mut SqliteConnection, paths: &BTreeSet<String>) -> sqlx::
                     }
                     true
                 });
-                if !valid || !matches!(codec, "srt" | "vtt") {
+                if !valid || !matches!(codec, "srt" | "vtt" | "ass" | "ssa") {
                     continue;
                 }
                 let track = json!({
@@ -128,11 +154,24 @@ pub struct Timing {
     add_vtt_time_map: bool,
     #[serde(alias = "SegmentLength")]
     segment_length: Option<u32>,
+    #[serde(alias = "SegmentContainer")]
+    segment_container: Option<String>,
+}
+
+impl Timing {
+    fn fragmented_mp4(&self) -> bool {
+        matches!(
+            crate::transcode::Output::segments(self.segment_container.as_deref()),
+            Ok(crate::transcode::Output::Fmp4)
+        )
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamQuery {
+    #[serde(alias = "ApiKey", alias = "api_key")]
+    api_key: Option<String>,
     #[serde(alias = "ItemId")]
     item_id: Option<String>,
     #[serde(alias = "MediaSourceId")]
@@ -213,7 +252,12 @@ fn convert(text: &str, format: &str, timing: Timing) -> ApiResult<String> {
     if vtt {
         output.push_str("WEBVTT\n");
         if timing.add_vtt_time_map {
-            output.push_str("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n");
+            let pts = if timing.fragmented_mp4() {
+                0
+            } else {
+                crate::hls::TS_OFFSET_SECONDS * 90_000
+            };
+            writeln!(output, "X-TIMESTAMP-MAP=MPEGTS:{pts},LOCAL:00:00:00.000").unwrap();
         }
         output.push('\n');
     }
@@ -277,16 +321,32 @@ fn convert(text: &str, format: &str, timing: Timing) -> ApiResult<String> {
     Ok(output)
 }
 
+/// Relative HLS requests do not inherit query parameters. Forward only
+/// the key already in the URL, never credentials provided via headers.
+pub(crate) fn playlist_key(key: Option<&str>) -> String {
+    key.filter(|key| !key.is_empty() && key.len() <= 128)
+        .and_then(|key| serde_urlencoded::to_string([("ApiKey", key)]).ok())
+        .map(|query| format!("&{query}"))
+        .unwrap_or_default()
+}
+
 async fn playlist(
     app: &App,
     id: &str,
     index: u32,
-    length: Option<u32>,
+    length: u32,
+    fragmented_mp4: bool,
+    key: Option<&str>,
     headers: &axum::http::HeaderMap,
 ) -> ApiResult<Response> {
-    let length = length
-        .filter(|&n| n > 0)
-        .ok_or(ApiError(StatusCode::BAD_REQUEST))?;
+    if length == 0 {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let container = if fragmented_mp4 {
+        "&segmentContainer=mp4"
+    } else {
+        ""
+    };
     let duration: i64 = sqlx::query_scalar(&format!(
         "SELECT duration_ticks FROM items WHERE id=?1 AND duration_ticks>0 AND (
          EXISTS(SELECT 1 FROM subtitles WHERE owner=items.id AND stream_index=?2)
@@ -302,6 +362,7 @@ async fn playlist(
     if duration > segment.saturating_mul(100_000) {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
+    let key = playlist_key(key);
     let mut manifest = format!(
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{length}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n"
     );
@@ -309,7 +370,7 @@ async fn playlist(
     while start < duration {
         let end = start.saturating_add(segment).min(duration);
         let seconds = (end - start) as f64 / 10_000_000.0;
-        writeln!(manifest,"#EXTINF:{seconds:.7},\nStream.vtt?startPositionTicks={start}&endPositionTicks={end}&copyTimestamps=true&addVttTimeMap=true").unwrap();
+        writeln!(manifest,"#EXTINF:{seconds:.7},\nStream.vtt?startPositionTicks={start}&endPositionTicks={end}&copyTimestamps=true&addVttTimeMap=true{container}{key}").unwrap();
         start = end;
     }
     manifest.push_str("#EXT-X-ENDLIST\n");
@@ -368,7 +429,10 @@ async fn load(app: &App, id: &str, index: u32) -> ApiResult<(String, String)> {
 
 /// A text subtitle track as SRT with cue times shifted back by `start_ticks`.
 pub(crate) async fn srt(app: &App, id: &str, index: u32, start_ticks: u64) -> ApiResult<String> {
-    let (_, text) = load(app, id, index).await?;
+    let (codec, mut text) = load(app, id, index).await?;
+    if matches!(codec.as_str(), "ass" | "ssa") {
+        text = plain_cues(&text);
+    }
     convert(
         &text,
         "srt",
@@ -377,6 +441,115 @@ pub(crate) async fn srt(app: &App, id: &str, index: u32, start_ticks: u64) -> Ap
             ..Timing::default()
         },
     )
+}
+
+/// An ASS or SSA track as it was authored, for players that draw its styles themselves.
+async fn original(app: &App, id: &str, index: u32) -> ApiResult<String> {
+    let sidecar: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM subtitles WHERE owner=? AND stream_index=?)",
+    )
+    .bind(id)
+    .bind(index)
+    .fetch_one(&app.db)
+    .await?;
+    if sidecar {
+        let (codec, text) = load(app, id, index).await?;
+        return if matches!(codec.as_str(), "ass" | "ssa") {
+            Ok(text)
+        } else {
+            Err(ApiError(StatusCode::NOT_FOUND))
+        };
+    }
+    embedded::styled(app, id, index)
+        .await?
+        // Browsers have no Arial of their own. Jellyfin points these styles at its bundled font.
+        .map(|text| text.replace(",Arial,", ",Arial Unicode MS,"))
+        .ok_or(ApiError(StatusCode::NOT_FOUND))
+}
+
+/// Reduces an ASS script to SRT cues: its dialogue in time order, without styles or drawings.
+fn plain_cues(script: &str) -> String {
+    let time = |value: &str| {
+        // Centiseconds, as in `0:01:02.50`.
+        let (clock, fraction) = value.trim().split_once('.')?;
+        milliseconds(&format!("{clock}.{fraction:0<3}"))
+    };
+    let mut columns = Vec::new();
+    let mut events = false;
+    let mut cues = Vec::new();
+    for line in script.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            events = line.eq_ignore_ascii_case("[events]");
+        } else if !events {
+            continue;
+        } else if let Some(format) = line.strip_prefix("Format:") {
+            columns = format
+                .split(',')
+                .map(|name| name.trim().to_ascii_lowercase())
+                .collect();
+        } else if let Some(values) = line.strip_prefix("Dialogue:") {
+            // The text comes last and may hold commas itself.
+            let values: Vec<&str> = values.splitn(columns.len().max(1), ',').collect();
+            let field = |name: &str| {
+                values
+                    .get(columns.iter().position(|column| column == name)?)
+                    .copied()
+            };
+            if let (Some(start), Some(end), Some(text)) = (
+                field("start").and_then(time),
+                field("end").and_then(time),
+                field("text"),
+            ) {
+                let mut plain = String::new();
+                let mut drawing = false;
+                let mut rest = text;
+                while let Some((before, tail)) = rest.split_once('{') {
+                    if !drawing {
+                        plain.push_str(before);
+                    }
+                    let (tags, after) = tail.split_once('}').unwrap_or((tail, ""));
+                    for tag in tags.split('\\') {
+                        if let Some(level) = tag.strip_prefix('p')
+                            && let Ok(level) = level.trim().parse::<u32>()
+                        {
+                            drawing = level > 0;
+                        }
+                    }
+                    rest = after;
+                }
+                if !drawing {
+                    plain.push_str(rest);
+                }
+                let plain = plain
+                    .replace("\\N", "\n")
+                    .replace("\\n", "\n")
+                    .replace("\\h", " ");
+                let plain: Vec<_> = plain
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if !plain.is_empty() {
+                    cues.push((start, end, plain.join("\n")));
+                }
+            }
+        }
+    }
+    cues.sort_by_key(|(start, end, _)| (*start, *end));
+    let mut output = String::new();
+    for (number, (start, end, text)) in cues.iter().enumerate() {
+        let (from, to) = (stamp(*start, ','), stamp(*end, ','));
+        writeln!(output, "{}\n{from} --> {to}\n{text}\n", number + 1).unwrap();
+    }
+    output
+}
+
+async fn public_to_stored(app: &App, id: &str, index: u32) -> ApiResult<u32> {
+    crate::streams::StreamOrder::load(&app.db, id)
+        .await?
+        .stored(index)
+        .ok_or(ApiError(StatusCode::NOT_FOUND))
 }
 
 pub async fn stream(
@@ -395,7 +568,17 @@ pub async fn stream(
         let Some(length) = timing.segment_length else {
             return Ok(crate::required_error("segmentLength"));
         };
-        return playlist(&app, &id, track.index, Some(length), &headers).await;
+        let index = public_to_stored(&app, &id, track.index).await?;
+        return playlist(
+            &app,
+            &id,
+            index,
+            length,
+            timing.fragmented_mp4(),
+            query.api_key.as_deref(),
+            &headers,
+        )
+        .await;
     }
     let Some(route_format) = resource.strip_prefix("stream.") else {
         return Err(ApiError(StatusCode::NOT_FOUND));
@@ -421,17 +604,40 @@ pub async fn stream(
             Ok(crate::exception(StatusCode::BAD_REQUEST))
         };
     }
+    let index = public_to_stored(&app, &id, query.index.unwrap_or(track.index)).await?;
     let override_format = query.format.map(|f| f.to_ascii_lowercase());
-    let format = override_format.as_deref().unwrap_or(route_format);
+    let format = match override_format.as_deref().unwrap_or(route_format) {
+        "subrip" => "srt",
+        "webvtt" => "vtt",
+        format => format,
+    };
+    match format {
+        "pgssub" | "sup" => return embedded::images(&app, &id, index).await,
+        "ass" | "ssa" => {
+            let text = original(&app, &id, index).await?;
+            return Ok((
+                [
+                    (header::CONTENT_TYPE, "text/x-ssa; charset=utf-8"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                text,
+            )
+                .into_response());
+        }
+        _ => {}
+    }
     let mime = match format {
         "vtt" => "text/vtt; charset=utf-8",
         "srt" | "js" => "text/plain; charset=utf-8",
         _ if override_format.is_some() => return Ok(crate::exception(StatusCode::BAD_REQUEST)),
         _ => return Err(ApiError(StatusCode::NOT_FOUND)),
     };
-    let (codec, mut text) = load(&app, &id, query.index.unwrap_or(track.index)).await?;
+    let (codec, mut text) = load(&app, &id, index).await?;
     let same_format = codec.eq_ignore_ascii_case(format);
     timing.start_position_ticks = timing.start_position_ticks.or(track.start);
+    if matches!(codec.as_str(), "ass" | "ssa") {
+        text = plain_cues(&text);
+    }
     if !same_format
         || timing.start_position_ticks.unwrap_or_default() != 0
         || timing.end_position_ticks.is_some()
@@ -451,7 +657,21 @@ pub async fn stream(
 
 #[cfg(test)]
 mod tests {
-    use super::strip_font;
+    use super::{plain_cues, strip_font};
+
+    #[test]
+    fn reads_dialogue_from_ass() {
+        let script = "[Script Info]\nTitle: x\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+            Dialogue: 0,0:00:05.00,0:00:06.50,Top,,0,0,0,,{\\i1}Second{\\i0}, with a comma\\NNext line\n\
+            Comment: 0,0:00:00.00,0:00:01.00,Top,,0,0,0,,Hidden\n\
+            Dialogue: 0,0:00:01.25,0:00:02.00,Main,,0,0,0,,First\n\
+            Dialogue: 0,0:00:03.00,0:00:04.00,Main,,0,0,0,,{\\p1}m 0 0 l 10 10{\\p0}\n";
+        assert_eq!(
+            plain_cues(script),
+            "1\n00:00:01,250 --> 00:00:02,000\nFirst\n\n\
+             2\n00:00:05,000 --> 00:00:06,500\nSecond, with a comma\nNext line\n\n"
+        );
+    }
 
     #[test]
     fn strips_only_font_tags() {

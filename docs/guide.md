@@ -22,9 +22,17 @@ Existing installations can keep their `JFRS_*` settings. Without `JFRS_DB`, Jell
 
 Each start provisions the `JFRS_USER` account. Changing its password revokes its sessions. Changing the username adds another account and leaves existing accounts active. A disabled account is enabled again when it becomes `JFRS_USER`. All users can trigger a refresh, and each account reads the media its [library limits](#limit-library-access) allow. To add more accounts, see [Manage accounts](#manage-accounts). Each user has separate favorites and playback history. Sessions expire after 30 days. Prefer the `Authorization` header over streaming URL tokens because proxies can log URLs.
 
+## Host a web client on another origin
+
+Set `JFRS_CORS_HOSTS=https://web.example.org` on the Jelly server and restart it. List additional origins separated by spaces or commas. Include the scheme and any nonstandard port. The dashboard reports the normalized list as `CorsHosts`. Jelly rejects wildcards and leaves cross-origin access off by default. A browser still needs the usual credentials for authenticated requests.
+
+## Legacy client authentication
+
+Jelly keeps legacy authorization enabled by default for existing clients. An administrator can set `EnableLegacyAuthorization` to `false` through `POST /System/Configuration`. This disables the `X-Emby-Token`, `X-MediaBrowser-Token` and `X-Emby-Authorization` headers and the `api_key` URL parameter for new requests. The change survives a restart. Check that your clients support the `Authorization: MediaBrowser` header and use `ApiKey` or `apiKey` for WebSocket connections before switching. Some clients will otherwise lose live updates.
+
 ## Sign in with Quick Connect
 
-Quick Connect is off by default. Set `JFRS_QUICKCONNECT=1` to enable it. A new device shows a six-digit code. Approve the code from a signed-in account, and the device signs in as that account. Only an administrator can approve a code for another account. A code expires after 10 minutes and works once. The approved device must use the same `DeviceId` that requested the code. Changing the account password revokes approved codes that have not been used.
+Quick Connect is off by default. Administrators can enable it in the General dashboard. Disabling it cancels pending requests and unused approvals. Set `JFRS_QUICKCONNECT=1` or `0` to override the dashboard setting. A new device shows a six-digit code. Approve the code from a signed-in account, and the device signs in as that account. Only an administrator can approve a code for another account. A code expires after 10 minutes and works once. The approved device must use the same `DeviceId` that requested the code. Changing the account password revokes approved codes that have not been used.
 
 ## Manage accounts
 
@@ -111,8 +119,8 @@ When a device profile rules out direct play, playback info returns a `Transcodin
 
 Conversion needs Linux procfs and FFmpeg with `libx264`. It runs in software. The account policy `EnableVideoPlaybackTranscoding` must allow it.
 
-- **Remux.** When the original video and audio codecs are in the request's codec lists and fit its limits, Jelly copies them into the new container instead of encoding. Remuxed HLS segments start at the source keyframes, so their lengths follow the original group of pictures. Video with a gap of more than 12 seconds between keyframes is encoded instead.
-- **Encode.** Encoded HLS segments last `SegmentLength` seconds, 3 by default. `VideoBitrate` sets the encoder's maximum rate. `MaxStreamingBitrate` without it leaves 128 kbit/s for audio up to 640 kbit/s in total and 192 kbit/s above. `MaxWidth`, `MaxHeight`, `Width`, `Height` and `MaxFramerate` limit the picture, which never exceeds 1920 pixels wide.
+- **Remux.** When the original video and audio codecs are in the request's codec lists and fit its limits, Jelly copies them into the new container instead of encoding. Remuxed HLS segments start at source keyframes, with a target duration of six seconds. Video with a gap of more than 12 seconds between keyframes is encoded instead.
+- **Encode.** Encoded HLS segments use `SegmentLength` when specified. The default is six seconds for bitrate-only changes and three seconds for resizing, changing codecs or burning in captions. `VideoBitrate` sets the encoder's maximum rate. `MaxStreamingBitrate` without it leaves 128 kbit/s for audio up to 640 kbit/s in total and 192 kbit/s above. `MaxWidth`, `MaxHeight`, `Width`, `Height` and `MaxFramerate` limit the picture, which never exceeds 1920 pixels wide.
 - **Audio.** `AudioStreamIndex` selects the track. `TranscodingMaxAudioChannels`, `MaxAudioChannels` and `AudioChannels` cap channels, and `AudioBitrate` caps the encoded rate.
 - **Subtitles.** A selected subtitle is drawn into the picture when the device lists no way to show its format separately. Text tracks can be drawn from embedded, external or uploaded files. Image tracks must be embedded. An embedded subtitle does not prevent direct play, as in Jellyfin.
 - **Seeking.** Requesting a segment more than 24 seconds past the encoder's progress, or before where it started, restarts FFmpeg at that segment. `StartTimeTicks` seeks a progressive stream.
@@ -122,6 +130,8 @@ Each play session owns one FFmpeg process. `DELETE /Videos/ActiveEncodings` with
 There is no hardware acceleration, HDR tone mapping or multi-bitrate variant. `BANDWIDTH` in the master playlist is the encoder's maximum rate, or the file's average rate for a remux. Jellyfin 12.4 uses 6-second segments for a remux and offsets MPEG-TS timestamps by 10 seconds. Jelly keeps the source timestamps.
 
 ### Select audio and subtitles
+
+Use the indices returned by the current media source. As in Jellyfin 12.4, external subtitles come before the file's embedded tracks. Jelly translates these indices for FFmpeg and preserves saved subtitle selections when a scan changes the order of sidecar files. Refresh cached playback info after adding or deleting a subtitle.
 
 Save `AudioLanguagePreference`, `PlayDefaultAudioTrack`, `SubtitleLanguagePreference` and `SubtitleMode` in the account configuration. Playback info uses the selected audio language when deciding whether Smart mode needs a full subtitle track or only forced captions. A request can override these choices with `audioStreamIndex` and `subtitleStreamIndex`. Use `-1` for subtitles to turn them off. Video conversion follows the selected audio stream.
 
@@ -145,13 +155,23 @@ SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a si
 
 ## Seek previews and attachments
 
-On Linux, Jelly generates seek previews when a client requests them. FFmpeg samples one frame every five seconds at 320 pixels wide. Each JPEG holds up to four previews. One render runs at a time, and the server caches up to 16 sheets in memory. Clients must authenticate each image request. The playlist contains no credentials.
+On Linux, Jelly generates seek previews when a client requests them. Dashboard settings control the sampling interval, widths, tile layout, JPEG quality and keyframe selection. Jelly enforces a one-second minimum interval and limits sheet size. Large on-demand requests use keyframes to bound decoding work. Rendering uses software FFmpeg.
+
+Enable trickplay image extraction on a library to have **Generate Trickplay Images** precompute JPEG sheets in the SQLite database. This can increase database and backup sizes. The task keeps completed sheets if interrupted. On its next run it removes sheets for videos that no enabled library needs. Clients must authenticate each image request. The playlist contains no credentials.
+
+**Migrate Trickplay Image Location** imports matching JPEG sheets from existing Jellyfin folders such as `Movie.trickplay/320 - 10x10/0.jpg` when extraction is enabled and `SaveTrickplayWithMedia` is off. It keeps the original files. Jelly does not export sheets to the media folder.
 
 Jelly indexes Matroska attachments during scanning. The first scan after this upgrade runs FFprobe once on each existing video to populate device profile fields and subtitle delivery URLs. Large libraries may take longer to start. Attachments appear in `MediaSources[].MediaAttachments`. On Linux, FFmpeg extracts them on demand with a 16 MiB limit per attachment and at most two extractions at once.
 
 ## Organize TV shows and artwork
 
-Give each show its own directory. Include a season and episode number in each video filename. Season directories are optional. Use `S00` for specials. The scanner does not split multi-episode files.
+For series with a TMDb ID, enable `JFRS_TMDB_UNAIRED=1` for upcoming episodes or `JFRS_TMDB_MISSING=1` for episodes missing from disk. Both require a configured TMDb provider. Add `JFRS_TMDB_SPECIALS=1` to include specials. The weekly task creates virtual entries and removes them when the file arrives. It does not download episode images. Leave both import modes off to remove placeholders at the next run.
+
+Jelly reads names with the rules of Jellyfin 12.4. Put shows in a directory named `TV`, `TV Shows`, `Shows`, `Series` or `Anime`, and movies in `Movies` or `Films`, at the top of the media root. Each directory inside a TV library is one show. Its seasons can be `Season 1`, `S01`, `Temporada 1` or just `1`, or be missing altogether. Episodes can be named `S01E02`, `1x02`, `Show - 02` or `Show.E02.1080p`. Use `S00` or `Specials` for specials. A file such as `S01E03-E04` is one entry that covers both episodes.
+
+Outside those directories Jelly goes by the file alone, so an episode needs a number like `S01E02` or `1x02` there. Movies take the name of their directory if they are alone in it, or else the file name without release tags. Like Jellyfin, Jelly skips hidden files and directories, samples and system folders such as `lost+found` and `@eaDir`. A directory it cannot read is skipped, and entries from an earlier scan stay.
+
+Jellyfin leaves an episode such as `[Group] Show 08 (BD 1080p)` without a number. Jelly files it as episode 8 of season 1. The [naming check](../scripts/check_library_names.py) compares realistic paths with answers recorded from the official server.
 
 ```text
 Example Show/
@@ -184,7 +204,7 @@ Users can manage their own profile picture through `/UserImage`. Administrators 
 
 Put an XMLTV file at `.jelly/LiveTv/guide.xml` under the media root. Jelly reads local files up to 32 MiB and ignores external icons. The guide can list up to 2,000 channels and 100,000 programs. Replace the file to update listings. Jelly checks the file size and modification time on each request.
 
-An absent, invalid, oversized or symlinked guide produces empty listings. Multiple selected categories match any of those categories. Administrators can select one local XMLTV provider and remap channels. Its channels form the lineup. The countries endpoint reads a local copy of Schedules Direct data from `.jelly/LiveTv/SchedulesDirectCountries.json`.
+An absent, invalid, oversized or symlinked guide produces empty listings. Multiple selected categories match any of those categories. Administrators can select one local XMLTV provider and remap channels. Its channels form the lineup. The countries endpoint uses the public Schedules Direct country and postcode table captured from the Jellyfin 12.4 cache on 2026-12-19. To replace it locally, put a current copy in `.jelly/LiveTv/SchedulesDirectCountries.json`. The endpoint does not contact Schedules Direct.
 
 To play a guide channel from a local file, place a playlist such as `demo.m3u` in `.jelly/LiveTv`. Match `tvg-id` to the XMLTV channel ID. This example plays an indexed movie from the media root.
 
@@ -194,9 +214,11 @@ To play a guide channel from a local file, place a playlist such as `demo.m3u` i
 ../../Movies/Example.mp4
 ```
 
-An administrator can discover the playlist at `GET /LiveTv/Tuners/Discover` and register it with `POST /LiveTv/TunerHosts` using `Type` set to `m3u` and `Url` set to `demo.m3u`. Discovery reads local playlists only. Jelly skips network URLs. Clients request `/Items/{channelId}/PlaybackInfo`, pass a source’s `OpenToken` to `POST /LiveStreams/Open`, and play the returned `MediaSource.Path`. Close the stream with `POST /LiveStreams/Close?liveStreamId={id}`. Set `EnableStreamLooping` to repeat a file. Playback starts at the beginning of the file, independent of the guide clock.
+An administrator can discover the playlist at `GET /LiveTv/Tuners/Discover` and register it with `POST /LiveTv/TunerHosts` using `Type` set to `m3u` and `Url` set to `demo.m3u`. Discovery reads local playlists only. Jelly skips network URLs by default. Clients request `/Items/{channelId}/PlaybackInfo`, pass a source’s `OpenToken` to `POST /LiveStreams/Open`, and play the returned `MediaSource.Path`. Close the stream with `POST /LiveStreams/Close?liveStreamId={id}`. Set `EnableStreamLooping` to repeat a file. Playback starts at the beginning of the file, independent of the guide clock.
 
-`GET /LiveTv/Info` lists registered tuner IDs. Hosts persist across restarts. Open streams live in memory and require authentication. They serve the original bytes without seeking, transcoding or track selection. Radio playback and `HEAD` are extensions to the video stream route. Resetting, editing or deleting a host ends its active transfers.
+With `JFRS_TUNER_URLS=1`, administrators can also register an HDHomeRun device manually. Send `{"Type":"hdhomerun","Url":"http://192.168.1.20"}` to `POST /LiveTv/TunerHosts`, using the device's private or loopback IP. Jelly reads `/lineup.json`, skips DRM channels and matches channels to XMLTV by name or number. Set `ImportFavoritesOnly` to restrict playback to favorites. Streams must use the device's address and protocol, on the same port or port 5004. Automatic network discovery and HDHomeRun recording are unavailable.
+
+`GET /System/Configuration/livetv` lists registered tuner hosts for administrators. Hosts persist across restarts. Open streams live in memory and require authentication. They serve the original bytes without seeking, transcoding or track selection. Radio playback and `HEAD` are extensions to the video stream route. Resetting, editing or deleting a host ends its active transfers.
 
 Administrators and accounts with `EnableLiveTvManagement` can schedule individual programs and recurring series. All accounts share the timers. Series matching uses program titles. A timer expires a day after the program ends.
 
@@ -233,6 +255,8 @@ Accounts need access to the library. Books count as unrated Book items and photo
 ## Organize music
 
 Place `Track.lrc` beside `Track.flac` for timed lyrics. The lyrics API also accepts LRC and plain text uploads. Remote searches are optional. Set `JFRS_LRCLIB=1` for lyrics, or see [Search providers](#search-providers-and-apply-a-result) for music metadata. Enabling these providers sends search terms to external services.
+
+To download missing lyrics daily, set both `JFRS_LRCLIB=1` and `JFRS_LRCLIB_AUTO=1`. The job sends the title, artist, album and duration of tagged tracks to LRCLIB. It skips existing lyrics and local LRC files, respects disabled lyric fetchers, and stores matches in SQLite. Leave the second flag unset for manual lookup only.
 
 Jelly reads audio tags with `ffprobe`. It uses the title, artist, album, album artist, genre, date, disc, and track tags. Albums group by album name and album artist. Without an album artist tag, Jelly uses the artist. A track with a guest artist still belongs to the album artist's album. Theme songs and soundtracks linked to a movie stay out of music listings.
 
@@ -299,7 +323,9 @@ Like Jellyfin 12.4, `/Years` reports the number of catalog entries before it sel
 
 ### Edit a catalog entry
 
-An administrator can use `POST /Items/{id}` to update titles, dates, overviews, community and critic ratings, credits, genres, tags, studios, production locations and provider IDs. Omitted fields keep their values. An empty provider ID removes it. `LockData` stops providers from changing the entry. `LockedFields` protects individual fields, such as `Overview` or `Cast`, when TMDb, OMDb or TheAudioDB data arrives. People, studios, artists and albums accept edits to their overview, provider IDs and locks. Their names come from item metadata and tags. `GET /Items/{id}/MetadataEditor` returns the Jellyfin 12.4 country, culture and rating lists and the external IDs for the item type. Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Other accounts have read-only access to these metadata fields.
+An administrator can use `POST /Items/{id}` to update titles, dates, overviews, community and critic ratings, credits, genres, tags, studios, production locations and provider IDs. Omitted fields keep their values. An empty provider ID removes it. `LockData` stops providers from changing the entry. `LockedFields` protects individual fields, such as `Overview` or `Cast`, when TMDb, OMDb or TheAudioDB data arrives. People, studios, artists and albums accept edits to their overview, provider IDs and locks. Their names come from item metadata and tags. `GET /Items/{id}/MetadataEditor` returns the Jellyfin 12.4 country, culture and rating lists and the external IDs for the item type. By default Jelly stores edits in SQLite and leaves media and NFO files untouched. The edited record takes precedence over future NFO changes. To discard the override, use `POST /Items/{id}/Refresh?replaceAllMetadata=true`. This rescans the library and resets only the selected entry. Other accounts have read-only access to these metadata fields.
+
+For optional NFO export, set `JFRS_NFO_SAVER=1` and enable **Nfo** in the library’s metadata savers. Manual edits to movies and episodes can then write a sibling `.nfo` file. Editing a music album or album artist can export `album.nfo` or `artist.nfo` when up to 10,000 tracks identify a single unambiguous directory. The artist directory must match the album artist name. Music metadata still comes from tags on import. Jelly skips files it did not create and files whose contents have changed since its last write. A skipped export leaves the database edit in place. Use a disposable library when testing this option.
 
 ## Administer the server
 
@@ -307,10 +333,18 @@ Administrators can manage the following settings.
 
 - **Devices.** `/Devices` lists signed-in devices by `DeviceId`. `POST /Devices/Options?id=<device>` sets a custom name of up to 128 characters. `DELETE /Devices?id=<device>` signs that device out.
 - **Branding.** `POST /System/Configuration/Branding` sets the login disclaimer, custom CSS, and splash screen option. `POST /Branding/Splashscreen` accepts a PNG or JPEG of up to 16 MiB. `DELETE` restores the default image. Branding is public and persists in SQLite.
-- **Diagnostics.** `/System/Info/Storage` reports space for the database, web, and media folders. `/System/Logs` includes the latest scan summary and up to 20 client logs of at most 256 KiB each. Client logs may contain private information. Administrators can filter `/System/ActivityLog/Entries` by account name, item ID, event type or date. Account events can include the client IP. Each successful GET to `/Items/{id}/Download` records the user, item, app and device, including separate range requests. Opening `/Items/{id}/File` adds no download event. Check `startup.log` for the most recent restart.
+- **Diagnostics.** `/System/Info/Storage` reports space for the database, web, media and active transcoding folders. Slow-response warnings print the duration and HTTP status to standard error without a URL or token. They do not create incident reports. `/System/Logs` includes the latest scan summary and up to 20 client logs of at most 256 KiB each. Client logs may contain private information. Administrators can filter `/System/ActivityLog/Entries` by account name, item ID, event type or date. Account events can include the client IP. Each successful GET to `/Items/{id}/Download` records the user, item, app and device, including separate range requests. Opening `/Items/{id}/File` adds no download event. The latest startup summary appears as `log_YYYYMMDD.log` using its UTC date. The download endpoint also accepts `startup.log`.
 - **Setup.** Start a fresh database with `JFRS_ADMIN=1` and `JFRS_SETUP=1`. For browser setup, bind to loopback and open Jellyfin Web directly on that listener. Only the process that created the database accepts local wizard requests without credentials. Completion or restart closes that window. To finish an interrupted setup, sign in with the environment account, create a managed administrator via `POST /Startup/User` and finish with `POST /Startup/Complete`. Dashboard → Networking can change `EnableRemoteAccess`, which checks the directly connected peer. The HTTP port and address family reflect the current listener. Changing those values or enabling HTTPS from the form returns 400 and leaves the policy unchanged. A reverse proxy must enforce its own network policy.
 - **Application keys.** `POST /Auth/Keys?app=Example` returns the secret once in the `X-Emby-Token` header. Keys follow the issuing administrator’s account and session revocations. The `AccessToken` field in the list is a revocation ID for `DELETE /Auth/Keys/{key}`.
-- **Tasks.** Schedule library scans and activity log cleanup independently at startup, at intervals, daily or weekly. `ActivityLogRetentionDays` defaults to 30. Setting it to zero removes the entire activity history on the next cleanup. Send `null` to restore the default. `POST /System/Shutdown` stops Jelly. `POST /System/Restart` replaces the process on Unix. A service manager may relaunch a stopped process.
+- **Tasks.** Schedule jobs independently at startup, at intervals, daily or weekly. **Refresh Guide** reloads the XMLTV file, updates timers and refreshes registered HDHomeRun lineups daily. The task is hidden without a registered tuner. **Media Segment Scan** runs enabled segment providers every 12 hours. **Keyframe Extractor** is manual by default. It stores keyframes for HLS remuxing. **Clean Log Directory** removes uploaded client logs older than `LogFileRetentionDays` (three days by default). **Clean Transcode Directory** removes expired files in Jelly job directories after one day. Every six hours, **Optimize database** reclaims unused SQLite pages and refreshes query statistics for a populated library. It skips the run if a scan is in progress. SQLite may need up to twice the database size in free disk space during compaction. `ActivityLogRetentionDays` defaults to 30. Setting it to zero removes the entire activity history on the next cleanup. Send `null` to restore the default. `POST /System/Shutdown` stops Jelly. `POST /System/Restart` replaces the process on Unix. A service manager may relaunch a stopped process.
+
+A positive `DummyChapterDuration` sets the chapter spacing in seconds for video entries up to 12 hours long. Set it to zero to turn automatic chapters off. Chapter names are in English. Enable chapter image extraction on a library and run **Extract Chapter Images** to generate previews in SQLite. Jelly handles up to 1,024 chapters per video. Changing the resolution does not regenerate existing images. A positive `RemoteClientBitrateLimit` caps playback negotiation for remote clients. It does not limit direct file downloads or treat forwarded headers as a trusted source of client IP addresses.
+
+Enable `EnableLUFSScan` on a music library for daily **Audio Normalization**. Jelly reads ReplayGain track tags during scanning and uses FFmpeg to measure untagged tracks and multi-track albums. The first scan after upgrading rechecks audio tags. Changes in size or modification time invalidate measured gains.
+
+**Refresh People** runs weekly. It needs an enabled TMDb provider and `JFRS_TMDB_AUTO=1`. It respects metadata locks.
+
+When a scan loses a file, Jelly keeps its watched state and favorites separately. They return if the same item ID reappears. The manual **User data cleanup task** deletes detached entries older than 90 days. It leaves current items alone.
 
 ### Back up the database
 
@@ -318,7 +352,13 @@ Administrators can manage the following settings.
 
 ### Local channels and dashboard extensions
 
-The [channel fixture](../scripts/check_channels.py) shows how to group indexed videos in `.jelly/Channels.json`. Dashboard extensions use [JSON descriptors](../scripts/check_plugins.py) in `.jelly/Plugins/registry.json`. A repository URL such as `local://catalog.json` refers to `.jelly/Repositories/catalog.json`. Installation copies a descriptor into SQLite immediately or at restart with `installOnRestart=true`. Jelly does not execute Jellyfin plugin assemblies.
+The dashboard lists native metadata providers when configured. Each has a local icon and a settings page. The pages show active values without disclosing API keys. Change provider settings in the server environment.
+
+The [channel fixture](../scripts/check_channels.py) shows how to group indexed videos in `.jelly/Channels.json`. To refresh a provider feed daily, set `JFRS_CHANNEL_GATEWAY` to a loopback socket address. **Refresh Channels** reads `GET /Channels.json` from that address. While configured, this feed replaces the local JSON file. Run the task once after setup. Jelly keeps the last valid response in SQLite if the next download fails. The feed can only select already indexed videos.
+
+Dashboard extensions use [JSON descriptors](../scripts/check_plugins.py) in `.jelly/Plugins/registry.json`. A repository URL such as `local://catalog.json` refers to `.jelly/Repositories/catalog.json`. Installation copies a descriptor into SQLite immediately or at restart with `installOnRestart=true`. Jelly does not execute Jellyfin plugin assemblies.
+
+To update selected local dashboard descriptors automatically, set `JFRS_PLUGIN_AUTO_UPDATE` to a space-separated list of installed plugin IDs. **Update Plugins** checks enabled local repositories at startup and daily. It skips disabled plugins, pending installations and native providers. Only select IDs from repositories you trust.
 
 To browse standard Jellyfin package manifests, set `JFRS_PLUGIN_MANIFEST_URLS` to a whitespace-separated list of exact HTTPS manifest URLs. Restart Jelly and add the same URLs in Dashboard → Plugins → Manage Repositories. HTTP is accepted only for loopback IP addresses. Jelly reads up to 2 MiB per manifest and skips unavailable repositories. Remote packages are read-only. Local packages and the built-in Intro Skipper take precedence when IDs coincide.
 
@@ -340,7 +380,7 @@ Remote lookup is off by default. To enable it, set `JFRS_TMDB_TOKEN` to a [TMDb 
 
 With lookup enabled, signed-in users can send movie, series and collection queries to TMDb. An administrator can also search for people and apply a movie or series result. For seasons and episodes, Jelly resolves the parent series TMDb ID and the local season and episode numbers. Automatic enrichment skips local NFO data and manual edits. Applying a result replaces the catalog metadata. Jelly downloads the available poster and backdrop and stores them in SQLite. Pass `replaceAllImages=false` to keep existing pictures. Use `POST /Items/{id}/Refresh?replaceAllImages=true` to discard edits and downloaded images for one item and return to local artwork.
 
-For automatic matching, also set `JFRS_TMDB_AUTO=1`. After startup and library refresh, a background worker sends eligible titles and years to TMDb. Use names such as `Movie Title (2024).mp4` or `Show Title (2024)/Season 01/`. The worker skips entries with metadata and requires a single matching normalized title and year in the returned results. Review ambiguous matches manually. A provider failure can pause matching until the next refresh. Playback and local browsing remain available.
+For automatic matching, also set `JFRS_TMDB_AUTO=1`. After startup and library refresh, a background worker sends eligible titles and years to TMDb. Use names such as `Movie Title (2024).mp4` or `Show Title (2024)/Season 01/`. The worker skips entries with metadata and requires a single matching normalized title and year in the returned results. Without a year in the name, it takes the best result with the same title. Review ambiguous matches manually. A provider failure can pause matching until the next refresh. Playback and local browsing remain available.
 
 Jelly limits each downloaded image to 8 MiB. For thumbnails, try `/Items/{id}/Images/Primary?maxWidth=320&format=Webp`. Jelly processes one conversion at a time and caches up to 128 results totaling at most 16 MiB in memory. It accepts up to 16 MiB of input for conversion, 8192 pixels per edge and 12 million pixels per image. The disk space for downloaded originals grows with your library.
 
@@ -367,6 +407,7 @@ As in Jellyfin 12.4, each library's `TypeOptions` choose providers for an item t
 | Option | Default | Effect |
 | --- | --- | --- |
 | `MetadataFetchers`, `MetadataFetcherOrder` for `MusicArtist` and `MusicAlbum` | MusicBrainz, then TheAudioDB, except TheAudioDB for albums | Which providers add artist and album details. An earlier provider's values win and later ones fill gaps. |
+| `ImageFetchers` and `ImageFetcherOrder` for videos and songs | Local extraction starts only after saving provider choices | `Embedded Image Extractor` reads video cover art, `Screen Grabber` takes a frame at 10% of the duration and `Image Extractor` reads attached audio covers. The worker fills missing primary images in the background. |
 | `ImageFetchers` and `ImageOptions` for `MusicArtist` and `MusicAlbum` | TheAudioDB, without artist banners, album discs and album backdrops | Which images the worker downloads. `{"Type":"Disc","Limit":1}` adds album discs. |
 | `SimilarItemProviders`, `SimilarItemProviderOrder` for `Movie` and `Series` | `Local Genre/Tag` | Add `TheMovieDb` to rank TMDb recommendations with local matches. |
 | `SimilarItemProviders`, `SimilarItemProviderOrder` for `MusicArtist` | `Local Genre/Tag` | Add `ListenBrainz` to rank ListenBrainz similar artists with local matches. |
@@ -406,9 +447,9 @@ Jellyfin Web shows Collections and Playlists when at least one group of that typ
 
 ## Add subtitles
 
-Place UTF-8 SRT or WebVTT files next to a movie or episode. Use the same filename stem, optionally followed by a language code and flags. For example, `A film.spa.forced.srt` and `A film.eng.vtt` belong to `A film.mp4`. Refresh the library after adding, removing, or renaming files.
+Place UTF-8 SRT, WebVTT, ASS or SSA files next to a movie or episode. Use the same filename stem, optionally followed by a language code and flags. For example, `A film.spa.forced.srt` and `A film.eng.vtt` belong to `A film.mp4`. Refresh the library after adding, removing, or renaming files.
 
-Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators and accounts with `EnableSubtitleManagement` can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../scripts/check_remote_subtitles.py). FFmpeg extracts embedded text subtitles from Matroska and WebM and `mov_text` tracks from MP4, M4V and MOV. Outside Linux the embedded extractor needs FFmpeg with the `fd:` protocol. Conversion to SRT or WebVTT may lose font and positioning information. Image-based subtitles require client support.
+Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators and accounts with `EnableSubtitleManagement` can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../scripts/check_remote_subtitles.py). The daily **Download missing subtitles** task uses that gateway for languages selected in the built-in Movies and TV Shows libraries. It skips existing tracks, respects audio-language and embedded-subtitle exclusions, and saves downloads in SQLite. FFmpeg extracts embedded text subtitles from Matroska and WebM and `mov_text` tracks from MP4, M4V and MOV. Outside Linux the embedded extractor needs FFmpeg with the `fd:` protocol. Players that draw ASS or PGS subtitles, such as Jellyfin Web, receive the original track and the video plays unconverted. PGS tracks come from Matroska files. FFmpeg reads the whole file to collect a track, so the first subtitle of a long film can take a while. Other players get ASS as plain text, or a converted video with the image subtitles drawn in if `JFRS_TRANSCODE=1`. Without it, the video plays without them. DVD and DVB subtitles still need conversion.
 
 ### Add fallback fonts
 
@@ -435,3 +476,11 @@ The `isHd` filter selects HD or SD video. Use `is4K=true` for UHD. Jellyfin 12.4
 `OrderedViews` places the specified library IDs first. Other views follow in name order. `HidePlayedInLatest` hides played titles unless the query overrides `isPlayed`. `LatestItemsExcludes` filters the built-in Movies, Music and TV Shows views before limiting the global latest list. Explicit parent queries use the requested library.
 
 `/Items/Suggestions` draws a random sample on each request. Pass `userId` to sample that user's recursive library with watch data. Without it, suggestions can also include folders, people, genres and extras visible to the caller. Watched titles remain eligible. By default the total counts the returned page. Set `enableTotalRecordCount=true` to count the whole pool. Separate pages can overlap because each request reshuffles the results.
+
+## Collect a local incident report
+
+Create a private directory outside your media and web roots. Set `JELLY_REPORT_DIR` to its absolute path before starting Jelly. Without this variable, Jelly installs neither the response observer nor the panic hook.
+
+The first HTTP 500 or Rust panic per process writes one `jelly-*.json` file with mode `0600` on Unix. A report contains the Jelly version, UTC time, and either the matched route template and HTTP status or the Rust source filename, line, and column. It omits the panic message, request URL, credentials, and body. Review the file before sharing it. Nothing is uploaded.
+
+An enabled observer checks the response status on each request. Serialization and disk writes happen only on failure. A hard kill cannot run the panic hook. [jellyup](jellyup.md) can detect a child exit independently and restore the original service. Its health checks run periodically.

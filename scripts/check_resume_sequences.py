@@ -172,7 +172,11 @@ def run(check, directory):
         item = ids['Sequence replay']
         expect_state('completed replay after restart', item, {
             'PlayCount': 1, 'Played': True, 'IsFavorite': True, 'PlaybackPositionTicks': 0})
+        previous = check.request(address, f'/UserItems/{item}/UserData', token)['LastPlayedDate']
         start(item, 'replay-2')
+        expect_state('opening a watched video', item, {'LastPlayedDate': previous})
+        progress(item, 'replay-2', pct(runtime['Sequence replay'], 4))
+        expect_state('brief replay', item, {'LastPlayedDate': previous})
         expect_state('replay start after restart', item, {
             'PlayCount': 2, 'Played': True, 'IsFavorite': True, 'PlaybackPositionTicks': 0})
         replay_middle = pct(runtime['Sequence replay'], 50)
@@ -180,6 +184,7 @@ def run(check, directory):
         expect_state('replay middle after restart', item, {
             'PlayCount': 2, 'Played': True, 'IsFavorite': True, 'PlaybackPositionTicks': replay_middle})
         expect_resume('replay middle after restart', item, True)
+        assert check.request(address, f'/UserItems/{item}/UserData', token)['LastPlayedDate'] != previous
 
     with check.server(directory, password) as (address, _):
         token = check.login(address, password)

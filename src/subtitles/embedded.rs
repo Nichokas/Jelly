@@ -2,7 +2,12 @@
 //! on demand so the sidecar conversion and timing paths can serve them.
 
 use crate::{ApiError, ApiResult, App, stream::open_media};
-use axum::http::StatusCode;
+use axum::{
+    body::Body,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -10,13 +15,22 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, UNIX_EPOCH},
 };
-use tokio::{fs::File, io::AsyncReadExt, process::Command, sync::Semaphore, task, time::timeout};
+use tokio::{
+    fs::File,
+    io::AsyncReadExt,
+    process::{Child, Command},
+    sync::Semaphore,
+    task,
+    time::timeout,
+};
+use tokio_util::io::ReaderStream;
 
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
 static EXTRACTORS: Semaphore = Semaphore::const_new(2);
 
-type Key = (String, u32, i64, i64);
+/// Item, stored track index, output format, and the size and time of the indexed file.
+type Key = (String, u32, &'static str, i64, i64);
 static CACHE: Mutex<VecDeque<(Key, Arc<str>)>> = Mutex::new(VecDeque::new());
 
 /// Codecs ffmpeg can re-encode losslessly enough to SRT text.
@@ -47,12 +61,74 @@ pub const EXISTS: &str = "EXISTS(SELECT 1 FROM json_each(items.streams)
     AND value->>'Type'='Subtitle' AND value->>'IsTextSubtitleStream'
     AND value->>'DeliveryUrl' IS NOT NULL AND value->>'Index'=?2)";
 
+/// Containers whose PGS tracks FFmpeg can copy out.
+pub fn holds_images(container: &str) -> bool {
+    matches!(container, "mkv" | "webm")
+}
+
 /// Extracts embedded stream `index` of `id` as SRT, or `None` when the item
 /// has no such indexed text stream.
 pub async fn load(app: &App, id: &str, index: u32) -> ApiResult<Option<Arc<str>>> {
+    text(app, id, index, "srt", EXISTS).await
+}
+
+/// Copies an embedded ASS or SSA track with its styles.
+pub async fn styled(app: &App, id: &str, index: u32) -> ApiResult<Option<Arc<str>>> {
+    let condition = format!(
+        "{EXISTS} AND EXISTS(SELECT 1 FROM json_each(items.streams)
+        WHERE value->>'Index'=?2 AND value->>'Codec' IN ('ass','ssa'))"
+    );
+    text(app, id, index, "ass", &condition).await
+}
+
+/// Streams an embedded PGS track as a `.sup` file. A film's track can take tens of megabytes, and
+/// FFmpeg reads the whole container to collect it, so the client receives it as it is found.
+pub async fn images(app: &App, id: &str, index: u32) -> ApiResult<Response> {
+    const PGS: &str = "items.kind='Movie' AND items.container IN ('mkv','webm')
+        AND EXISTS(SELECT 1 FROM json_each(items.streams)
+            WHERE value->>'Index'=?2 AND value->>'Codec'='hdmv_pgs_subtitle')";
+    let (file, _, _) = open(app, id, index, PGS)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    let slot = timeout(Duration::from_secs(10), EXTRACTORS.acquire())
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    let mut child = spawn(file, index, &["-c:s", "copy", "-f", "sup", "pipe:1"]).await?;
+    let output = child.stdout.take().unwrap();
+    // The child and its slot live as long as the response, and end with a dropped connection.
+    let chunks = futures_util::stream::try_unfold(
+        (ReaderStream::new(output), child, slot),
+        |(mut output, mut child, slot)| async move {
+            if let Some(chunk) = output.next().await {
+                return Ok(Some((chunk?, (output, child, slot))));
+            }
+            if child.wait().await?.success() {
+                Ok(None)
+            } else {
+                Err(std::io::Error::other("subtitle extraction failed"))
+            }
+        },
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        Body::from_stream(chunks),
+    )
+        .into_response())
+}
+
+async fn open(
+    app: &App,
+    id: &str,
+    index: u32,
+    condition: &str,
+) -> ApiResult<Option<(File, i64, i64)>> {
     let missing = || ApiError(StatusCode::NOT_FOUND);
     let row: Option<(String, i64, i64)> = sqlx::query_as(&format!(
-        "SELECT path,size,mtime_ns FROM items WHERE id=?1 AND {EXISTS}"
+        "SELECT path,size,mtime_ns FROM items WHERE id=?1 AND {condition}"
     ))
     .bind(id)
     .bind(index)
@@ -78,7 +154,20 @@ pub async fn load(app: &App, id: &str, index: u32) -> ApiResult<Option<Arc<str>>
     if length != size as u64 || nanos != i128::from(modified) {
         return Err(missing());
     }
-    let key = (id.to_owned(), index, size, modified);
+    Ok(Some((file, size, modified)))
+}
+
+async fn text(
+    app: &App,
+    id: &str,
+    index: u32,
+    format: &'static str,
+    condition: &str,
+) -> ApiResult<Option<Arc<str>>> {
+    let Some((file, size, modified)) = open(app, id, index, condition).await? else {
+        return Ok(None);
+    };
+    let key = (id.to_owned(), index, format, size, modified);
     if let Some(text) = cached(&key) {
         return Ok(Some(text));
     }
@@ -89,12 +178,12 @@ pub async fn load(app: &App, id: &str, index: u32) -> ApiResult<Option<Arc<str>>
     if let Some(text) = cached(&key) {
         return Ok(Some(text));
     }
-    let text: Arc<str> = timeout(Duration::from_secs(60), extract(file, index))
+    let text: Arc<str> = timeout(Duration::from_secs(60), extract(file, index, format))
         .await
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))??
         .into();
     let mut cache = CACHE.lock().unwrap();
-    cache.retain(|(old, _)| (&old.0, old.1) != (&key.0, key.1));
+    cache.retain(|(old, _)| (&old.0, old.1, old.2) != (&key.0, key.1, key.2));
     cache.push_back((key, text.clone()));
     let mut total: usize = cache.iter().map(|(_, text)| text.len()).sum();
     while total > CACHE_BYTES {
@@ -114,8 +203,7 @@ fn cached(key: &Key) -> Option<Arc<str>> {
         .map(|(_, text)| text.clone())
 }
 
-async fn extract(file: File, index: u32) -> ApiResult<String> {
-    let unavailable = |_| ApiError(StatusCode::SERVICE_UNAVAILABLE);
+async fn spawn(file: File, index: u32, output: &[&str]) -> ApiResult<Child> {
     let mut command = Command::new("ffmpeg");
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
@@ -126,7 +214,7 @@ async fn extract(file: File, index: u32) -> ApiResult<String> {
     let (input, protocol) = ("/proc/self/fd/0", "file");
     #[cfg(not(target_os = "linux"))]
     let (input, protocol) = ("fd:", "fd");
-    let mut child = command
+    command
         .kill_on_drop(true)
         .stdin(file.into_std().await)
         .stdout(Stdio::piped())
@@ -152,9 +240,15 @@ async fn extract(file: File, index: u32) -> ApiResult<String> {
             "-map",
         ])
         .arg(format!("0:{index}"))
-        .args(["-c:s", "srt", "-f", "srt", "pipe:1"])
+        .args(output)
         .spawn()
-        .map_err(unavailable)?;
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))
+}
+
+async fn extract(file: File, index: u32, format: &str) -> ApiResult<String> {
+    let unavailable = |_| ApiError(StatusCode::SERVICE_UNAVAILABLE);
+    let codec = if format == "ass" { "copy" } else { format };
+    let mut child = spawn(file, index, &["-c:s", codec, "-f", format, "pipe:1"]).await?;
     let mut body = Vec::new();
     child
         .stdout

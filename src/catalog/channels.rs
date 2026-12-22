@@ -48,7 +48,44 @@ impl Channel {
     }
 }
 
+fn gateway() -> Option<std::net::SocketAddr> {
+    std::env::var("JFRS_CHANNEL_GATEWAY")
+        .ok()?
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .filter(|address| address.ip().is_loopback())
+}
+
+pub(crate) fn configured() -> bool {
+    gateway().is_some()
+}
+
+/// Keep a validated snapshot for a configured provider. A failed refresh must leave the
+/// last working listing available. Only catalog paths can be played through this feed.
+pub(crate) async fn refresh(app: &App) -> ApiResult<()> {
+    let Some(address) = gateway() else {
+        return Ok(());
+    };
+    let http = crate::tmdb::Http::new().map_err(|_| UNAVAILABLE)?;
+    let request = http.client.get(format!("http://{address}/Channels.json"));
+    let bytes = http.fetch(request, MAX_BYTES as usize).await?;
+    parse(app, &bytes)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| UNAVAILABLE)?;
+    sqlx::query("INSERT OR REPLACE INTO settings(key,value) VALUES('channel_snapshot',?)")
+        .bind(json!({"source":address.to_string(),"feed":text}).to_string())
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
 async fn load(app: &App) -> ApiResult<Vec<Channel>> {
+    if let Some(address) = gateway() {
+        let feed: Option<String> = sqlx::query_scalar(
+            "SELECT value->>'feed' FROM settings WHERE key='channel_snapshot' AND value->>'source'=?"
+        ).bind(address.to_string()).fetch_optional(&app.db).await?;
+        return parse(app, feed.as_deref().unwrap_or("[]").as_bytes());
+    }
+
     let dir = app.media_dir.clone();
     let opened = task::spawn_blocking(move || open_media(&dir, ".jelly/Channels.json"))
         .await
@@ -68,7 +105,11 @@ async fn load(app: &App) -> ApiResult<Vec<Channel>> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(UNAVAILABLE);
     }
-    let mut feed: Vec<Channel> = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+    parse(app, &bytes)
+}
+
+fn parse(app: &App, bytes: &[u8]) -> ApiResult<Vec<Channel>> {
+    let mut feed: Vec<Channel> = serde_json::from_slice(bytes).map_err(|_| UNAVAILABLE)?;
     let mut seen = HashSet::new();
     let mut count = 0;
     for channel in &mut feed {

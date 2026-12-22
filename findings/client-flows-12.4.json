@@ -1,0 +1,144 @@
+{
+ "jellyfin": "/scratch/cache/swe-diff/jellyfin/server/jellyfin",
+ "models": {
+  "sdk": "jellyfin-sdk-kotlin",
+  "commit": "6b9ae9cb717846a697cadc031d56ecb19013a3b7"
+ },
+ "clients": [
+  {
+   "id": "android",
+   "client": "Jellyfin for Android (native ExoPlayer)",
+   "counts": {
+    "cosmetic": 24,
+    "degrade": 2
+   },
+   "steps": [
+    {
+     "id": "socket",
+     "phase": "websocket",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "status",
+       "path": "$",
+       "jelly": 101,
+       "jellyfin": 403,
+       "impact": "degrade"
+      },
+      {
+       "kind": "socket-types",
+       "path": "$",
+       "jelly": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1,
+        "UserDataChanged": 1
+       },
+       "jellyfin": {},
+       "impact": "degrade"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "androidtv",
+   "client": "Jellyfin for Android TV",
+   "counts": {
+    "cosmetic": 56,
+    "degrade": 3
+   },
+   "steps": [
+    {
+     "id": "socket",
+     "phase": "websocket",
+     "inferred": false,
+     "differences": [
+      {
+       "kind": "socket-types",
+       "path": "$",
+       "jelly": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1,
+        "UserDataChanged": 1
+       },
+       "jellyfin": {
+        "ForceKeepAlive": 1,
+        "KeepAlive": 1,
+        "UserDataChanged": 2,
+        "LibraryChanged": 1
+       },
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "UserDataChanged.Data.UserDataList[].UnplayedItemCount",
+       "jelly": 1,
+       "jellyfin": 3,
+       "impact": "degrade"
+      },
+      {
+       "kind": "value",
+       "path": "UserDataChanged.Data.UserDataList[].Played",
+       "jelly": true,
+       "jellyfin": false,
+       "impact": "degrade"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "infuse",
+   "client": "Infuse 8 (closed source; inferred)",
+   "counts": {
+    "cosmetic": 36,
+    "degrade": 1
+   },
+   "steps": [
+    {
+     "id": "current-user",
+     "phase": "login",
+     "inferred": false,
+     "request": "GET /Users/Me",
+     "differences": [
+      {
+       "kind": "statuses",
+       "path": "$",
+       "jelly": [
+        401,
+        401,
+        200,
+        401,
+        401
+       ],
+       "jellyfin": [
+        401,
+        401,
+        401,
+        401,
+        200
+       ],
+       "impact": "degrade"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "kodi",
+   "client": "Jellyfin for Kodi (add-on mode)",
+   "counts": {
+    "cosmetic": 71
+   },
+   "steps": []
+  },
+  {
+   "id": "swiftfin",
+   "client": "Swiftfin (iOS, MPV player)",
+   "counts": {
+    "cosmetic": 64
+   },
+   "steps": []
+  }
+ ]
+}

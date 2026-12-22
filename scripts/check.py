@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import tempfile
 import unicodedata
@@ -99,8 +100,11 @@ def server(directory, password, user='viewer', transcode=False, web=None, settin
                JFRS_DB=str(directory / 'test.db'), JFRS_BIND='127.0.0.1:0',
                JFRS_USER=user, JFRS_PASSWORD=password, JFRS_TRANSCODE=str(int(transcode)))
     env.pop('JFRS_WEB', None)
+    env.pop('JFRS_NFO_SAVER', None)
+    env.pop('JFRS_CHANNEL_GATEWAY', None)
+    env.pop('JFRS_PLUGIN_AUTO_UPDATE', None)
     for key in list(env):
-        if key.startswith(('JFRS_TMDB', 'JFRS_ITUNES', 'JFRS_LRCLIB', 'JFRS_OMDB', 'JFRS_AUDIODB', 'JFRS_MUSICBRAINZ', 'JFRS_STUDIO_ARTWORK', 'JFRS_LISTENBRAINZ')) or key in ('JFRS_SUBTITLE_GATEWAY', 'JFRS_MIN_RESUME_SECONDS', 'JFRS_ADMIN', 'JFRS_RESTORE', 'JFRS_SETUP', 'JFRS_QUICKCONNECT', 'JFRS_TUNER_URLS', 'JFRS_PLUGIN_MANIFEST_URLS'):
+        if key.startswith(('JFRS_TMDB', 'JFRS_ITUNES', 'JFRS_LRCLIB', 'JFRS_OMDB', 'JFRS_AUDIODB', 'JFRS_MUSICBRAINZ', 'JFRS_STUDIO_ARTWORK', 'JFRS_LISTENBRAINZ')) or key in ('JFRS_SUBTITLE_GATEWAY', 'JFRS_MIN_RESUME_SECONDS', 'JFRS_ADMIN', 'JFRS_RESTORE', 'JFRS_SETUP', 'JFRS_QUICKCONNECT', 'JFRS_TUNER_URLS', 'JFRS_CORS_HOSTS', 'JFRS_PLUGIN_MANIFEST_URLS'):
             del env[key]
     env.update(settings or {})
     if web:
@@ -114,6 +118,12 @@ def server(directory, password, user='viewer', transcode=False, web=None, settin
         finally:
             proc.terminate()
             proc.wait(timeout=10)
+
+
+def subtitle_url(item, track):
+    """The delivery URL clients build. Jellyfin sends it only when a device profile asks for it."""
+    assert not {'DeliveryMethod', 'DeliveryUrl', 'IsExternalUrl'} & track.keys(), track
+    return f"/Videos/{item}/{item}/Subtitles/{track['Index']}/Stream.vtt"
 
 
 def request(address, path, token=None, *, method='GET', data=None, status=200, response_headers=None, raw=None, **headers):
@@ -389,7 +399,7 @@ def television(directory):
         root = get('/Items/Root')['Id']
         assert [parent['Id'] for parent in get(f'/Items/{pilot}/Ancestors')] == [season_id, show_id, tv, root]
         assert detail['SeriesId'] == show_id and detail['SeasonId'] == season_id
-        assert detail['Name'] == 'Pilot' and detail['MediaStreams'][0]['Codec'] == 'h264'
+        assert detail['Name'] == paths[2].stem and detail['MediaStreams'][0]['Codec'] == 'h264'
         assert detail['SeriesPrimaryImageTag'] == show['ImageTags']['Primary']
         assert detail['ParentBackdropItemId'] == show_id and detail['ImageTags']['Primary']
         assert get(f'/Videos/{pilot}/stream')[1] == movie.read_bytes()
@@ -427,7 +437,18 @@ def television(directory):
         request(address, '/Library/Refresh', token, method='POST', status=204)
         request(address, url, token, status=404)
         assert 'Primary' not in get(f'/Items/{show_id}')['ImageTags']
+    # Simulate an index that took an unusual episode name for a movie. A custom title survives,
+    # and so does the watched state.
+    with sqlite3.connect(directory / 'test.db') as db:
+        db.execute("UPDATE settings SET value='legacy' WHERE key='artwork'")
+        db.execute("""UPDATE entries SET kind='Movie', series_id=NULL, season_number=NULL, episode_number=NULL,
+            parent_id='7a0c5a42c34541b1b27f3dc265cad5f5' WHERE id=?""", (pilot,))
+        db.execute("UPDATE entries SET name='Edited episode' WHERE id=?", (episodes[1]['Id'],))
     with server(directory, password) as (address, _):
+        moved = get(f'/Items/{pilot}')
+        assert (moved['Type'], moved['SeasonId'], moved['IndexNumber']) == ('Episode', season_id, 1), moved
+        assert moved['Name'] == paths[2].stem and get('/Items/Counts')['MovieCount'] == 2
+        assert get(f'/Items/{episodes[1]["Id"]}')['Name'] == 'Edited episode'
         assert get(prefs)['CustomPrefs']['theme'] == 'dark'
         assert get('/UserItems/Resume')['Items'][0]['Id'] == episodes[1]['Id']
         assert get(f'/Items/{pilot}')['UserData']['Played']
@@ -480,18 +501,21 @@ def subtitles(address, token, movie, item, password):
     request(address, '/Library/Refresh', token, method='POST', status=204)
     playback = f'/Items/{item}/PlaybackInfo'
     source = get(playback)['MediaSources'][0]
-    assert source['DefaultSubtitleStreamIndex'] == 2
+    # Jellyfin 12.4 prefers the full external subtitle, even without audio.
+    assert source['DefaultSubtitleStreamIndex'] == 0
     assert get(playback + '?subtitleStreamIndex=1')['MediaSources'][0]['DefaultSubtitleStreamIndex'] == 1
     disabled = request(address, playback, token, data={'SubtitleStreamIndex': -1})
     assert disabled['MediaSources'][0].get('DefaultSubtitleStreamIndex') is None
-    selected = request(address, playback, token, data={'SubtitleStreamIndex': '1'})
-    assert selected['MediaSources'][0]['DefaultSubtitleStreamIndex'] == 1
+    selected = request(address, playback, token, data={'SubtitleStreamIndex': '0'})
+    assert selected['MediaSources'][0]['DefaultSubtitleStreamIndex'] == 0
     tracks = source['MediaStreams']
     assert tracks == get(f'/Items/{item}')['MediaStreams']
     assert [track['Index'] for track in tracks] == [0, 1, 2]
-    assert tracks[2]['IsForced'] and tracks[2]['Language'] == 'spa' and 'Path' not in tracks[2]
-    assert get(tracks[1]['DeliveryUrl'])[1] == vtt.read_bytes()
-    url = tracks[2]['DeliveryUrl']
+    assert [track['Codec'] for track in tracks] == ['webvtt', 'subrip', 'h264']
+    assert tracks[1]['IsForced'] and tracks[1]['Language'] == 'spa'
+    assert tracks[0]['Path'] == str(vtt.resolve()) and 'Path' not in tracks[2]
+    assert get(subtitle_url(item, tracks[0]))[1] == vtt.read_bytes()
+    url = subtitle_url(item, tracks[1])
     request(address, url, status=401)
     login_headers = {}
     session = request(address, '/Users/AuthenticateByName', response_headers=login_headers,
@@ -687,11 +711,11 @@ if __name__ == '__main__':
     from importlib import import_module
 
     suites = """
-        api_keys attachments audio_progressive backup branding catalog_pages channels client_compat collections configuration
-        cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras
-        file_libraries filter_combinations fonts guide_providers guide_times hierarchy hls image_edits images intro_skipper library_access lifecycle live_playback livetv localization lyrics media_ranges
+        api_keys attachments audio_normalization audio_progressive backup branding catalog_pages channels chapter_images client_compat collections configuration cors
+        cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras facet_favorites
+        file_libraries filter_combinations fonts guide_providers guide_times hierarchy hls image_edits images intro_skipper latest library_access library_names lifecycle live_playback livetv localization lyrics media_ranges
         metadata_providers missing_ids music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
-        remote_search remote_subtitles resume_sequences routing segments sessions similar_types subtitle_edits suggestions syncplay tasks tmdb
+        refresh_people remote_search remote_subtitles reports resume_sequences retained_progress routing segments sessions similar_types subtitle_edits subtitle_formats suggestions syncplay tasks tmdb tmdb_upcoming
         track_preferences transcoding_policy trickplay tuners unicode_search users versions video_progressive view_preferences years
     """.split()
     for name in suites:

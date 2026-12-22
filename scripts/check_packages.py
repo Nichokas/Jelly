@@ -4,6 +4,7 @@ import http.server
 import json
 import threading
 import secrets
+import time
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -87,6 +88,35 @@ def run(check, directory):
         request(plugin, method='DELETE', status=204)
         assert request('/Plugins') == []
         assert manifest.is_file()
+        request(install + '?' + query, method='POST', status=204)
+    with check.server(directory, password, settings=dict(settings, JFRS_PLUGIN_AUTO_UPDATE=str(key))) as (address, _):
+        token = check.login(address, password)
+        job = 'f9b057c054e9e6daee4a88ffd146a403'
+        detail = '/ScheduledTasks/' + job
+
+        def update():
+            last = request(detail).get('LastExecutionResult')
+            request('/ScheduledTasks/Running/' + job, method='POST', status=204)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                result = request(detail).get('LastExecutionResult')
+                if result and result != last:
+                    assert result['Status'] == 'Completed'
+                    return
+                time.sleep(.05)
+            raise AssertionError('Plugin update did not complete')
+
+        assert request('/Plugins')[0]['Version'] == '1.10'
+        request(install + '?' + query, method='POST', status=204)
+        request('/Repositories', data=[dict(repository, Enabled=False)], status=204)
+        update()
+        assert request('/Plugins')[0]['Version'] == '1.2'
+        request('/Repositories', data=[repository], status=204)
+        update()
+        assert request('/Plugins')[0]['Version'] == '1.10'
+        request(plugin, method='DELETE', status=204)
+        update()
+        assert request('/Plugins') == []
     check_manifest(check, directory, password, repository, key)
     print('PASS: local dashboard packages and read-only operator-approved Jellyfin manifests')
 
@@ -97,7 +127,8 @@ def check_manifest(check, directory, password, local, local_key):
     version = dict(version='1.2.3.4', changelog='New', targetAbi='10.9.0.0', checksum='0' * 32,
                    sourceUrl='https://example.org/sample.zip', timestamp='2025-01-01T00:00:00Z')
     entry = dict(guid=str(key), name='Sample', category='General', owner='Example',
-                 description='Sample plugin', overview='Short', versions=[version])
+                 description='Sample plugin', overview='Short', versions=[version],
+                 imageUrl='https://example.org/sample.png')
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -146,6 +177,9 @@ def check_manifest(check, directory, password, local, local_key):
                 assert request('/Packages/Sample') == expected
                 assert request('/Packages/ignored?assemblyGuid=' + str(key)) == expected
                 assert hits == ['/manifest.json', '/redirect'] * 3
+                for invalid in ('https://user:password@example.org/private', 'file:///secret', None):
+                    entry['imageUrl'] = invalid
+                    assert 'imageUrl' not in request('/Packages/Sample')
                 hits.clear()
                 request('/Packages/Installed/Sample', method='POST', status=404)
                 assert request('/Plugins') == []

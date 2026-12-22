@@ -10,7 +10,7 @@ mod timers;
 mod tuners;
 pub(crate) use options::Options;
 pub(crate) use recorder::{recover, start};
-pub(crate) use tuners::channel_sources;
+pub(crate) use tuners::{channel_sources, has_hosts};
 mod xmltv;
 
 use crate::{ApiError, ApiResult, App, auth::User};
@@ -25,6 +25,9 @@ use serde_json::{Map, Value, json};
 use std::{cmp::Ordering, collections::HashSet};
 use uuid::Uuid;
 use xmltv::{Guide, Program};
+
+// Jellyfin identifies its built-in Live TV service as Emby, independent of the guide provider.
+const SERVICE: &str = "Emby";
 
 /// Most items in one response. `TotalRecordCount` still counts every match.
 const MAX_PAGE: usize = 5_000;
@@ -679,4 +682,12 @@ async fn program(
     let mut dto = program_dto(&app, &guide, program, true);
     timers::mark(&mut dto, &marks);
     Ok(Json(dto))
+}
+
+pub(crate) async fn refresh_guide(app: &App) -> ApiResult<()> {
+    let provider = providers::Provider::current(app).await?;
+    xmltv::invalidate().await;
+    let guide = xmltv::load_provider(app, &provider).await;
+    timers::sync(app, &guide).await?;
+    tuners::refresh_lineups(app).await
 }

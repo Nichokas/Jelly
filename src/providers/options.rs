@@ -13,6 +13,10 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 
+pub(super) const EMBEDDED: &str = "Embedded Image Extractor";
+pub(super) const SCREEN: &str = "Screen Grabber";
+pub(super) const AUDIO: &str = "Image Extractor";
+
 /// The local similar item provider, which is always enabled.
 pub(crate) const LOCAL: &str = "Local Genre/Tag";
 pub(crate) const LISTENBRAINZ: &str = "ListenBrainz";
@@ -49,11 +53,15 @@ pub(crate) async fn store(
     if !valid || text.len() > MAX_BYTES {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
-    sqlx::query("INSERT OR REPLACE INTO library_type_options(library_id,type_options) VALUES(?,?)")
-        .bind(library)
-        .bind(text)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO library_type_options(library_id,type_options) VALUES(?,?)
+        ON CONFLICT(library_id) DO UPDATE SET type_options=excluded.type_options
+        WHERE type_options<>excluded.type_options",
+    )
+    .bind(library)
+    .bind(text)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -235,6 +243,14 @@ pub(crate) fn available(app: &App, kind: &str, new_library: bool) -> Value {
             }
             similar.push(option(LOCAL, true));
         }
+        _ => (),
+    }
+    match kind {
+        "Movie" | "Episode" | "Video" | "MusicVideo" => {
+            images.push(option(EMBEDDED, !new_library));
+            images.push(option(SCREEN, true));
+        }
+        "Audio" => images.push(option(AUDIO, true)),
         _ => (),
     }
     json!({"MetadataFetchers":metadata,"ImageFetchers":images,"SimilarItemProviders":similar})

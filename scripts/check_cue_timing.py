@@ -1,7 +1,6 @@
 """Verify timed subtitle conversion and HLS cue boundary playback times."""
 
 import json
-import re
 import secrets
 from decimal import Decimal
 from urllib.parse import parse_qsl, urljoin, urlsplit
@@ -65,8 +64,11 @@ def run(check, directory):
         srt = tracks['eng']
         vtt = tracks['spa']
 
+        def url_of(track):
+            return check.subtitle_url(video['Id'], track)
+
         def stream(track, suffix, query=''):
-            url = track['DeliveryUrl'].replace('Stream.vtt', 'Stream.' + suffix)
+            url = url_of(track).replace('Stream.vtt', 'Stream.' + suffix)
             return check.request(address, url + query, token)[1].decode()
 
         clipped = '?startPositionTicks=20000000&endPositionTicks=40000000'
@@ -100,7 +102,7 @@ def run(check, directory):
             ('00:00:03.000', '00:00:04.000', 'Next'),
         ]
 
-        route_start = srt['DeliveryUrl'].replace('/Stream.vtt', '/20000000/Stream.vtt')
+        route_start = url_of(srt).replace('/Stream.vtt', '/20000000/Stream.vtt')
         route_body = check.request(
             address, route_start + '?endPositionTicks=40000000&copyTimestamps=true', token
         )[1].decode()
@@ -108,7 +110,7 @@ def run(check, directory):
 
         # Jellyfin 12.4 accepts positive windows shorter than one millisecond.
         # An explicit query value overrides the equivalent route parameter.
-        for path in (srt['DeliveryUrl'], srt['DeliveryUrl'].replace('/Stream.', '/0/Stream.')):
+        for path in (url_of(srt), url_of(srt).replace('/Stream.', '/0/Stream.')):
             early = check.request(address, path + '?endPositionTicks=1', token)[1].decode()
             assert early.startswith('WEBVTT') and not parse_cues(early)
             assert parse_cues(check.request(address, path + '?endPositionTicks=0', token)[1].decode()) == expected(cues)
@@ -129,7 +131,7 @@ def run(check, directory):
         ]
 
         def playlist(track, length, expected_segments):
-            playlist_url = urljoin(track['DeliveryUrl'], f'subtitles.m3u8?segmentLength={length}')
+            playlist_url = urljoin(url_of(track), f'subtitles.m3u8?segmentLength={length}')
             headers, body = check.request(address, playlist_url, token, Accept='application/x-mpegURL')
             assert headers.get_content_type() == 'application/x-mpegurl'
             lines = body.decode().splitlines()
@@ -165,8 +167,7 @@ def run(check, directory):
                 segment = segment.decode()
                 header = segment.splitlines()[:2]
                 assert header[0] == 'WEBVTT'
-                assert re.fullmatch(
-                    r'X-TIMESTAMP-MAP=LOCAL:\d{2,}:\d{2}:\d{2}\.\d{3},MPEGTS:\d+', header[1])
+                assert header[1] == 'X-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000'
                 assert parse_cues(segment) == expected(expected_cues)
             assert position == Decimal(source['RunTimeTicks']) / Decimal(10_000_000)
 

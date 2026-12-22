@@ -85,10 +85,8 @@ impl Condition {
 }
 
 impl Device {
-    pub(super) fn direct_play(&self, item: &Item, source: &Value) -> bool {
-        let Some(streams) = source["MediaStreams"].as_array() else {
-            return false;
-        };
+    pub(super) fn direct_container<'a>(&self, item: &'a Item, source: &Value) -> Option<&'a str> {
+        let streams = source["MediaStreams"].as_array()?;
         let video = streams.iter().find(|t| t["Type"] == "Video");
         let mut audio_tracks = streams.iter().filter(|t| t["Type"] == "Audio");
         let audio = audio_tracks
@@ -100,34 +98,35 @@ impl Device {
                 .is_none_or(|t| accepts(codecs.as_deref(), t["Codec"].as_str().unwrap_or_default()))
         };
         let kind = item.media_type();
-        let direct = self.direct_play_profiles.as_ref().is_none_or(|profiles| {
-            profiles.iter().any(|p| {
-                p.kind == kind
-                    && accepts(p.container.as_deref(), &item.container)
-                    && supports(video, &p.video_codec)
-                    && supports(audio, &p.audio_codec)
-            })
-        });
-        let count = streams.iter().filter(|t| t["IsExternal"] != true).count();
-        direct
-            && self
-                .container_profiles
-                .iter()
-                .filter(|rule| rule.kind == kind)
-                .chain(&self.codec_profiles)
-                .all(|rule| {
-                    let track = match (kind, rule.kind.as_str()) {
-                        ("Video", "Video") => video,
-                        ("Video", "VideoAudio") | ("Audio", "Audio") => audio,
-                        _ => None,
-                    };
-                    let Some(track) = track else { return true };
-                    let matches = |c: &Condition| c.matches(track, count, secondary);
-                    !accepts(rule.container.as_deref(), &item.container)
-                        || !supports(Some(track), &rule.codec)
-                        || !rule.apply_conditions.iter().all(matches)
-                        || rule.conditions.iter().all(matches)
+        let container = item.container_names().split(',').find(|name| {
+            self.direct_play_profiles.as_ref().is_none_or(|profiles| {
+                profiles.iter().any(|p| {
+                    p.kind == kind
+                        && accepts(p.container.as_deref(), name)
+                        && supports(video, &p.video_codec)
+                        && supports(audio, &p.audio_codec)
                 })
+            })
+        })?;
+        let count = streams.iter().filter(|t| t["IsExternal"] != true).count();
+        self.container_profiles
+            .iter()
+            .filter(|rule| rule.kind == kind)
+            .chain(&self.codec_profiles)
+            .all(|rule| {
+                let track = match (kind, rule.kind.as_str()) {
+                    ("Video", "Video") => video,
+                    ("Video", "VideoAudio") | ("Audio", "Audio") => audio,
+                    _ => None,
+                };
+                let Some(track) = track else { return true };
+                let matches = |c: &Condition| c.matches(track, count, secondary);
+                !accepts(rule.container.as_deref(), &item.container)
+                    || !supports(Some(track), &rule.codec)
+                    || !rule.apply_conditions.iter().all(matches)
+                    || rule.conditions.iter().all(matches)
+            })
+            .then_some(container)
     }
 }
 
@@ -139,67 +138,90 @@ pub(super) struct SubtitleProfile {
     method: Option<String>,
 }
 
-const TEXT_FORMATS: [&str; 7] = ["vtt", "webvtt", "srt", "subrip", "ass", "ssa", "ttml"];
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Delivery {
+    External(&'static str),
+    Encode,
+    Hls,
+}
 
-/// Whether a subtitle profile `format` names the ffprobe `codec`.
-fn names_codec(format: &str, codec: &str) -> bool {
-    let canonical = |name: &str| match name.to_ascii_lowercase().as_str() {
-        "srt" => "subrip".to_owned(),
-        "vtt" => "webvtt".to_owned(),
-        "pgs" | "pgssub" => "hdmv_pgs_subtitle".to_owned(),
-        "dvdsub" => "dvd_subtitle".to_owned(),
-        other => other.to_owned(),
-    };
-    canonical(format) == canonical(codec)
+impl Delivery {
+    pub(super) fn method(self) -> &'static str {
+        match self {
+            Self::External(_) => "External",
+            Self::Encode => "Encode",
+            Self::Hls => "Hls",
+        }
+    }
 }
 
 impl Device {
-    /// Whether a directly played file can carry `track` to the device, which reads it from
-    /// the container, as Jellyfin's `Embed` subtitle profiles say.
+    /// In direct play 12.4 leaves internal subtitles in the container when
+    /// any Embed profile is present, even when its format names another codec.
     pub(super) fn embeds(&self, track: &Value) -> bool {
-        let codec = track["Codec"].as_str().unwrap_or_default();
         track["IsExternal"] != true
             && self.subtitle_profiles.iter().any(|profile| {
                 profile
                     .method
                     .as_deref()
                     .is_some_and(|method| method.eq_ignore_ascii_case("Embed"))
-                    && names_codec(profile.format.as_deref().unwrap_or_default(), codec)
             })
     }
 
-    /// Whether the selected subtitle must be drawn into the video. Text tracks convert to any
-    /// text format the device reads separately; image tracks need their own format listed.
-    pub(super) fn burns(&self, track: &Value) -> bool {
-        if self.subtitle_profiles.is_empty() {
-            return false;
+    /// Separate text formats in client preference order. Embed applies only
+    /// to tracks already in the original container, never a sidecar.
+    pub(super) fn delivery(&self, track: &Value, hls: bool) -> Delivery {
+        if track["SupportsExternalStream"] != true {
+            return Delivery::Encode;
         }
-        let codec = track["Codec"]
-            .as_str()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let text = track["IsTextSubtitleStream"] == true;
-        !self.subtitle_profiles.iter().any(|profile| {
-            let format = profile.format.as_deref().unwrap_or_default();
-            let separate = profile.method.as_deref().is_some_and(|method| {
-                ["External", "Hls", "Embed"]
-                    .iter()
-                    .any(|m| m.eq_ignore_ascii_case(method))
+        // The original format keeps the styles of ASS and the images of PGS tracks.
+        let codec = track["Codec"].as_str().unwrap_or_default();
+        let original = ["ass", "ssa", "pgssub"]
+            .into_iter()
+            .find(|ext| codec.eq_ignore_ascii_case(ext))
+            .filter(|ext| {
+                self.subtitle_profiles.iter().any(|profile| {
+                    let is = |value: &Option<String>, name: &str| {
+                        value
+                            .as_deref()
+                            .is_some_and(|v| v.eq_ignore_ascii_case(name))
+                    };
+                    is(&profile.method, "External") && is(&profile.format, ext)
+                })
             });
-            separate
-                && if text {
-                    TEXT_FORMATS.iter().any(|f| f.eq_ignore_ascii_case(format))
-                } else {
-                    format.eq_ignore_ascii_case(&codec)
-                        || (format.eq_ignore_ascii_case("pgs") && codec == "hdmv_pgs_subtitle")
-                        || (format.eq_ignore_ascii_case("pgssub") && codec == "hdmv_pgs_subtitle")
-                        || (format.eq_ignore_ascii_case("dvdsub") && codec == "dvd_subtitle")
+        if let Some(ext) = original {
+            return Delivery::External(ext);
+        }
+        if track["IsTextSubtitleStream"] == true {
+            for profile in &self.subtitle_profiles {
+                let method = profile.method.as_deref().unwrap_or_default();
+                let format = profile.format.as_deref().unwrap_or_default();
+                if method.eq_ignore_ascii_case("External")
+                    && let Some(ext) = ["srt", "subrip", "vtt", "webvtt", "js"]
+                        .into_iter()
+                        .find(|ext| format.eq_ignore_ascii_case(ext))
+                {
+                    return Delivery::External(ext);
                 }
-        })
+                if hls
+                    && method.eq_ignore_ascii_case("Hls")
+                    && (format.eq_ignore_ascii_case("vtt") || format.eq_ignore_ascii_case("webvtt"))
+                {
+                    return Delivery::Hls;
+                }
+            }
+        }
+        Delivery::Encode
     }
 
     /// Jellyfin's `TranscodeReasons` for a source the direct play profiles reject.
-    pub(super) fn reasons(&self, item: &Item, source: &Value) -> String {
+    pub(super) fn reasons(
+        &self,
+        item: &Item,
+        source: &Value,
+        require_default_audio: bool,
+        subtitle_conversion: bool,
+    ) -> String {
         let streams = source["MediaStreams"]
             .as_array()
             .cloned()
@@ -236,11 +258,32 @@ impl Device {
             reasons.push("VideoCodecNotSupported");
         }
         if !audio.is_empty()
-            && !profiles
-                .iter()
-                .any(|p| accepts(p.audio_codec.as_deref(), &audio))
+            && ((require_default_audio
+                && !streams
+                    .iter()
+                    .any(|t| t["Type"] == "Audio" && t["IsDefault"] == true))
+                || !profiles
+                    .iter()
+                    .any(|p| accepts(p.audio_codec.as_deref(), &audio)))
         {
             reasons.push("AudioCodecNotSupported");
+        }
+        if let Some(track) = streams.iter().find(|t| t["Type"] == "Video")
+            && self.codec_profiles.iter().any(|r| {
+                let matches = |c: &Condition| c.matches(track, streams.len(), false);
+                r.kind == "Video"
+                    && accepts(r.container.as_deref(), &item.container)
+                    && accepts(r.codec.as_deref(), &video)
+                    && r.apply_conditions.iter().all(matches)
+                    && r.conditions
+                        .iter()
+                        .any(|c| c.property == "VideoProfile" && !matches(c))
+            })
+        {
+            reasons.push("VideoProfileNotSupported");
+        }
+        if subtitle_conversion {
+            reasons.push("SubtitleCodecNotSupported");
         }
         if reasons.is_empty() {
             reasons.push("DirectPlayError");
@@ -272,5 +315,96 @@ impl Device {
             }
         }
         limits
+    }
+}
+
+impl Device {
+    /// Seed the URL from the input stream, then apply the device's output constraints.
+    /// Jellyfin gives earlier codec profiles precedence over later ones.
+    pub(super) fn hls_options(
+        &self,
+        source: &Value,
+        container: &str,
+        video: &str,
+        audio: &str,
+    ) -> std::collections::BTreeMap<String, String> {
+        let mut options = std::collections::BTreeMap::new();
+        let Some(streams) = source["MediaStreams"].as_array() else {
+            return options;
+        };
+        let Some(track) = streams.iter().find(|t| t["Type"] == "Video") else {
+            return options;
+        };
+        let codec = track["Codec"].as_str().unwrap_or_default();
+        let normalize = |s: &str| s.replace(' ', "").replace('|', ",").to_ascii_lowercase();
+        if let Some(rate) = track["ReferenceFrameRate"].as_f64().filter(|r| *r > 0.) {
+            options.insert("MaxFramerate".into(), rate.to_string());
+        }
+        for (field, key) in [
+            ("Level", "level"),
+            ("BitDepth", "videobitdepth"),
+            ("Profile", "profile"),
+        ] {
+            if !track[field].is_null() && !codec.is_empty() {
+                options.insert(
+                    format!("{codec}-{key}"),
+                    normalize(
+                        &track[field]
+                            .as_str()
+                            .map_or_else(|| track[field].to_string(), str::to_owned),
+                    ),
+                );
+            }
+        }
+        let selected = streams
+            .iter()
+            .find(|t| t["Type"] == "Audio" && t["Index"] == source["DefaultAudioStreamIndex"]);
+        let secondary =
+            selected.is_some() && selected != streams.iter().find(|t| t["Type"] == "Audio");
+        for rule in self.codec_profiles.iter().rev() {
+            let (target, codecs) = match rule.kind.as_str() {
+                "Video" => (track, video),
+                "VideoAudio" if selected.is_some() => (selected.unwrap(), audio),
+                _ => continue,
+            };
+            if !accepts(rule.container.as_deref(), container)
+                || !rule
+                    .apply_conditions
+                    .iter()
+                    .all(|c| c.matches(target, streams.len(), secondary))
+            {
+                continue;
+            }
+            for name in codecs
+                .split(',')
+                .map(str::trim)
+                .filter(|c| !c.is_empty() && accepts(rule.codec.as_deref(), c))
+            {
+                for c in &rule.conditions {
+                    let Some(value) = c.value.as_deref() else {
+                        continue;
+                    };
+                    let key = match (c.property.as_str(), c.condition.as_str()) {
+                        ("VideoProfile", "Equals" | "EqualsAny") => "profile",
+                        ("AudioChannels", "Equals" | "LessThanEqual") => "audiochannels",
+                        ("VideoLevel", "Equals" | "LessThanEqual") => "level",
+                        ("VideoBitDepth", "Equals" | "LessThanEqual") => "videobitdepth",
+                        _ => continue,
+                    };
+                    let key = format!("{}-{key}", name.to_ascii_lowercase());
+                    if c.condition == "LessThanEqual"
+                        && let Some(current) = options.get(&key).and_then(|v| v.parse::<f64>().ok())
+                        && value.parse::<f64>().is_ok_and(|limit| current <= limit)
+                    {
+                        continue;
+                    }
+                    options.insert(key, normalize(value));
+                }
+                if rule.kind == "VideoAudio" {
+                    break;
+                }
+            }
+        }
+        options
     }
 }

@@ -50,7 +50,7 @@ def render():
     right.text(len(rates), 101.5, 'goal: 100%', size=6.5, ha='right')
     right.set_ylim(0, 108)
     right.set_yticks(range(0, 101, 20))
-    right.set_xticks(x)
+    right.set_xticks(x[::3])
     right.set_xlabel('Integration run', labelpad=2)
     right.set_title('(b)  Matching 12.4 responses (%)', size=9)
     right.grid(axis='y', color='#dedede', lw=.5)

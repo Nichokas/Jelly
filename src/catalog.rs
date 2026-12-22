@@ -1,4 +1,4 @@
-mod channels;
+pub(crate) mod channels;
 mod collections;
 mod discovery;
 mod extras;
@@ -121,12 +121,59 @@ pub(crate) async fn libraries(app: &App) -> ApiResult<Vec<Library>> {
     Ok(views)
 }
 
+/// Built-in libraries shown in the administration dashboard. Collections live
+/// in SQLite and have no independent media directory.
+pub(crate) async fn managed_libraries(
+    app: &App,
+) -> ApiResult<Vec<(Library, Vec<std::path::PathBuf>)>> {
+    let roots = hierarchy::roots(app, None).await?;
+    let mut result = Vec::new();
+    // Dashboard order is independent of the caller's UserViews preferences.
+    let mut builtins = libraries(app).await?;
+    builtins.sort_by_key(|(id, ..)| *id != MUSIC);
+    for library in builtins {
+        let dir = roots
+            .iter()
+            .find(|node| node["parent"] == library.0)
+            .and_then(|node| node["name"].as_str())
+            .map_or_else(|| (*app.root).clone(), |name| app.root.join(name));
+        result.push((library, vec![dir]));
+    }
+    if roots
+        .iter()
+        .any(|node| node["parent"] == collections::FOLDER)
+    {
+        result.push(((collections::FOLDER, "Collections", "boxsets"), Vec::new()));
+    }
+    Ok(result)
+}
+
 /// Visible top-level entries of a library, Jellyfin's `ChildCount` for a library view.
 async fn library_children(app: &App, user: &User, library: &str) -> ApiResult<i64> {
+    if library != MUSIC {
+        return library_count(app, user, library, false).await;
+    }
+    // Tracks hang directly off the music library here. Jellyfin's first level is the artists.
+    let sql = format!(
+        "SELECT count(DISTINCT coalesce(album_artist_id,artist_id,item_id)) FROM music_tracks
+         WHERE item_id NOT IN (SELECT child FROM extras){}",
+        user.visible("item_id", "?1")
+    );
+    Ok(sqlx::query_scalar(&sql)
+        .bind(user.visibility())
+        .fetch_one(&app.db)
+        .await?)
+}
+
+async fn library_count(app: &App, user: &User, library: &str, unplayed: bool) -> ApiResult<i64> {
     let mut sql = QueryBuilder::new("SELECT count(*) FROM entries WHERE parent_id=");
     sql.push_bind(library.to_owned()).push(
         " AND id NOT IN (SELECT child FROM extras) AND id NOT IN (SELECT alternate FROM video_versions)",
     );
+    if unplayed {
+        sql.push(" AND NOT EXISTS (SELECT 1 FROM progress WHERE item_id=entries.id AND played AND user_id=")
+            .push_bind(&user.id).push(")");
+    }
     crate::access::restrict(&mut sql, user.hidden(), "id");
     Ok(sql.build_query_scalar().fetch_one(&app.db).await?)
 }
@@ -182,8 +229,9 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
 /// view is a `UserView` there and a `ManualPlaylistsFolder` under the root folder.
 async fn view_dto(app: &App, user: &User, (id, name, collection): Library) -> ApiResult<Value> {
     let children: i64 = match id {
-        playlists::FOLDER => {
-            sqlx::query_scalar("SELECT count(*) FROM playlists")
+        id if id == playlists::FOLDER || id == *MANUAL_PLAYLISTS => {
+            sqlx::query_scalar(&format!("SELECT count(*) FROM ({})", playlists::VISIBLE))
+                .bind(&user.id)
                 .fetch_one(&app.db)
                 .await?
         }
@@ -195,22 +243,17 @@ async fn view_dto(app: &App, user: &User, (id, name, collection): Library) -> Ap
         _ => library_children(app, user, id).await?,
     };
     let playlists = id == playlists::FOLDER;
-    let mut view = json!({
-        "Name":name, "Id":id, "ServerId":app.server_id,
-        "Type":if playlists { "UserView" } else { "CollectionFolder" },
-        "CollectionType":collection, "IsFolder":true, "MediaType":"Unknown",
-        "LocationType":"FileSystem", "ChannelId":Value::Null,
-        "DisplayPreferencesId":id, "Etag":id, "Path":"", "SortName":name.to_lowercase(),
-        "ParentId":if playlists { Value::Null } else { json!(ROOT) },
-        "DateCreated":"0001-01-01T00:00:00Z", "CanDelete":false, "CanDownload":false,
-        "EnableMediaSourceDisplay":true, "LockData":false, "LockedFields":[],
-        "LocalTrailerCount":0, "SpecialFeatureCount":0, "ChildCount":children,
-        "PlayAccess":if user.can_play() { "Full" } else { "None" },
-        "UserData":blank_user_data(id), "ProviderIds":{}, "ExternalUrls":[],
-        "ImageTags":{}, "ImageBlurHashes":{}, "BackdropImageTags":[], "Chapters":[],
-        "Genres":[], "GenreItems":[], "People":[], "RemoteTrailers":[], "Studios":[],
-        "Taglines":[], "Tags":[]
+    let mut view = folder_dto(app, id, name);
+    view["Type"] = json!(if playlists {
+        "UserView"
+    } else {
+        "CollectionFolder"
     });
+    view["CollectionType"] = json!(collection);
+    view["ParentId"] = if playlists { Value::Null } else { json!(ROOT) };
+    view["ChildCount"] = json!(children);
+    view["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
+    view["UserData"] = blank_user_data(id);
     if !playlists {
         view["DateLastMediaAdded"] = json!("0001-01-01T00:00:00Z");
     }
@@ -246,13 +289,37 @@ fn as_folder(view: &mut Value) {
 }
 
 // The physical catalog root is distinct from the signed-in user's views.
-static AGGREGATE: std::sync::LazyLock<String> =
+pub(crate) static AGGREGATE: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| crate::metadata::facet_id("AggregateFolder", "root"));
 
-fn aggregate_root(app: &App) -> Value {
-    json!({"Id":AGGREGATE.as_str(),"Name":"root","ServerId":app.server_id,
-        "Type":"AggregateFolder","IsFolder":true,"MediaType":"Unknown",
-        "LocationType":"FileSystem","ImageTags":{},"CanDelete":false,"CanDownload":false})
+static MANUAL_PLAYLISTS: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| crate::metadata::facet_id("ManualPlaylistsFolder", "Playlists"));
+
+fn folder_dto(app: &App, id: &str, name: &str) -> Value {
+    json!({
+        "Name":name, "Id":id, "ServerId":app.server_id,
+        "IsFolder":true, "MediaType":"Unknown",
+        "LocationType":"FileSystem", "ChannelId":Value::Null,
+        "DisplayPreferencesId":id, "Etag":id, "Path":"", "SortName":name.to_lowercase(),
+        "DateCreated":"0001-01-01T00:00:00Z", "CanDelete":false, "CanDownload":false,
+        "EnableMediaSourceDisplay":true, "LockData":false, "LockedFields":[],
+        "LocalTrailerCount":0, "SpecialFeatureCount":0,
+        "ProviderIds":{}, "ExternalUrls":[],
+        "ImageTags":{}, "ImageBlurHashes":{}, "BackdropImageTags":[], "Chapters":[],
+        "Genres":[], "GenreItems":[], "People":[], "RemoteTrailers":[], "Studios":[],
+        "Taglines":[], "Tags":[]
+    })
+}
+
+async fn aggregate_root(app: &App, user: &User) -> ApiResult<Value> {
+    let mut root = folder_dto(app, &AGGREGATE, "root");
+    root["Type"] = json!("AggregateFolder");
+    root["ParentId"] = Value::Null;
+    if user.is_admin(app) {
+        root["Path"] = json!(app.root.as_path());
+    }
+    artwork::attach_views(app, user, std::slice::from_mut(&mut root)).await?;
+    Ok(root)
 }
 
 pub(crate) const ROOT: &str = "df669d811b67485585d42af438320d77";
@@ -271,6 +338,7 @@ async fn ignore_unknown_parent(app: &App, query: &mut Browse) -> ApiResult<()> {
 pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
     let id = id.replace('-', "").to_ascii_lowercase();
     if id == *AGGREGATE
+        || id == *MANUAL_PLAYLISTS
         || matches!(id.as_str(), ROOT | playlists::FOLDER | collections::FOLDER)
         || artwork::owner_name(app, &id).await?.is_some()
         || hierarchy::known(app, &id).await?
@@ -303,7 +371,14 @@ async fn root_item(app: &App, user: &User) -> ApiResult<Json<Value>> {
     let [mut root] = root;
     root["Type"] = json!("UserRootFolder");
     root["ParentId"] = Value::Null;
-    root["ChildCount"] = json!(folders(app, user).await?.len());
+    // The playlist view belongs to the server root, not to the user's libraries.
+    let libraries = folders(app, user).await?;
+    root["ChildCount"] = json!(
+        libraries
+            .iter()
+            .filter(|view| view["Id"] != playlists::FOLDER)
+            .count()
+    );
     if let Some(fields) = root.as_object_mut() {
         fields.remove("CollectionType");
         fields.remove("DateLastMediaAdded");
@@ -349,6 +424,9 @@ async fn views(
         check_legacy_user(&user, id)?;
     }
     let views = folders(&app, &user).await?;
+    if views.iter().any(|view| view["Id"] == playlists::FOLDER) {
+        suggestions::materialize_playlist_view(&app).await?;
+    }
     Ok(Json(
         json!({"Items":views, "TotalRecordCount":views.len(), "StartIndex":0}),
     ))
@@ -442,20 +520,106 @@ async fn filters(
 async fn counts(
     State(app): State<App>,
     Extension(user): Extension<User>,
-) -> ApiResult<Json<Value>> {
-    let (artists, albums) = music::counts(&app, &user).await?;
+    Query(params): Query<Vec<(String, String)>>,
+) -> Reply<Json<Value>> {
+    let first = |name: &str| {
+        params
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim())
+            .filter(|value| !value.is_empty())
+    };
+    let favorite = match first("isFavorite") {
+        None => None,
+        Some(v) if v.eq_ignore_ascii_case("true") => Some(true),
+        Some(v) if v.eq_ignore_ascii_case("false") => Some(false),
+        Some(v) => return Err(crate::validation_error("isFavorite", v)),
+    };
+    let user = match first("userId") {
+        Some(v) => {
+            let id = uuid::Uuid::parse_str(v).map_err(|_| crate::validation_error("userId", v))?;
+            if id.is_nil() {
+                user
+            } else {
+                user.counts_user(&app, id).await?
+            }
+        }
+        None => user,
+    };
+    Ok(catalog_counts(&app, &user, favorite).await?)
+}
+
+async fn catalog_counts(app: &App, user: &User, favorite: Option<bool>) -> ApiResult<Json<Value>> {
+    // Favorites are per item, never inherited from tracks or episodes.
+    // Virtual episodes and virtual seasons are not
+    // part of the physical library, even without an isFavorite filter.
     let mut sql = QueryBuilder::new(
-        "SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'), count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode') FROM entries WHERE id NOT IN (SELECT child FROM extras) AND id NOT IN (SELECT alternate FROM video_versions)",
+        "SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'),
+         count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode')
+         FROM entries WHERE id NOT IN (SELECT child FROM extras)
+         AND id NOT IN (SELECT alternate FROM video_versions)
+         AND id NOT IN (SELECT id FROM tmdb_virtual_episodes)
+         AND (kind!='Season' OR EXISTS (SELECT 1 FROM entries ep JOIN items i ON i.id=ep.id WHERE ep.parent_id=entries.id))",
     );
     crate::access::restrict(&mut sql, user.hidden(), "id");
+    if let Some(wanted) = favorite {
+        sql.push(if wanted {
+            " AND id IN ("
+        } else {
+            " AND id NOT IN ("
+        })
+        .push("SELECT item_id FROM progress WHERE favorite AND user_id=")
+        .push_bind(user.id.clone())
+        .push(" UNION ALL SELECT entity_id FROM entity_favorites WHERE user_id=")
+        .push_bind(user.id.clone())
+        .push(")");
+    }
     let (total, movies, songs, series, episodes): (i64, i64, i64, i64, i64) =
         sql.build_query_as().fetch_one(&app.db).await?;
-    let box_sets: i64 = sqlx::query_scalar("SELECT count(*) FROM collections")
+    let (artists, albums) = music::counts(app, user, favorite).await?;
+    let box_sets: i64 = if user.sees_folder(collections::FOLDER) {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM collections c WHERE ?2 IS NULL OR ?2=EXISTS(
+            SELECT 1 FROM entity_favorites WHERE user_id=?1 AND entity_id=c.id)",
+        )
+        .bind(&user.id)
+        .bind(favorite)
         .fetch_one(&app.db)
-        .await?;
+        .await?
+    } else {
+        0
+    };
+    let (visible, lists): (i64, i64) = if user.sees_folder(playlists::FOLDER) {
+        sqlx::query_as(&format!(
+            "SELECT count(*),count(*) FILTER(WHERE ?2 IS NULL OR ?2=favorite)
+            FROM ({})",
+            playlists::VISIBLE
+        ))
+        .bind(&user.id)
+        .bind(favorite)
+        .fetch_one(&app.db)
+        .await?
+    } else {
+        (0, 0)
+    };
+    let (extra, books) = if favorite == Some(true) {
+        (lists + box_sets, 0)
+    } else {
+        let (file_items, books) = files::counts(app, user).await?;
+        let folders = hierarchy::roots(app, Some(user)).await?.len() as i64;
+        // The folder remains visible even when all of its playlists are favorites.
+        if visible > 0 {
+            suggestions::materialize_playlist_view(app).await?;
+        }
+        (
+            file_items + folders + box_sets + lists + i64::from(visible > 0),
+            books,
+        )
+    };
+    let items = total + extra + artists + albums;
     Ok(Json(
-        json!({"ItemCount":total+artists+albums,"ArtistCount":artists,"AlbumCount":albums,
-            "BookCount":0,"BoxSetCount":box_sets,"EpisodeCount":episodes,"MovieCount":movies,
+        json!({"ItemCount":items,"ArtistCount":artists,"AlbumCount":albums,
+            "BookCount":books,"BoxSetCount":box_sets,"EpisodeCount":episodes,"MovieCount":movies,
             "MusicVideoCount":0,"ProgramCount":0,"SeriesCount":series,"SongCount":songs,"TrailerCount":0}),
     ))
 }
@@ -465,7 +629,7 @@ pub struct Item {
     pub id: String,
     name: String,
     kind: String,
-    parent_id: String,
+    pub(crate) parent_id: String,
     series_id: Option<String>,
     series_name: Option<String>,
     season_name: Option<String>,
@@ -478,8 +642,12 @@ pub struct Item {
     metadata: Option<String>,
     extra_kind: Option<String>,
     extra_owner: Option<String>,
+    #[sqlx(default)]
+    extra_dates: Option<String>,
     season_number: Option<i64>,
     episode_number: Option<i64>,
+    #[sqlx(default)]
+    episode_end: Option<i64>,
     child_count: Option<i64>,
     pub container: String,
     pub size: i64,
@@ -498,20 +666,46 @@ pub struct Item {
     episode_counts: Option<(i64, i64)>,
     #[sqlx(default)]
     latest_count: Option<i64>,
-    #[sqlx(default)]
-    latest_parent: Option<String>,
     width: Option<i64>,
     height: Option<i64>,
     sort_name: String,
     year: Option<i64>,
 }
 
+pub(crate) const MP4_ALIASES: &str = "mov,mp4,m4a,3gp,3g2,mj2";
+
 impl Item {
+    // FFmpeg identifies MP4 video by its demuxer names. Playback selects a single alias.
+    pub fn container_names(&self) -> &str {
+        if self.container == "mp4" && self.media_type() == "Video" {
+            MP4_ALIASES
+        } else {
+            &self.container
+        }
+    }
+
     pub fn media_type(&self) -> &'static str {
         match self.kind.as_str() {
             "Audio" => "Audio",
             "Movie" | "Episode" | "Trailer" | "Video" => "Video",
             _ => "Unknown",
+        }
+    }
+
+    pub(crate) async fn parent_user_data(
+        &self,
+        app: &App,
+        user: &User,
+    ) -> ApiResult<Option<Value>> {
+        match self.kind.as_str() {
+            "Episode" => Ok(Some(find(app, user, &self.parent_id).await?.user_data())),
+            "Movie" if user.sees_folder(&self.parent_id) => {
+                let mut data = blank_user_data(&self.parent_id);
+                data["UnplayedItemCount"] =
+                    json!(library_count(app, user, &self.parent_id, true).await?);
+                Ok(Some(data))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -542,29 +736,50 @@ impl Item {
     }
 
     pub fn source(&self, app: &App) -> ApiResult<Value> {
-        if self.child_count.is_some() {
+        self.source_with_order(app).map(|(source, _)| source)
+    }
+
+    pub(crate) fn source_with_order(
+        &self,
+        app: &App,
+    ) -> ApiResult<(Value, crate::streams::StreamOrder)> {
+        if self.child_count.is_some() || (self.kind == "Episode" && self.path.is_none()) {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
         let mut streams: Vec<Value> = serde_json::from_str(&self.streams)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         let attachments = crate::attachments::take(&self.id, &mut streams);
+        let mut order = crate::streams::StreamOrder::default();
         if self.external != "[]" {
-            streams.extend(
-                serde_json::from_str::<Vec<Value>>(&self.external)
-                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
-            );
+            let mut external = serde_json::from_str::<Vec<Value>>(&self.external)
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+            order = crate::streams::StreamOrder::new(&external)?;
+            external.append(&mut streams);
+            streams = external;
+            order.project(&mut streams);
+        }
+        for track in &mut streams {
+            self.describe_subtitle(app, track);
         }
         crate::streams::label(&mut streams);
         streams.iter_mut().for_each(complete_stream);
         let audio = streams
             .iter()
             .find(|stream| stream["Type"] == "Audio")
-            .map(|stream| &stream["Index"]);
+            .map(|stream| stream["Index"].clone());
         let bitrate = self
             .duration_ticks
             .filter(|ticks| *ticks > 0)
             .map(|ticks| i128::from(self.size) * 80_000_000 / i128::from(ticks))
             .and_then(|bitrate| i32::try_from(bitrate).ok());
+        // FFprobe reports no stream bitrate for FLAC. Jellyfin uses the file's in that case.
+        if self.kind == "Audio" {
+            for stream in streams.iter_mut().filter(|s| s["Type"] == "Audio") {
+                if stream["BitRate"].is_null() {
+                    stream["BitRate"] = json!(bitrate);
+                }
+            }
+        }
         // Media source labels identify the file, independent of the edited title.
         let source_name = self
             .path
@@ -586,7 +801,32 @@ impl Item {
         if self.media_type() == "Video" {
             source["VideoType"] = json!("VideoFile");
         }
-        Ok(source)
+        Ok((source, order))
+    }
+
+    /// Jellyfin reports where a sidecar is stored, and how to fetch a subtitle only once playback
+    /// negotiation has a device profile to answer. Uploads live in the database and have no file.
+    fn describe_subtitle(&self, app: &App, track: &mut Value) {
+        let Some(fields) = track.as_object_mut() else {
+            return;
+        };
+        for key in ["DeliveryMethod", "DeliveryUrl", "IsExternalUrl"] {
+            fields.remove(key);
+        }
+        if fields.get("Type").is_some_and(|kind| kind == "Subtitle")
+            && let Some(codec) = fields.get("Codec").and_then(Value::as_str)
+        {
+            let codec = crate::streams::image_codec(codec).to_owned();
+            if codec == "PGSSUB" && crate::subtitles::embedded::holds_images(&self.container) {
+                fields.insert("SupportsExternalStream".to_owned(), json!(true));
+            }
+            fields.insert("Codec".to_owned(), json!(codec));
+        }
+        if let Some(path) = fields.remove("Path").as_ref().and_then(Value::as_str)
+            && !path.starts_with('/')
+        {
+            fields.insert("Path".to_owned(), json!(app.root.join(path)));
+        }
     }
 
     /// Changes whenever the file, its child count or its stored metadata changes.
@@ -614,13 +854,48 @@ impl Item {
     fn absolute_path(&self, app: &App) -> Option<String> {
         let file = app.root.join(self.path.as_ref()?);
         let path = match self.kind.as_str() {
-            "Season" => file.parent()?.to_path_buf(),
-            "Series" => crate::library::show_directory(file.parent()?)
-                .0
-                .to_path_buf(),
+            "Season" => app.root.join(
+                crate::library::place(std::path::Path::new(self.path.as_ref()?).parent()?).season?,
+            ),
+            "Series" => app.root.join(
+                crate::library::place(std::path::Path::new(self.path.as_ref()?).parent()?).show,
+            ),
             _ => file,
         };
         Some(path.to_string_lossy().into_owned())
+    }
+
+    /// The `SortName` Jellyfin derives for numbered items, such as `001 - 0002 - Pilot`. Jelly
+    /// sorts by the numbers themselves, so its stored name holds only the title.
+    fn numbered_sort_name(&self) -> String {
+        let number = |value: Option<i64>, width: usize| {
+            value.map_or(String::new(), |n| format!("{n:0width$} - "))
+        };
+        match self.kind.as_str() {
+            _ if self.extra_kind.is_some() => self.sort_name.clone(),
+            "Audio" => {
+                let tag = |key: &str| self.music.as_ref().and_then(|music| music[key].as_i64());
+                let (disc, track) = (tag("ParentIndexNumber"), tag("IndexNumber"));
+                number(disc, 4) + &number(track, 4) + &self.name
+            }
+            "Episode" => {
+                number(self.season_number, 3) + &number(self.episode_number, 4) + &self.name
+            }
+            "Season" => self
+                .season_number
+                .map_or_else(|| self.sort_name.clone(), |n| format!("{n:04}")),
+            _ => self.sort_name.clone(),
+        }
+    }
+
+    /// A season whose episodes sit directly in the show's folder has no directory of its own.
+    fn lacks_directory(&self) -> bool {
+        self.kind == "Season"
+            && self.path.as_deref().is_none_or(|path| {
+                std::path::Path::new(path)
+                    .parent()
+                    .is_none_or(|dir| crate::library::place(dir).season.is_none())
+            })
     }
 
     /// `Fields` values Jellyfin answers for every item, with an empty list or object when the
@@ -639,7 +914,17 @@ impl Item {
             dto["DateCreated"] = json!(created);
         }
         if wants("SortName") {
-            dto["SortName"] = json!(self.sort_name);
+            dto["SortName"] = json!(self.numbered_sort_name());
+        }
+        if wants("ExternalUrls") && dto.get("ExternalUrls").is_none() {
+            let imdb = dto["ProviderIds"]["Imdb"].as_str();
+            dto["ExternalUrls"] = json!(
+                imdb.map(|id| {
+                    json!({"Name":"IMDb","Url":format!("https://www.imdb.com/title/{id}")})
+                })
+                .into_iter()
+                .collect::<Vec<_>>()
+            );
         }
         if wants("Etag") {
             dto["Etag"] = json!(self.etag());
@@ -657,7 +942,7 @@ impl Item {
             ("RemoteTrailers", json!([])),
             ("ProviderIds", json!({})),
         ];
-        if self.kind == "Movie" {
+        if self.kind == "Movie" && self.extra_kind.is_none() {
             lists.push(("ProductionLocations", json!([])));
         }
         for (field, empty) in lists {
@@ -672,11 +957,10 @@ impl Item {
 
     fn dto(&self, app: &App, user: &User, fields: &str) -> ApiResult<Value> {
         if matches!(self.kind.as_str(), "Person" | "Genre" | "Studio") {
-            let id = crate::metadata::facet_id(&self.kind, &self.name);
-            return Ok(facets::dto(
+            return Ok(facets::library_dto(
                 app,
-                (self.kind.clone(), id, self.name.clone()),
-                false,
+                (&self.kind, &self.name),
+                self.favorite,
             ));
         }
         let detailed = fields == "*";
@@ -684,21 +968,32 @@ impl Item {
             "IsFolder":self.child_count.is_some(), "MediaType":self.media_type(), "LocationType":"FileSystem",
             "ChannelId":Value::Null, "UserData":self.user_data(),"ImageTags":{},
             "ImageBlurHashes":{},"BackdropImageTags":[]});
-        if detailed {
+        if detailed || contains(fields, "ParentId") {
             dto["ParentId"] = json!(self.parent_id);
+        }
+        if detailed {
             dto["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
             dto["CanDelete"] = json!(user.is_admin(app));
-            dto["CanDownload"] = json!(user.can_download(app));
-            dto["Chapters"] = json!([]);
-            dto["DisplayPreferencesId"] = json!(self.id);
+            dto["CanDownload"] = json!(self.child_count.is_none() && user.can_download(app));
+
             dto["EnableMediaSourceDisplay"] = json!(true);
             dto["LockData"] = json!(false);
             dto["LockedFields"] = json!([]);
         }
+        if detailed || contains(fields, "Chapters") {
+            dto["Chapters"] = if self.media_type() == "Video" {
+                app.runtime.chapters(self.duration_ticks)
+            } else {
+                json!([])
+            };
+        }
+        if detailed || contains(fields, "DisplayPreferencesId") {
+            dto["DisplayPreferencesId"] = json!(self.id);
+        }
         if let Some(duration) = self.duration_ticks {
             dto["RunTimeTicks"] = json!(duration);
         }
-        if self.kind == "ManualPlaylistsFolder" {
+        if matches!(self.kind.as_str(), "ManualPlaylistsFolder" | "UserView") {
             dto["CollectionType"] = json!("playlists");
         }
         if self.kind == "BoxSet" {
@@ -765,25 +1060,24 @@ impl Item {
             dto["ProductionYear"] = json!(year);
         }
         self.requested_fields(app, fields, &mut dto);
-        if detailed {
-            if dto.get("ExternalUrls").is_none() {
-                let mut urls = Vec::new();
-                if let Some(imdb) = dto["ProviderIds"]["Imdb"].as_str() {
-                    urls.push(
-                        json!({"Name":"IMDb","Url":format!("https://www.imdb.com/title/{imdb}")}),
-                    );
-                }
-                dto["ExternalUrls"] = json!(urls);
-            }
-            if let Some(studio) = &self.series_studio {
-                dto["SeriesStudio"] = json!(studio);
-            }
+        if detailed && let Some(studio) = &self.series_studio {
+            dto["SeriesStudio"] = json!(studio);
         }
         if let Some(season) = self.season_number {
             dto["SeriesId"] = json!(self.series_id);
             dto["SeriesName"] = json!(self.series_name);
-            dto["IndexNumber"] = json!(self.episode_number.unwrap_or(season));
-            if self.episode_number.is_some() {
+            let episode = self.kind == "Episode";
+            if let Some(number) = if episode {
+                self.episode_number
+            } else {
+                Some(season)
+            } {
+                dto["IndexNumber"] = json!(number);
+            }
+            if let Some(end) = self.episode_end {
+                dto["IndexNumberEnd"] = json!(end);
+            }
+            if episode {
                 dto["SeasonId"] = json!(self.parent_id);
                 dto["SeasonName"] = json!(
                     self.season_name
@@ -793,11 +1087,55 @@ impl Item {
                 dto["ParentIndexNumber"] = json!(season);
             }
         }
+        if self.lacks_directory() && self.path.is_some() {
+            dto["LocationType"] = json!("Virtual");
+            if let Some(fields) = dto.as_object_mut() {
+                fields.remove("Path");
+                fields
+                    .entry("CanDelete")
+                    .and_modify(|value| *value = json!(false));
+            }
+        }
+        if matches!(self.kind.as_str(), "Episode" | "Season") && self.path.is_none() {
+            dto["LocationType"] = json!("Virtual");
+            if detailed {
+                dto["CanDownload"] = json!(false);
+                dto["CanDelete"] = json!(false);
+                dto["PlayAccess"] = json!("None");
+            }
+            if self.kind == "Episode" {
+                if detailed || contains(fields, "MediaSources") {
+                    dto["MediaSources"] = json!([]);
+                }
+                if detailed || contains(fields, "MediaStreams") {
+                    dto["MediaStreams"] = json!([]);
+                }
+                return Ok(dto);
+            }
+        }
         if let Some(kind) = &self.extra_kind {
             extras::describe(&mut dto, kind);
+            // A trailer or extra without its own dates carries those of the title it belongs to.
+            let dates: Value = serde_json::from_str(self.extra_dates.as_deref().unwrap_or("null"))
+                .unwrap_or_default();
+            for key in ["PremiereDate", "ProductionYear"] {
+                if dto[key].is_null() && !dates[key].is_null() {
+                    dto[key] = dates[key].clone();
+                }
+            }
+            if let Some(fields) = dto.as_object_mut() {
+                fields.retain(|key, value| {
+                    !value.is_null() || !matches!(key.as_str(), "PremiereDate" | "ProductionYear")
+                });
+            }
         }
         if let Some(count) = self.child_count {
-            if self.kind == "Playlist" || detailed || contains(fields, "ChildCount") {
+            if self.kind == "Playlist"
+                || detailed
+                || contains(fields, "ChildCount")
+                || (self.kind == "Season"
+                    && (contains(fields, "RecursiveItemCount") || contains(fields, "ItemCounts")))
+            {
                 dto["ChildCount"] = json!(count);
             } else if let Some(episodes) = self.latest_count {
                 dto["ChildCount"] = json!(episodes);
@@ -806,12 +1144,18 @@ impl Item {
                 dto["DateLastMediaAdded"] = dto["DateCreated"].clone();
             }
             if detailed || contains(fields, "RecursiveItemCount") {
-                dto["RecursiveItemCount"] =
-                    json!(self.episode_counts.map_or(0, |(total, _)| total));
+                dto["RecursiveItemCount"] = json!(self.episode_counts.map_or(
+                    if matches!(self.kind.as_str(), "MusicAlbum" | "MusicArtist") {
+                        count
+                    } else {
+                        0
+                    },
+                    |(total, _)| total
+                ));
             }
             return Ok(dto);
         }
-        dto["Container"] = json!(self.container);
+        dto["Container"] = json!(self.container_names());
         if self.media_type() == "Video" {
             dto["VideoType"] = json!("VideoFile");
             if detailed {
@@ -827,7 +1171,8 @@ impl Item {
         {
             let source = self.source(app)?;
             if previews && let Some(streams) = source["MediaStreams"].as_array() {
-                let manifest = crate::trickplay::manifest(&self.id, self.duration_ticks, streams);
+                let manifest =
+                    crate::trickplay::manifest(app, &self.id, self.duration_ticks, streams);
                 if !manifest.is_null() {
                     dto["Trickplay"] = manifest;
                 }
@@ -851,6 +1196,28 @@ pub(super) fn blank_user_data(id: &str) -> Value {
 /// Fills the `MediaStream` fields Jellyfin always sends, which the Kotlin SDK requires. Streams
 /// are stored as the scan described them, so older rows lack the newer fields.
 fn complete_stream(stream: &mut Value) {
+    if stream["AudioSpatialFormat"].is_null() {
+        stream["AudioSpatialFormat"] = json!("None");
+    }
+    if stream["Type"] == "Video" {
+        // FFprobe occasionally reports a nominal 1000 fps for variable-rate files.
+        for key in ["AverageFrameRate", "RealFrameRate"] {
+            if let Some(rate) = stream[key]
+                .as_f64()
+                .filter(|n| n.fract() == 0.0 && *n > 0.0 && *n <= u32::MAX as f64)
+            {
+                stream[key] = json!(rate as u32);
+            }
+        }
+        stream["ReferenceFrameRate"] = if stream["AverageFrameRate"]
+            .as_f64()
+            .is_some_and(|n| n < 1000.)
+        {
+            stream["AverageFrameRate"].clone()
+        } else {
+            stream["RealFrameRate"].clone()
+        };
+    }
     for key in [
         "IsOriginal",
         "IsTextSubtitleStream",
@@ -875,6 +1242,9 @@ fn complete_stream(stream: &mut Value) {
                 .map_or(8, |bits| bits.parse::<i32>().unwrap_or(8));
             stream["BitDepth"] = json!(depth);
         }
+    }
+    if let Some(fields) = stream.as_object_mut() {
+        fields.retain(|_, v| !v.is_null());
     }
 }
 
@@ -1084,6 +1454,11 @@ struct Browse {
     name_starts_with: String,
     #[serde(alias = "GroupItems")]
     group_items: Option<bool>,
+    #[serde(alias = "CollapseBoxSetItems")]
+    collapse_box_set_items: Option<bool>,
+    /// The ids left once collections stand in for their titles, set by `collections::group`.
+    #[serde(skip)]
+    grouped: Option<String>,
 }
 
 impl Browse {
@@ -1094,7 +1469,11 @@ impl Browse {
             "random" => "random()",
             "runtime" => "duration_ticks",
             "productionyear" => {
-                "coalesce(metadata.summary->>'ProductionYear',(SELECT year FROM entries WHERE id=entry.id),(SELECT year FROM music_tracks WHERE item_id=entry.id),(SELECT min(year) FROM music_tracks WHERE album_id=entry.id))"
+                "coalesce(metadata.summary->>'ProductionYear',(SELECT year FROM entries WHERE id=entry.id),(SELECT year FROM music_tracks WHERE item_id=entry.id),(SELECT min(year) FROM music_tracks WHERE album_id=entry.id),
+                    CASE WHEN entry.kind='BoxSet' THEN (SELECT CASE WHEN min(m.summary->>'PremiereDate') IS NOT NULL
+                        THEN CAST(substr(min(m.summary->>'PremiereDate'),1,4) AS INTEGER)
+                        WHEN count(coalesce(m.summary->>'ProductionYear',e.year))=count(*) THEN min(coalesce(m.summary->>'ProductionYear',e.year)) END
+                    FROM collection_items c JOIN entries e ON e.id=c.entry_id LEFT JOIN metadata m ON m.owner=e.id WHERE c.collection_id=entry.id) END)"
             }
             "artist" => "(SELECT artist FROM music_tracks WHERE item_id=entry.id) COLLATE NOCASE",
             "albumartist" => {
@@ -1105,7 +1484,10 @@ impl Browse {
             }
             "communityrating" => "metadata.summary->>'CommunityRating'",
             "premieredate" => {
-                "coalesce(metadata.summary->>'PremiereDate',(metadata.summary->>'ProductionYear') || '-01-01T00:00:00Z')"
+                "coalesce(metadata.summary->>'PremiereDate',(metadata.summary->>'ProductionYear') || '-01-01T00:00:00Z',
+                    CASE WHEN entry.kind='BoxSet' THEN (SELECT coalesce(min(m.summary->>'PremiereDate'),
+                        CASE WHEN count(coalesce(m.summary->>'ProductionYear',e.year))=count(*) THEN min(coalesce(m.summary->>'ProductionYear',e.year)) || '-01-01T00:00:00Z' END)
+                    FROM collection_items c JOIN entries e ON e.id=c.entry_id LEFT JOIN metadata m ON m.owner=e.id WHERE c.collection_id=entry.id) END)"
             }
             "playcount" => "coalesce(progress.play_count,0)",
             "isplayed" => "coalesce(progress.played,0)",
@@ -1281,15 +1663,26 @@ enum Page {
     Similar { id: String, kind: String },
 }
 
+// Only derived entities need the extra lookup. Keep the common file path
+// on the already joined progress row.
+fn favorite_value(sql: &mut QueryBuilder<'_, Sqlite>, user: &User) {
+    sql.push(
+        " CASE WHEN entry.kind IN ('Series','Season','MusicArtist','MusicAlbum','MusicGenre','Genre','Person','Studio','Playlist','BoxSet') THEN EXISTS(
+        SELECT 1 FROM entity_favorites ef WHERE ef.entity_id=entry.id AND ef.user_id=",
+    )
+    .push_bind(user.id.clone())
+    .push(") ELSE coalesce(progress.favorite,0) END");
+}
+
 const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
     CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id)
-    WHEN entry.kind IN ('Playlist','ManualPlaylistsFolder','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
+    WHEN entry.kind IN ('Playlist','ManualPlaylistsFolder','UserView','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
     items.mtime_ns,
     (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
-    coalesce(position,0) position, coalesce(played,0) played, coalesce(favorite,0) favorite,
+    coalesce(position,0) position, coalesce(played,0) played,
     coalesce(play_count,0) play_count,last_played,rating,
     (EXISTS(SELECT 1 FROM json_each(items.streams) WHERE value->>'Type'='Subtitle')
         OR EXISTS(SELECT 1 FROM subtitles WHERE owner=entry.id)) has_subtitles,
@@ -1302,21 +1695,29 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
         WHERE json_extract(value,'$.Type')='Video' LIMIT 1) width,
     (SELECT json_extract(value,'$.Height') FROM json_each(items.streams)
         WHERE json_extract(value,'$.Type')='Video' LIMIT 1) height,
-    entry.sort_name sort_name,(SELECT year FROM entries WHERE id=entry.id) year,CASE WHEN entry.kind IN ('Season','Series')
+    entry.sort_name sort_name,(SELECT year FROM entries WHERE id=entry.id) year,(SELECT episode_end FROM entries WHERE id=entry.id) episode_end,CASE WHEN entry.kind IN ('Season','Series')
         THEN (SELECT min(added) FROM items WHERE id IN
             (SELECT id FROM entries WHERE series_id=entry.id OR parent_id=entry.id))
+        WHEN entry.kind='BoxSet' THEN (SELECT created FROM collections WHERE id=entry.id)
         ELSE items.added END added,";
 
-const STREAMS: &str = "streams, (SELECT json_group_array(json(stream) ORDER BY stream_index)
+const STREAMS: &str =
+    "streams, (SELECT json_group_array(json_set(stream, '$.Path', path) ORDER BY stream_index)
     FROM subtitles WHERE owner=entry.id) external";
 
 const EXTRA_COLUMNS: &str = "(SELECT kind FROM extras WHERE child=entry.id) extra_kind,
-    (SELECT owner FROM extras WHERE child=entry.id) extra_owner,";
+    (SELECT owner FROM extras WHERE child=entry.id) extra_owner,
+    (SELECT json_object('PremiereDate',m.summary->>'PremiereDate',
+            'ProductionYear',coalesce(m.summary->>'ProductionYear',e.year))
+        FROM extras x JOIN entries e ON e.id=x.owner LEFT JOIN metadata m ON m.owner=x.owner
+        WHERE x.child=entry.id) extra_dates,";
 
 enum Projection {
     Items,
     /// Bare entry ids, for scoping another query.
     Ids,
+    /// What `latest` needs to group new items.
+    Latest,
     Count,
     YearCount,
     Languages,
@@ -1375,7 +1776,7 @@ fn episode_state(
         .push(
             " WHERE ep.kind='Episode' AND (ep.parent_id=entry.id OR ep.series_id=entry.id)
               AND ep.id NOT IN (SELECT child FROM extras)
-              AND ep.id NOT IN (SELECT alternate FROM video_versions)",
+              AND ep.id NOT IN (SELECT id FROM tmdb_virtual_episodes) AND ep.id NOT IN (SELECT alternate FROM video_versions)",
         );
     crate::access::restrict(sql, user.hidden(), "ep.id");
     sql.push(") ELSE ").push(leaf).push(" END)");
@@ -1389,12 +1790,6 @@ fn filtered(
 ) -> QueryBuilder<'static, Sqlite> {
     let groups = music::groups(query, page);
     let mut sql = QueryBuilder::new("");
-    let grouped = matches!(page, Page::Latest)
-        && query.group_items != Some(false)
-        && matches!(projection, Projection::Items);
-    if grouped {
-        sql.push("SELECT * FROM (");
-    }
     if groups {
         music::catalog(&mut sql, query, user);
     }
@@ -1403,6 +1798,11 @@ fn filtered(
         Projection::Count => "SELECT count(*)",
         Projection::YearCount => "SELECT count(*) + coalesce(sum(links.extra),0)",
         Projection::Ids => "SELECT entry.id",
+        Projection::Latest => {
+            "SELECT entry.id,entry.series_id series,coalesce(items.added,0) added,
+                CASE entry.kind WHEN 'Episode' THEN entry.parent_id END season,
+                (SELECT album_id FROM music_tracks WHERE item_id=entry.id) album"
+        }
         Projection::Languages => "SELECT DISTINCT tracks.kind, tracks.language",
         Projection::Facets => "SELECT facet.kind,min(facet.entity_id),min(facet.name)",
         Projection::FilterOptions => "SELECT DISTINCT facet.kind,facet.entity_id,facet.name",
@@ -1410,6 +1810,8 @@ fn filtered(
     });
     let items = matches!(projection, Projection::Items);
     if items {
+        favorite_value(&mut sql, user);
+        sql.push(" AS favorite,");
         let (metadata, streams) = item_columns(&query.fields);
         sql.push(
             if query.hierarchy.global_suggestions
@@ -1422,11 +1824,6 @@ fn filtered(
             },
         );
         sql.push(metadata).push(streams);
-        if grouped {
-            sql.push(", ").push(latest::PARENT).push(" AS latest_parent, count(*) OVER family AS latest_count,
-                row_number() OVER (family ORDER BY items.added DESC,items.mtime_ns DESC,entry.season_number DESC,
-                    entry.episode_number DESC,entry.sort_name DESC,entry.id) AS latest_rank");
-        }
     }
     let resume = matches!(page, Page::Resume) || contains(&query.filters, "IsResumable");
     let favorite = query
@@ -1442,7 +1839,7 @@ fn filtered(
         " FROM entries entry"
     });
     match projection {
-        Projection::Items | Projection::Ids => sql.push(
+        Projection::Items | Projection::Ids | Projection::Latest => sql.push(
             " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id",
         ),
         Projection::Languages => sql.push(" JOIN track_languages tracks ON tracks.owner=entry.id"),
@@ -1486,6 +1883,15 @@ fn filtered(
             " AND seed.kind IN ('Genre','Tag','Studio','Person') GROUP BY candidate.owner)
             related ON related.owner=entry.id",
         );
+    }
+    if let Some(ids) = &query.grouped {
+        // The ids already passed every filter. Like Jellyfin 12.4, names filter after grouping,
+        // and by sort name, so a collection answers for the letter its own name starts with.
+        sql.push(" WHERE entry.id IN (SELECT value FROM json_each(")
+            .push_bind(ids.clone())
+            .push("))");
+        name_filters(&mut sql, query, "entry.sort_name", "entry.sort_name");
+        return sql;
     }
     sql.push(" WHERE entry.id NOT IN (SELECT alternate FROM video_versions)");
     crate::access::restrict(&mut sql, user.hidden(), "entry.id");
@@ -1539,7 +1945,9 @@ fn filtered(
         }
     }
     if let Some(value) = favorite {
-        sql.push(" AND coalesce(favorite,0)=").push_bind(value);
+        sql.push(" AND ");
+        favorite_value(&mut sql, user);
+        sql.push("=").push_bind(value);
     }
     if let Some(value) = played {
         let leaf = if query.hierarchy.nodes.is_empty() {
@@ -1639,28 +2047,12 @@ fn filtered(
         }
     }
     if matches!(projection, Projection::Items | Projection::Count) {
-        for (value, op) in [
-            (&query.name_starts_with_or_greater, ">="),
-            (&query.name_less_than, "<"),
-        ] {
-            if !value.is_empty() {
-                let name = if query.hierarchy.nodes.is_empty() {
-                    "entry.name"
-                } else {
-                    query.sort_column("sortname")
-                };
-                sql.push(" AND ")
-                    .push(name)
-                    .push(" COLLATE NOCASE ")
-                    .push(op)
-                    .push_bind(value.clone());
-            }
-        }
-        if !query.name_starts_with.is_empty() {
-            sql.push(" AND instr(lower(entry.name),lower(")
-                .push_bind(query.name_starts_with.clone())
-                .push("))=1");
-        }
+        let range = if query.hierarchy.nodes.is_empty() {
+            "entry.name"
+        } else {
+            query.sort_column("sortname")
+        };
+        name_filters(&mut sql, query, range, "entry.name");
     }
     if !query.search_term.is_empty() {
         if query.search_term.chars().nth(2).is_some() {
@@ -1692,12 +2084,36 @@ fn filtered(
         sql.push(predicate);
         facets::in_list(&mut sql, values, ',', true);
     }
-    if grouped {
-        sql.push(" WINDOW family AS (PARTITION BY coalesce(")
-            .push(latest::PARENT)
-            .push(", entry.id))) WHERE latest_rank=1");
-    }
     sql
+}
+
+/// `nameStartsWithOrGreater` and `nameLessThan` compare `range`; `nameStartsWith` is a prefix
+/// of `prefix`.
+fn name_filters(
+    sql: &mut QueryBuilder<'static, Sqlite>,
+    query: &Browse,
+    range: &str,
+    prefix: &str,
+) {
+    for (value, op) in [
+        (&query.name_starts_with_or_greater, ">="),
+        (&query.name_less_than, "<"),
+    ] {
+        if !value.is_empty() {
+            sql.push(" AND ")
+                .push(range)
+                .push(" COLLATE NOCASE ")
+                .push(op)
+                .push_bind(value.clone());
+        }
+    }
+    if !query.name_starts_with.is_empty() {
+        sql.push(" AND instr(lower(")
+            .push(prefix)
+            .push("),lower(")
+            .push_bind(query.name_starts_with.clone())
+            .push("))=1");
+    }
 }
 
 async fn episode_counts(
@@ -1724,7 +2140,7 @@ async fn episode_counts(
         .push(" WHERE entry.id IN (SELECT value FROM json_each(");
     sql.push_bind(json!(ids).to_string()).push(
         ")) AND ep.id NOT IN (SELECT child FROM extras)
-         AND ep.id NOT IN (SELECT alternate FROM video_versions)",
+         AND ep.id NOT IN (SELECT id FROM tmdb_virtual_episodes) AND ep.id NOT IN (SELECT alternate FROM video_versions)",
     );
     crate::access::restrict(&mut sql, user.hidden(), "ep.id");
     sql.push(" GROUP BY entry.id");
@@ -1837,9 +2253,16 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     {
         return Ok(Json(result));
     }
+    if matches!(page, Page::Library) {
+        facets::prepare(app, user, &mut query).await?;
+    }
     item_filters::resolve_ratings(app, &mut query).await?;
     let term = search_key(&query.search_term);
     query.search_term = term;
+    let mut tx = app.db.begin().await?;
+    if matches!(page, Page::Library) {
+        collections::group(&mut tx, user, &mut query, &page).await?;
+    }
     let adjacent = matches!(page, Page::Episodes | Page::Seasons | Page::Library)
         .then_some(query.adjacent_to.as_str())
         .filter(|s| !s.is_empty());
@@ -1857,8 +2280,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     let sort = match page {
         Page::Similar { .. } => "related.score DESC,entry.sort_name",
         // A first scan indexes every file in the same second; the file time breaks the tie.
-        Page::Latest if query.group_items != Some(false) => latest::ORDER,
-        Page::Latest => latest::LEAF_ORDER,
+        Page::Latest => latest::ORDER,
         Page::Resume => "last_played DESC",
         Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
         Page::Hints => "entry.sort_name",
@@ -1919,12 +2341,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     let page_limit = window.map_or(limit, |end| {
         limit.min(end.saturating_sub(query.start_index))
     });
-    if matches!(page, Page::Latest) && query.group_items != Some(false) {
-        sql.push(", id");
-    } else {
-        sql.push(", entry.id");
-    }
-    let mut tx = app.db.begin().await?;
+    sql.push(", entry.id");
     let mut anchored_total = None;
     if anchored {
         // Resolve anchors on the ordered, filtered list before applying StartIndex.
@@ -1947,11 +2364,13 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             .push(" OFFSET ")
             .push_bind(query.start_index);
     }
-    let mut rows = sql.build_query_as::<Item>().fetch_all(&mut *tx).await?;
-    if matches!(page, Page::Latest) && query.group_items != Some(false) {
-        latest::hydrate(&mut tx, user, &query, &mut rows).await?;
-    }
+    let mut rows = if matches!(page, Page::Latest) && query.group_items != Some(false) {
+        latest::load(&mut tx, user, &query, limit as usize).await?
+    } else {
+        sql.build_query_as::<Item>().fetch_all(&mut *tx).await?
+    };
     music::attach(&mut tx, user, rows.iter_mut()).await?;
+    attach_gains(&mut tx, rows.iter_mut()).await?;
     episode_counts(&mut tx, user, &mut rows).await?;
     if !query.hierarchy.nodes.is_empty() {
         hierarchy::hydrate(&mut tx, user, &mut rows).await?;
@@ -1978,7 +2397,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
     collections::attach(&mut tx, app, user, &query.fields, &mut items).await?;
-    if contains(&query.fields, "Genres") {
+    if query.fields == "*" || contains(&query.fields, "Genres") {
         hierarchy::playlist_genres(&mut tx, user, &mut items).await?;
     }
     tx.commit().await?;
@@ -1990,6 +2409,9 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         }
     }
     crate::versions::attach(app, user, &mut items).await?;
+    if contains(&query.fields, "MediaSources") || contains(&query.fields, "MediaStreams") {
+        crate::playback::catalog_tracks(app, user, &mut items).await?;
+    }
     if contains(&query.fields, "LocalTrailerCount") {
         for item in &mut items {
             extras::counts(app, item).await?;
@@ -2213,6 +2635,13 @@ async fn list(
         }
         query.parent_id.clear();
     }
+    if query
+        .parent_id
+        .replace('-', "")
+        .eq_ignore_ascii_case(&MANUAL_PLAYLISTS)
+    {
+        query.parent_id = playlists::FOLDER.to_owned();
+    }
     hierarchy::prepare(&app, &user, &mut query).await?;
     if query.include_item_types.eq_ignore_ascii_case("Playlist")
         || query.parent_id.replace('-', "") == playlists::FOLDER
@@ -2322,9 +2751,34 @@ async fn resume(
     browse(&app, &user, query, Page::Resume).await
 }
 
+/// Adds the gains the Audio Normalization task measured to tracks and albums.
+async fn attach_gains<'a>(
+    db: &mut sqlx::SqliteConnection,
+    rows: impl Iterator<Item = &'a mut Item>,
+) -> ApiResult<()> {
+    let mut rows: Vec<_> = rows
+        .filter(|i| matches!(i.kind.as_str(), "Audio" | "MusicAlbum") && i.extra_kind.is_none())
+        .collect();
+    let ids: Vec<_> = rows
+        .iter()
+        .map(|i| (i.id.clone(), i.kind == "MusicAlbum"))
+        .collect();
+    let gains = crate::normalization::gains(db, &ids).await?;
+    for item in &mut rows {
+        if let Some(fields) = gains.get(&item.id) {
+            let music = item.music.get_or_insert_with(|| json!({}));
+            for (key, value) in fields {
+                music[key] = value.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     let mut sql = QueryBuilder::new(COLUMNS);
-    sql.push(EXTRA_COLUMNS);
+    favorite_value(&mut sql, user);
+    sql.push(" AS favorite,").push(EXTRA_COLUMNS);
     sql.push("metadata.details metadata,").push(STREAMS).push(" FROM entries entry LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id LEFT JOIN progress ON item_id=entry.id AND user_id=")
         .push_bind(&user.id)
         .push(" WHERE entry.id=")
@@ -2338,6 +2792,7 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     if item.kind == "Audio" {
         music::attach(&mut db, user, std::iter::once(&mut item)).await?;
+        attach_gains(&mut db, std::iter::once(&mut item)).await?;
     }
     episode_counts(&mut db, user, std::slice::from_mut(&mut item)).await?;
     Ok(item)
@@ -2487,11 +2942,15 @@ async fn ancestors(
             if let Some(last) = ancestors.last_mut() {
                 last["ParentId"] = node["id"].clone();
             }
-            ancestors.push(json!({"Id":node["id"], "Name":node["name"],"ServerId":app.server_id,
-                "ParentId":AGGREGATE.as_str(), "Type":"Folder","IsFolder":true,"MediaType":"Unknown",
-                "LocationType":"FileSystem","ImageTags":{}}));
+            let name = node["name"].as_str().unwrap();
+            let mut folder = folder_dto(&app, node["id"].as_str().unwrap(), name);
+            folder["Type"] = json!("Folder");
+            folder["Path"] = json!(app.root.join(name));
+            folder["ParentId"] = json!(AGGREGATE.as_str());
+            folder["CanDelete"] = json!(user.is_admin(&app));
+            ancestors.push(folder);
         }
-        ancestors.push(aggregate_root(&app));
+        ancestors.push(aggregate_root(&app, &user).await?);
         return Ok(Json(ancestors));
     }
     artwork::attach(&app, &mut ancestors).await?;
@@ -2521,8 +2980,34 @@ async fn detail(
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
+    item_detail(app, user, id).await
+}
+
+async fn item_detail(app: App, user: User, id: String) -> ApiResult<Json<Value>> {
     if id.replace('-', "").eq_ignore_ascii_case(&AGGREGATE) {
-        return Ok(Json(aggregate_root(&app)));
+        let mut root = aggregate_root(&app, &user).await?;
+        let media = Browse {
+            recursive: true,
+            include_item_types: "Movie,Episode,Audio".into(),
+            limit: Some(0),
+            ..Default::default()
+        };
+        let Json(page) = browse(&app, &user, media, Page::Library).await?;
+        let children = hierarchy::roots(&app, Some(&user)).await?.len()
+            + usize::from(playlists::has_visible(&app, &user).await?);
+        root["ChildCount"] = json!(children);
+        root["RecursiveItemCount"] = page["TotalRecordCount"].clone();
+        root["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
+        root["UserData"] = blank_user_data(&AGGREGATE);
+        return Ok(Json(root));
+    }
+    if id.replace('-', "").eq_ignore_ascii_case(&MANUAL_PLAYLISTS)
+        && user.sees_folder(playlists::FOLDER)
+    {
+        let mut folder =
+            view_dto(&app, &user, (&MANUAL_PLAYLISTS, "Playlists", "playlists")).await?;
+        folder["Type"] = json!("ManualPlaylistsFolder");
+        return Ok(Json(folder));
     }
     if id.replace('-', "") == ROOT {
         return root_item(&app, &user).await;
@@ -2538,7 +3023,13 @@ async fn detail(
         return Ok(Json(folder));
     }
     let mut item = match find(&app, &user, &id).await {
-        Ok(item) => item.dto(&app, &user, "*")?,
+        Ok(item) => {
+            let mut dto = item.dto(&app, &user, "*")?;
+            if item.kind == "Audio" {
+                music::attach_people(&mut dto);
+            }
+            dto
+        }
         Err(ApiError(StatusCode::NOT_FOUND)) => {
             if let Some(folder) = hierarchy::detail(&app, &user, &id).await? {
                 return Ok(Json(folder));
@@ -2551,11 +3042,14 @@ async fn detail(
             {
                 return Ok(Json(folder));
             }
-            if let Some(playlist) = playlists::detail(&app, &user, &id).await? {
-                return Ok(playlist);
+            if let Some(Json(playlist)) = playlists::detail(&app, &user, &id).await? {
+                return hierarchy::complete(&app, &user, playlist).await.map(Json);
             }
-            if let Some(collection) = collections::detail(&app, &user, &id).await? {
-                return Ok(collection);
+            if let Some(Json(collection)) = collections::detail(&app, &user, &id).await? {
+                return hierarchy::complete(&app, &user, collection).await.map(Json);
+            }
+            if let Some(year) = years::by_id(&app, &user, &id).await? {
+                return Ok(Json(year));
             }
             if let Some(group) = music::detail(&app, &user, &id, true).await? {
                 return Ok(group);
@@ -2568,6 +3062,7 @@ async fn detail(
         Err(error) => return Err(error),
     };
     crate::versions::attach(&app, &user, std::slice::from_mut(&mut item)).await?;
+    crate::playback::catalog_tracks(&app, &user, std::slice::from_mut(&mut item)).await?;
     extras::counts(&app, &mut item).await?;
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
     let image_tag = item["ImageTags"]["Primary"]
@@ -2590,7 +3085,57 @@ pub async fn user_data(
     if let Some(id) = &query.user_id {
         check_legacy_user(&user, id)?;
     }
-    Ok(Json(find(&app, &user, &id).await?.user_data()))
+    item_user_data(&app, &user, &id).await
+}
+
+pub(crate) async fn item_user_data(app: &App, user: &User, id: &str) -> ApiResult<Json<Value>> {
+    match find(app, user, id).await {
+        Ok(item) => Ok(Json(item.user_data())),
+        Err(ApiError(StatusCode::NOT_FOUND)) => entity_user_data(app, user, id).await.map(Json),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) async fn entity_user_data(app: &App, user: &User, id: &str) -> ApiResult<Value> {
+    if let Some(Json(mut item)) = music::detail(app, user, id, false).await? {
+        return Ok(item["UserData"].take());
+    }
+    if let Some(data) = playlists::favorite_data(app, user, id).await? {
+        return Ok(data);
+    }
+    if let Some(data) = collections::favorite_data(app, user, id).await? {
+        return Ok(data);
+    }
+    facets::favorite_data(app, user, id)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))
+}
+
+/// Called when no physical item was updated. Resolve permissions before
+/// inserting a favorite so unknown or hidden IDs cannot create state.
+pub(crate) async fn favorite_entity(app: &App, user: &User, id: &str, set: bool) -> ApiResult<()> {
+    let id = id.replace('-', "").to_ascii_lowercase();
+    let visible = match find(app, user, &id).await {
+        Ok(item) => matches!(item.kind.as_str(), "Series" | "Season"),
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            entity_user_data(app, user, &id).await?;
+            true
+        }
+        Err(error) => return Err(error),
+    };
+    if !visible {
+        return Err(ApiError(StatusCode::NOT_FOUND));
+    }
+    sqlx::query(
+        "INSERT INTO entity_preferences(user_id,entity_id,favorite) VALUES(?,?,?)
+        ON CONFLICT(user_id,entity_id) DO UPDATE SET favorite=excluded.favorite",
+    )
+    .bind(&user.id)
+    .bind(id)
+    .bind(set)
+    .execute(&app.db)
+    .await?;
+    Ok(())
 }
 
 #[derive(Deserialize, Default)]
@@ -2691,14 +3236,9 @@ async fn save_data(
     .execute(&app.db)
     .await?;
     if result.rows_affected() == 0 {
-        return Err(ApiError(StatusCode::NOT_FOUND));
+        let set = update.is_favorite.ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        favorite_entity(&app, &user, &id, set).await?;
     }
     crate::sessions::user_data_changed(&app, &user, &id).await?;
-    user_data(
-        State(app),
-        Extension(user),
-        Path(id),
-        Query(UserQuery::default()),
-    )
-    .await
+    item_user_data(&app, &user, &id).await
 }

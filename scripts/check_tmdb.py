@@ -173,8 +173,11 @@ def run(check, directory):
             get(remote + 'Apply/' + tv['Id'], data={'ProviderIds': {'Tmdb': '21'}}, status=204)
             assert get('/Items/' + tv['Id'])['Name'] == 'The Show'
             for path in [season_path, episode_path]:
-                provider, = get(path + '/RemoteImages/Providers')
-                assert provider == {'Name': 'TheMovieDb', 'SupportedImages': ['Primary']}
+                names = ['TheMovieDb']
+                if path == episode_path:
+                    names.append('The Open Movie Database')
+                assert get(path + '/RemoteImages/Providers') == [
+                    {'Name': name, 'SupportedImages': ['Primary']} for name in names]
                 image, = get(path + '/RemoteImages?type=Primary')['Images']
                 assert image['Language'] == 'es'
                 assert not get(path + '/RemoteImages?type=Backdrop')['Images']
@@ -214,7 +217,7 @@ def run(check, directory):
                 time.sleep(0.05)
             assert {item['Name'] for item in episodes} == {'Amanecer', 'Noche', 'Local episode'}
             assert not any(path.endswith(('/episode/1', '/episode/3', '/season/1')) for path, _, _ in log)
-            assert get('/Items?searchTerm=twin')['Items'][0]['Name'] == 'Twin (2024)'
+            assert get('/Items?searchTerm=twin')['Items'][0]['Name'] == 'Twin'
             assert all('Local' not in str(params) and auth is None for _, params, auth in log)
         gateway.shutdown()
         worker.join()

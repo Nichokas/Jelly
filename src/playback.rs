@@ -1,5 +1,6 @@
 mod profiles;
 mod tracks;
+use profiles::Delivery;
 
 use crate::{
     ApiError, ApiResult, App,
@@ -48,6 +49,8 @@ pub fn routes() -> Router<App> {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase")]
 struct Options {
+    #[serde(alias = "userId")]
+    user_id: Option<String>,
     #[serde(alias = "enableDirectPlay")]
     enable_direct_play: Option<bool>,
     #[serde(alias = "enableTranscoding")]
@@ -104,6 +107,8 @@ struct Profile {
     protocol: Option<String>,
     max_audio_channels: Option<String>,
     min_segments: Option<Value>,
+    enable_subtitles_in_manifest: Option<bool>,
+    enable_audio_vbr_encoding: Option<bool>,
 }
 
 impl Profile {
@@ -144,13 +149,24 @@ struct Client {
     token: Option<String>,
 }
 
+fn capped_bitrate(client: Option<u64>, remote_limit: u64) -> Option<u64> {
+    match (client, remote_limit) {
+        (_, 0) => client,
+        (Some(requested), cap) => Some(requested.min(cap)),
+        (None, cap) => Some(cap),
+    }
+}
+
 async fn info(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     State(app): State<App>,
     Extension(user): Extension<User>,
-    token: Option<Extension<crate::auth::AccessToken>>,
-    headers: axum::http::HeaderMap,
+    (token, headers): (
+        Option<Extension<crate::auth::AccessToken>>,
+        axum::http::HeaderMap,
+    ),
     Path(id): Path<String>,
-    Query(query): Query<Options>,
+    Query(mut query): Query<Options>,
     body: Option<Json<Options>>,
 ) -> crate::Reply<Json<Value>> {
     let options = body.unwrap_or_default().0;
@@ -190,6 +206,13 @@ async fn info(
         return Err(crate::exception(StatusCode::BAD_REQUEST));
     }
     let selected = selected.map(|id| id.replace('-', ""));
+    if !crate::in_network(peer.ip().to_canonical()) {
+        let requested = query
+            .max_streaming_bitrate
+            .or(options.max_streaming_bitrate)
+            .or_else(|| options.device_profile.as_ref()?.max_streaming_bitrate);
+        query.max_streaming_bitrate = capped_bitrate(requested, app.runtime.remote_limit());
+    }
     let config = user.configuration(&app).await?;
     let mut sources = Vec::new();
     if selected.as_ref().is_none_or(|id| id == &item.id)
@@ -211,7 +234,29 @@ async fn info(
             }
         }
     }
+    // A nonexistent requested account has no preferred tracks. Authorization
+    // and playback rights still come from the authenticated caller.
+    if let Some(target) = query.user_id.as_ref().or(options.user_id.as_ref())
+        && catalog::unknown_user(&app, &user, target).await?
+    {
+        sources.iter_mut().for_each(forget_preferences);
+    }
     Ok(playback_response(sources, client.session))
+}
+
+/// Removes the default tracks and scores that follow a user's language preferences from a
+/// media source, or from an item that carries its own `MediaStreams`.
+pub(crate) fn forget_preferences(source: &mut Value) {
+    let Some(fields) = source.as_object_mut() else {
+        return;
+    };
+    fields.remove("DefaultAudioStreamIndex");
+    fields.remove("DefaultSubtitleStreamIndex");
+    if let Some(streams) = fields.get_mut("MediaStreams").and_then(Value::as_array_mut) {
+        for track in streams.iter_mut().filter_map(Value::as_object_mut) {
+            track.remove("Score");
+        }
+    }
 }
 
 fn playback_response(sources: Vec<Value>, session: String) -> Json<Value> {
@@ -219,6 +264,146 @@ fn playback_response(sources: Vec<Value>, session: String) -> Json<Value> {
         return Json(json!({"MediaSources":[],"ErrorCode":"NoCompatibleStream"}));
     }
     Json(json!({"MediaSources":sources,"PlaySessionId":session}))
+}
+
+/// Fetch saved choices for a page in one query. Only remembered indices need
+/// translating back from FFmpeg order, so most items need no subtitle lookup.
+pub(crate) async fn catalog_tracks(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()> {
+    let ids: Vec<_> = items
+        .iter()
+        .filter(|item| item["HasSubtitles"] == true)
+        .flat_map(|item| {
+            item["MediaSources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(item["MediaStreams"].is_array().then_some(item))
+        })
+        .filter_map(|source| source["Id"].as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let config = user.configuration(app).await?;
+    let saved = sqlx::query_as::<_, (String, Option<i32>, Option<i32>, sqlx::types::Json<Vec<u32>>)>(
+        "SELECT item_id, audio, subtitle,
+         (SELECT json_group_array(stream_index ORDER BY stream_index) FROM subtitles WHERE owner=item_id)
+         FROM track_selections WHERE user_id=? AND item_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(&user.id)
+    .bind(sqlx::types::Json(ids))
+    .fetch_all(&app.db)
+    .await?;
+    let saved: std::collections::HashMap<_, _> = saved
+        .into_iter()
+        .map(|(id, a, s, indices)| {
+            (
+                id,
+                ((a, s), crate::streams::StreamOrder::from_indices(indices.0)),
+            )
+        })
+        .collect();
+    let empty = Default::default();
+    let apply = |source: &mut Value| -> ApiResult<()> {
+        let Some(id) = source["Id"].as_str() else {
+            return Ok(());
+        };
+        let (selection, order) = saved.get(id).unwrap_or(&empty);
+        apply_tracks(&config, source, order, *selection, None, None)?;
+        Ok(())
+    };
+    for item in items.iter_mut().filter(|item| item["HasSubtitles"] == true) {
+        if let Some(sources) = item["MediaSources"].as_array_mut() {
+            for source in sources {
+                apply(source)?;
+            }
+        }
+        if item["MediaStreams"].is_array() {
+            // The item itself only exposes the streams, not default indices.
+            let mut source = json!({"Id":item["Id"]});
+            source["MediaStreams"] = item["MediaStreams"].take();
+            apply(&mut source)?;
+            item["MediaStreams"] = source["MediaStreams"].take();
+        }
+    }
+    Ok(())
+}
+
+/// Apply the same per-user defaults to item detail and PlaybackInfo.
+/// Return whether a specific audio track was requested or remembered.
+async fn select_tracks(
+    app: &App,
+    user: &User,
+    config: &Value,
+    source: &mut Value,
+    order: &crate::streams::StreamOrder,
+    requested_audio: Option<i32>,
+    requested_subtitle: Option<i32>,
+) -> ApiResult<bool> {
+    let (audio, subtitle) = sqlx::query_as::<_, (Option<i32>, Option<i32>)>(
+        "SELECT audio, subtitle FROM track_selections WHERE user_id=? AND item_id=?",
+    )
+    .bind(&user.id)
+    .bind(
+        source["Id"]
+            .as_str()
+            .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
+    )
+    .fetch_optional(&app.db)
+    .await?
+    .unwrap_or_default();
+    apply_tracks(
+        config,
+        source,
+        order,
+        (audio, subtitle),
+        requested_audio,
+        requested_subtitle,
+    )
+}
+
+fn apply_tracks(
+    config: &Value,
+    source: &mut Value,
+    order: &crate::streams::StreamOrder,
+    (audio, subtitle): (Option<i32>, Option<i32>),
+    requested_audio: Option<i32>,
+    requested_subtitle: Option<i32>,
+) -> ApiResult<bool> {
+    let streams = source["MediaStreams"]
+        .as_array()
+        .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let public = |index: i32| {
+        if index < 0 {
+            index
+        } else {
+            order.public(index as u32) as i32
+        }
+    };
+    let audio = audio.map(public);
+    let subtitle = subtitle.map(public).filter(|&index| {
+        config["RememberSubtitleSelections"] == true
+            && config["SubtitleMode"] != "None"
+            && (index == -1
+                || streams.iter().any(|t| {
+                    t["Type"] == "Subtitle"
+                        && t["Index"] == index
+                        && (config["SubtitleMode"] != "OnlyForced" || t["IsForced"] == true)
+                        && t["SupportsExternalStream"] == true
+                }))
+    });
+    let audio = requested_audio.or(audio.filter(|_| config["RememberAudioSelections"] == true));
+    tracks::select(
+        source,
+        config,
+        audio,
+        requested_subtitle.or(subtitle),
+        subtitle.is_some(),
+    );
+    if requested_subtitle.is_none() && subtitle == Some(-1) {
+        source["DefaultSubtitleStreamIndex"] = json!(-1);
+    }
+    Ok(audio.is_some())
 }
 
 async fn negotiate(
@@ -230,7 +415,7 @@ async fn negotiate(
     config: &Value,
     client: &Client,
 ) -> ApiResult<Option<Value>> {
-    let mut source = item.source(app)?;
+    let (mut source, order) = item.source_with_order(app)?;
     let streams = source["MediaStreams"]
         .as_array()
         .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -258,90 +443,84 @@ async fn negotiate(
             .find(|profile| profile.producible())
             .map(Some),
     };
-    let may_convert = app.encoder.is_some()
-        && user.video_transcoding
-        && item.media_type() == "Video"
-        && query.enable_transcoding.or(options.enable_transcoding) != Some(false);
+    let can_convert =
+        app.encoder.is_some() && user.video_transcoding && item.media_type() == "Video";
+    let may_convert =
+        can_convert && query.enable_transcoding.or(options.enable_transcoding) != Some(false);
     let convert = may_convert && limit.is_none_or(|max| max >= 192_000) && target.is_some();
     if !valid {
         return Ok(None);
     }
-    let (audio, subtitle) = sqlx::query_as::<_, (Option<i32>, Option<i32>)>(
-        "SELECT audio, subtitle FROM track_selections WHERE user_id=? AND item_id=?",
-    )
-    .bind(&user.id)
-    .bind(&item.id)
-    .fetch_optional(&app.db)
-    .await?
-    .unwrap_or_default();
-    let subtitle = subtitle.filter(|&index| {
-        config["RememberSubtitleSelections"] == true
-            && (index == -1
-                || streams.iter().any(|t| {
-                    t["Type"] == "Subtitle"
-                        && t["Index"] == index
-                        && t["SupportsExternalStream"] == true
-                }))
-    });
-    let requested = query
-        .subtitle_stream_index
-        .or(options.subtitle_stream_index);
-    tracks::select(
-        &mut source,
+    let selected_audio = select_tracks(
+        app,
+        user,
         config,
+        &mut source,
+        &order,
+        query.audio_stream_index.or(options.audio_stream_index),
         query
-            .audio_stream_index
-            .or(options.audio_stream_index)
-            .or(audio.filter(|_| config["RememberAudioSelections"] == true)),
-        requested.or(subtitle),
-    );
-    if requested.is_none() && subtitle == Some(-1) {
-        source["DefaultSubtitleStreamIndex"] = json!(-1);
-    }
-    // Like Jellyfin, an embedded subtitle travels inside a directly played file, so only an
-    // external one the device cannot show prevents direct play. A conversion burns either in.
-    let (burn, external) = device
-        .and_then(|device| {
-            let index = &source["DefaultSubtitleStreamIndex"];
-            source["MediaStreams"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|track| track["Type"] == "Subtitle" && track["Index"] == *index)
-                .map(|track| (device.burns(track), track["IsExternal"] == true))
-        })
-        .unwrap_or_default();
+            .subtitle_stream_index
+            .or(options.subtitle_stream_index),
+    )
+    .await?;
+    let hls = target
+        .flatten()
+        .and_then(|p| p.protocol.as_deref())
+        .is_some_and(|protocol| protocol.eq_ignore_ascii_case("hls"));
+    let selected_subtitle = source["DefaultSubtitleStreamIndex"].clone();
+    let delivery = device.and_then(|device| {
+        let track = source["MediaStreams"]
+            .as_array()?
+            .iter()
+            .find(|track| track["Type"] == "Subtitle" && track["Index"] == selected_subtitle)?;
+        Some((device.delivery(track, hls), device.embeds(track)))
+    });
+    // An embedded track can travel in the original container. A sidecar
+    // needs a separate format the player can read or a converted stream.
+    // Without an encoder, a video without its subtitle is better than no video.
+    let needs_conversion =
+        can_convert && matches!(delivery, Some((Delivery::Encode | Delivery::Hls, false)));
     let allowed = query.enable_direct_play.or(options.enable_direct_play) != Some(false);
-    let playable = device.is_none_or(|device| device.direct_play(item, &source));
-    let direct = fits && allowed && playable && !(burn && external);
+    let selected = device.map_or(Some(item.container_names()), |d| {
+        d.direct_container(item, &source)
+    });
+    let playable = selected.is_some();
+    let direct = fits && allowed && playable && !needs_conversion;
     if !direct && !convert {
         return Ok(None);
+    }
+    if direct {
+        source["Container"] = json!(selected);
     }
     source["SupportsDirectPlay"] = json!(direct);
     // Like Jellyfin, a file the device plays as it is could also be remuxed unchanged.
     source["SupportsDirectStream"] = json!(direct);
-    // Jellyfin reports whether the account may convert, even for a file played as it is.
-    source["SupportsTranscoding"] = json!(convert || (direct && may_convert));
-    if direct && burn {
-        let selected = source["DefaultSubtitleStreamIndex"].clone();
-        if let Some(track) = source["MediaStreams"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-            .find(|track| track["Type"] == "Subtitle" && track["Index"] == selected)
-        {
-            track["DeliveryMethod"] = json!("Embed");
-        }
-    }
-    if let (true, Some(device)) = (direct, device) {
+    // Without a profile Jellyfin reports account capability, even if the
+    // client disabled conversion for this request. Never issue a URL then.
+    let supports_conversion = may_convert || (device.is_none() && can_convert);
+    source["SupportsTranscoding"] = json!(convert || (direct && supports_conversion));
+    if let Some(device) = device {
         for track in source["MediaStreams"].as_array_mut().into_iter().flatten() {
-            if track["Type"] == "Subtitle" && device.embeds(track) {
-                track["DeliveryMethod"] = json!("Embed");
-                if let Some(fields) = track.as_object_mut() {
-                    fields.remove("DeliveryUrl");
-                    fields.remove("IsExternalUrl");
-                }
+            if track["Type"] != "Subtitle" {
+                continue;
             }
+            let method = if direct && device.embeds(track) {
+                "Embed"
+            } else {
+                match device.delivery(track, hls && !direct) {
+                    Delivery::External(ext) => {
+                        track["DeliveryMethod"] = json!("External");
+                        track["IsExternalUrl"] = json!(false);
+                        track["DeliveryUrl"] = json!(format!(
+                            "/Videos/{0}/{0}/Subtitles/{1}/Stream.{ext}",
+                            item.id, track["Index"]
+                        ));
+                        continue;
+                    }
+                    mode => mode.method(),
+                }
+            };
+            track["DeliveryMethod"] = json!(method);
         }
     }
     if !convert || direct {
@@ -367,19 +546,20 @@ async fn negotiate(
     };
     let reasons = if !fits {
         "ContainerBitrateExceedsLimit".to_owned()
-    } else if burn && external {
-        "SubtitleCodecNotSupported".to_owned()
     } else if !allowed {
         "DirectPlayError".to_owned()
     } else {
         device
-            .map(|device| device.reasons(item, &source))
+            .map(|device| {
+                device.reasons(
+                    item,
+                    &source,
+                    config["PlayDefaultAudioTrack"] == true && !selected_audio,
+                    needs_conversion,
+                )
+            })
             .unwrap_or_default()
     };
-    let hls = profile
-        .protocol
-        .as_deref()
-        .is_some_and(|protocol| protocol.eq_ignore_ascii_case("hls"));
     let container = profile
         .container
         .as_deref()
@@ -396,30 +576,33 @@ async fn negotiate(
         add("DeviceId", device);
     }
     add("MediaSourceId", &item.id);
-    add(
-        "VideoCodec",
-        profile.video_codec.as_deref().unwrap_or("h264"),
+    let video_codecs = profile.video_codec.as_deref().unwrap_or("h264");
+    let audio_codecs = profile.audio_codec.as_deref().unwrap_or("aac");
+    let filter = |codecs: &str, supported: &str| {
+        codecs
+            .split(',')
+            .map(str::trim)
+            .filter(|c| !hls || accepts(Some(supported), c))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let video_codecs = filter(video_codecs, "h264,hevc,vp9,av1");
+    let audio_codecs = filter(
+        audio_codecs,
+        if container == "mp4" {
+            "aac,ac3,eac3,mp3,alac,flac,opus,dts,truehd"
+        } else {
+            "aac,ac3,eac3,mp3"
+        },
     );
-    add(
-        "AudioCodec",
-        profile.audio_codec.as_deref().unwrap_or("aac"),
-    );
+    add("VideoCodec", &video_codecs);
+    add("AudioCodec", &audio_codecs);
     if let Some(index) = audio_index {
         add("AudioStreamIndex", &index.to_string());
     }
-    if burn {
-        let selected = source["DefaultSubtitleStreamIndex"].clone();
-        let index = selected.to_string();
-        add("SubtitleStreamIndex", &index);
-        add("SubtitleMethod", "Encode");
-        if let Some(track) = source["MediaStreams"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-            .find(|track| track["Type"] == "Subtitle" && track["Index"] == selected)
-        {
-            track["DeliveryMethod"] = json!("Encode");
-        }
+    if let Some((mode @ (Delivery::Encode | Delivery::Hls), _)) = delivery {
+        add("SubtitleStreamIndex", &selected_subtitle.to_string());
+        add("SubtitleMethod", mode.method());
     }
     let total = limit.unwrap_or(8_000_000);
     add(
@@ -439,10 +622,23 @@ async fn negotiate(
     }
     if hls {
         add("SegmentContainer", &container);
-        let segments = profile.min_segments.as_ref().map_or("1".to_owned(), |v| {
-            v.as_str().map_or(v.to_string(), str::to_owned)
-        });
-        add("MinSegments", &segments);
+        if let Some(v) = &profile.min_segments {
+            add(
+                "MinSegments",
+                &v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+            );
+        }
+        add(
+            "EnableAudioVbrEncoding",
+            if profile.enable_audio_vbr_encoding.unwrap_or(true) {
+                "true"
+            } else {
+                "false"
+            },
+        );
+        if profile.enable_subtitles_in_manifest == Some(true) {
+            add("EnableSubtitlesInManifest", "True");
+        }
     }
     add("PlaySessionId", &client.session);
     if let Some(token) = &client.token {
@@ -455,13 +651,23 @@ async fn negotiate(
     if !reasons.is_empty() {
         add("TranscodeReasons", &reasons);
     }
+    let codec_options = device
+        .filter(|_| hls)
+        .map(|d| d.hls_options(&source, &container, &video_codecs, &audio_codecs))
+        .unwrap_or_default();
+    url.extend(
+        codec_options
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.clone())),
+    );
     let resource = if hls {
         "master.m3u8".to_owned()
     } else {
         format!("stream.{container}")
     };
     source["TranscodingUrl"] = json!(format!(
-        "/Videos/{}/{resource}?{}",
+        "/{}/{}/{resource}?{}",
+        if hls { "videos" } else { "Videos" },
         item.id,
         serde_urlencoded::to_string(&url)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
@@ -500,10 +706,16 @@ async fn progress(
                 FROM items CROSS JOIN limits WHERE id=?4
             ) INSERT INTO progress(user_id,item_id,position,played,play_count,last_played)
             SELECT ?5,id,CASE WHEN finished OR early THEN 0 ELSE coalesce(?2,0) END,
-                finished,?6 OR finished,?7 FROM playback WHERE true
+                finished,?6 OR finished,CASE WHEN ?6 OR finished OR (NOT early AND ?2>0) THEN ?7 END
+            FROM playback WHERE true
             ON CONFLICT(user_id,item_id) DO UPDATE SET
                 position=CASE WHEN ?6 AND ?2 IS NULL THEN progress.position ELSE excluded.position END,
-                played=progress.played OR excluded.played, last_played=excluded.last_played,
+                played=progress.played OR excluded.played,
+                -- Opening a watched video alone must not advance rewatch Next Up.
+                last_played=CASE WHEN ?6 AND progress.played AND EXISTS(
+                    SELECT 1 FROM items WHERE id=?4 AND kind='Movie'
+                    AND NOT EXISTS(SELECT 1 FROM extras WHERE child=?4 AND kind IN ('Sample','ThemeVideo','Trailer'))
+                ) THEN progress.last_played ELSE coalesce(excluded.last_played,progress.last_played) END,
                 play_count=progress.play_count+(?6 OR ?1 OR (excluded.played AND progress.play_count=0))")
             .bind(completed).bind(event.position_ticks).bind(app.min_resume_ticks).bind(&id)
             .bind(&user.id).bind(started).bind(chrono::Utc::now().to_rfc3339())
@@ -528,12 +740,22 @@ async fn progress(
             .replace('-', "");
         if source == id || versions::alternates(&app, &id).await?.contains(&source) {
             let config = user.configuration(&app).await?;
+            let order = crate::streams::StreamOrder::load(&app.db, &source).await?;
+            let stored = |index: i32| {
+                if index == -1 {
+                    Some(-1)
+                } else {
+                    order.stored(index as u32).map(|i| i as i32)
+                }
+            };
             let audio = event
                 .audio_stream_index
-                .filter(|&i| i >= 0 && config["RememberAudioSelections"] == true);
+                .filter(|&i| i >= 0 && config["RememberAudioSelections"] == true)
+                .and_then(stored);
             let subtitle = event
                 .subtitle_stream_index
-                .filter(|&i| i >= -1 && config["RememberSubtitleSelections"] == true);
+                .filter(|&i| i >= -1 && config["RememberSubtitleSelections"] == true)
+                .and_then(stored);
             sqlx::query(
                 "INSERT INTO track_selections(user_id,item_id,audio,subtitle)
                 SELECT ?,id,?,? FROM items WHERE id=? AND kind='Movie'
@@ -619,13 +841,19 @@ async fn mark(
         let date = set.then(|| requested.unwrap_or_else(chrono::Utc::now).to_rfc3339());
         update = update.bind(date).bind(requested.is_some());
     }
-    update.execute(&app.db).await?;
+    let result = update.execute(&app.db).await?;
+    if matches!(flag, Flag::Favorite) && result.rows_affected() == 0 {
+        catalog::favorite_entity(&app, &user, &id, set).await?;
+    }
     sessions::user_data_changed(&app, &user, &id).await?;
-    catalog::user_data(
-        State(app),
-        Extension(user),
-        Path(id),
-        Query(catalog::UserQuery::default()),
-    )
-    .await
+    catalog::item_user_data(&app, &user, &id).await
+}
+
+#[test]
+fn remote_bitrate_preserves_stricter_client_limits() {
+    assert_eq!(capped_bitrate(None, 0), None);
+    assert_eq!(capped_bitrate(Some(500_000), 0), Some(500_000));
+    assert_eq!(capped_bitrate(None, 800_000), Some(800_000));
+    assert_eq!(capped_bitrate(Some(500_000), 800_000), Some(500_000));
+    assert_eq!(capped_bitrate(Some(2_000_000), 800_000), Some(800_000));
 }

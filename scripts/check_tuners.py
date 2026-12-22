@@ -1,8 +1,11 @@
 """Verify local M3U tuners, live streams, sharing, tuner limits, looping and resets."""
 import http.client
 import json
+import os
+import time
 import secrets
 import socket
+import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -121,6 +124,25 @@ def run(check, directory):
         assert host['Url'] == '.jelly/LiveTv/local.m3u' and host['Type'] == 'm3u' and host['Id']
         assert host['TunerCount'] == 1 and not host['AllowStreamSharing'] and not host['AllowHWTranscoding']
         assert host['FriendlyName'] == 'Local' and host['IgnoreDts'] and not host['EnableStreamLooping']
+        # A manual refresh must bypass the XMLTV size/mtime cache.
+        task_id = 'bea9b218c97bbf98c5dc1303bdb9a0ca'
+        task_path = '/ScheduledTasks/' + task_id
+        assert not call(task_path)['IsHidden']
+        guide_path = folder / 'guide.xml'
+        saved = guide_path.stat()
+        guide_path.write_text(guide.replace('News One', 'News Now') + '</tv>')
+        os.utime(guide_path, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+        assert 'News One' in {item['Name'] for item in call('/LiveTv/Channels')['Items']}
+        post('/ScheduledTasks/Running/' + task_id, status=204)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            result = call(task_path).get('LastExecutionResult')
+            if result:
+                break
+            time.sleep(.05)
+        assert result and result['Status'] == 'Completed'
+        assert 'News Now' in {item['Name'] for item in call('/LiveTv/Channels')['Items']}
+        guide_path.write_text(guide + '</tv>')
         new = call('/LiveTv/Tuners/Discover?newDevicesOnly=true')
         assert [h['Url'] for h in new] == ['.jelly/LiveTv/second.m3u8']
 
@@ -210,6 +232,11 @@ def run(check, directory):
         call('/Library/Refresh', method='POST', status=204)
         kept = post('/LiveStreams/Open?itemId=' + lineup['News One'])['MediaSource']
 
+    # Older databases stored M3U hosts without a Type field.
+    with sqlite3.connect(directory / 'test.db') as db:
+        db.execute("UPDATE livetv_tuner_hosts SET config=json_remove(config,'$.Type')")
+    db.close()
+
     with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
         token = check.login(address, password)
         assert [h['Url'] for h in call('/LiveTv/Tuners/Discover?newDevicesOnly=true')] == [
@@ -222,9 +249,123 @@ def run(check, directory):
         call(again['Path'], status=404)
         post('/LiveStreams/Open?itemId=' + lineup['News One'], status=404)
 
+    check_hdhomerun(check, directory, password, lineup, remote)
     listener.close()
     assert not hits, 'a tuner contacted a network address'
     print('PASS: local M3U tuners, discovery, live stream open, close, sharing, limits, looping and reset')
+
+
+def check_hdhomerun(check, directory, password, lineup, canary_url):
+    """Manual registration, XMLTV matching, relay boundaries and cache behavior."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    hosts = '/LiveTv/TunerHosts'
+    requests = []
+    packets = (b'\x47' + bytes(187)) * 8
+
+    class Device(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path == '/lineup.json':
+                payload = listing
+            elif self.path == '/auto/v7':
+                payload = packets
+            elif self.path == '/auto/v8':
+                payload = None
+            else:
+                self.send_error(404)
+                return
+            if payload is None:
+                self.send_response(302)
+                self.send_header('Location', canary_url)
+            else:
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            if payload is not None:
+                self.wfile.write(payload)
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Device) as device:
+        server = threading.Thread(target=device.serve_forever, daemon=True)
+        server.start()
+        base = f'http://127.0.0.1:{device.server_port}'
+        host = {'Type': 'HDHomeRun', 'Url': base, 'ImportFavoritesOnly': True, 'TunerCount': 1}
+        settings = {'JFRS_ADMIN': '1', 'JFRS_TUNER_URLS': '1'}
+        listing = None
+
+        def call(route, **kwargs):
+            return check.request(address, route, token, **kwargs)
+
+        def start(channel, status=200):
+            return call('/LiveStreams/Open', data={'ItemId': lineup[channel]}, status=status)
+
+        try:
+            with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+                token = check.login(address, password)
+                call(hosts, data=host, status=400)
+            with check.server(directory, password, settings={'JFRS_TUNER_URLS': '1'}) as (address, _):
+                token = check.login(address, password)
+                call(hosts, data=host, status=403)
+            with check.server(directory, password, settings=settings) as (address, _):
+                token = check.login(address, password)
+                assert call(hosts + '/Types') == [
+                    {'Name': 'HD Homerun', 'Id': 'hdhomerun'}, {'Name': 'M3U Tuner', 'Id': 'm3u'}]
+                for invalid in ('https://example.invalid', 'http://192.0.2.3', 'http://[2001:db8::1]',
+                                'http://169.254.169.254', 'http://localhost', base + '/other', base + '?a',
+                                'file:///tmp/file', base.replace('http://', 'http://a:b@')):
+                    call(hosts, data=dict(host, Url=invalid), status=400)
+                assert requests == []
+                call(hosts, data=host, status=502)
+                listing = b' ' * (1024 * 1024 + 1)
+                call(hosts, data=host, status=400)
+                listing = b'{'
+                call(hosts, data=host, status=400)
+                rows = [
+                    dict(GuideNumber='7', GuideName='Kids Feed', Favorite=1, URL=base + '/auto/v7'),
+                    dict(GuideNumber='8', GuideName='News One', Favorite=False, URL=base + '/auto/v8'),
+                    dict(GuideNumber='9', GuideName='Movie Max', Favorite=True, DRM=1, URL=base + '/auto/v9'),
+                    dict(GuideNumber='10', GuideName='Movie Max', Favorite=True, URL=canary_url),
+                    dict(GuideNumber='11', GuideName='Movie Max', Favorite=True, URL='http://127.0.0.2:5004/auto/v11'),
+                ]
+                listing = json.dumps(rows).encode()
+                saved = call(hosts, data=host)
+                assert saved['Type'] == 'hdhomerun' and saved['Url'] == base + '/'
+                assert saved['ImportFavoritesOnly']
+                hits = len(requests)
+                start('Movie Max', 404)
+                start('News One', 404)
+                media = call('/Items/' + lineup['Kids Two'] + '/PlaybackInfo')['MediaSources']
+                assert len(media) == 1 and media[0]['IsInfiniteStream']
+                stream = start('Kids Two')['MediaSource']
+                assert stream['OpenToken'] == media[0]['OpenToken']
+                assert len(requests) == hits
+                assert call(stream['Path'])[1] == packets
+                saved = call(hosts, data=dict(saved, ImportFavoritesOnly=False))
+                call(stream['Path'], status=404)
+                start('Movie Max', 404)
+                news = start('News One')['MediaSource']
+                call(news['Path'], status=502)
+                start('Kids Two', 409)
+                call('/LiveStreams/Close?liveStreamId=' + news['LiveStreamId'], method='POST', status=204)
+                assert requests[hits:] == ['/auto/v7', '/lineup.json', '/auto/v8']
+            hits = len(requests)
+            with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+                token = check.login(address, password)
+                start('Kids Two', 404)
+                assert len(requests) == hits
+            with check.server(directory, password, settings=settings) as (address, _):
+                token = check.login(address, password)
+                assert call('/System/Configuration/livetv')['TunerHosts'] == [saved]
+                assert call(start('Kids Two')['MediaSource']['Path'])[1] == packets
+                call(hosts + '?id=' + saved['Id'], method='DELETE', status=204)
+                start('Kids Two', 404)
+        finally:
+            device.shutdown()
+            server.join()
+    print('PASS: manual HDHomeRun registration, favorites, DRM, stream relay, HTTP boundaries and restart')
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
 """Verify storage and restricted diagnostic downloads on a temporary server."""
 
+from pathlib import Path
 import secrets
 import shutil
 from datetime import datetime
@@ -8,7 +9,7 @@ from urllib.parse import urlencode
 
 def run(check, directory):
     media = directory / 'media'
-    movie, _ = check.fixture(media)
+    movie, audio = check.fixture(media)
     password = secrets.token_urlsafe()
     logs = '/System/Logs'
     download = logs + '/Log'
@@ -31,10 +32,12 @@ def run(check, directory):
     def startup_log(address, token):
         record, = check.request(address, logs, token)
         name = record['Name']
-        assert name == 'startup.log'
+        assert name == datetime.fromisoformat(record['DateCreated']).strftime('log_%Y%m%d.log')
         headers, body = check.request(address, download + '?' + urlencode(dict(name=name)), token)
         assert headers.get_content_type() == 'text/plain'
         assert headers['Cache-Control'] == 'no-store'
+        assert check.request(address, download + '?name=startup.log', token)[1] == body
+        check.request(address, download + '?name=log_00000000.log', token, status=404)
         assert len(body) == record['Size'] > 0
         assert record['DateCreated'] == record['DateModified']
         assert datetime.fromisoformat(record['DateCreated']).utcoffset() is not None
@@ -50,9 +53,18 @@ def run(check, directory):
     with check.server(directory, password, web=web, settings=settings) as (address, _):
         admin = check.login(address, password)
         info = check.request(address, storage, admin)
-        for key in ['ProgramDataFolder', 'LogFolder', 'InternalMetadataFolder']:
+        for key in ['ProgramDataFolder', 'LogFolder', 'InternalMetadataFolder', 'CacheFolder', 'ImageCacheFolder']:
             verify_folder(info[key], directory)
         verify_folder(info['WebFolder'], web)
+        assert info['TranscodingTempFolder'] == {'Path': ''}
+        headers = {}
+        items = check.request(address, '/Items?recursive=true', admin, response_headers=headers)['Items']
+        assert float({k.lower(): v for k, v in headers.items()}['x-response-time-ms']) >= 0
+        video = '/Items/' + next(row['Id'] for row in items if row['Type'] == 'Movie')
+        assert check.request(address, video, admin)['Chapters'] == []
+        check.request(address, '/System/Configuration', admin, data={'DummyChapterDuration': 2}, status=204)
+        expected = [{'Name': f'Chapter {i + 1}', 'StartPositionTicks': i * 20_000_000} for i in range(3)]
+        assert check.request(address, video, admin)['Chapters'] == expected
         views = check.request(address, '/Library/MediaFolders', admin)['Items']
         assert {(v['Name'], v['Id']) for v in views} == {
             (v['Name'], v['Id']) for v in info['Libraries']}
@@ -125,12 +137,19 @@ def run(check, directory):
                      str(directory / 'test.db'), 'startup.log\0']:
             check.request(address, download + '?' + urlencode(dict(name=name)), admin, status=404)
 
-    movie.unlink()
-    with check.server(directory, password, settings=settings) as (address, _):
+    audio.unlink()
+    with check.server(directory, password, settings=settings, transcode=True) as (address, _):
         admin = check.login(address, password)
         assert 'removed=1' in startup_log(address, admin)
         assert server_events()['Items'] == [scan]
-        assert check.request(address, storage, admin)['WebFolder']['Path'] == ''
+        info = check.request(address, storage, admin)
+        assert info['WebFolder']['Path'] == ''
+        assert check.request(address, video, admin)['Chapters'] == expected
+        check.request(address, '/System/Configuration', admin, data={'DummyChapterDuration': 0}, status=204)
+        assert check.request(address, video, admin)['Chapters'] == []
+        path = check.request(address, '/System/Info', admin)['TranscodingTempPath']
+        assert path
+        verify_folder(info['TranscodingTempFolder'], Path(path))
         payload = 'Prueba de reproducción\n'.encode()
         response = check.request(address, '/ClientLog/Document', admin, method='POST', raw=payload,
                                  **{'Content-Type': 'text/plain; charset=utf-8'})

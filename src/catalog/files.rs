@@ -175,6 +175,32 @@ impl File {
     }
 }
 
+/// Count visible file libraries and their contents without loading individual files.
+pub(super) async fn counts(app: &App, user: &User) -> ApiResult<(i64, i64)> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT f.id, f.kind, count(d.id) FROM virtual_folders f
+         LEFT JOIN active_library_files d ON d.library=f.id
+         WHERE f.kind IN ('books','homevideos') AND f.options->>'Enabled'=1 GROUP BY f.id",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    let (mut total, mut books) = (0, 0);
+    for (id, kind, count) in rows {
+        if !user.sees_folder(&id) {
+            continue;
+        }
+        total += 1;
+        let library_books = kind == "books";
+        if user.sees_unrated(if library_books { "Book" } else { "Other" }) {
+            total += count;
+            if library_books {
+                books += count;
+            }
+        }
+    }
+    Ok((total, books))
+}
+
 pub(crate) async fn get(app: &App, user: &User, id: &str) -> ApiResult<Option<File>> {
     Ok(
         sqlx::query_as::<_, File>("SELECT * FROM active_library_files WHERE id=?")

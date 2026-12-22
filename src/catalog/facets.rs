@@ -175,7 +175,56 @@ pub(super) async fn options(
     Ok(result)
 }
 
-pub(super) fn dto(app: &App, (kind, id, name): (String, String, String), detailed: bool) -> Value {
+// The general library and the dedicated metadata endpoints refer to the same
+// name-based entities, even when an audio tag supplied a music-specific ID.
+pub(super) async fn prepare(app: &App, user: &User, query: &mut Browse) -> ApiResult<()> {
+    if query.hierarchy.suggestion_facets
+        || !query.parent_id.is_empty()
+        || query.include_item_types.is_empty()
+        || (!query.media_types.is_empty() && !contains(&query.media_types, "Unknown"))
+    {
+        return Ok(());
+    }
+    let kinds: Vec<_> = ["Genre", "Studio", "Person"]
+        .into_iter()
+        .filter(|kind| query.allows_type(kind))
+        .collect();
+    if kinds.is_empty() {
+        return Ok(());
+    }
+    let mut sql = filtered(&Browse::default(), &Page::Library, user, Projection::Facets);
+    sql.push(" AND facet.kind IN (");
+    let mut values = sql.separated(",");
+    for kind in kinds {
+        values.push_bind(kind);
+    }
+    sql.push(") GROUP BY facet.kind,lower(facet.name)");
+    let rows: Vec<(String, String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
+    for (kind, _, name) in rows {
+        let id = crate::metadata::facet_id(&kind, &name);
+        query
+            .hierarchy
+            .nodes
+            .push(json!({"id":id,"name":name,"kind":kind,"parent":""}));
+    }
+    Ok(())
+}
+
+fn user_data(kind: &str, name: &str, id: &str, favorite: bool) -> Value {
+    let mut data = super::blank_user_data(id);
+    data["Key"] = json!(format!("{kind}-{name}"));
+    data["IsFavorite"] = json!(favorite);
+    data
+}
+
+pub(super) fn library_dto(app: &App, (kind, name): (&str, &str), favorite: bool) -> Value {
+    let id = crate::metadata::facet_id(kind, name);
+    let mut item = dto(app, (kind.into(), id.clone(), name.into()), false);
+    item["UserData"] = user_data(kind, name, &id, favorite);
+    item
+}
+
+fn dto(app: &App, (kind, id, name): (String, String, String), detailed: bool) -> Value {
     let mut item = json!({"Type":kind, "Id":id, "Name":name, "ServerId":app.server_id,
         "MediaType":"Unknown","LocationType":"FileSystem","ChannelId":Value::Null,
         "ImageTags":{},"ImageBlurHashes":{},"BackdropImageTags":[]});
@@ -185,7 +234,12 @@ pub(super) fn dto(app: &App, (kind, id, name): (String, String, String), detaile
     item
 }
 
-async fn inherit_genre_images(app: &App, items: &mut [Value], aspect_ratio: bool) -> ApiResult<()> {
+async fn inherit_genre_images(
+    app: &App,
+    user: &User,
+    items: &mut [Value],
+    aspect_ratio: bool,
+) -> ApiResult<()> {
     let genres: Vec<String> = items
         .iter()
         .filter(|item| item["Type"] == "Genre" && !item["ImageTags"]["Primary"].is_string())
@@ -203,8 +257,10 @@ async fn inherit_genre_images(app: &App, items: &mut [Value], aspect_ratio: bool
     }
     sql.push(
         ") AND owner IN (SELECT owner FROM item_images WHERE image_type='Primary')
-         GROUP BY entity_id",
+         ",
     );
+    crate::access::restrict(&mut sql, user.hidden(), "owner");
+    sql.push(" GROUP BY entity_id");
     let rows: Vec<(String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
     let owners: Vec<String> = rows.iter().map(|(_, owner)| owner.clone()).collect();
     let mut sources: Vec<Value> = owners.iter().map(|owner| json!({"Id":owner})).collect();
@@ -246,7 +302,6 @@ async fn list(
         query.enable_user_data = Some(false);
     }
     // A favorite genre, studio or person is one the user marked, not one of a favorite item.
-    // Jelly stores favorites for library items only, so none of these is ever a favorite.
     let favorite = query
         .is_favorite
         .take()
@@ -257,12 +312,6 @@ async fn list(
         .filter(|filter| !filter.trim().eq_ignore_ascii_case("IsFavorite"))
         .collect::<Vec<_>>()
         .join(",");
-    // With either explicit value, Persons requires a stored person preference.
-    if favorite == Some(true) || (kind == "Person" && favorite.is_some()) {
-        return Ok(Json(
-            json!({"Items":[],"StartIndex":query.start_index,"TotalRecordCount":0}),
-        ));
-    }
     let search = std::mem::take(&mut query.search_term);
     query.recursive = true;
     if !query.appears_in_item_id.is_empty() {
@@ -293,13 +342,45 @@ async fn list(
     if !query.sort_by.is_empty() && contains(&query.sort_order, "Descending") {
         sql.push(" DESC");
     }
-    sql.push(" LIMIT ")
-        .push_bind(limit)
-        .push(" OFFSET ")
-        .push_bind(query.start_index);
+    // Filtering happens on the canonical ID after audio and video names merge.
+    // Keep ordinary lists paginated in SQLite.
+    if favorite.is_none() {
+        sql.push(" LIMIT ")
+            .push_bind(limit)
+            .push(" OFFSET ")
+            .push_bind(query.start_index);
+    }
     let mut transaction = app.db.begin().await?;
-    let rows = sql.build_query_as().fetch_all(&mut *transaction).await?;
-    let total: i64 = if query.start_index == 0 && rows.len() < limit as usize {
+    let rows: Vec<(String, String, String)> =
+        sql.build_query_as().fetch_all(&mut *transaction).await?;
+    let preferences: HashMap<String, bool> =
+        if favorite.is_some() || (kind != "Genre" && query.enable_user_data != Some(false)) {
+            sqlx::query_as("SELECT entity_id,favorite FROM entity_preferences WHERE user_id=?")
+                .bind(&user.id)
+                .fetch_all(&mut *transaction)
+                .await?
+                .into_iter()
+                .collect()
+        } else {
+            HashMap::new()
+        };
+    let mut rows: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(kind, _, name)| {
+            let id = crate::metadata::facet_id(&kind, &name);
+            let saved = preferences.get(&id).copied();
+            // Persons requires a stored preference even for isFavorite=false.
+            if let Some(wanted) = favorite
+                && (saved.unwrap_or(false) != wanted || (kind == "Person" && saved.is_none()))
+            {
+                return None;
+            }
+            Some((kind, id, name))
+        })
+        .collect();
+    let total: i64 = if query.enable_total_record_count == Some(false) {
+        0
+    } else if favorite.is_some() || (query.start_index == 0 && rows.len() < limit as usize) {
         rows.len() as i64
     } else {
         selection(Projection::FacetCount)
@@ -308,25 +389,33 @@ async fn list(
             .await?
     };
     transaction.commit().await?;
-    let total = if query.enable_total_record_count == Some(false) {
-        0
-    } else {
-        total
-    };
-    // A name filed by NFOs and by audio tags is one entity, with the name-derived ID.
-    let rows: Vec<(String, String, String)> = rows
+    if favorite.is_some() {
+        rows = rows
+            .into_iter()
+            .skip(query.start_index as usize)
+            .take(limit as usize)
+            .collect();
+    }
+    let mut items: Vec<_> = rows
         .into_iter()
-        .map(|(kind, _, name): (String, String, String)| {
-            (kind.clone(), crate::metadata::facet_id(&kind, &name), name)
+        .map(|(kind, id, name)| {
+            if kind == "Genre" {
+                dto(&app, (kind, id, name), false)
+            } else {
+                library_dto(
+                    &app,
+                    (&kind, &name),
+                    preferences.get(&id).copied().unwrap_or(false),
+                )
+            }
         })
         .collect();
-    let mut items: Vec<_> = rows.into_iter().map(|row| dto(&app, row, false)).collect();
     if !query.include_item_types.is_empty() {
         let ids: Vec<String> = items
             .iter()
             .filter_map(|item| item["Id"].as_str().map(str::to_owned))
             .collect();
-        let mut counts = item_counts(&app, &ids).await?;
+        let mut counts = item_counts(&app, &user, &ids).await?;
         for item in &mut items {
             set_counts(&mut counts, item);
         }
@@ -341,18 +430,62 @@ async fn list(
         }
     }
     crate::artwork::attach(&app, &mut items).await?;
-    inherit_genre_images(&app, &mut items, false).await?;
+    inherit_genre_images(&app, &user, &mut items, false).await?;
     crate::artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
     ))
 }
 
-/// The genres and people that only audio tags name, as (kind, name).
-const AUDIO_FACETS: &str =
-    "SELECT 'Genre' kind,genre name FROM music_tracks WHERE genre IS NOT NULL
-    UNION SELECT 'Person',artist FROM music_tracks WHERE artist IS NOT NULL
-    UNION SELECT 'Person',album_artist FROM music_tracks WHERE album_artist IS NOT NULL";
+type Facet = (String, String, String);
+
+async fn lookup(app: &App, user: &User, id: &str) -> ApiResult<Option<Facet>> {
+    let id = id.replace('-', "").to_ascii_lowercase();
+    let mut sql = QueryBuilder::new(
+        "SELECT kind,entity_id,name FROM facets WHERE kind IN ('Genre','Studio','Person') AND entity_id=",
+    );
+    sql.push_bind(&id);
+    crate::access::restrict(&mut sql, user.hidden(), "owner");
+    sql.push(" LIMIT 1");
+    if let Some(row) = sql.build_query_as().fetch_optional(&app.db).await? {
+        return Ok(Some(row));
+    }
+    // Audio-only names don't have a separate general Genre or Person ID on disk.
+    let mut sql = QueryBuilder::new("WITH visible AS (SELECT * FROM music_tracks WHERE 1");
+    crate::access::restrict(&mut sql, user.hidden(), "item_id");
+    sql.push(
+        ") SELECT 'Genre',genre FROM visible WHERE genre IS NOT NULL
+        UNION SELECT 'Person',artist FROM visible WHERE artist IS NOT NULL
+        UNION SELECT 'Person',album_artist FROM visible WHERE album_artist IS NOT NULL",
+    );
+    let audio: Vec<(String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
+    Ok(audio.into_iter().find_map(|(kind, name)| {
+        let entity = crate::metadata::facet_id(&kind, &name);
+        (entity == id).then_some((kind, entity, name))
+    }))
+}
+
+async fn is_favorite(app: &App, user: &User, id: &str) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM entity_favorites WHERE user_id=? AND entity_id=?)",
+    )
+    .bind(&user.id)
+    .bind(id)
+    .fetch_one(&app.db)
+    .await?)
+}
+
+pub(super) async fn favorite_data(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> {
+    let Some((kind, id, name)) = lookup(app, user, id).await? else {
+        return Ok(None);
+    };
+    Ok(Some(user_data(
+        &kind,
+        &name,
+        &id,
+        is_favorite(app, user, &id).await?,
+    )))
+}
 
 async fn named(
     State(app): State<App>,
@@ -361,23 +494,7 @@ async fn named(
     Path(name): Path<String>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    let mut row: Option<(String, String, String)> =
-        sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE kind=? AND name=? LIMIT 1")
-            .bind(kind)
-            .bind(&name)
-            .fetch_optional(&app.db)
-            .await?;
-    if row.is_none() {
-        let audio: Option<(String, String)> = sqlx::query_as(&format!(
-            "SELECT kind,name FROM ({AUDIO_FACETS}) WHERE kind=? AND name=? COLLATE NOCASE LIMIT 1"
-        ))
-        .bind(kind)
-        .bind(&name)
-        .fetch_optional(&app.db)
-        .await?;
-        row =
-            audio.map(|(kind, name)| (kind.clone(), crate::metadata::facet_id(&kind, &name), name));
-    }
+    let row = lookup(&app, &user, &crate::metadata::facet_id(kind, &name)).await?;
     let Json(mut item) =
         with_images(&app, row.ok_or(ApiError(StatusCode::NOT_FOUND))?, &user).await?;
     if anonymous(&app, &user, &query).await? {
@@ -387,16 +504,7 @@ async fn named(
 }
 
 pub(super) async fn by_id(app: &App, id: &str, user: &User) -> ApiResult<Json<Value>> {
-    let id = id.replace('-', "");
-    let mut row: Option<(String, String, String)> = sqlx::query_as("SELECT kind,entity_id,name FROM facets WHERE entity_id=? AND kind IN ('Genre','Studio','Person') LIMIT 1")
-        .bind(&id).fetch_optional(&app.db).await?;
-    if row.is_none() {
-        let audio: Vec<(String, String)> = sqlx::query_as(AUDIO_FACETS).fetch_all(&app.db).await?;
-        row = audio.into_iter().find_map(|(kind, name)| {
-            let entity = crate::metadata::facet_id(&kind, &name);
-            (entity == id).then_some((kind, entity, name))
-        });
-    }
+    let row = lookup(app, user, id).await?;
     with_images(app, row.ok_or(ApiError(StatusCode::NOT_FOUND))?, user).await
 }
 
@@ -407,9 +515,10 @@ pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) ->
     let kind = item["Type"].as_str().unwrap_or_default().to_owned();
     let name = item["Name"].as_str().unwrap_or_default().to_owned();
     set_counts(
-        &mut item_counts(app, std::slice::from_ref(&id)).await?,
+        &mut item_counts(app, user, std::slice::from_ref(&id)).await?,
         item,
     );
+    count_tracks(app, user, &kind, &name, item).await?;
     let sort_name = if kind == "Year" {
         format!("{name:0>10}")
     } else if kind == "Person" {
@@ -447,17 +556,67 @@ pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) ->
     Ok(())
 }
 
-/// Per-type counts of the items tagged with each entity, keyed by entity ID.
-async fn item_counts(app: &App, ids: &[String]) -> ApiResult<HashMap<String, Vec<(String, i64)>>> {
-    let mut sql = QueryBuilder::new(
-        "SELECT facets.entity_id,coalesce(entries.kind,''),count(DISTINCT facets.owner) FROM facets
-         LEFT JOIN entries ON entries.id=facets.owner WHERE facets.entity_id IN (",
+/// Adds the songs and albums tagged with a genre, person or year, which have no facet rows.
+async fn count_tracks(
+    app: &App,
+    user: &User,
+    kind: &str,
+    name: &str,
+    item: &mut Value,
+) -> ApiResult<()> {
+    let matches = match kind {
+        "Genre" => "genre=?1",
+        "Person" => "(artist=?1 OR album_artist=?1)",
+        "Year" => "year=CAST(?1 AS INTEGER)",
+        _ => return Ok(()),
+    };
+    let sql = format!(
+        "SELECT count(*),count(DISTINCT album_id) FROM music_tracks
+         WHERE {matches} AND item_id NOT IN (SELECT child FROM extras){}",
+        user.visible("item_id", "?2")
     );
-    let mut separated = sql.separated(",");
-    for id in ids {
-        separated.push_bind(id.clone());
+    let (songs, albums): (i64, i64) = sqlx::query_as(&sql)
+        .bind(name)
+        .bind(user.visibility())
+        .fetch_one(&app.db)
+        .await?;
+    for (field, count) in [("SongCount", songs), ("AlbumCount", albums)] {
+        item[field] = json!(item[field].as_i64().unwrap_or(0).max(count));
     }
-    sql.push(") GROUP BY facets.entity_id,entries.kind");
+    let children: i64 = item
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.ends_with("Count") && !CHILD_TOTALS.contains(&key.as_str()))
+        .filter_map(|(_, count)| count.as_i64())
+        .sum();
+    item["ChildCount"] = json!(children);
+    Ok(())
+}
+
+/// Counts of the entity itself, as opposed to the per-type counts of what it tags.
+const CHILD_TOTALS: [&str; 3] = ["ChildCount", "LocalTrailerCount", "SpecialFeatureCount"];
+
+/// Per-type counts of the items tagged with each entity, keyed by entity ID.
+async fn item_counts(
+    app: &App,
+    user: &User,
+    ids: &[String],
+) -> ApiResult<HashMap<String, Vec<(String, i64)>>> {
+    // Episodes inherit the genres and studios of their series.
+    let mut sql = QueryBuilder::new(
+        "WITH tagged AS (SELECT entity_id,kind,owner FROM facets
+            WHERE entity_id IN (SELECT value FROM json_each(",
+    );
+    sql.push_bind(json!(ids).to_string()).push(
+        "))), links AS (SELECT entity_id,owner FROM tagged
+            UNION SELECT entity_id,e.id FROM tagged JOIN entries e ON e.series_id=owner
+            WHERE tagged.kind IN ('Genre','Studio') AND e.kind='Episode')
+         SELECT entity_id,coalesce(entries.kind,''),count(*) FROM links
+         LEFT JOIN entries ON entries.id=owner WHERE 1",
+    );
+    crate::access::restrict(&mut sql, user.hidden(), "owner");
+    sql.push(" GROUP BY entity_id,entries.kind");
     let rows: Vec<(String, String, i64)> = sql.build_query_as().fetch_all(&app.db).await?;
     let mut counts: HashMap<String, Vec<(String, i64)>> = HashMap::new();
     for (id, kind, count) in rows {
@@ -499,9 +658,11 @@ async fn with_images(
     row: (String, String, String),
     user: &User,
 ) -> ApiResult<Json<Value>> {
+    let favorite = is_favorite(app, user, &row.1).await?;
     let mut item = [dto(app, row, true)];
+    item[0]["UserData"]["IsFavorite"] = json!(favorite);
     crate::artwork::attach(app, &mut item).await?;
-    inherit_genre_images(app, &mut item, true).await?;
+    inherit_genre_images(app, user, &mut item, true).await?;
     complete_detail(app, user, &mut item[0]).await?;
     crate::providers::attach(app, &mut item).await?;
     let [item] = item;

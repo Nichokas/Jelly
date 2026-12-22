@@ -179,6 +179,13 @@ async fn stream(
         }));
     };
     let extension = resource.strip_prefix("stream.");
+    let alias = |ext: &str| {
+        kind == "Movie"
+            && container == "mp4"
+            && crate::catalog::MP4_ALIASES
+                .split(',')
+                .any(|name| name.eq_ignore_ascii_case(ext))
+    };
     let requested = params
         .get("static")
         .map(|v| !v.eq_ignore_ascii_case("true"));
@@ -190,7 +197,7 @@ async fn stream(
         if let Some(ext) = extension {
             params.0.insert(0, ("Container".into(), ext.into()));
         }
-        return Ok(universal::progressive(&app, &user, &id, &params, method).await?);
+        return Ok(universal::progressive(&app, &user, &id, &params, method, &headers).await?);
     }
     // With conversion enabled, Jellyfin negotiates extensionless requests by
     // default. Keep direct play available on servers and accounts without it.
@@ -229,7 +236,7 @@ async fn stream(
                 .any(|name| params.get(name).is_some())
         });
     if negotiate && kind == "Audio" {
-        return Ok(universal::progressive(&app, &user, &id, &params, method).await?);
+        return Ok(universal::progressive(&app, &user, &id, &params, method, &headers).await?);
     }
     let output = if negotiate {
         match params.get("Container") {
@@ -238,7 +245,7 @@ async fn stream(
             None => Some(Output::Mov),
         }
     } else if requested.unwrap_or_else(|| {
-        extension.is_some_and(|ext| !ext.eq_ignore_ascii_case(&container))
+        extension.is_some_and(|ext| !ext.eq_ignore_ascii_case(&container) && !alias(ext))
             || params.get("VideoCodec").is_some()
             || params.get("AudioCodec").is_some()
     }) {
@@ -263,9 +270,7 @@ async fn stream(
         return Ok(progressive(&app, owner, media, &params, output, method).await?);
     }
     if resource != "stream"
-        && !resource
-            .strip_prefix("stream.")
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(&container))
+        && !extension.is_some_and(|ext| ext.eq_ignore_ascii_case(&container) || alias(ext))
     {
         return Err(ApiError(StatusCode::NOT_FOUND).into());
     }
@@ -275,7 +280,14 @@ async fn stream(
     Ok(send_file(
         file,
         size,
-        mime(&container),
+        if extension
+            .or_else(|| params.get("Container"))
+            .is_some_and(|c| alias(c) && c.eq_ignore_ascii_case("mov"))
+        {
+            mime("mov")
+        } else {
+            mime(&container)
+        },
         &method,
         &headers,
         Response::builder(),

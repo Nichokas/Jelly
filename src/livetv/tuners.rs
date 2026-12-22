@@ -1,18 +1,23 @@
-//! M3U tuners that play indexed media files as XMLTV guide channels.
+//! M3U and manually configured HDHomeRun tuners for XMLTV guide channels.
 //!
-//! A tuner host is an M3U playlist in `<media>/.jelly/LiveTv/`. Each entry names a media
+//! An M3U host is a playlist in `<media>/.jelly/LiveTv/`. Each entry names a media
 //! file by a path relative to the playlist or an absolute path under the media root. Only
 //! files the library scan has indexed can play. Entries with a URL scheme are skipped, so
 //! no tuner reaches the network, unless `JFRS_TUNER_URLS=1` admits `http` and `https`
 //! entries, which Jelly then relays. An entry becomes a guide channel through `tvg-id`,
 //! which names an XMLTV channel ID, or else through its display name or `tvg-chno` number.
 //!
-//! Opening a channel creates an in-memory live stream served from the media file. With
+//! HDHomeRun lineups are loaded only for manually registered private IPs with
+//! URL tuners enabled. Each stream must point back to that same device.
+//!
+//! Opening a channel creates an in-memory live stream served from the media file or relay. With
 //! `EnableStreamLooping` the file repeats until the stream closes. `TunerCount` caps open
 //! streams per host, and `AllowStreamSharing` lets viewers of one channel share a stream.
 //! Resetting, editing or deleting a host ends its streams, including responses in flight.
 //! Hosts survive restarts and open streams do not. The recorder claims tuners through
 //! [`tune`], so recordings and viewers share each host's `TunerCount`.
+
+mod hdhomerun;
 
 use super::{
     uuid,
@@ -80,13 +85,20 @@ async fn schema(app: &App) -> ApiResult<()> {
     Ok(())
 }
 
-/// A saved M3U tuner host, stored and returned as Jellyfin's `TunerHostInfo` without `Type`.
-/// `Url` is the playlist path relative to the media root. Transcoding fields have no
-/// encoder to drive, so they are copied into each live stream's media source and echoed.
-/// `UserAgent`, `DeviceId` and `Source` are stored and echoed only.
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    #[default]
+    M3u,
+    HdHomeRun,
+}
+
+/// Previously stored hosts omit Type and default to the local M3U format.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default, rename_all = "PascalCase")]
 struct Host {
+    #[serde(rename = "Type")]
+    kind: Kind,
     id: String,
     url: String,
     device_id: Option<String>,
@@ -109,6 +121,7 @@ struct Host {
 impl Default for Host {
     fn default() -> Self {
         Self {
+            kind: Kind::M3u,
             id: String::new(),
             url: String::new(),
             device_id: None,
@@ -130,9 +143,7 @@ impl Default for Host {
 
 impl Host {
     fn dto(&self) -> Value {
-        let mut dto = json!(self);
-        dto["Type"] = json!("m3u");
-        dto
+        json!(self)
     }
 
     fn admits(&self, open: usize) -> bool {
@@ -140,11 +151,21 @@ impl Host {
     }
 }
 
-pub(super) async fn host_ids(app: &App) -> ApiResult<Vec<String>> {
+pub(super) async fn refresh_lineups(app: &App) -> ApiResult<()> {
+    // M3U playlists are read on every tune. Only device lineups are cached.
+    for host in hosts(app).await? {
+        if host.kind == Kind::HdHomeRun {
+            hdhomerun::lineup(&host, true).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn has_hosts(app: &App) -> ApiResult<bool> {
     schema(app).await?;
     Ok(
-        sqlx::query_scalar("SELECT id FROM livetv_tuner_hosts ORDER BY rowid")
-            .fetch_all(&app.db)
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM livetv_tuner_hosts)")
+            .fetch_one(&app.db)
             .await?,
     )
 }
@@ -387,8 +408,8 @@ fn host_input(body: Map<String, Value>) -> ApiResult<Host> {
         };
         fields.insert(key, value);
     }
-    match fields.remove("Type") {
-        Some(Value::String(kind)) if kind.eq_ignore_ascii_case("m3u") => {}
+    match fields.get_mut("Type") {
+        Some(Value::String(kind)) => kind.make_ascii_lowercase(),
         _ => return Err(INVALID),
     }
     serde_json::from_value(Value::Object(fields)).map_err(|_| INVALID)
@@ -421,11 +442,16 @@ async fn add(
 ) -> ApiResult<Json<Value>> {
     let mut host = host_input(body)?;
     // M3U entries carry no favorite flag, and clients use negative values for "unset".
-    if host.import_favorites_only || host.tuner_count < 0 || host.fallback_max_streaming_bitrate < 0
+    if (host.kind == Kind::M3u && host.import_favorites_only)
+        || host.tuner_count < 0
+        || host.fallback_max_streaming_bitrate < 0
     {
         return Err(INVALID);
     }
-    host.url = playlist_path(&app, &host.url)?;
+    host.url = match host.kind {
+        Kind::M3u => playlist_path(&app, &host.url)?,
+        Kind::HdHomeRun => hdhomerun::base(&host.url)?.to_string(),
+    };
     if host.id.is_empty() {
         host.id = Uuid::new_v4().simple().to_string();
     } else if host.id.len() > 64
@@ -436,8 +462,16 @@ async fn add(
     {
         return Err(INVALID);
     }
-    match playlist(&app, &host.url).await {
-        Ok(entries) if !entries.is_empty() => {}
+    let playable = match host.kind {
+        Kind::M3u => playlist(&app, &host.url)
+            .await
+            .map(|entries| !entries.is_empty()),
+        Kind::HdHomeRun => hdhomerun::lineup(&host, true)
+            .await
+            .map(|entries| !entries.is_empty()),
+    };
+    match playable {
+        Ok(true) => {}
         Ok(_) | Err(ApiError(StatusCode::NOT_FOUND)) => return Err(INVALID),
         Err(error) => return Err(error),
     }
@@ -477,7 +511,12 @@ async fn remove(
 }
 
 async fn types() -> Json<Value> {
-    Json(json!([{"Name": "M3U Tuner", "Id": "m3u"}]))
+    let mut types = Vec::new();
+    if urls_allowed() {
+        types.push(json!({"Name":"HD Homerun","Id":"hdhomerun"}));
+    }
+    types.push(json!({"Name":"M3U Tuner","Id":"m3u"}));
+    Json(Value::Array(types))
 }
 
 #[derive(Deserialize)]
@@ -608,20 +647,35 @@ async fn candidates(
     guide: &Guide,
     index: usize,
     selected: Option<&str>,
+    recording: bool,
 ) -> ApiResult<Vec<(Host, Source)>> {
     let mut candidates = Vec::new();
     for host in hosts(app).await? {
         if selected.is_some_and(|id| id != token(&host.id, &guide.channels[index].id)) {
             continue;
         }
-        let Ok(entries) = playlist(app, &host.url).await else {
-            continue;
+        let matches = |entry: &Entry| channel_of(guide, entry) == Some(index);
+        let source = match host.kind {
+            Kind::M3u => playlist(app, &host.url)
+                .await
+                .ok()
+                .and_then(|entries| entries.into_iter().find(matches))
+                .map(|entry| entry.source),
+            // FFmpeg follows redirects when recording HTTP inputs. Only the
+            // redirect-free relay may consume device-provided stream URLs.
+            Kind::HdHomeRun if recording => continue,
+            Kind::HdHomeRun => hdhomerun::lineup(&host, false)
+                .await
+                .ok()
+                .and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|entry| matches(entry))
+                        .map(|entry| entry.source.clone())
+                }),
         };
-        if let Some(entry) = entries
-            .into_iter()
-            .find(|e| channel_of(guide, e) == Some(index))
-        {
-            candidates.push((host, entry.source));
+        if let Some(source) = source {
+            candidates.push((host, source));
         }
     }
     Ok(candidates)
@@ -641,14 +695,14 @@ pub(crate) async fn channel_sources(
         .position(|channel| channel.id == id)
         .ok_or(MISSING)?;
     let mut sources = Vec::new();
-    for (host, _) in candidates(app, &guide, index, selected).await? {
+    for (host, source) in candidates(app, &guide, index, selected, false).await? {
         let key = token(&host.id, &id);
         sources.push(json!({
             "Id": key, "OpenToken": key, "Name": guide.channels[index].name,
             "Type": "Default", "Protocol": "Http", "RequiresOpening": true,
             "RequiresClosing": true, "SupportsDirectPlay": true,
             "SupportsDirectStream": false, "SupportsTranscoding": false,
-            "IsInfiniteStream": host.enable_stream_looping, "MediaStreams": []
+            "IsInfiniteStream": host.enable_stream_looping || matches!(source, Source::Url(_)), "MediaStreams": []
         }));
     }
     Ok(sources)
@@ -690,7 +744,7 @@ async fn open(
         .position(|c| c.id == channel_id)
         .ok_or(MISSING)?;
     let selected = wanted.as_ref().map(|(host, channel)| token(host, channel));
-    let candidates = candidates(&app, &guide, index, selected.as_deref()).await?;
+    let candidates = candidates(&app, &guide, index, selected.as_deref(), false).await?;
     if candidates.is_empty() {
         return Err(MISSING);
     }
@@ -821,7 +875,7 @@ impl Drop for Tuned {
 /// when no host plays the channel, `CONFLICT` when every host that does is busy.
 pub(super) async fn tune(app: &App, guide: &Guide, index: usize) -> ApiResult<Tuned> {
     let channel = guide.channels[index].id.clone();
-    let candidates = candidates(app, guide, index, None).await?;
+    let candidates = candidates(app, guide, index, None, true).await?;
     if candidates.is_empty() {
         return Err(MISSING);
     }
@@ -964,17 +1018,23 @@ async fn file(
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-/// Relays an HTTP stream until it ends or the live stream closes.
-async fn relay(url: &str, method: &Method, cancel: CancellationToken) -> ApiResult<Response> {
-    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+fn client() -> ApiResult<&'static reqwest::Client> {
+    static CLIENT: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
         reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(5))
+            .read_timeout(std::time::Duration::from_secs(30))
             .user_agent(concat!("Jelly/", env!("CARGO_PKG_VERSION")))
             .build()
-            .unwrap_or_default()
     });
+    CLIENT
+        .as_ref()
+        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY))
+}
+
+/// Relays an HTTP stream until it ends or the live stream closes.
+async fn relay(url: &str, method: &Method, cancel: CancellationToken) -> ApiResult<Response> {
     let upstream = ApiError(StatusCode::BAD_GATEWAY);
     let response = Response::builder()
         .header(header::CONTENT_TYPE, crate::stream::mime("ts"))
@@ -985,7 +1045,13 @@ async fn relay(url: &str, method: &Method, cancel: CancellationToken) -> ApiResu
             .body(Body::empty())
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
     }
-    let source = CLIENT.get(url).send().await.map_err(|_| upstream)?;
+    let source = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client()?.get(url).send(),
+    )
+    .await
+    .map_err(|_| upstream)?
+    .map_err(|_| upstream)?;
     if !source.status().is_success() {
         return Err(upstream);
     }

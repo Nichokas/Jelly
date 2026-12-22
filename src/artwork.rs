@@ -28,12 +28,20 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
+pub(crate) mod chapters;
 mod edits;
 mod entities;
 mod users;
 mod variants;
 
-pub use edits::{migrate, reset};
+pub use edits::reset;
+
+/// Creates the overlay tables, the `item_images` view and the chapter image tables. Run at
+/// startup after `schema.sql`, inside the schema transaction.
+pub async fn migrate(db: &mut sqlx::SqliteConnection) -> sqlx::Result<()> {
+    edits::migrate(db).await?;
+    chapters::migrate(db).await
+}
 
 /// Image types items and entities can hold. Chapter and Profile images are not item artwork.
 const IMAGE_TYPES: [&str; 11] = [
@@ -176,6 +184,13 @@ async fn analyze_artwork(
                 .fetch_optional(&app.db)
                 .await?
         }
+        4 => {
+            sqlx::query_scalar("SELECT data FROM extracted_images WHERE owner=? AND tag=?")
+                .bind(owner)
+                .bind(tag)
+                .fetch_optional(&app.db)
+                .await?
+        }
         2 => {
             sqlx::query_scalar("SELECT data FROM image_blobs WHERE tag=?")
                 .bind(tag)
@@ -231,7 +246,9 @@ async fn view_image_owner(app: &App, user: &User, view: &str) -> ApiResult<Optio
     let libraries: &[&str] = match view {
         library::MOVIES | library::MUSIC | library::TV => &[view],
         // The root folder's collage draws on every library.
-        crate::catalog::ROOT => &[library::MOVIES, library::TV, library::MUSIC],
+        id if id == crate::catalog::ROOT || id == *crate::catalog::AGGREGATE => {
+            &[library::MOVIES, library::TV, library::MUSIC]
+        }
         _ => return Ok(None),
     };
     for library in libraries {
@@ -377,6 +394,7 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             }
         }
     }
+    chapters::attach(app, items).await?;
     entities::attach(app, items).await
 }
 
@@ -551,13 +569,30 @@ async fn image(
     headers: HeaderMap,
 ) -> Reply<Response> {
     let index = request.image_index.or(query.image_index).unwrap_or(0);
-    let kind = image_type(&request.image_type)?;
+    let chapter = request.image_type.eq_ignore_ascii_case("Chapter");
+    let kind = if chapter {
+        "Chapter"
+    } else {
+        image_type(&request.image_type)?
+    };
     let query = ImageQuery {
         max_width: request.max_width.or(query.max_width),
         max_height: request.max_height.or(query.max_height),
         format: request.format.or(query.format),
         ..query
     };
+    if chapter {
+        let owner = owner_id(request.id);
+        let Some((tag, size)) = chapters::picture(&app, &owner, index).await? else {
+            return Err(match owner_name(&app, &owner).await? {
+                Some(name) => missing_image(&name, kind),
+                None => ApiError(StatusCode::NOT_FOUND).into(),
+            });
+        };
+        let origin = Origin::Chapter { owner, index };
+        let picture = Picture { origin, tag, size };
+        return Ok(serve(&app, cache, picture, query, &method, &headers).await?);
+    }
     let mut owner = owner_id(request.id);
     if kind == "Primary"
         && index == 0
@@ -637,6 +672,7 @@ async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> Api
     let origin = match origin {
         0 => Origin::Local(path),
         1 => Origin::Downloaded { owner, kind, path },
+        4 => Origin::Extracted(owner),
         3 => Origin::Entity { owner, kind, path },
         _ => Origin::Uploaded(path),
     };
@@ -668,6 +704,10 @@ enum Origin {
     },
     /// An uploaded image in `image_blobs`, keyed by the picture tag. The path names its format.
     Uploaded(String),
+    /// A locally extracted JPEG.
+    Extracted(String),
+    /// A JPEG the Extract Chapter Images task stored in `chapter_images`.
+    Chapter { owner: String, index: i32 },
 }
 
 struct Picture {
@@ -694,6 +734,7 @@ async fn serve(
             ImageFormat::from_path(path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
             None,
         ),
+        Origin::Chapter { .. } | Origin::Extracted(_) => (ImageFormat::Jpeg, None),
         Origin::Local(path) => {
             let (media, local) = (app.media_dir.clone(), path.clone());
             let (file, actual) = task::spawn_blocking(move || open_media(&media, &local))
@@ -741,6 +782,15 @@ async fn serve(
             Origin::Uploaded(_) => {
                 sqlx::query_scalar::<_, Vec<u8>>("SELECT data FROM image_blobs WHERE tag=?")
             }
+            Origin::Extracted(owner) => sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT data FROM extracted_images WHERE owner=? AND tag=?",
+            )
+            .bind(owner),
+            Origin::Chapter { owner, index } => sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT data FROM chapter_images WHERE item_id=? AND idx=? AND tag=?",
+            )
+            .bind(owner)
+            .bind(*index),
         };
         query
             .bind(&tag)

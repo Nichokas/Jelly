@@ -200,11 +200,20 @@ struct Summary {
     name: String,
     is_locked: bool,
     child_count: i64,
+    favorite: bool,
 }
 
-const SUMMARY: &str = "SELECT c.id,c.name,c.is_locked,
-    (SELECT count(*) FROM collection_items m WHERE m.collection_id=c.id) child_count
-    FROM collections c";
+/// Collections with the number of members `user` may see, as Jellyfin counts a BoxSet's children.
+/// Bind the user ID and visibility document before any query-specific parameters.
+fn summary(user: &User) -> String {
+    format!(
+        "SELECT c.id,c.name,c.is_locked,
+        EXISTS(SELECT 1 FROM entity_favorites WHERE user_id=?1 AND entity_id=c.id) favorite,
+        (SELECT count(*) FROM collection_items m WHERE m.collection_id=c.id{}) child_count
+        FROM collections c",
+        user.visible("m.entry_id", "?2")
+    )
+}
 
 impl Summary {
     fn dto(&self, app: &App, user: &User) -> Value {
@@ -214,7 +223,7 @@ impl Summary {
             "CanDelete":user.is_admin(app),"CanDownload":false,"PlayAccess":"Full",
             "ImageTags":{},"BackdropImageTags":[],
             "UserData":{"Key":self.id,"ItemId":self.id,"PlaybackPositionTicks":0,"PlayCount":0,
-                "IsFavorite":false,"Played":false}})
+                "IsFavorite":self.favorite,"Played":false}})
     }
 }
 
@@ -224,32 +233,38 @@ struct Membership {
     id: String,
     name: String,
     created: i64,
-    rating: Option<String>,
+    ratings: String,
     premiere: Option<String>,
     year: Option<i64>,
     genres: String,
+    studios: String,
     total: i64,
     played: i64,
+    favorite: bool,
 }
 
 impl Membership {
     fn sort_name(&self) -> String {
-        let name = search_key(&self.name);
-        for article in ["the ", "an ", "a "] {
-            if let Some(title) = name.strip_prefix(article) {
-                return title.to_owned();
-            }
-        }
-        name
+        sort_name(&self.name)
+    }
+
+    /// `BaseItem.UpdateRatingToItems`: the member rating with the lowest score, unscored last.
+    fn rating(&self) -> Option<String> {
+        let ratings: Vec<String> = serde_json::from_str(&self.ratings).unwrap_or_default();
+        ratings
+            .into_iter()
+            .min_by_key(|rating| crate::access::score(rating).unwrap_or((1001, Some(1001))))
     }
 
     fn dto(&self, app: &App, user: &User, fields: &str) -> Value {
+        let wants = |field| fields == "*" || contains(fields, field);
         let mut data = super::blank_user_data(&self.id);
         data["Key"] = json!(
             Uuid::parse_str(&self.id)
                 .map(|id| id.to_string())
                 .unwrap_or_else(|_| self.id.clone())
         );
+        data["IsFavorite"] = json!(self.favorite);
         data["Played"] = json!(self.played == self.total);
         data["PlayedPercentage"] = json!(100.0 * self.played as f64 / self.total as f64);
         data["UnplayedItemCount"] = json!(self.total - self.played);
@@ -259,7 +274,7 @@ impl Membership {
             "ImageTags":{},"BackdropImageTags":[],"ImageBlurHashes":{},
             "LocationType":"FileSystem","MediaType":"Unknown"
         });
-        if let Some(rating) = &self.rating {
+        if let Some(rating) = self.rating() {
             dto["OfficialRating"] = json!(rating);
         }
         if let Some(date) = &self.premiere {
@@ -268,19 +283,15 @@ impl Membership {
         if let Some(year) = self.year {
             dto["ProductionYear"] = json!(year);
         }
-        for field in [
-            "People",
-            "Tags",
-            "Genres",
-            "Taglines",
-            "Studios",
-            "ExternalUrls",
-        ] {
-            if contains(fields, field) {
+        for field in ["People", "Tags", "Taglines", "ExternalUrls"] {
+            if wants(field) {
                 dto[field] = json!([]);
             }
         }
-        if contains(fields, "Genres") {
+        if wants("Studios") {
+            dto["Studios"] = serde_json::from_str(&self.studios).unwrap_or_else(|_| json!([]));
+        }
+        if wants("Genres") {
             let genres: Vec<Value> = serde_json::from_str(&self.genres).unwrap_or_default();
             dto["Genres"] = json!(genres.iter().map(|g| &g["Name"]).collect::<Vec<_>>());
             dto["GenreItems"] = json!(genres);
@@ -294,14 +305,14 @@ impl Membership {
             ("ParentId", json!(FOLDER)),
             ("DisplayPreferencesId", json!(self.id)),
         ] {
-            if contains(fields, field) {
+            if wants(field) {
                 dto[field] = value;
             }
         }
-        if contains(fields, "SortName") {
+        if wants("SortName") {
             dto["SortName"] = json!(self.sort_name());
         }
-        if contains(fields, "DateCreated")
+        if wants("DateCreated")
             && let Some(date) = chrono::DateTime::from_timestamp_secs(self.created)
         {
             dto["DateCreated"] = json!(date.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
@@ -324,8 +335,8 @@ async fn memberships(
 ) -> ApiResult<Vec<Membership>> {
     let mut sql = sqlx::QueryBuilder::new(
         "WITH visible AS (SELECT c.id,c.name,c.created,e.id member,
-            m.summary->>'PremiereDate' premiere,m.summary->>'ProductionYear' year,
-            first_value(m.summary->>'OfficialRating') OVER (PARTITION BY c.id ORDER BY e.sort_name,e.id) rating,
+            m.summary->>'PremiereDate' premiere,coalesce(m.summary->>'ProductionYear',e.year) year,
+            m.summary->>'OfficialRating' rating,
             count(*) OVER (PARTITION BY c.id) total,
             sum(coalesce(p.played,0)) OVER (PARTITION BY c.id) played
          FROM collections c JOIN collection_items ci ON ci.collection_id=c.id
@@ -348,10 +359,20 @@ async fn memberships(
     sql.push(")");
     crate::access::restrict(&mut sql, user.hidden(), "e.id");
     crate::access::restrict(&mut sql, target_hidden, "e.id");
-    sql.push(") SELECT id,name,created,rating,total,played,min(premiere) premiere,min(year) year,
+    sql.push(") SELECT id,name,created,total,played,min(premiere) premiere,
+        EXISTS(SELECT 1 FROM entity_favorites WHERE user_id=")
+        .push_bind(user_id)
+        .push(" AND entity_id=visible.id) favorite,
+        json_group_array(DISTINCT rating) FILTER (WHERE rating<>'') ratings,
+        -- MetadataService.UpdatePremiereDate: a premiere decides the year, else every member's year.
+        CASE WHEN min(premiere) IS NOT NULL THEN CAST(substr(min(premiere),1,4) AS INTEGER)
+            WHEN count(year)=count(*) THEN min(year) END year,
         (SELECT json_group_array(json_object('Name',name,'Id',entity_id) ORDER BY name)
             FROM (SELECT DISTINCT f.name,f.entity_id FROM facets f JOIN visible v ON v.member=f.owner
-                WHERE v.id=visible.id AND f.kind='Genre')) genres
+                WHERE v.id=visible.id AND f.kind='Genre')) genres,
+        (SELECT json_group_array(json_object('Name',name,'Id',entity_id) ORDER BY name)
+            FROM (SELECT DISTINCT f.name,f.entity_id FROM facets f JOIN visible v ON v.member=f.owner
+                WHERE v.id=visible.id AND f.kind='Studio')) studios
         FROM visible GROUP BY id");
     Ok(sql.build_query_as().fetch_all(db).await?)
 }
@@ -456,12 +477,20 @@ async fn containing(
     ))
 }
 
+pub(super) async fn favorite_data(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> {
+    Ok(detail(app, user, id)
+        .await?
+        .map(|Json(mut item)| item["UserData"].take()))
+}
+
 pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Json<Value>>> {
     let Ok(id) = uuid(id) else { return Ok(None) };
     if !user.sees_folder(FOLDER) {
         return Ok(None);
     }
-    let row: Option<Summary> = sqlx::query_as(&format!("{SUMMARY} WHERE c.id=?"))
+    let row: Option<Summary> = sqlx::query_as(&format!("{} WHERE c.id=?3", summary(user)))
+        .bind(&user.id)
+        .bind(user.visibility())
         .bind(id)
         .fetch_optional(&app.db)
         .await?;
@@ -488,9 +517,12 @@ pub(super) async fn similar(
         "WITH shared AS (SELECT other.collection_id id,count(*) score
             FROM collection_items mine JOIN collection_items other
             ON other.entry_id=mine.entry_id AND other.collection_id<>mine.collection_id
-            WHERE mine.collection_id=?1 GROUP BY other.collection_id)
-        {SUMMARY} JOIN shared ON shared.id=c.id ORDER BY shared.score DESC,c.name,c.id"
+            WHERE mine.collection_id=?3 GROUP BY other.collection_id)
+        {} JOIN shared ON shared.id=c.id ORDER BY shared.score DESC,c.name,c.id",
+        summary(user)
     ))
+    .bind(&user.id)
+    .bind(user.visibility())
     .bind(&id)
     .fetch_all(&mut *tx)
     .await?;
@@ -517,14 +549,23 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
     } else {
         "ASC"
     };
-    let mut rows: Vec<Summary> =
-        sqlx::query_as(&format!("{SUMMARY} ORDER BY {order} {direction},c.id"))
-            .fetch_all(&app.db)
-            .await?;
+    let mut rows: Vec<Summary> = sqlx::query_as(&format!(
+        "{} ORDER BY {order} {direction},c.id",
+        summary(user)
+    ))
+    .bind(&user.id)
+    .bind(user.visibility())
+    .fetch_all(&app.db)
+    .await?;
     let term = search_key(&query.search_term);
     let ids = query.ids.replace('-', "").to_ascii_lowercase();
+    let favorite = query.is_favorite.or_else(|| {
+        (contains(&query.filters, "IsFavorite") || contains(&query.filters, "IsFavoriteOrLikes"))
+            .then_some(true)
+    });
     rows.retain(|row| {
         user.sees_folder(FOLDER)
+            && favorite.is_none_or(|value| row.favorite == value)
             && (term.is_empty() || search_key(&row.name).contains(&term))
             && (ids.is_empty() || contains(&ids, &row.id))
             && !contains(&query.exclude_item_types, "BoxSet")
@@ -538,6 +579,185 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
     ))
+}
+
+/// The titles a collection stands in for, from Jellyfin 12.4's `Folder.CollapseBoxSetItems`.
+/// `Some(&[])` groups every title, which Jellyfin does for a recursive query when both settings
+/// or neither apply.
+fn grouped_kinds(
+    q: &Browse,
+    recursive: bool,
+    movies: bool,
+    shows: bool,
+) -> Option<&'static [&'static str]> {
+    let wanted = match q.collapse_box_set_items {
+        Some(explicit) => explicit,
+        None => {
+            let asks =
+                |kind| q.include_item_types.is_empty() || contains(&q.include_item_types, kind);
+            asks("Movie") && movies || asks("Series") && shows
+        }
+    };
+    // The reference server never groups searches or explicit ids.
+    if !wanted || !q.search_term.is_empty() || !q.ids.is_empty() || !groupable(q) {
+        return None;
+    }
+    match (movies, shows) {
+        (true, false) => Some(&["Movie"]),
+        (false, true) => Some(&["Series"]),
+        // Without recursion Jellyfin groups only movies and shows, and only when a setting is on.
+        _ if !recursive && (movies || shows) => Some(&["Movie", "Series"]),
+        _ if !recursive => None,
+        _ => Some(&[]),
+    }
+}
+
+/// `Folder.AllowBoxSetCollapsing`: these filters and sorts show every title on its own.
+fn groupable(q: &Browse) -> bool {
+    let filter = |name| contains(&q.filters, name);
+    // Jellyfin ignores a filter paired with its opposite.
+    let either = |a, b| filter(a) != filter(b);
+    let ungrouped_sorts = ["CommunityRating", "CriticRating", "Runtime"];
+    q.is_favorite.is_none()
+        && q.is_played.is_none()
+        && ![
+            "IsFavorite",
+            "IsFavoriteOrLikes",
+            "Likes",
+            "Dislikes",
+            "IsResumable",
+        ]
+        .into_iter()
+        .any(filter)
+        && !either("IsPlayed", "IsUnplayed")
+        && !either("IsFolder", "IsNotFolder")
+        && [
+            &q.genres,
+            &q.genre_ids,
+            &q.image_types,
+            &q.person,
+            &q.person_ids,
+            &q.studios,
+            &q.studio_ids,
+            &q.video_types,
+            &q.years,
+            &q.tags,
+            &q.official_ratings,
+        ]
+        .iter()
+        .all(|value| value.trim().is_empty())
+        && [
+            q.has_imdb_id,
+            q.has_official_rating,
+            q.has_overview,
+            q.has_parental_rating,
+            q.has_special_feature,
+            q.has_subtitles,
+            q.has_theme_song,
+            q.has_theme_video,
+            q.has_tmdb_id,
+            q.has_trailer,
+            q.is_3d,
+            q.is_4k,
+            q.is_hd,
+            q.is_locked,
+            q.is_place_holder,
+        ]
+        .iter()
+        .all(Option::is_none)
+        && !ungrouped_sorts.iter().any(|key| contains(&q.sort_by, key))
+}
+
+/// Keeps the matched ids that no collection stands in for and adds the collections that hold a
+/// matched title, as `BaseItemRepository.ApplyBoxSetCollapsing` does. With no kinds, every
+/// matched title folds into its collections and collections holding no match drop out.
+const COLLAPSE: &str = "WITH matched(id) AS (SELECT value FROM json_each(?1)),
+    kinds(kind) AS (SELECT value FROM json_each(?2)),
+    links AS (SELECT c.collection_id,c.entry_id FROM collection_items c JOIN entries e ON e.id=c.entry_id
+        WHERE c.entry_id IN matched AND (NOT EXISTS (SELECT 1 FROM kinds) OR e.kind IN kinds))
+    SELECT id FROM matched WHERE id NOT IN (SELECT entry_id FROM links)
+        AND (EXISTS (SELECT 1 FROM kinds) OR id NOT IN (SELECT id FROM collections))
+    UNION SELECT collection_id FROM links";
+
+/// Shows collections in place of the movies or shows they hold when the saved
+/// `EnableGroupingMoviesIntoCollections` or `EnableGroupingShowsIntoCollections` asks for it.
+/// Filters apply to the titles first, then names, order and paging apply to the grouped list.
+pub(super) async fn group(
+    db: &mut SqliteConnection,
+    user: &User,
+    query: &mut Browse,
+    page: &super::Page,
+) -> ApiResult<()> {
+    // A collection Jelly cannot open for this user is never shown in place of its titles.
+    if !user.sees_folder(FOLDER) {
+        return Ok(());
+    }
+    let (movies, shows): (bool, bool) = sqlx::query_as(
+        "SELECT coalesce(value->>'EnableGroupingMoviesIntoCollections',0),
+            coalesce(value->>'EnableGroupingShowsIntoCollections',0)
+        FROM settings WHERE key='configuration'",
+    )
+    .fetch_optional(&mut *db)
+    .await?
+    .unwrap_or_default();
+    let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
+    let recursive = query.recursive || !query.include_item_types.is_empty();
+    let Some(kinds) = grouped_kinds(query, recursive, movies, shows) else {
+        return Ok(());
+    };
+    // Grouping inside a collection, season, album or artist could loop or hide its own items.
+    if !parent.is_empty()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1
+                UNION ALL SELECT 1 FROM entries WHERE id=?1 AND kind='Season'
+                UNION ALL SELECT 1 FROM music_tracks WHERE ?1 IN (album_id,artist_id,album_artist_id))",
+        )
+        .bind(&parent)
+        .fetch_one(&mut *db)
+        .await?
+    {
+        return Ok(());
+    }
+    let matched: Vec<String> = super::filtered(query, page, user, super::Projection::Ids)
+        .build_query_scalar()
+        .fetch_all(&mut *db)
+        .await?;
+    let ids: Vec<String> = sqlx::query_scalar(COLLAPSE)
+        .bind(json!(matched).to_string())
+        .bind(json!(kinds).to_string())
+        .fetch_all(&mut *db)
+        .await?;
+    let ids = json!(ids).to_string();
+    let sets: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id,name FROM collections WHERE id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *db)
+    .await?;
+    for (id, name) in sets {
+        if !query
+            .hierarchy
+            .nodes
+            .iter()
+            .any(|node| node["id"] == id.as_str())
+        {
+            let node = json!({"id":id,"sort":sort_name(&name),"name":name,"kind":"BoxSet","parent":FOLDER});
+            query.hierarchy.nodes.push(node);
+        }
+    }
+    query.grouped = Some(ids);
+    Ok(())
+}
+
+/// Jellyfin's sort name for a title: the search key without a leading article.
+fn sort_name(name: &str) -> String {
+    let name = search_key(name);
+    for article in ["the ", "an ", "a "] {
+        if let Some(title) = name.strip_prefix(article) {
+            return title.to_owned();
+        }
+    }
+    name
 }
 
 pub(super) async fn delete(
@@ -554,6 +774,10 @@ pub(super) async fn delete(
     if !user.is_admin(app) {
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     }
+    sqlx::query("DELETE FROM entity_preferences WHERE entity_id=?")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
     sqlx::query("DELETE FROM collections WHERE id=?")
         .bind(id)
         .execute(db)

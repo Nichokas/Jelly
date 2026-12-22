@@ -74,6 +74,7 @@ pub(super) async fn progressive(
     id: &str,
     params: &crate::transcode::Params,
     method: Method,
+    headers: &HeaderMap,
 ) -> ApiResult<Response> {
     if !user.can_play() || !user.audio_transcoding {
         return Err(ApiError(StatusCode::FORBIDDEN));
@@ -114,7 +115,7 @@ pub(super) async fn progressive(
     let (file, _) = task::spawn_blocking(move || open_media(&dir, &track.path))
         .await
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-    encode(encoder, file, method, plan).await
+    encode(encoder, file, method, plan, headers).await
 }
 
 pub(super) async fn stream(
@@ -139,20 +140,29 @@ pub(super) async fn stream(
     }
     let (track, audio) = load(&app, &id).await?;
     let soundtrack = track.kind == "Movie";
+    let has_container = parameters
+        .iter()
+        .any(|(key, value)| key.eq_ignore_ascii_case("container") && !value.is_empty());
     if soundtrack
         && limits.transcoding_container.is_none()
         && limits.audio_codec.is_none()
-        && !parameters
-            .iter()
-            .any(|(key, _)| key.eq_ignore_ascii_case("container"))
+        && !has_container
     {
         limits.transcoding_container = Some("aac".into());
     }
-    let compatible = accepts_container(
-        &parameters,
-        &track.container,
-        audio["Codec"].as_str().unwrap_or_default(),
-    );
+    // Without a direct play profile, an explicit transcoding container selects the output.
+    let compatible = if has_container {
+        accepts_container(
+            &parameters,
+            &track.container,
+            audio["Codec"].as_str().unwrap_or_default(),
+        )
+    } else {
+        limits
+            .transcoding_container
+            .as_deref()
+            .is_none_or(str::is_empty)
+    };
     let exceeds = |field: &str, max: Option<u32>| {
         max.zip(audio[field].as_u64())
             .is_some_and(|(limit, actual)| actual > u64::from(limit))
@@ -180,7 +190,7 @@ pub(super) async fn stream(
     if convert {
         let encoder = app.encoder.clone().ok_or(UNSUPPORTED)?;
         let plan = Plan::new(&limits, &parameters, &audio, track.duration_ticks, &[])?;
-        return encode(encoder, file, method, plan).await;
+        return encode(encoder, file, method, plan, &headers).await;
     }
     send_file(
         file,
@@ -222,8 +232,6 @@ struct Format {
     mime: &'static str,
 }
 
-// The audio stream route uses the container MIME for these two muxers.
-// /universal continues to advertise audio/mp4 for its audio-only MP4 profile.
 const PROGRESSIVE_FORMATS: &[Format] = &[
     Format {
         containers: &["flac"],
@@ -233,13 +241,6 @@ const PROGRESSIVE_FORMATS: &[Format] = &[
         mime: "audio/flac",
     },
     Format {
-        containers: &["mp4"],
-        codec: "aac",
-        encoder: "aac",
-        muxer: "mp4",
-        mime: "video/mp4",
-    },
-    Format {
         containers: &["ts", "mpegts"],
         codec: "aac",
         encoder: "aac",
@@ -247,6 +248,16 @@ const PROGRESSIVE_FORMATS: &[Format] = &[
         mime: "video/mp2t",
     },
 ];
+
+// Jellyfin labels explicit MP4 transcoding profiles as video, even for AAC.
+// A negotiated audio fallback instead follows /universal's audio/* contract.
+const EXPLICIT_MP4: Format = Format {
+    containers: &["mp4"],
+    codec: "aac",
+    encoder: "aac",
+    muxer: "mp4",
+    mime: "video/mp4",
+};
 
 const FORMATS: &[Format] = &[
     Format {
@@ -263,12 +274,11 @@ const FORMATS: &[Format] = &[
         muxer: "adts",
         mime: "audio/aac",
     },
+    EXPLICIT_MP4,
     Format {
-        containers: &["m4a", "mp4"],
-        codec: "aac",
-        encoder: "aac",
-        muxer: "mp4",
+        containers: &["mp4", "m4a"],
         mime: "audio/mp4",
+        ..EXPLICIT_MP4
     },
     Format {
         containers: &["ogg", "opus"],
@@ -328,7 +338,9 @@ impl Plan {
                     Some(list) => list
                         .split([',', '|'])
                         .any(|c| c.eq_ignore_ascii_case(container)),
-                    None => accepts_container(parameters, container, f.codec),
+                    None => {
+                        f.mime != "video/mp4" && accepts_container(parameters, container, f.codec)
+                    }
                 });
                 supported
                     && codecs.is_none_or(|list| {
@@ -416,11 +428,55 @@ impl Plan {
     }
 }
 
+// Pick the most specific range for each type, then compare their weights.
+// A tie with equal specificity retains Jellyfin's video/mp4 default.
+fn mp4_mime(headers: &HeaderMap) -> ApiResult<&'static str> {
+    let preference = |exact: &str, wildcard: &str| {
+        let mut best = (0, 0.0_f32);
+        for item in headers
+            .get_all(axum::http::header::ACCEPT)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|s| s.split(','))
+        {
+            let mut parts = item.split(';');
+            let range = parts.next().unwrap_or_default().trim();
+            let rank = if range.eq_ignore_ascii_case(exact) {
+                3
+            } else if range.eq_ignore_ascii_case(wildcard) {
+                2
+            } else if range == "*/*" {
+                1
+            } else {
+                continue;
+            };
+            let quality = parts
+                .filter_map(|part| part.split_once('='))
+                .find(|(name, _)| name.trim().eq_ignore_ascii_case("q"))
+                .map_or(1.0, |(_, q)| q.trim().parse::<f32>().unwrap_or(0.0));
+            if (0.0..=1.0).contains(&quality) && (rank, quality) > best {
+                best = (rank, quality);
+            }
+        }
+        (best.1, best.0)
+    };
+    let audio = preference("audio/mp4", "audio/*");
+    let video = preference("video/mp4", "video/*");
+    if audio.0 > 0.0 && audio > video {
+        Ok("audio/mp4")
+    } else if video.0 == 0.0 && video.1 > 0 {
+        Err(UNSUPPORTED)
+    } else {
+        Ok("video/mp4")
+    }
+}
+
 async fn encode(
     encoder: std::sync::Arc<crate::transcode::Encodings>,
     file: tokio::fs::File,
     method: Method,
     plan: Plan,
+    headers: &HeaderMap,
 ) -> ApiResult<Response> {
     use crate::scan::DEMUXERS;
     use axum::{body::Body, http::header};
@@ -428,9 +484,14 @@ async fn encode(
     use std::{io, process::Stdio, time::Duration};
     use tokio::{process::Command, time::timeout};
     use tokio_util::io::ReaderStream;
-    let response = Response::builder()
-        .header(header::CONTENT_TYPE, plan.format.mime)
-        .header(header::CACHE_CONTROL, "no-store");
+    let response = Response::builder().header(header::CACHE_CONTROL, "no-store");
+    let response = if plan.format.mime == "video/mp4" {
+        response
+            .header(header::VARY, "Accept")
+            .header(header::CONTENT_TYPE, mp4_mime(headers)?)
+    } else {
+        response.header(header::CONTENT_TYPE, plan.format.mime)
+    };
     let failure = ApiError(StatusCode::INTERNAL_SERVER_ERROR);
     if method == Method::HEAD {
         return response.body(Body::empty()).map_err(|_| failure);

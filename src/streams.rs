@@ -4,6 +4,86 @@
 use serde_json::Value;
 use std::{collections::HashMap, sync::LazyLock};
 
+/// Jellyfin puts external subtitles first. Keep the scanned indices in the
+/// database, including saved selections, so FFmpeg and existing users still
+/// address the original streams. Upload deletion can leave gaps in this list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct StreamOrder(Vec<u32>);
+
+impl StreamOrder {
+    pub(crate) fn from_indices(indices: Vec<u32>) -> Self {
+        Self(indices)
+    }
+
+    pub(crate) fn new(external: &[Value]) -> crate::ApiResult<Self> {
+        external
+            .iter()
+            .map(|s| s["Index"].as_u64()?.try_into().ok())
+            .collect::<Option<Vec<u32>>>()
+            .map(Self)
+            .ok_or(crate::ApiError(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            ))
+    }
+
+    pub(crate) async fn load(
+        db: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+        owner: &str,
+    ) -> sqlx::Result<Self> {
+        sqlx::query_scalar("SELECT stream_index FROM subtitles WHERE owner=? ORDER BY stream_index")
+            .bind(owner)
+            .fetch_all(db)
+            .await
+            .map(Self)
+    }
+
+    pub(crate) fn public(&self, stored: u32) -> u32 {
+        match self.0.binary_search(&stored) {
+            Ok(position) => position as u32,
+            Err(_) => stored + self.0.len() as u32,
+        }
+    }
+
+    pub(crate) fn stored(&self, public: u32) -> Option<u32> {
+        if let Some(&index) = self.0.get(public as usize) {
+            return Some(index);
+        }
+        let index = public - self.0.len() as u32;
+        // A fabricated embedded index must not point back to a sidecar.
+        self.0.binary_search(&index).is_err().then_some(index)
+    }
+
+    pub(crate) fn project(&self, streams: &mut [Value]) {
+        for track in streams {
+            let Some(index) = track["Index"].as_u64() else {
+                continue;
+            };
+            let index = self.public(index as u32);
+            track["Index"] = index.into();
+            if track["Type"] == "Subtitle" && track["IsExternal"] == true {
+                track["IsInterlaced"] = false.into();
+                track["TimeBase"] = "1/1000".into();
+                match track["Codec"].as_str() {
+                    Some("srt") => track["Codec"] = "subrip".into(),
+                    Some("vtt") => track["Codec"] = "webvtt".into(),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Jellyfin's names for the image subtitle codecs FFmpeg reports. Clients match profiles on them.
+pub(crate) fn image_codec(codec: &str) -> &str {
+    match codec {
+        "hdmv_pgs_subtitle" => "PGSSUB",
+        "dvd_subtitle" => "DVDSUB",
+        "dvb_subtitle" => "DVBSUB",
+        "dvb_teletext" => "DVBTXT",
+        codec => codec,
+    }
+}
+
 /// English names by ISO 639-2 code, B and T forms, without Jellyfin's "; alternative" suffixes.
 static LANGUAGES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     let cultures: Vec<Value> =
@@ -119,7 +199,10 @@ pub fn display_title(stream: &Value) -> Option<String> {
     let title = stream["Title"].as_str();
     match stream["Type"].as_str()? {
         "Audio" => {
-            let mut attributes = vec![language(stream)];
+            let mut attributes = Vec::new();
+            if !matches!(stream["Language"].as_str(), None | Some("" | "und")) {
+                attributes.push(language(stream));
+            }
             attributes.extend(audio_codec(stream));
             if let Some(layout) = stream["ChannelLayout"].as_str().filter(|l| !l.is_empty()) {
                 // FFmpeg's "5.1(side)" is the 5.1 layout.
@@ -172,6 +255,24 @@ pub fn display_title(stream: &Value) -> Option<String> {
 /// Sets `DisplayTitle` on each stream that has one.
 pub fn label(streams: &mut [Value]) {
     for stream in streams {
+        if matches!(stream["Type"].as_str(), Some("Audio" | "Subtitle")) {
+            stream["LocalizedDefault"] = "Default".into();
+            stream["LocalizedExternal"] = "External".into();
+            if stream["Type"] == "Subtitle" {
+                stream["LocalizedUndefined"] = "Undefined".into();
+                stream["LocalizedForced"] = "Forced".into();
+                stream["LocalizedHearingImpaired"] = "Hearing Impaired".into();
+            } else {
+                stream["LocalizedOriginal"] = "Original".into();
+            }
+            if let Some(code) = stream["Language"].as_str().filter(|code| !code.is_empty()) {
+                stream["LocalizedLanguage"] = if code == "und" {
+                    "Undetermined".into()
+                } else {
+                    Value::String(language(stream))
+                };
+            }
+        }
         if let Some(title) = display_title(stream) {
             stream["DisplayTitle"] = Value::String(title);
         }
@@ -187,6 +288,10 @@ mod tests {
     #[test]
     fn titles_match_jellyfin() {
         let cases = [
+            (
+                json!({"Type":"Audio","Codec":"aac","Language":"und","ChannelLayout":"stereo"}),
+                "AAC - Stereo",
+            ),
             (
                 json!({"Type":"Video","Codec":"h264","Width":1280,"Height":720,"VideoRange":"SDR",
                     "Profile":"Constrained Baseline"}),

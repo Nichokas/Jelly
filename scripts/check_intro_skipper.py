@@ -136,10 +136,10 @@ def fixture(media):
     return expected
 
 
-def wait_for_task(request, timeout=90):
+def wait_for_task(request, timeout=90, task_id=TASK):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        task = request('/ScheduledTasks/' + TASK)
+        task = request('/ScheduledTasks/' + task_id)
         if task['State'] == 'Idle' and task.get('LastExecutionResult', {}).get('Status') == 'Completed':
             return task
         time.sleep(.5)
@@ -222,6 +222,10 @@ def run(check, directory):
                 break
             time.sleep(.2)
         assert cache_task['State'] == 'Idle'
+        scan = 'f861734dd71b37f9482b52a820e39013'
+        request('/ScheduledTasks/Running/' + scan, method='POST', status=204)
+        assert wait_for_task(request, task_id=scan)['LastExecutionResult']['Key'] == 'TaskExtractMediaSegments'
+        assert request('/MediaSegments/' + request('/Items?includeItemTypes=Episode')['Items'][0]['Id'])['Items']
         request('/ScheduledTasks/Running/' + TASK, method='POST', status=204)
         task = wait_for_task(request)
         assert task['LastExecutionResult']['Key'] == 'IntroSkipperDetectSegmentsTask'

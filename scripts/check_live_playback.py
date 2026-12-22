@@ -29,7 +29,11 @@ def run(check, directory):
             registered = request('/LiveTv/TunerHosts', data=found)
             assert registered['Url'] == found['Url']
         assert request('/LiveTv/Tuners/Discvover?newDevicesOnly=true') == []
-        assert request('/LiveTv/Info')['Services'][0]['Tuners'] == ['first-feed', 'second-feed']
+        live = request('/LiveTv/Info')
+        # A service's Tuners list is separate from the configured tuner hosts.
+        assert live['Services'][0]['Tuners'] == []
+        assert {h['Id'] for h in request('/System/Configuration/livetv')['TunerHosts']} == {'first-feed', 'second-feed'}
+        assert live['EnabledUsers'] == [request('/Users/Me')['Id']]
         sources = request(info)['MediaSources']
         assert len({s['Id'] for s in sources}) == 2
         assert request(info, data={'EnableDirectPlay': False})['ErrorCode'] == 'NoCompatibleStream'
@@ -51,5 +55,5 @@ def run(check, directory):
         request('/LiveTv/TunerHosts?id=' + host, method='DELETE', status=204)
         remaining, = request(info)['MediaSources']
         assert remaining['Id'] != live['Id']
-        assert request('/LiveTv/Info')['Services'][0]['Tuners'] == [remaining['Id'].rsplit('_', 1)[0]]
+        assert [h['Id'] for h in request('/System/Configuration/livetv')['TunerHosts']] == [remaining['Id'].rsplit('_', 1)[0]]
     print('PASS: channel playback negotiation, source choice, capacity and stream bytes')

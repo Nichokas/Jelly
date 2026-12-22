@@ -52,6 +52,9 @@ def run(check, directory):
 
         item, = get('/Items?includeItemTypes=Movie')['Items']
         video = item['Id']
+        for target in ('stream.mov?static=true', 'stream?container=mov&static=true'):
+            headers, body = get(f'/Videos/{video}/{target}', Range='bytes=0-63', status=206)
+            assert headers['Content-Type'] == 'video/quicktime' and body == original[:64]
         paths = [
             f'/Videos/{video}/stream',
             f'/Videos/{video}/stream.mp4',

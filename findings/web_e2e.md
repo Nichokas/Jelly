@@ -14,6 +14,18 @@ uv run --no-project --python 3.12 --with playwright python scripts/web_e2e.py
 
 `--targets jelly` reruns one server and `--diff` rewrites `diff.md` from saved reports. Intro Skipper runs on Jelly only, because the upstream plugin cannot be installed offline.
 
+## December 22 retest
+
+All 45 Chromium scenarios passed on Jelly after the changes to item details, file names, latest rows and subtitle delivery.
+
+## December 20 dashboard and playback retest
+
+All 45 Chromium scenarios passed with the 12.4 web bundle against Jelly. The run included setup, library scanning, subtitle selection, direct and converted playback, dashboard pages, Quick Connect, live TV recording and SyncPlay.
+
+## December 19 playback retest
+
+All 45 scenarios passed on Jelly with the unmodified 12.4 web bundle in Chromium. An earlier run caught a regression when the browser chose `stream.mov` for an MP4 file. A 404 forced a fallback to HLS. The static route now accepts the negotiated alias and returns the original bytes, including range requests. Direct play, audio switching, subtitle selection, seeking, resume after reload and forced conversion passed on the final build.
+
 ## December 17 activity and playback retest
 
 Both `16cd68e` and the playlist mix revision `031a9cf` passed all 45 scenarios using `--targets jelly` in Chromium with the official 12.4 web client. These included the activity dashboard, server logs, direct playback, resume after reload, live TV recording and SyncPlay. The [parameter comparison](params.md) measures response differences separately.

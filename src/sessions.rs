@@ -6,6 +6,7 @@
 //! administrator sees and controls every session. Other sessions answer 404.
 
 mod hub;
+pub(crate) mod library;
 mod socket;
 
 pub use hub::Hub;
@@ -70,18 +71,12 @@ pub(crate) async fn send_event(
 /// changes. Kodi records watched state and resume points from it. Like Jellyfin, changes that
 /// follow each other within half a second go out as one message with the latest state.
 pub(crate) async fn user_data_changed(app: &App, user: &User, item_id: &str) -> ApiResult<()> {
-    const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+    const WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
     let item_id = item_id.replace('-', "");
-    let due = tokio::time::Instant::now() + QUIET;
-    if app.sessions.queue_user_data(&user.id, &item_id, due) {
+    if app.sessions.queue_user_data(&user.id, &item_id) {
         let (app, user) = (app.clone(), user.clone());
         tokio::spawn(async move {
-            while let Some(due) = app.sessions.user_data_due(&user.id) {
-                if tokio::time::Instant::now() >= due {
-                    break;
-                }
-                tokio::time::sleep_until(due).await;
-            }
+            tokio::time::sleep(WINDOW).await;
             let _ = announce_user_data(&app, &user).await;
         });
     }
@@ -90,9 +85,23 @@ pub(crate) async fn user_data_changed(app: &App, user: &User, item_id: &str) -> 
 
 async fn announce_user_data(app: &App, user: &User) -> ApiResult<()> {
     let mut list = Vec::new();
+    let mut parents = std::collections::HashSet::new();
     for id in app.sessions.take_user_data(&user.id) {
-        if let Ok(item) = crate::catalog::find(app, user, &id).await {
-            list.push(item.user_data());
+        match crate::catalog::find(app, user, &id).await {
+            Ok(item) => {
+                list.push(item.user_data());
+                if parents.insert(item.parent_id.clone())
+                    && let Ok(Some(parent)) = item.parent_user_data(app, user).await
+                {
+                    list.push(parent);
+                }
+            }
+            Err(ApiError(StatusCode::NOT_FOUND)) => {
+                if let Ok(data) = crate::catalog::entity_user_data(app, user, &id).await {
+                    list.push(data);
+                }
+            }
+            Err(_) => continue,
         }
     }
     if list.is_empty() {

@@ -37,14 +37,26 @@ def run(check, directory):
         assert request(address, users, owner) == []
         header = request(address, detail, owner)
         assert header['Name'] == 'Private' and header['Type'] == 'Playlist' and header['ChildCount'] == 3
-        assert request(address, catalog + '&searchTerm=priv', owner)['Items'] == [header]
+        listed, = request(address, catalog + '&searchTerm=priv', owner)['Items']
+        assert listed == {key: header[key] for key in listed}
         folder, = [view for view in request(address, '/UserViews', owner)['Items']
                    if view['CollectionType'] == 'playlists']
         assert request(address, detail + '/Ancestors', owner) == [folder]
-        assert request(address, '/Items?parentId=' + folder['Id'], owner)['Items'] == [header]
+        assert request(address, '/Items?parentId=' + folder['Id'], owner)['Items'] == [listed]
         assert request(address, detail + '/Collections', owner)['TotalRecordCount'] == 0
         assert request(address, detail + '/Similar', owner)['Items'] == []
         request(address, f'/Items/{missing}/Collections', owner, status=404)
+        favorite = '/UserFavoriteItems/' + playlist_id
+        user_data = '/UserItems/' + playlist_id + '/UserData'
+        assert not header['UserData']['IsFavorite']
+        assert request(address, catalog + '&isFavorite=true', owner)['TotalRecordCount'] == 0
+        assert request(address, favorite, owner, method='POST')['IsFavorite']
+        assert request(address, user_data, owner)['IsFavorite']
+        assert request(address, catalog + '&isFavorite=false', owner)['TotalRecordCount'] == 0
+        marked, = request(address, catalog + '&filters=IsFavorite', owner)['Items']
+        opened = request(address, detail, owner)
+        assert marked == {key: opened[key] for key in marked} and marked['UserData']['IsFavorite']
+        assert 'UserData' not in request(address, catalog + '&enableUserData=false', owner)['Items'][0]
 
         def entries(token=owner):
             rows = request(address, items, token)['Items']
@@ -83,6 +95,8 @@ def run(check, directory):
         member = users + '/' + guest_id
         assert entries() == [middle, last, first]
         assert request(address, catalog, guest)['TotalRecordCount'] == 0
+        request(address, favorite, guest, method='POST', status=404)
+        request(address, user_data, guest, status=404)
         assert folder not in request(address, '/UserViews', guest)['Items']
         for route in [path, items, users, member, detail, path + '/InstantMix',
                       detail + '/Collections', detail + '/Similar']:
@@ -95,6 +109,12 @@ def run(check, directory):
         assert request(address, users, owner) == [read_only]
         assert request(address, member, guest) == read_only
         assert request(address, catalog, guest)['Items'][0]['Id'] == playlist_id
+        assert not request(address, user_data, guest)['IsFavorite']
+        assert request(address, user_data, owner)['IsFavorite']
+        assert request(address, favorite, guest, method='POST')['IsFavorite']
+        assert not request(address, favorite, owner, method='DELETE')['IsFavorite']
+        assert request(address, catalog + '&isFavorite=true', guest)['TotalRecordCount'] == 1
+        assert request(address, catalog + '&isFavorite=true', owner)['TotalRecordCount'] == 0
         assert not request(address, items, guest)['Items'][1]['UserData']['IsFavorite']
         request(address, users, guest, status=403)
         request(address, member, guest, data={'CanEdit': True}, status=403)
@@ -120,6 +140,8 @@ def run(check, directory):
         assert entries(guest) == saved and request(address, member, guest)['CanEdit']
         request(address, member, owner, method='DELETE', status=204)
         request(address, items, guest, status=404)
+        request(address, user_data, guest, status=404)
+        assert request(address, catalog + '&isFavorite=true', guest)['TotalRecordCount'] == 0
         request(address, path, owner, data={'IsPublic': True, 'Ids': None}, status=204)
         assert request(address, path, guest)['OpenAccess'] and entries(guest) == saved
         request(address, items + '?ids=' + track, guest, method='POST', status=403)
