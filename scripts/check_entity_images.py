@@ -126,7 +126,7 @@ def run(check, directory):
         ]
         for path in missing:
             get(path, status=404)
-        check.request(address, url('Persons', 'Ada Lovelace', 'Primary'), status=401)
+        assert check.request(address, url('Persons', 'Ada Lovelace', 'Primary'))[1] == person
 
         # Replacing, adding and removing files takes effect without a library refresh.
         replaced = picture(art / 'Persons/ada lovelace/folder.png', '32x32')

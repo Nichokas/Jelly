@@ -84,6 +84,25 @@ impl Settings {
     }
 }
 
+/// Saves software encoding settings from another server. False when Jelly cannot use them.
+pub async fn import(db: &sqlx::SqlitePool, options: Value) -> sqlx::Result<bool> {
+    let mut merged = json!(Settings::default());
+    for (key, value) in options.as_object().into_iter().flatten() {
+        merged[key] = value.clone();
+    }
+    let Some(settings) = serde_json::from_value::<Settings>(merged)
+        .ok()
+        .filter(Settings::valid)
+    else {
+        return Ok(false);
+    };
+    sqlx::query("INSERT OR REPLACE INTO settings VALUES ('encoding',?)")
+        .bind(json!(settings).to_string())
+        .execute(db)
+        .await?;
+    Ok(true)
+}
+
 async fn show(_: Admin, State(app): State<App>) -> ApiResult<Json<Value>> {
     let mut db = app.db.acquire().await?;
     Ok(Json(Settings::load(&mut db).await?.dto()))

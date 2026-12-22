@@ -44,6 +44,24 @@ pub struct Grants {
     pub sync_play: String,
 }
 
+impl Grants {
+    pub fn playback_only() -> Self {
+        Self {
+            playback: true,
+            remuxing: false,
+            remote_access: true,
+            deletion: false,
+            deletion_folders: Vec::new(),
+            live_tv: false,
+            live_tv_management: false,
+            collection_management: false,
+            subtitle_management: false,
+            lyric_management: false,
+            sync_play: "None".into(),
+        }
+    }
+}
+
 /// `users` columns added after the first release, with their defaults, in `Policy` order.
 pub const COLUMNS: [(&str, &str); 13] = [
     ("playback", "INTEGER NOT NULL DEFAULT 1"),

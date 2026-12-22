@@ -36,11 +36,53 @@ mod variants;
 
 pub use edits::reset;
 
+/// Saves a profile picture from another server. False when Jelly cannot use the image.
+pub async fn import_portrait(
+    db: &mut sqlx::SqliteConnection,
+    user: &str,
+    bytes: Vec<u8>,
+) -> sqlx::Result<bool> {
+    let Ok(blob) = edits::Blob::parse(&bytes) else {
+        return Ok(false);
+    };
+    let tag = blob.tag.clone();
+    blob.store(&mut *db).await?;
+    sqlx::query("INSERT OR REPLACE INTO user_images(user_id,tag) VALUES (?,?)")
+        .bind(user)
+        .bind(tag)
+        .execute(db)
+        .await?;
+    Ok(true)
+}
+
 /// Creates the overlay tables, the `item_images` view and the chapter image tables. Run at
 /// startup after `schema.sql`, inside the schema transaction.
 pub async fn migrate(db: &mut sqlx::SqliteConnection) -> sqlx::Result<()> {
     edits::migrate(db).await?;
-    chapters::migrate(db).await
+    chapters::migrate(db).await?;
+    // Decoding every picture again after a restart would hold up the first page for seconds.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS image_analyses(
+            tag TEXT PRIMARY KEY, hash TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL
+        ) WITHOUT ROWID",
+    )
+    .execute(&mut *db)
+    .await?;
+    let saved: Vec<(String, String, u32, u32)> =
+        sqlx::query_as("SELECT tag,hash,width,height FROM image_analyses")
+            .fetch_all(db)
+            .await?;
+    if let Ok(mut cache) = IMAGE_ANALYSES.lock() {
+        cache.extend(saved.into_iter().map(|(tag, hash, width, height)| {
+            let analysis = ImageAnalysis {
+                hash,
+                width,
+                height,
+            };
+            (tag, analysis)
+        }));
+    }
+    Ok(())
 }
 
 /// Image types items and entities can hold. Chapter and Profile images are not item artwork.
@@ -129,17 +171,44 @@ fn cached_analysis(tag: &str) -> Option<ImageAnalysis> {
     IMAGE_ANALYSES.lock().ok()?.get(tag).cloned()
 }
 
-fn remember_analysis(tag: &str, analysis: ImageAnalysis) {
+async fn remember_analysis(app: &App, tag: &str, analysis: ImageAnalysis) {
+    // A failed write only means the picture is decoded again after a restart.
+    let _ = save_analysis(
+        &app.db,
+        tag,
+        &analysis.hash,
+        analysis.width,
+        analysis.height,
+    )
+    .await;
     if let Ok(mut cache) = IMAGE_ANALYSES.lock() {
         cache.insert(tag.to_owned(), analysis);
     }
 }
 
-async fn analyze_local(media: &cap_std::fs::Dir, path: &str, tag: &str) -> Option<ImageAnalysis> {
+/// Keeps the BlurHash and size of the picture with this tag.
+pub async fn save_analysis(
+    db: impl sqlx::SqliteExecutor<'_>,
+    tag: &str,
+    hash: &str,
+    width: u32,
+    height: u32,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO image_analyses VALUES (?,?,?,?)")
+        .bind(tag)
+        .bind(hash)
+        .bind(width)
+        .bind(height)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis> {
     if let Some(analysis) = cached_analysis(tag) {
         return Some(analysis);
     }
-    let (media, path) = (media.try_clone().ok()?, path.to_owned());
+    let (media, path) = (app.media_dir.clone(), path.to_owned());
     let analysis = task::spawn_blocking(move || {
         let (mut file, size) = open_media_file(&media, &path).ok()?;
         if size > 32 * 1024 * 1024 {
@@ -152,7 +221,7 @@ async fn analyze_local(media: &cap_std::fs::Dir, path: &str, tag: &str) -> Optio
     .await
     .ok()
     .flatten()?;
-    remember_analysis(tag, analysis.clone());
+    remember_analysis(app, tag, analysis.clone()).await;
     Some(analysis)
 }
 
@@ -165,7 +234,7 @@ async fn analyze_artwork(
     origin: i64,
 ) -> ApiResult<Option<ImageAnalysis>> {
     if origin == 0 {
-        return Ok(analyze_local(&app.media_dir, path, tag).await);
+        return Ok(analyze_local(app, path, tag).await);
     }
     if let Some(analysis) = cached_analysis(tag) {
         return Ok(Some(analysis));
@@ -209,7 +278,7 @@ async fn analyze_artwork(
     else {
         return Ok(None);
     };
-    remember_analysis(tag, analysis.clone());
+    remember_analysis(app, tag, analysis.clone()).await;
     Ok(Some(analysis))
 }
 

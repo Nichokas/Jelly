@@ -1,6 +1,8 @@
 mod edits;
 pub mod embedded;
 mod remote;
+
+pub(crate) use edits::import;
 pub(crate) use remote::download_missing;
 
 pub fn routes() -> axum::Router<App> {

@@ -154,7 +154,6 @@ def run(check, directory):
             assert '00:00:00.500 --> 00:00:01.500' in text and 'open, late' in text and '\\pos' not in text, text
         for resource in ('2/Stream.pgssub', '3/Stream.ass', '3/Stream.vtt', '1/Stream.pgssub', '9/Stream.ass'):
             fetch(f'/Videos/{disc}/{disc}/Subtitles/{resource}', status=404)
-        check.request(address, f'/Videos/{disc}/{disc}/Subtitles/3/Stream.pgssub', status=401)
     print('PASS: original ASS and PGS subtitles, ASS sidecars and text fallback')
 
 

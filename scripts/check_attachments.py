@@ -44,8 +44,8 @@ def run(check, directory):
             (1, 'Outside.ttf', 'application/x-truetype-font'), (2, 'note.txt', 'text/plain')]
         assert entries[0]['Codec'] == 'ttf'
         base = f'/Videos/{video}/{video}/Attachments/'
-        check.request(address, base + '1', status=401)
-        check.request(address, base + '1?api_key=wrong', status=401)
+        # As in Jellyfin, players fetch attachments without credentials.
+        assert check.request(address, base + '1')[1] == check.request(address, base + '1?api_key=wrong')[1] == expected[0]
         for index, entry in enumerate(entries, 1):
             url = entry['DeliveryUrl']
             assert url == base + str(index)

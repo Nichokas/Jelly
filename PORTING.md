@@ -61,7 +61,7 @@ The local comparison with Jellyfin 12.4 matched trailer and special feature coun
 
 1. **Metadata and images.** TMDb person details during scans, MusicBrainz album artist credits, library options for TMDb and OMDb metadata fetchers, and applying results to studios and genres or without provider IDs. Season and episode enrichment requires a TMDb series ID and local numbering.
 2. **Playback and browsing.** More device profiles, hardware encoding, HDR tone mapping, multi-bitrate HLS variants, and live TV conversion. Like Jellyfin 12.4, Jelly sends PGS subtitles to players that draw them and burns image subtitles into converted video for the rest.
-3. **Accounts and administration.** Device, channel and access schedule limits. Self-service password reset, jobs beyond library scans and activity cleanup, and migration.
+3. **Accounts and administration.** Device, channel and access schedule limits. Self-service password reset, jobs beyond library scans and activity cleanup, and copying playlists, collections and plugin data from Jellyfin.
 4. **Other Jellyfin features.** Network discovery, hardware TV tuners, recordings as library items with user data, recording post-processors, and hardware acceleration. Jelly cannot load .NET plugin assemblies; popular plugins are being ported natively and listed under `/Plugins` like installed plugins.
 
 The order reflects client needs. A missing feature stays open until a test demonstrates the expected behavior. The [guide](docs/guide.md) lists known differences in search, scanning, playback, and resume behavior.

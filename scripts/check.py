@@ -406,16 +406,19 @@ def television(directory):
         request(address, f'/Items/{show_id}/PlaybackInfo', token, status=400)
         assert get(f'/Items/{season_id}/Images')[0]['ImageTag'] == seasons[1]['ImageTags']['Primary']
         url = f'/Items/{show_id}/Images/Primary'
-        request(address, url, status=401)
+        # Jellyfin serves artwork and original files without credentials. Native players need it.
+        assert request(address, url)[1] == image
         login_headers = {}
         browser = request(address, '/Users/AuthenticateByName', response_headers=login_headers,
                           data={'Username': 'viewer', 'Pw': password})
         cookie = login_headers['set-cookie'].split(';')[0]
         assert request(address, url, Cookie=cookie)[1] == image
         request(address, f'/Items/{show_id}', Cookie=cookie, status=401)
-        request(address, f'/Videos/{pilot}/stream', Cookie=cookie, status=401)
+        assert request(address, f'/Videos/{pilot}/stream?static=true')[1] == movie.read_bytes()
+        request(address, f'/Videos/{pilot}/stream.ts?static=false', status=403)
+        request(address, f'/Items/{pilot}/Download', status=401)
         request(address, '/Sessions/Logout', browser['AccessToken'], method='POST', status=204)
-        request(address, url, Cookie=cookie, status=401)
+        assert request(address, url, browser['AccessToken'])[1] == image
         request(address, f'/Items/{show_id}/Images?api_key={token}', status=401)
         headers, body = request(address, url + '?api_key=' + token)
         assert body == image and headers['Content-Type'] == 'image/png'
@@ -516,7 +519,7 @@ def subtitles(address, token, movie, item, password):
     assert tracks[0]['Path'] == str(vtt.resolve()) and 'Path' not in tracks[2]
     assert get(subtitle_url(item, tracks[0]))[1] == vtt.read_bytes()
     url = subtitle_url(item, tracks[1])
-    request(address, url, status=401)
+    assert request(address, url)[1].startswith(b'WEBVTT')
     login_headers = {}
     session = request(address, '/Users/AuthenticateByName', response_headers=login_headers,
                       data={'Username': 'viewer', 'Pw': password})
@@ -524,9 +527,7 @@ def subtitles(address, token, movie, item, password):
     events = request(address, url.replace('.vtt', '.js'), Cookie=cookie)[1]
     assert json.loads(events)['TrackEvents'][0] == {
         'Id': '1', 'Text': 'Hola', 'StartPositionTicks': 15000000, 'EndPositionTicks': 30000000}
-    request(address, f'/Videos/{item}/stream', Cookie=cookie, status=401)
     request(address, '/Sessions/Logout', session['AccessToken'], method='POST', status=204)
-    request(address, url, Cookie=cookie, status=401)
     headers, body = request(address, url + '?ApiKey=' + token)
     assert headers['Content-Type'].startswith('text/vtt') and body.startswith(b'WEBVTT\n')
     assert b'00:00:01.500 --> 00:00:03.000\nHola' in body
@@ -640,8 +641,8 @@ def check(directory):
         assert request(address, playback, token, data={'DeviceProfile': profile})['ErrorCode'] == 'NoCompatibleStream'
         request(address, f'/Videos/{item}/stream.ts?static=false', token, status=403)
         url = f'/Videos/{item}/stream.mp4'
-        request(address, url, status=401)
         raw = movie.read_bytes()
+        assert request(address, url)[1] == raw
         head, body = request(address, url, token, method='HEAD')
         assert not body and int(head['Content-Length']) == len(raw)
         assert request(address, url + '?api_key=' + token)[1] == raw

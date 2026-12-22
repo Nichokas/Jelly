@@ -561,6 +561,82 @@ async fn revoke(db: &mut SqliteConnection, id: &str, keep: Option<&str>) -> sqlx
     quick_connect::revoke(db, id).await
 }
 
+async fn save_policy(db: &mut SqliteConnection, id: &str, stored: &Policy) -> sqlx::Result<()> {
+    let assignments: Vec<String> = policy_columns()
+        .filter(|column| *column != "failed_logins")
+        .map(|column| format!("{column} = ?"))
+        .collect();
+    let (limits, grants) = (&stored.limits, &stored.grants);
+    sqlx::query(&format!(
+        "UPDATE users SET {} WHERE id = ?",
+        assignments.join(", ")
+    ))
+    .bind(stored.administrator)
+    .bind(stored.disabled)
+    .bind(stored.hidden)
+    .bind(stored.downloads)
+    .bind(stored.audio_transcoding)
+    .bind(stored.video_transcoding)
+    .bind(stored.max_active_sessions)
+    .bind(limits.all_folders)
+    .bind(DbJson(&limits.enabled_folders))
+    .bind(limits.max_parental_rating)
+    .bind(limits.max_parental_sub_rating)
+    .bind(DbJson(&limits.block_unrated_items))
+    .bind(DbJson(&limits.blocked_tags))
+    .bind(DbJson(&limits.allowed_tags))
+    .bind(grants.playback)
+    .bind(grants.remuxing)
+    .bind(grants.remote_access)
+    .bind(grants.deletion)
+    .bind(DbJson(&grants.deletion_folders))
+    .bind(grants.live_tv)
+    .bind(grants.live_tv_management)
+    .bind(grants.collection_management)
+    .bind(grants.subtitle_management)
+    .bind(grants.lyric_management)
+    .bind(&grants.sync_play)
+    .bind(stored.login_attempts)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Creates an account from another server's policy, configuration and password hash.
+pub(super) async fn import(
+    db: &mut SqliteConnection,
+    id: &str,
+    name: &str,
+    hash: &str,
+    policy: &Value,
+    configuration: &Value,
+    last_login: Option<i64>,
+) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let configuration =
+        configuration::parse(configuration).context("The account settings are not valid")?;
+    sqlx::query(
+        "INSERT INTO users(id,name,password_hash,configuration,last_login) VALUES (?,?,?,?,?)",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(hash)
+    .bind(configuration)
+    .bind(last_login)
+    .execute(&mut *db)
+    .await?;
+    let account = load(&mut *db, id)
+        .await?
+        .context("The account was not saved")?;
+    let policy = account
+        .policy
+        .update(policy, Context { bootstrap: false })
+        .context("Jelly cannot enforce the account's policy")?;
+    save_policy(db, id, &policy).await?;
+    Ok(())
+}
+
 async fn update_policy(
     State(app): State<App>,
     Extension(user): Extension<User>,
@@ -597,44 +673,7 @@ async fn update_policy(
         },
         ..requested
     };
-    let assignments: Vec<String> = policy_columns()
-        .filter(|column| *column != "failed_logins")
-        .map(|column| format!("{column} = ?"))
-        .collect();
-    let (limits, grants) = (&stored.limits, &stored.grants);
-    sqlx::query(&format!(
-        "UPDATE users SET {} WHERE id = ?",
-        assignments.join(", ")
-    ))
-    .bind(stored.administrator)
-    .bind(stored.disabled)
-    .bind(stored.hidden)
-    .bind(stored.downloads)
-    .bind(stored.audio_transcoding)
-    .bind(stored.video_transcoding)
-    .bind(stored.max_active_sessions)
-    .bind(limits.all_folders)
-    .bind(DbJson(&limits.enabled_folders))
-    .bind(limits.max_parental_rating)
-    .bind(limits.max_parental_sub_rating)
-    .bind(DbJson(&limits.block_unrated_items))
-    .bind(DbJson(&limits.blocked_tags))
-    .bind(DbJson(&limits.allowed_tags))
-    .bind(grants.playback)
-    .bind(grants.remuxing)
-    .bind(grants.remote_access)
-    .bind(grants.deletion)
-    .bind(DbJson(&grants.deletion_folders))
-    .bind(grants.live_tv)
-    .bind(grants.live_tv_management)
-    .bind(grants.collection_management)
-    .bind(grants.subtitle_management)
-    .bind(grants.lyric_management)
-    .bind(&grants.sync_play)
-    .bind(stored.login_attempts)
-    .bind(&id)
-    .execute(&mut *tx)
-    .await?;
+    save_policy(&mut tx, &id, &stored).await?;
     if stored.disabled {
         revoke(&mut tx, &id, None).await?;
     }

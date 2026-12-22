@@ -9,7 +9,7 @@ Jelly is an independent Rust media server for Jellyfin clients. It targets the [
 - Incremental scans skip unchanged media. SQLite indexes titles for substring search.
 - Serve the original Jellyfin Web client from the same port, or run the API alone.
 
-On a disposable Linux host, run `scripts/jellyup detect` to list local Jellyfin services. The [supervised alpha trial](docs/jellyup.md) can stop one selected service and bring it back if Jelly fails. It requires downtime and a separate database. Accounts, tokens, and watch history do not transfer.
+To replace a Jellyfin 12.4 server on Linux, use [`scripts/jellyup`](docs/jellyup.md). It copies accounts, sign-ins, watch history, metadata and settings into Jelly, takes over the port, and brings Jellyfin back if Jelly fails. It never writes to Jellyfin's files. Plugins, playlists and collections do not transfer.
 
 ## Progress toward Jellyfin 12.4
 

@@ -17,6 +17,7 @@ mod environment;
 mod extras;
 mod fonts;
 mod hls;
+mod import;
 mod json;
 mod library;
 mod lifecycle;
@@ -370,13 +371,27 @@ async fn main() -> anyhow::Result<()> {
         PathBuf::from(env::var("JFRS_MEDIA").context("Set JFRS_MEDIA to a media directory")?)
             .canonicalize()?;
     let media_dir = cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
+    let arguments: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
+    let mut source = match arguments.as_slice() {
+        [] => None,
+        [command, data, config] if command == "import" => {
+            Some(import::Source::open(data.into(), config.into()).await?)
+        }
+        _ => {
+            anyhow::bail!("Usage: jelly, or jelly import <jellyfin data dir> <jellyfin config dir>")
+        }
+    };
     let username = env::var("JFRS_USER").unwrap_or_else(|_| "viewer".into());
-    let password = env::var("JFRS_PASSWORD").context("Set JFRS_PASSWORD")?;
+    let password = env::var("JFRS_PASSWORD").ok();
     ensure!(
-        !username.trim().is_empty() && !password.is_empty(),
+        !username.trim().is_empty() && password.as_deref() != Some(""),
         "User and password cannot be empty"
     );
-    let bind = env::var("JFRS_BIND").unwrap_or_else(|_| "127.0.0.1:8096".into());
+    // An import serves nobody, so it can run beside a server on the same port.
+    let bind = match source {
+        Some(_) => "127.0.0.1:0".into(),
+        None => env::var("JFRS_BIND").unwrap_or_else(|_| "127.0.0.1:8096".into()),
+    };
     let listener = tokio::net::TcpListener::bind(bind.parse::<SocketAddr>()?).await?;
     let address = listener.local_addr()?;
     let web = web::routes()?;
@@ -450,6 +465,10 @@ async fn main() -> anyhow::Result<()> {
             .await?;
     }
     schema.commit().await?;
+    auth::migrate(&db).await?;
+    if let Some(source) = &mut source {
+        source.accounts(&db).await?;
+    }
     let path = root.to_str().context("Use a UTF-8 media root")?;
     sqlx::query("INSERT OR IGNORE INTO settings VALUES ('root', ?), ('id', ?)")
         .bind(path)
@@ -466,11 +485,15 @@ async fn main() -> anyhow::Result<()> {
     let server_id = sqlx::query_scalar("SELECT value FROM settings WHERE key='id'")
         .fetch_one(&db)
         .await?;
-    auth::init(&db, &username, &password).await?;
+    match &password {
+        Some(password) if source.is_none() => auth::init(&db, &username, password).await?,
+        // The accounts came from another server and keep their own passwords.
+        _ => ensure!(auth::has_administrator(&db).await?, "Set JFRS_PASSWORD"),
+    }
     let setup = env::var("JFRS_SETUP").as_deref() == Ok("1")
         && env::var("JFRS_ADMIN").as_deref() == Ok("1");
     configuration::init(&db, setup).await?;
-    drop(password);
+    let password = password.is_some();
     let app = App {
         runtime: Arc::new(configuration::Runtime::load(&db).await?),
         trickplay: Arc::new(trickplay::Settings::load(&db).await?),
@@ -479,7 +502,7 @@ async fn main() -> anyhow::Result<()> {
         )),
         tmdb: tmdb::Provider::configured()?,
         providers: providers::Providers::configured()?,
-        admin: (env::var("JFRS_ADMIN").as_deref() == Ok("1")).then_some(username),
+        admin: (password && env::var("JFRS_ADMIN").as_deref() == Ok("1")).then_some(username),
         db,
         server_id,
         min_resume_ticks: i64::from(
@@ -499,6 +522,9 @@ async fn main() -> anyhow::Result<()> {
     let start = chrono::Utc::now();
     let stats = scan::scan(&app).await?;
     eprintln!("Scan: {stats:?}");
+    if let Some(source) = source {
+        return source.library(&app).await;
+    }
     diagnostics::startup(&app, &stats).await?;
     tasks::scan_completed(&app, start).await;
     tasks::init(&app).await?;

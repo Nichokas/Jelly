@@ -1,0 +1,46 @@
+# Jelly in place of a packaged Jellyfin, which comes back when Jelly fails. See docs/jellyup.md.
+[Unit]
+Description=Jelly in place of Jellyfin
+Wants=network-online.target
+After=network-online.target jellyfin.service
+RequiresMountsFor=/srv/media
+
+[Service]
+User=jelly
+# Jellyfin's data folder is open to its own account and the adm group.
+SupplementaryGroups=adm
+StateDirectory=jelly
+StateDirectoryMode=0700
+RuntimeDirectory=jelly
+WorkingDirectory=/var/lib/jelly
+Environment=PATH=/usr/lib/jellyfin-ffmpeg:/usr/bin:/bin
+Environment=JFRS_MEDIA=/srv/media
+Environment=JFRS_WEB=/usr/share/jellyfin/web
+Environment=JFRS_TRANSCODE=1
+# Provider keys, such as JFRS_TMDB_TOKEN. Keep the file readable by root only.
+EnvironmentFile=-/etc/jelly/env
+# At boot Jellyfin starts too. Let it settle before the import reads its database.
+ExecStartPre=/bin/sh -c 'for i in $(seq 60); do curl -fs -o /dev/null http://127.0.0.1:8096/health && break; sleep 2; done'
+ExecStart=/opt/jelly/jellyup trial --instance systemd:jellyfin.service --jelly /opt/jelly/jelly \
+	--state /var/lib/jelly --import-from /var/lib/jellyfin /etc/jellyfin \
+	--hold /run/jelly/active --yes-stop-original
+# Covers a killed jellyup.
+ExecStopPost=/opt/jelly/jellyup restore --state /var/lib/jelly
+Restart=no
+KillMode=mixed
+TimeoutStartSec=180
+TimeoutStopSec=300
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+InaccessiblePaths=-/var/log
+
+[Install]
+WantedBy=multi-user.target

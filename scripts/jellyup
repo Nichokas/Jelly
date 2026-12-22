@@ -22,6 +22,8 @@ import http.client
 from datetime import datetime, timezone
 from pathlib import Path
 
+# A small machine can take over a minute to bring Jellyfin back.
+RESTORE_TIMEOUT = 120
 SAFE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@:-]{0,200}')
 
 
@@ -36,7 +38,8 @@ class TrialFailed(Exception):
 
 
 def run(argv):
-    return subprocess.run(argv, capture_output=True, text=True, timeout=60)
+    # A unit may take a minute to stop before systemd kills it.
+    return subprocess.run(argv, capture_output=True, text=True, timeout=150)
 
 
 def control(kind, sudo):
@@ -135,20 +138,29 @@ def is_running(kind, name, sudo):
     return result.stdout.strip() == 'true'
 
 
-def stop_orphan(pid, jelly, state):
-    """Stop a Jelly left by a killed trial, if that pid still runs that executable."""
-    try:
-        if Path(f'/proc/{pid}/cwd').resolve() != state:
-            return
-        if jelly not in Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace').split('\0'):
-            return
-        os.kill(pid, signal.SIGTERM)
-        for _ in range(100):
-            time.sleep(.1)
-            os.kill(pid, 0)
-        os.kill(pid, signal.SIGKILL)
-    except OSError:
-        pass
+def orphans(jelly, state):
+    """Jelly processes a killed trial left behind. The trial may have died before it knew the pid."""
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if (entry / 'cwd').resolve() == state and jelly in (
+                    entry / 'cmdline').read_bytes().decode(errors='replace').split('\0'):
+                yield int(entry.name)
+        except OSError:
+            continue
+
+
+def stop_orphans(jelly, state):
+    for pid in orphans(jelly, state):
+        try:
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(100):
+                time.sleep(.1)
+                os.kill(pid, 0)
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 def restore(state):
@@ -160,8 +172,10 @@ def restore(state):
     kind, name, sudo = marker['kind'], marker['name'], marker.get('sudo', False)
     if kind not in ('systemd', 'docker') or not SAFE_ID.fullmatch(name):
         sys.exit('jellyup: invalid recovery marker')
-    if marker.get('jelly_pid'):
-        stop_orphan(marker['jelly_pid'], marker['jelly'], state)
+    if marker.get('jelly'):
+        stop_orphans(marker['jelly'], state)
+    if marker.get('hold'):
+        Path(marker['hold']).unlink(missing_ok=True)
     try:
         if not is_running(kind, name, sudo):
             started = run(control(kind, sudo) + ['start', name])
@@ -169,7 +183,7 @@ def restore(state):
                 print(f'jellyup: start failed (exit {started.returncode}). Retry with jellyup restore --state {state}',
                       file=sys.stderr)
                 return False
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + RESTORE_TIMEOUT
         while time.monotonic() < deadline:
             if is_running(kind, name, sudo) and (
                     not marker.get('health') or health(*marker['health'])):
@@ -239,6 +253,11 @@ def stop_jelly(child):
         child.wait()
 
 
+def import_original(jelly, folders, state, env):
+    """Copy accounts, sign-ins, settings, metadata and watch history. Safe to repeat."""
+    return subprocess.run([str(jelly), 'import', *folders], cwd=state, env=env).returncode == 0
+
+
 def trial(args):
     kind, _, name = args.instance.partition(':')
     if kind not in ('systemd', 'docker') or not SAFE_ID.fullmatch(name):
@@ -248,7 +267,11 @@ def trial(args):
         sys.exit(f'jellyup: {jelly} is not executable')
     state = args.state
     reconcile(state)
-    if not os.environ.get('JFRS_PASSWORD'):
+    env = dict(os.environ)
+    if args.import_from:
+        # Imported accounts keep their own passwords. Setting one here would replace it.
+        env.pop('JFRS_PASSWORD', None)
+    elif not env.get('JFRS_PASSWORD'):
         sys.exit('jellyup: set JFRS_PASSWORD before stopping Jellyfin')
     media = Path(os.environ.get('JFRS_MEDIA', ''))
     if not media.is_absolute() or not media.is_dir():
@@ -287,6 +310,12 @@ def trial(args):
     if not os.access(reports, os.W_OK):
         sys.exit('jellyup: cannot write incident reports')
     seen = {p.name for p in reports.glob('jelly-*.json')}
+    env.update(JFRS_DB=str(state / 'jelly.db'), JFRS_BIND=args.bind, JELLY_REPORT_DIR=str(reports))
+    # A rollback restores the service, not writes beside the original media.
+    env.pop('JFRS_NFO_SAVER', None)
+    # The first copy reads every title, so it runs while the original still serves.
+    if args.import_from and not import_original(jelly, args.import_from, state, env):
+        sys.exit('jellyup: the import failed. The original keeps running.')
 
     def interrupted(signum, _frame):
         raise Interrupted(signal.Signals(signum).name)
@@ -294,11 +323,15 @@ def trial(args):
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     child, failure = None, None
-    marker = {'kind': kind, 'name': name, 'sudo': args.sudo}
+    marker = {'kind': kind, 'name': name, 'sudo': args.sudo, 'jelly': str(jelly)}
+    if args.hold:
+        marker['hold'] = str(Path(args.hold).resolve())
     try:
         if health(host, port):
             marker['health'] = [host, port]
         write_json(marker_path(state), marker)
+        if args.hold:
+            Path(marker['hold']).touch()
         stopped = run(control(kind, args.sudo) + ['stop', name])
         if stopped.returncode or is_running(kind, name, args.sudo):
             raise TrialFailed('stop-original-failed', f'exit {stopped.returncode}')
@@ -307,12 +340,11 @@ def trial(args):
             if time.monotonic() > deadline:
                 raise TrialFailed('port-busy', f'port {port} still in use after stopping the original')
             time.sleep(.5)
-        env = dict(os.environ, JFRS_DB=str(state / 'jelly.db'), JFRS_BIND=args.bind,
-                   JELLY_REPORT_DIR=str(reports))
-        # A rollback restores the service, not writes beside the original media.
-        env.pop('JFRS_NFO_SAVER', None)
+        # Copies what changed since, such as an episode someone was finishing.
+        if args.import_from and not import_original(jelly, args.import_from, state, env):
+            raise TrialFailed('import-failed')
         child = subprocess.Popen([str(jelly)], cwd=state, env=env, start_new_session=True)
-        write_json(marker_path(state), dict(marker, jelly_pid=child.pid, jelly=str(jelly)))
+        write_json(marker_path(state), dict(marker, jelly_pid=child.pid))
         print(f'jellyup: Jelly pid {child.pid} replacing {args.instance}. Press Ctrl-C to restore.',
               file=sys.stderr)
         deadline = time.monotonic() + args.start_timeout
@@ -375,6 +407,9 @@ def main():
     try_command.add_argument('--bind', default='127.0.0.1:8096', help='address Jelly listens on')
     try_command.add_argument('--yes-stop-original', action='store_true', required=True,
                              help='confirm that the original may be stopped during the trial')
+    try_command.add_argument('--import-from', nargs=2, metavar=('DATA', 'CONFIG'),
+                             help="copy accounts, history and metadata from Jellyfin's data and config folders")
+    try_command.add_argument('--hold', help='file that exists while Jelly replaces the original')
     try_command.add_argument('--duration', type=float, default=0, help='seconds to run, 0 for until Ctrl-C')
     try_command.add_argument('--start-timeout', type=float, default=120)
     try_command.add_argument('--interval', type=float, default=2)

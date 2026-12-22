@@ -499,7 +499,7 @@ def sidecar_profiles(check, directory, password):
             subtitles = fetch(address, segment)[1].decode()
             assert f'X-TIMESTAMP-MAP=MPEGTS:{int(offset * 90000)},LOCAL:00:00:00.000' in subtitles
             assert '00:00:01.000 --> 00:00:02.000\nSidecar' in subtitles
-            fetch(address, urlsplit(segment).path, status=401)
+            assert b'Sidecar' in fetch(address, urlsplit(segment).path)[1]
 
 
 def compare(check, directory, binary):
