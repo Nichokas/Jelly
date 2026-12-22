@@ -112,9 +112,12 @@ def run(check, directory):
         with check.server(directory, password, 'editor', settings=settings) as (server, _):
             token = check.login(server, password, 'editor')
             item, = check.request(server, '/Items?includeItemTypes=Movie', token)['Items']
-            assert check.request(server, f"/Items/{item['Id']}/RemoteImages/Providers", token) == []
+            movie_images = check.request(server, f"/Items/{item['Id']}/RemoteImages", token)
+            assert movie_images == {'Providers': ['TheMovieDb', 'The Open Movie Database'],
+                                    'Images': [], 'TotalRecordCount': 0}
             artist, = check.request(server, '/Artists', token)['Items']
-            assert check.request(server, f"/Items/{artist['Id']}/RemoteImages/Providers", token) == []
+            artist_images = check.request(server, f"/Items/{artist['Id']}/RemoteImages", token)
+            assert artist_images == {'Providers': ['TheAudioDB'], 'Images': [], 'TotalRecordCount': 0}
         assert not log
         for name in ['TMDB', 'OMDB', 'STUDIO_ARTWORK', 'MUSICBRAINZ', 'AUDIODB']:
             settings[f'JFRS_{name}_GATEWAY'] = address

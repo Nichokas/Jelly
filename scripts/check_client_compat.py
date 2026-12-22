@@ -78,6 +78,15 @@ def run(check, directory):
         film = get('/Items?recursive=true&includeItemTypes=Movie&fields=MediaSources')['Items'][0]
         played = get(f'/Items/{film["Id"]}/PlaybackInfo', data={'DeviceProfile': {
             'DirectPlayProfiles': [{'Container': 'mp4', 'Type': 'Video'}]}})
+        assert film['Container'] == 'mov,mp4,m4a,3gp,3g2,mj2'
+        assert played['MediaSources'][0]['Container'] == 'mp4'
+        assert film['MediaSources'][0]['Container'] == 'mp4'
+        for options in (None, {}):
+            unprofiled, = get(f'/Items/{film["Id"]}/PlaybackInfo', data=options)['MediaSources']
+            assert unprofiled['Container'] == film['Container']
+        mov = get(f'/Items/{film["Id"]}/PlaybackInfo', data={'DeviceProfile': {
+            'DirectPlayProfiles': [{'Container': 'mp4,mov', 'Type': 'Video'}]}})
+        assert mov['MediaSources'][0]['Container'] == 'mov'
         for source in (film['MediaSources'][0], played['MediaSources'][0]):
             for key in ('ReadAtNativeFramerate', 'IgnoreDts', 'IgnoreIndex', 'GenPtsInput', 'IsInfiniteStream',
                         'RequiresOpening', 'RequiresClosing', 'RequiresLooping', 'HasSegments'):
@@ -89,6 +98,9 @@ def run(check, directory):
                 assert stream['SupportsExternalStream'] is False
             video = next(s for s in source['MediaStreams'] if s['Type'] == 'Video')
             assert video['BitDepth'] == 8, video
+            assert video['TimeBase'].startswith('1/') and video['ReferenceFrameRate'] == 12
+            assert video['AspectRatio'] == '16:9' and video['NalLengthSize'] == '4'
+            assert 'Channels' not in video and 'Title' not in video
 
         # B4: Kodi probes and validates the server with lower-case paths.
         status, info = raw(address, 'GET', '/system/info/public')
@@ -158,6 +170,8 @@ def run(check, directory):
         data = changed[0]['Data']
         assert data['UserId'] == user and data['UserDataList'][0]['ItemId'] == film['Id'], data
         assert data['UserDataList'][0]['Played']
+        parent = get(f'/Items?ids={film["Id"]}&fields=ParentId')['Items'][0]['ParentId']
+        assert data['UserDataList'][1]['ItemId'] == parent and data['UserDataList'][1]['UnplayedItemCount'] == 1, data
         get(f'/UserPlayedItems/{film["Id"]}', method='DELETE')
 
         # D2: in the default subtitle mode a track that is neither default nor forced stays off,
@@ -194,13 +208,19 @@ def run(check, directory):
         # D7: the year moves from the series folder name to ProductionYear, as for movies.
         show = get(f'/Items/{series}')
         assert show['Name'] == 'Test Show' and show['ProductionYear'] == 2019, show
-        assert get(f'/Shows/{series}/Episodes')['Items'][0]['SeriesName'] == 'Test Show'
+        episode = get(f'/Shows/{series}/Episodes?fields=Chapters,DisplayPreferencesId')['Items'][0]
+        assert episode['SeriesName'] == 'Test Show' and episode['Name'] == 'Test Show - S01E01 - Pilot'
+        assert episode['Chapters'] == [] and episode['DisplayPreferencesId']
         assert get(f'/Items/{subtitled["Id"]}')['ProductionYear'] == 2021
         assert 'ProductionYear' not in get(f'/Items/{film["Id"]}')
 
         # D5: the latest row shows a series once when several of its episodes are new.
         latest = get(f'/Items/Latest?parentId={TV}&groupItems=true')
-        assert [(i['Type'], i['Id'], i['ChildCount']) for i in latest] == [('Series', series, 2)], latest
+        assert [(i['Type'], i['Id']) for i in latest] == [('Series', series)], latest
+        # Jellyfin counts the new episodes only on the home page, not inside a library.
+        assert 'ChildCount' not in latest[0]
+        home = [i for i in get('/Items/Latest') if i['Id'] == series]
+        assert [i['ChildCount'] for i in home] == [2], home
         assert latest[0]['UserData']['UnplayedItemCount'] == 2
         card, = get(f'/Items/Latest?parentId={TV}&groupItems=true&limit=1&enableUserData=false&enableImages=false')
         assert card['Id'] == series and 'UserData' not in card and not card.get('ImageTags'), card

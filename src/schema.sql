@@ -20,6 +20,29 @@ CREATE TABLE IF NOT EXISTS video_versions(
     CHECK(main <> alternate)
 );
 CREATE INDEX IF NOT EXISTS video_versions_main ON video_versions(main);
+-- Keyframe times of a video as little-endian doubles, valid while the file keeps the size
+-- and modification time (from fstat, in nanoseconds) it was probed with.
+CREATE TABLE IF NOT EXISTS keyframes(
+    item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    times BLOB NOT NULL
+);
+-- Integrated loudness (EBU R128, in LUFS) the Audio Normalization task measured, valid while
+-- the file keeps the size and modification time it was measured at.
+CREATE TABLE IF NOT EXISTS loudness(
+    item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    lufs REAL NOT NULL
+);
+-- An album's loudness as one programme, valid while `tracks` matches the identity, size and
+-- modification time of its current tracks.
+CREATE TABLE IF NOT EXISTS album_loudness(
+    album_id TEXT PRIMARY KEY,
+    tracks TEXT NOT NULL,
+    lufs REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS lyrics(
     owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     content TEXT NOT NULL
@@ -44,6 +67,11 @@ CREATE INDEX IF NOT EXISTS music_artist ON music_tracks(artist_id);
 CREATE INDEX IF NOT EXISTS music_album_artist ON music_tracks(album_artist_id);
 CREATE INDEX IF NOT EXISTS music_album ON music_tracks(album_id);
 CREATE INDEX IF NOT EXISTS music_genre ON music_tracks(genre_id);
+-- ReplayGain values in dB from scanned tags. Replacing music_tracks rows removes old tags.
+CREATE TABLE IF NOT EXISTS replay_gain(
+    item_id TEXT PRIMARY KEY REFERENCES music_tracks(item_id) ON DELETE CASCADE,
+    track_gain REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS subtitles(
     owner TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
     stream_index INTEGER NOT NULL,
@@ -74,6 +102,16 @@ CREATE TABLE IF NOT EXISTS progress(
     rating REAL,
     PRIMARY KEY(user_id, item_id)
 );
+-- Catalog entities without an items row. /Persons distinguishes an explicit
+-- removal from a person the user has never marked.
+CREATE TABLE IF NOT EXISTS entity_preferences(
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    entity_id TEXT NOT NULL,
+    favorite BOOLEAN NOT NULL,
+    PRIMARY KEY(user_id,entity_id)
+) WITHOUT ROWID;
+CREATE VIEW IF NOT EXISTS entity_favorites AS
+    SELECT user_id,entity_id FROM entity_preferences WHERE favorite;
 CREATE INDEX IF NOT EXISTS by_resume ON progress(user_id, last_played DESC) WHERE position > 0;
 
 CREATE TABLE IF NOT EXISTS track_selections(
@@ -100,7 +138,13 @@ CREATE TABLE IF NOT EXISTS entries(
     series_id TEXT,
     season_number INTEGER,
     episode_number INTEGER,
-    year INTEGER
+    year INTEGER,
+    episode_end INTEGER
+);
+-- Only placeholders created by the TMDb task. Physical episodes are never owned by this table.
+CREATE TABLE IF NOT EXISTS tmdb_virtual_episodes(
+    id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    air_date TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS entry_name ON entries(sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_parent ON entries(parent_id,sort_name,name,id);

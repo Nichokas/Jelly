@@ -30,13 +30,24 @@ def run(check, directory):
             assert get('/Items/' + key)['Type'] == 'Folder'
             children = page('recursive=true&parentId=' + key)
             assert children['TotalRecordCount'] == count, children
+        def years(query=''):
+            return [item['Name'] for item in get('/Years?' + query)['Items']]
+
         assert get('/Years')['TotalRecordCount'] == 19
+        assert years() == ['2024', '2020', '2023', '2022', '2026']
         get('/Collections?name=Diff%20Collection&ids=' + ids['Alpha River'] + ',' + ids['Feature'], method='POST')
         get('/Playlists?name=Diff%20Playlist&mediaType=Audio&ids=' + ids['First Song'] + ',' + ids['Finale'],
             data={'Name': 'Diff Playlist', 'IsPublic': False})
         for query, count in [('', 26), ('mediaTypes=Video', 9), ('includeItemTypes=Movie', 6),
                              ('excludeItemTypes=Episode', 23), ('startIndex=1&limit=1', 26)]:
             assert get('/Years?' + query)['TotalRecordCount'] == count, query
+        assert years() == ['2023', '2024', '2020', '2022', '2026']
+        assert years('sortOrder=Descending&startIndex=1&limit=1') == ['2024']
+        assert years('includeItemTypes=Movie') == ['2024', '2023', '2020']
+        assert years('mediaTypes=Video') == ['2024', '2023', '2020']
+        movies, = [view['Id'] for view in get('/UserViews')['Items'] if view['Name'] == 'Movies']
+        assert years('parentId=' + movies) == ['2024', '2020', '2023']
+        assert years('sortBy=SortName') == ['2020', '2022', '2023', '2024', '2026']
         expected = ['Behind the scenes', 'Specials', 'Season 1', 'First Song', 'Second Song', 'Finale',
                     'Pilot', 'Second Pilot', 'Alpha River', 'Beta Crossing', 'collections', 'Diff Collection',
                     'Diff Playlist', 'Example Album', 'Example Artist', 'Feature', 'Gamma Lake',
@@ -112,15 +123,13 @@ def run(check, directory):
         assert projected['First Song']['GenreItems'][0]['Id'] == get('/MusicGenres/Soundtrack')['Id']
         cards = get('/Items/Latest')
         assert [row['Name'] for row in cards] == [
-            'Example Album', 'Gamma Lake', 'Feature', 'Beta Crossing', 'Alpha River', 'The Pilots']
-        assert cards[0]['ChildCount'] == cards[-1]['ChildCount'] == 3
+            'Example Album', 'The Pilots', 'Feature', 'Gamma Lake', 'Beta Crossing', 'Alpha River']
+        assert cards[0]['ChildCount'] == cards[1]['ChildCount'] == 3
         songs = get('/Items/Latest?groupItems=false&includeItemTypes=Audio')
         assert {row['Name'] for row in songs} == {'First Song', 'Second Song', 'Finale'}
         views = {row['Name']: row['Id'] for row in get('/UserViews')['Items']}
-        # All four movies share one inode and timestamp. The reference scan can
-        # break the tie differently on each run. Check membership and local stability.
         latest = '/Items/Latest?parentId=' + views['Movies']
-        ordered = [ids[name] for name in ['Gamma Lake', 'Feature', 'Beta Crossing', 'Alpha River']]
+        ordered = [ids[name] for name in ['Feature', 'Gamma Lake', 'Beta Crossing', 'Alpha River']]
         for options in ['', '&includeItemTypes=Movie', '&fields=Overview,Genres', '&isPlayed=false']:
             assert [r['Id'] for r in get(latest + options)] == ordered, options
         assert [r['Name'] for r in get('/UserViews/GroupingOptions')] == ['Movies', 'TV Shows']

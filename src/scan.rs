@@ -42,6 +42,7 @@ struct Snapshot {
     nfos: crate::library::Sidecars,
     subtitles: BTreeSet<String>,
     missing: HashMap<String, (i64, i64, bool)>,
+    changes: crate::sessions::library::Changes,
     changed: Vec<MediaFile>,
     stats: Stats,
 }
@@ -76,11 +77,36 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         );
     }
 
-    for entry in WalkDir::new(root)
+    let walk = WalkDir::new(root)
         .follow_root_links(false)
         .follow_links(false)
-    {
-        let entry = entry?;
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(crate::naming::ignored)
+        });
+    for entry in walk {
+        let entry = match entry {
+            Err(error)
+                if error.depth() > 0
+                    && error
+                        .io_error()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) =>
+            {
+                // Keep what an earlier scan found there. The files may only be out of reach.
+                if let Some(blocked) = error.path().and_then(|p| p.strip_prefix(root).ok()) {
+                    eprintln!("Skipping an unreadable directory: {}", blocked.display());
+                    snapshot
+                        .missing
+                        .retain(|path, _| !std::path::Path::new(path).starts_with(blocked));
+                }
+                continue;
+            }
+            entry => entry?,
+        };
         if !entry.file_type().is_file() {
             continue;
         }
@@ -103,7 +129,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             "jpg" | "jpeg" | "png" | "webp" => "Image",
             "epub" | "pdf" | "cbz" | "cbr" | "mobi" => "Book",
             "nfo" => "Nfo",
-            "srt" | "vtt" => {
+            "srt" | "vtt" | "ass" | "ssa" => {
                 snapshot.subtitles.insert(path.to_owned());
                 continue;
             }
@@ -132,7 +158,8 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             continue;
         }
         snapshot.extras.add(relative, kind == "Audio");
-        match snapshot.missing.remove(path) {
+        let old = snapshot.missing.remove(path);
+        match old {
             Some(old) if old == (size, mtime_ns, true) => {
                 snapshot.stats.unchanged += 1;
                 continue;
@@ -140,10 +167,16 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             Some(_) => snapshot.stats.updated += 1,
             None => snapshot.stats.added += 1,
         }
+        let id = Uuid::new_v5(&Uuid::NAMESPACE_URL, path.as_bytes())
+            .simple()
+            .to_string();
+        if old.is_some() {
+            snapshot.changes.updated.push(id.clone());
+        } else {
+            snapshot.changes.added.push(id.clone());
+        }
         snapshot.changed.push(MediaFile {
-            id: Uuid::new_v5(&Uuid::NAMESPACE_URL, path.as_bytes())
-                .simple()
-                .to_string(),
+            id,
             path: path.to_owned(),
             name: relative
                 .file_stem()
@@ -188,7 +221,18 @@ fn media_stream(track: &Value) -> Option<Value> {
         "AverageFrameRate": rate("avg_frame_rate"), "RealFrameRate": rate("r_frame_rate"),
         "Channels": track["channels"], "ChannelLayout": track["channel_layout"], "SampleRate": number("sample_rate"),
     });
+    stream["TimeBase"] = track["time_base"].clone();
+    if track["codec_tag_string"]
+        .as_str()
+        .is_some_and(|tag| !tag.is_empty() && !tag.starts_with('['))
+    {
+        stream["CodecTag"] = track["codec_tag_string"].clone();
+    }
     if kind == "Video" {
+        stream["AspectRatio"] = track["display_aspect_ratio"].clone();
+        if number("nal_length_size").is_some_and(|size| size > 0) {
+            stream["NalLengthSize"] = track["nal_length_size"].clone();
+        }
         stream["ColorRange"] = track["color_range"].clone();
         stream["ColorSpace"] = track["color_space"].clone();
         stream["ColorTransfer"] = track["color_transfer"].clone();
@@ -202,7 +246,6 @@ fn media_stream(track: &Value) -> Option<Value> {
         stream["VideoRangeType"] = json!(kind);
         stream["Level"] = json!(track["level"].as_u64());
         stream["RefFrames"] = track["refs"].clone();
-        stream["CodecTag"] = track["codec_tag_string"].clone();
         stream["IsAVC"] = json!(
             track["is_avc"]
                 .as_str()
@@ -228,6 +271,7 @@ struct MusicTags {
     track: Option<i32>,
     disc: Option<i32>,
     year: Option<i32>,
+    track_gain: Option<f32>,
     /// MusicBrainz ids by Jellyfin provider key.
     ids: serde_json::Map<String, Value>,
 }
@@ -276,6 +320,9 @@ impl MusicTags {
                     music.album_artist = Some(value.into())
                 }
                 "album" => music.album = Some(value.into()),
+                "replaygain_track_gain" | "track.replaygain_track_gain" => {
+                    music.track_gain = crate::normalization::tag(value)
+                }
                 "genre" => music.genre = Some(value.into()),
                 "track" | "tracknumber" => music.track = number(value),
                 "disc" | "discnumber" => music.disc = number(value),
@@ -336,8 +383,19 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
         .map(|seconds| (seconds * 10_000_000.0).round())
         .filter(|ticks| (0.0..i64::MAX as f64).contains(ticks))
         .map(|ticks| ticks as i64);
+    let mut music = MusicTags::parse(&data["format"]["tags"]);
+    // Ogg and Opus containers store Vorbis comments on the audio stream.
+    if file.kind == "Audio"
+        && let Some(audio) = data["streams"]
+            .as_array()?
+            .iter()
+            .find(|t| t["codec_type"] == "audio")
+    {
+        let stream = MusicTags::parse(&audio["tags"]);
+        music.track_gain = music.track_gain.or(stream.track_gain);
+    }
     Some(Probe {
-        music: MusicTags::parse(&data["format"]["tags"]),
+        music,
         duration_ticks,
         streams: serde_json::to_string(&streams).ok()?,
     })
@@ -363,13 +421,16 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
         command.env("PATH", path);
     }
     if file.kind == "Audio" {
-        command.args(["-show_entries", "format_tags"]);
+        command.args([
+            "-show_entries",
+            "format_tags:stream_tags=replaygain_track_gain,REPLAYGAIN_TRACK_GAIN",
+        ]);
     }
     command.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true)
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,filename,mimetype,comment:stream_disposition=default,forced,hearing_impaired,attached_pic",
+            "format=duration:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,filename,mimetype,comment:stream_disposition=default,forced,hearing_impaired,attached_pic",
             "-of", "json", "-i"])
         .arg(path);
     let result = match timeout(Duration::from_secs(15), command.output()).await {
@@ -411,7 +472,8 @@ pub async fn scan_with_reset(
     };
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
         "SELECT path,size,mtime_ns,CASE
-            WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND provider_ids IS NOT NULL)
+            WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM settings WHERE key='replay_gain')
+                AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND provider_ids IS NOT NULL)
             ELSE NOT ? END FROM items",
     )
     .bind(upgrade_video)
@@ -428,11 +490,13 @@ pub async fn scan_with_reset(
         nfos,
         subtitles,
         changed,
+        mut changes,
         missing,
         mut stats,
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
     library_files.save(app).await?;
-    let fingerprint = pictures.fingerprint();
+    // Revisit existing entries once when the filename fallback changes.
+    let fingerprint = format!("jellyfin-names:{}", pictures.fingerprint());
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
             .fetch_optional(&app.db)
@@ -478,7 +542,7 @@ pub async fn scan_with_reset(
     sqlx::query("DROP TABLE IF EXISTS temp.scanned_music")
         .execute(&mut *connection)
         .await?;
-    sqlx::query("CREATE TEMP TABLE scanned_music AS SELECT music_tracks.*, entries.name, search_name, joined_name
+    sqlx::query("CREATE TEMP TABLE scanned_music AS SELECT music_tracks.*, entries.name, search_name, joined_name, NULL AS track_gain
         FROM music_tracks, entries LIMIT 0")
         .execute(&mut *connection).await?;
     while let Some(batch) = files.try_next().await.map_err(|err| err.1)? {
@@ -508,7 +572,7 @@ pub async fn scan_with_reset(
         let mut music = QueryBuilder::new(
             "INSERT INTO scanned_music(
             item_id,title,artist,album_artist,album,genre,track,disc,year,
-            artist_id,album_artist_id,album_id,genre_id,provider_ids,name,search_name,joined_name) ",
+            artist_id,album_artist_id,album_id,genre_id,provider_ids,name,search_name,joined_name,track_gain) ",
         );
         music.push_values(audio, |mut row, (file, result)| {
             let tags = result.as_ref().map_or(&empty, |probe| &probe.music);
@@ -539,14 +603,15 @@ pub async fn scan_with_reset(
                 .push_bind(Value::Object(tags.ids.clone()).to_string())
                 .push_bind(name)
                 .push_bind(key)
-                .push_bind(joined);
+                .push_bind(joined)
+                .push_bind(tags.track_gain);
         });
         music.build().execute(&mut *connection).await?;
     }
     use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
-    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('video_profiles','1')")
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('video_profiles','1'),('replay_gain','1')")
         .execute(&mut *tx)
         .await?;
     if let Some(owner) = reset_images {
@@ -561,6 +626,8 @@ pub async fn scan_with_reset(
         size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams")
         .execute(&mut *tx).await?;
     for batch in missing.chunks(900) {
+        changes.removed.extend(sqlx::query_as::<_,(String,String)>("SELECT entries.id,parent_id FROM entries JOIN items ON items.id=entries.id WHERE path IN (SELECT value FROM json_each(?))")
+            .bind(serde_json::json!(batch).to_string()).fetch_all(&mut *tx).await?);
         let mut query = QueryBuilder::new("DELETE FROM items WHERE path IN (");
         let mut paths = query.separated(",");
         for path in batch {
@@ -582,6 +649,13 @@ pub async fn scan_with_reset(
         "INSERT OR REPLACE INTO music_tracks
             SELECT item_id,title,artist,album_artist,album,genre,track,disc,year,
                    artist_id,album_artist_id,album_id,genre_id,provider_ids FROM scanned_music",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO replay_gain(item_id,track_gain)
+         SELECT item_id,track_gain FROM scanned_music
+         WHERE track_gain IS NOT NULL",
     )
     .execute(&mut *tx)
     .await?;
@@ -627,6 +701,7 @@ pub async fn scan_with_reset(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    changes.publish(app);
     crate::providers::notify(app);
     Ok(stats)
 }

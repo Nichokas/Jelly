@@ -3,36 +3,106 @@
 //! also contains navigation, metadata entities and extras.
 use super::*;
 
-fn known(values: &str, choices: &[&str]) -> String {
-    choices
-        .iter()
-        .copied()
-        .filter(|v| contains(values, v))
-        .collect::<Vec<_>>()
-        .join(",")
+// Jellyfin binds repeated query keys and comma-separated values as enum arrays.
+// Unrecognized names are ignored. An unnamed Int32 value is still a filter
+// and must not turn a request for an unsupported kind into the entire catalog.
+fn known(pairs: &[(String, String)], keys: &[&str], choices: &[&str]) -> String {
+    let mut filters = Vec::new();
+    for (key, value) in pairs {
+        if !keys.iter().any(|name| key.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        for part in value.split(',').map(str::trim) {
+            let name = if let Ok(index) = part.parse::<i32>() {
+                choices.get(index as usize).copied().unwrap_or(part)
+            } else if let Some(name) = choices.iter().find(|name| name.eq_ignore_ascii_case(part)) {
+                *name
+            } else {
+                continue;
+            };
+            filters.push(match name {
+                // PlaylistsFolder is the stored filter kind, ManualPlaylistsFolder the DTO type.
+                "PlaylistsFolder" => "ManualPlaylistsFolder",
+                "ManualPlaylistsFolder" => "PlaylistsFolder",
+                other => other,
+            });
+        }
+    }
+    filters.join(",")
+}
+
+async fn playlist_view_exists(app: &App) -> ApiResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key='playlist_view')")
+            .fetch_one(&app.db)
+            .await?,
+    )
+}
+
+// Resolving a user's library creates a persistent playlist view in Jellyfin.
+// Never include it in another user's pool unless their own playlists are visible.
+pub(super) async fn materialize_playlist_view(app: &App) -> ApiResult<()> {
+    if !playlist_view_exists(app).await? {
+        sqlx::query("INSERT OR IGNORE INTO settings VALUES ('playlist_view','1')")
+            .execute(&app.db)
+            .await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    query: Browse,
-) -> ApiResult<Json<Value>> {
-    let global = query.user_id.is_none() || anonymous(&app, &user, &query).await?;
-    if !global && let Some(id) = &query.user_id {
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Reply<Json<Value>> {
+    let first = |name: &str| {
+        pairs
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim())
+    };
+    let number = |name: &str| {
+        first(name)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                s.parse::<i32>()
+                    .map_err(|_| crate::validation_error(name, s))
+            })
+            .transpose()
+    };
+    let start = number("startIndex")?.unwrap_or(0);
+    let limit = number("limit")?.and_then(|n| u32::try_from(n).ok());
+    let total = match first("enableTotalRecordCount") {
+        Some(v) if v.eq_ignore_ascii_case("true") => true,
+        Some(v) if !v.eq_ignore_ascii_case("false") => {
+            return Err(crate::validation_error("enableTotalRecordCount", v));
+        }
+        _ => false,
+    };
+    let mut global = true;
+    if let Some(id) = first("userId").filter(|id| !id.is_empty())
+        && !unknown_user(&app, &user, id).await?
+    {
         check_legacy_user(&user, id)?;
+        global = false;
+        if playlists::has_visible(&app, &user).await? {
+            materialize_playlist_view(&app).await?;
+        }
     }
     let mut q = Browse {
         recursive: true,
-        include_item_types: known(&query.include_item_types, &ITEM_KINDS),
+        include_item_types: known(&pairs, &["type", "includeItemTypes"], &ITEM_KINDS),
         media_types: known(
-            &query.media_types,
+            &pairs,
+            &["mediaType", "mediaTypes"],
             &["Unknown", "Video", "Audio", "Photo", "Book"],
         ),
         sort_by: "Random".into(),
-        enable_total_record_count: Some(query.enable_total_record_count.unwrap_or(false)),
+        enable_total_record_count: Some(total),
         enable_user_data: Some(!global),
-        limit: Some(query.limit.unwrap_or(500)),
-        start_index: query.start_index,
+        limit: Some(limit.unwrap_or(500)),
+        // The reference echoes a negative start but reads from the first row.
+        start_index: start.max(0) as u32,
         ..Default::default()
     };
     // Trailers are extras, outside the user library even when requested explicitly.
@@ -41,10 +111,38 @@ pub(super) async fn list(
     }
     hierarchy::prepare(&app, &user, &mut q).await?;
     q.hierarchy.global_suggestions = global;
-    if global && (q.media_types.is_empty() || contains(&q.media_types, "Unknown")) {
-        for mut folder in root_folders(&app, &user).await? {
-            as_folder(&mut folder);
+    // Scoped suggestions only include metadata entities when requested.
+    q.hierarchy.suggestion_facets = global
+        || (!q.include_item_types.is_empty()
+            && ["Person", "Genre", "Studio"]
+                .iter()
+                .any(|kind| q.allows_type(kind)));
+    // The folder and its user view are separate items even when the
+    // caller can see both. An empty folder only belongs to the global pool.
+    let folders_allowed = q.media_types.is_empty() || contains(&q.media_types, "Unknown");
+    if let Some(folder) = q
+        .hierarchy
+        .nodes
+        .iter_mut()
+        .find(|n| n["kind"] == "ManualPlaylistsFolder")
+    {
+        folder["id"] = json!(MANUAL_PLAYLISTS.as_str());
+    } else if global
+        && folders_allowed
+        && user.sees_folder(playlists::FOLDER)
+        && q.allows_type("ManualPlaylistsFolder")
+    {
+        q.hierarchy
+            .nodes
+            .push(json!({"id":MANUAL_PLAYLISTS.as_str(),
+            "name":"Playlists","kind":"ManualPlaylistsFolder","parent":ROOT}));
+    }
+    if global && folders_allowed {
+        for folder in folders(&app, &user).await? {
             let kind = folder["Type"].as_str().unwrap_or_default();
+            if folder["Id"] == playlists::FOLDER && !playlist_view_exists(&app).await? {
+                continue;
+            }
             if q.allows_type(kind) && !q.hierarchy.nodes.iter().any(|n| n["id"] == folder["Id"]) {
                 q.hierarchy.nodes.push(
                     json!({"id":folder["Id"],"name":folder["Name"],"kind":kind,"parent":ROOT}),
@@ -63,9 +161,56 @@ pub(super) async fn list(
         }
     }
     let Json(mut page) = browse(&app, &user, q, Page::Library).await?;
-    if !query.enable_total_record_count.unwrap_or(false) {
-        page["TotalRecordCount"] = json!(page["Items"].as_array().unwrap().len());
+    let items = page["Items"].as_array_mut().unwrap();
+    // Jellyfin sends suggestions with every field, like a detail page.
+    for item in &mut *items {
+        let id = item["Id"].as_str().unwrap_or_default().to_owned();
+        match super::item_detail(app.clone(), user.clone(), id).await {
+            Ok(Json(mut detail)) => {
+                // Lists name the playlist folder and its view apart, though both open one page.
+                detail["Type"] = item["Type"].clone();
+                *item = detail;
+            }
+            // Deleted between the sample and the lookup.
+            Err(ApiError(StatusCode::NOT_FOUND)) => {}
+            Err(error) => return Err(error.into()),
+        }
+        if global {
+            super::strip_user_fields(item);
+            let counted = item["SongCount"].is_number();
+            if let Some(fields) = item.as_object_mut() {
+                fields.remove("RecursiveItemCount");
+                if !counted {
+                    fields.remove("ChildCount");
+                }
+            }
+            crate::playback::forget_preferences(item);
+            if let Some(sources) = item.get_mut("MediaSources").and_then(Value::as_array_mut) {
+                sources
+                    .iter_mut()
+                    .for_each(crate::playback::forget_preferences);
+            }
+        }
     }
+    if !global {
+        // The ordinary genre list omits UserData. Suggestions use the same
+        // name-derived keys as the corresponding detail pages.
+        for item in &mut *items {
+            if let Some(kind @ ("Genre" | "Studio" | "Person" | "MusicGenre")) =
+                item["Type"].as_str()
+            {
+                let key = format!("{kind}-{}", item["Name"].as_str().unwrap());
+                if item["UserData"].is_null() {
+                    item["UserData"] = blank_user_data(item["Id"].as_str().unwrap());
+                }
+                item["UserData"]["Key"] = json!(key);
+            }
+        }
+    }
+    if !total {
+        page["TotalRecordCount"] = json!(items.len());
+    }
+    page["StartIndex"] = json!(start);
     Ok(Json(page))
 }
 

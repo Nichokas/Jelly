@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import http.client
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import upstream
+from check_remote_search import fake
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCRATCH = Path('/scratch/cache/swe-diff')
@@ -39,6 +41,14 @@ SPEC_SHA256 = '02a6064916b7e08f1f1d8d7ffc1fb1c7623df0e378729fcd7fd353766868036e'
 UNKNOWN_GUID = '123e4567-e89b-12d3-a456-426614174000'
 GARBAGE_ID = 'not-a-guid'
 NO_BODY = object()
+POSTER = dict(imdbID='tt1234567', Title='Alpha River', Type='movie', Response='True',
+              Poster='https://m.media-amazon.com/images/M/alpha.jpg')
+PACKAGE = dict(
+    guid='0e59ca08-72dc-4c95-af69-60b13be2fc44', name='Sample', category='General', owner='Example',
+    description='Sample plugin', overview='Short', imageUrl='https://example.org/sample.png',
+    versions=[dict(version='1.2.3.4', changelog='New', targetAbi='12.4.0.0', checksum='0' * 32,
+                   sourceUrl='https://example.org/sample.zip', timestamp='2025-01-01T00:00:00Z')])
+ORIGINS = ['https://web.example.org']
 MAX_BODY = 2 * 1024 * 1024
 
 UUID32 = re.compile(r'(?i)^[0-9a-f]{32}$')
@@ -128,8 +138,10 @@ def build_jelly(scratch: Path, skip: bool) -> Path:
 def video(path: Path, source: Path | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if source is not None:
-        if not path.exists():
-            path.hardlink_to(source)
+        # A hard link would share its timestamps, and Jellyfin orders such ties differently
+        # after every scan. Separate copies give "latest" one correct order.
+        time.sleep(1.1)
+        shutil.copyfile(source, path)
         return
     run([
         'ffmpeg', '-nostdin', '-loglevel', 'error', '-y',
@@ -249,10 +261,11 @@ class Server:
         data: Any = NO_BODY,
         authenticated: bool = True,
         timeout: int = 20,
+        device: str = 'diff-params',
     ) -> Response:
         if query:
             path += '?' + urllib.parse.urlencode(list(query))
-        authorization = 'MediaBrowser Client="DiffParams", Device="Loopback", DeviceId="diff-params", Version="1.0"'
+        authorization = f'MediaBrowser Client="DiffParams", Device="Loopback", DeviceId="{device}", Version="1.0"'
         if authenticated and self.token:
             authorization += f', Token="{self.token}"'
         headers = {
@@ -365,11 +378,11 @@ def start_upstream(binary: Path, run_root: Path, server: Server) -> Server:
     raise TimeoutError('upstream library scan did not finish')
 
 
-def start_jelly(binary: Path, run_root: Path, server: Server) -> Server:
+def start_jelly(binary: Path, run_root: Path, server: Server, *, settings=None) -> Server:
     address = f'127.0.0.1:{JELLY_PORT}'
     log = (run_root / 'jelly.log').open('w')
     env = dict(
-        os.environ,
+        {k: v for k, v in os.environ.items() if not k.startswith('JFRS_')},
         JFRS_MEDIA=str(run_root / 'media'),
         JFRS_DB=str(run_root / 'jelly.db'),
         JFRS_BIND=address,
@@ -377,13 +390,10 @@ def start_jelly(binary: Path, run_root: Path, server: Server) -> Server:
         JFRS_PASSWORD=PASSWORD,
         JFRS_TRANSCODE='1',
         JFRS_ADMIN='1',
-        JFRS_MIN_RESUME_SECONDS='0',
+        JFRS_QUICKCONNECT='1',  # Match the reference server's enabled state.
+        JFRS_MIN_RESUME_SECONDS='300',  # Match Jellyfin's default for short videos.
     )
-    for key in list(env):
-        if key.startswith(('JFRS_TMDB', 'JFRS_ITUNES', 'JFRS_LRCLIB')) or key in (
-            'JFRS_SUBTITLE_GATEWAY', 'JFRS_RESTORE', 'JFRS_SETUP', 'JFRS_QUICKCONNECT',
-        ):
-            del env[key]
+    env.update(settings or {})
     server.process = subprocess.Popen([str(binary)], env=env, stdout=subprocess.PIPE, stderr=log, text=True)
     assert server.process.stdout is not None
     line = server.process.stdout.readline().strip()
@@ -396,6 +406,57 @@ def start_jelly(binary: Path, run_root: Path, server: Server) -> Server:
     server.server_id = login.json['ServerId']
     server.tokens['user'] = login.json['User']['Id']
     return server
+
+
+def loopback_providers():
+    """Serve the metadata and plugin catalogs that both servers are configured with."""
+    return fake(b'', extra=[('www.omdbapi.com', '/', 'i=' + POSTER['imdbID'], POSTER),
+                            ('*', '/manifest.json', '', [PACKAGE])])
+
+
+def seed_poster(run_root: Path) -> None:
+    """Jellyfin has a fixed OMDb address, so give it the answer Jelly gets from its gateway."""
+    cache = run_root / f"upstream/cache/omdb/{POSTER['imdbID']}.json"
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps(POSTER))
+
+
+def equal_settings(port: int, web: Path) -> dict[str, str]:
+    """Turn on in Jelly what a default Jellyfin install already has."""
+    gateway = f'127.0.0.1:{port}'
+    names = ('TMDB', 'OMDB', 'MUSICBRAINZ', 'AUDIODB', 'STUDIO_ARTWORK', 'LISTENBRAINZ')
+    return {
+        **{f'JFRS_{name}_GATEWAY': gateway for name in names},
+        'JFRS_PLUGIN_MANIFEST_URLS': f'http://{gateway}/manifest.json',
+        'JFRS_TUNER_URLS': '1', 'JFRS_NFO_SAVER': '1', 'JFRS_WEB': str(web),
+        'JFRS_CORS_HOSTS': ','.join(ORIGINS),
+    }
+
+
+def equal_configuration(reference: Server, jelly: Server, port: int) -> None:
+    """Save the same repository, browser origins and library options on both servers."""
+    def save(server: Server, path: str, data: Any) -> None:
+        saved = server.request('POST', path, data=data)
+        if saved.status != 204:
+            raise RuntimeError(f'{server.name} rejected {path}: {saved.status} {saved.body[:200]!r}')
+
+    for server in (reference, jelly):
+        save(server, '/Repositories', [dict(Name='Loopback', Url=f'http://127.0.0.1:{port}/manifest.json', Enabled=True)])
+    config = '/System/Configuration'
+    save(reference, config, dict(reference.request('GET', config).json, CorsHosts=ORIGINS))
+    copy_library_options(reference, jelly)
+
+
+def copy_library_options(reference: Server, jelly: Server) -> None:
+    """Give Jelly the provider selections made when creating the reference libraries."""
+    route = '/Library/VirtualFolders'
+    source, target = [{row['Name']: row for row in server.request('GET', route).json} for server in (reference, jelly)]
+    for name in ('Movies', 'TV Shows', 'Music'):
+        options = dict(target[name]['LibraryOptions'], TypeOptions=source[name]['LibraryOptions']['TypeOptions'])
+        saved = jelly.request('POST', route + '/LibraryOptions',
+                              data={'Id': target[name]['ItemId'], 'LibraryOptions': options})
+        if saved.status != 204:
+            raise RuntimeError(f'jelly rejected the {name} library options: {saved.status}')
 
 
 def terminate(server: Server) -> None:
@@ -1165,6 +1226,9 @@ def execute_case(case: Case, upstream_server: Server, jelly: Server) -> dict[str
             response = server.request(case.method, path, query, body)
         except (OSError, http.client.HTTPException) as error:
             response = Response(0, {}, str(error).encode())
+        if case.route.endswith('/Suggestions') and isinstance(response.json, dict):
+            # Line up the same items on both servers. Their order is random.
+            response.json.get('Items', []).sort(key=lambda row: object_identity(row, server))
         responses[server.name] = response
     up_summary = summarize(responses['upstream'], upstream_server)
     jelly_summary = summarize(responses['jelly'], jelly)
@@ -1194,11 +1258,20 @@ def compare(result: dict[str, Any]) -> tuple[bool, str, list[str]]:
         return False, 'status', [f"status upstream={up['status']} jelly={jelly['status']}"]
     if up['content_type'] != jelly['content_type']:
         return False, 'content-type', [f"content-type upstream={up['content_type']!r} jelly={jelly['content_type']!r}"]
+    # Both servers draw suggestions in random order. A page is a sample, so only its size is
+    # comparable, and Jellyfin can drop one internal folder after sampling. The complete list
+    # must contain the same items. check_parameter_outcomes.py checks that pages come from it.
+    suggestions = case.route.endswith('/Suggestions')
+    if suggestions and any(key.lower() in ('limit', 'startindex') for key, _ in case.query):
+        sizes = [len(side['arrays'].get('$.Items', [])) for side in (up, jelly)]
+        if min(sizes) == 0 or abs(sizes[0] - sizes[1]) > 1:
+            return False, 'item-set', [f'$.Items sizes upstream={sizes[0]} jelly={sizes[1]}']
+        return True, 'match', []
     if up['total'] is not None and jelly['total'] is not None and up['total'] != jelly['total']:
         return False, 'total-record-count', [f"TotalRecordCount upstream={up['total']} jelly={jelly['total']}"]
     random_sample = 'InstantMix' in case.route
     unordered = (
-        random_sample or case.route.endswith('/Similar')
+        random_sample or suggestions or case.route.endswith('/Similar')
         or any(key.lower() == 'sortby' and 'random' in value.lower() for key, value in case.query)
     )
     for path in sorted(set(up['arrays']) & set(jelly['arrays'])):
@@ -1343,6 +1416,8 @@ def main() -> int:
     parser.add_argument('--only', action='append', default=[])
     parser.add_argument('--skip-build', action='store_true')
     parser.add_argument('--report', type=Path)
+    parser.add_argument('--check-contract', action='store_true',
+                        help='also audit both servers against OpenAPI using openapi-schema-validator')
     args = parser.parse_args()
 
     scratch = args.scratch
@@ -1363,9 +1438,14 @@ def main() -> int:
     upstream_server = Server('upstream', f'127.0.0.1:{UPSTREAM_PORT}')
     jelly = Server('jelly', f'127.0.0.1:{JELLY_PORT}')
     started = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+    providers = contextlib.ExitStack()
+    port, _ = providers.enter_context(loopback_providers())
+    seed_poster(run_root)
     try:
         upstream_server = start_upstream(upstream_binary, run_root, upstream_server)
-        jelly = start_jelly(jelly_binary, run_root, jelly)
+        settings = equal_settings(port, upstream_binary.parent / 'jellyfin-web')
+        jelly = start_jelly(jelly_binary, run_root, jelly, settings=settings)
+        equal_configuration(upstream_server, jelly, port)
         upstream_server.tokens['media_path'] = str(media)
         jelly.tokens['media_path'] = str(media)
         upstream_server.tokens['scratch'] = str(scratch)
@@ -1499,6 +1579,10 @@ def main() -> int:
             'differences': differences,
             'artifacts': {'run_root': str(run_root), 'upstream_log': str(run_root / 'upstream.log'), 'jelly_log': str(run_root / 'jelly.log')},
         }
+        if args.check_contract:
+            from response_contract import audit
+            report['contract'] = audit(rows, spec)
+            print('OpenAPI', report['contract']['counts'])
         report_path = args.report or scratch / 'params-report.json'
         report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
 
@@ -1506,10 +1590,13 @@ def main() -> int:
         print(f'report={report_path}')
         for bucket, group in sorted(buckets.items(), key=lambda item: (-item[1]['count'], item[0]))[:10]:
             print(f"{group['count']:4d} {bucket}: {group['example']['case_id']}")
+        if args.check_contract and report['contract']['counts'].get('jelly_only'):
+            return 1
         return 1 if report['unallowlisted_differences'] else 0
     finally:
         terminate(upstream_server)
         terminate(jelly)
+        providers.close()
 
 
 if __name__ == '__main__':

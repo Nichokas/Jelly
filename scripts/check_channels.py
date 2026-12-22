@@ -2,6 +2,9 @@
 
 import json
 import secrets
+import time
+
+from check_remote_search import fake
 from uuid import UUID, uuid4
 
 
@@ -80,5 +83,40 @@ def run(check, directory):
         assert not get(latest + '?channelIds=' + uuid4().hex)['Items']
         feed.write_text(json.dumps(entries[1:]))
         get(items, status=400)
+        assert get('/Channels')['Items'] == [second]
+    snapshot = entries[:1]
+    with fake(b'', extra=[('*', '/Channels.json', '', snapshot)]) as (port, calls):
+        settings = {'JFRS_ADMIN': '1', 'JFRS_CHANNEL_GATEWAY': f'127.0.0.1:{port}'}
+        with check.server(directory, password, settings=settings) as (address, _):
+            token = check.login(address, password)
+            job = '0c9ee3a88fc15547c6852205480da1fd'
+            path = '/ScheduledTasks/' + job
+            assert not get(path)['IsHidden']
+            assert not get('/Channels')['Items'] and not calls
+
+            def refresh(expected):
+                previous = get(path).get('LastExecutionResult')
+                get('/ScheduledTasks/Running/' + job, method='POST', status=204)
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    result = get(path).get('LastExecutionResult')
+                    if result and result != previous:
+                        assert result['Status'] == expected, result
+                        return
+                    time.sleep(.05)
+                raise AssertionError('Channel refresh timed out')
+
+            refresh('Completed')
+            assert get('/Channels')['Items'] == [first]
+            assert [v['Id'] for v in get(items)['Items']] == [a['Id'], z['Id']]
+            snapshot.append(entries[0])
+            refresh('Failed')
+            assert get('/Channels')['Items'] == [first]
+            snapshot[:] = entries[1:]
+            refresh('Completed')
+            assert get('/Channels')['Items'] == [second]
+            assert len(calls) == 3
+    with check.server(directory, password, settings=settings) as (address, _):
+        token = check.login(address, password)
         assert get('/Channels')['Items'] == [second]
     print('PASS: local channel feeds, features, paging, playback and latest videos')

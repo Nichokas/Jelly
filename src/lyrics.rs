@@ -1,4 +1,5 @@
 mod remote;
+pub(crate) use remote::download_missing;
 
 use crate::{ApiError, ApiResult, App, auth::User, stream::open_media};
 use axum::{

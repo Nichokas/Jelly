@@ -1,5 +1,6 @@
 """Check Live TV guide browsing against a real XMLTV file under media/.jelly/LiveTv."""
 
+import http.client
 import os
 import secrets
 import uuid
@@ -65,6 +66,17 @@ def genre_id(name):
     return uuid.uuid5(uuid.NAMESPACE_URL, f'jelly:Genre:{name.lower()}').hex
 
 
+def assert_missing_timer(address, token, timer_id):
+    # Jellyfin 12.4 returns JSON null here, although its OpenAPI schema requires an object.
+    connection = http.client.HTTPConnection(address, timeout=10)
+    try:
+        connection.request('GET', f'/LiveTv/Timers/{timer_id}', headers={'X-Emby-Token': token})
+        response = connection.getresponse()
+        assert response.status == 200 and response.read() == b'null'
+    finally:
+        connection.close()
+
+
 def run(check, directory):
     media = directory / 'media'
     movie, _ = check.fixture(media)
@@ -72,6 +84,7 @@ def run(check, directory):
         season = media / show / 'Season 01'
         season.mkdir(parents=True)
         (season / f'{show} - {episode}.mp4').hardlink_to(movie)
+    check.make_poster(media / 'Night Shift' / 'poster.jpg')
     folder = media / '.jelly' / 'LiveTv'
     folder.mkdir(parents=True)
     path = folder / 'guide.xml'
@@ -380,9 +393,18 @@ def timers(check, directory, password, path, now):
         assert not defaults['RecordNewOnly'] and not defaults['SkipEpisodesInLibrary']
         assert (defaults['PrePaddingSeconds'], defaults['PostPaddingSeconds'], defaults['KeepUntil'],
                 defaults['KeepUpTo'], defaults['Type']) == (0, 0, 'UntilDeleted', 0, 'SeriesTimer')
-        assert 'Id' not in defaults
-        assert get(f'/LiveTv/Timers/Defaults?programId={feature["Id"]}')['RecordNewOnly']
+        assert defaults['Id'] == 'eb075d6a62e2edc6b764a304633d33c0'
+        assert defaults['ServiceName'] == get('/LiveTv/Info')['Services'][0]['Name'] == 'Emby'
+        shows = get("/Items?includeItemTypes=Series&recursive=true")["Items"]
+        show = next(item for item in shows if item["Name"] == "Night Shift")
+        show = get(f'/Items/{show["Id"]}')
+        assert defaults['ParentPrimaryImageItemId'] == show['Id']
+        assert defaults['ParentPrimaryImageTag'] == show['ImageTags']['Primary']
+        feature_defaults = get(f'/LiveTv/Timers/Defaults?programId={feature["Id"]}')
+        assert feature_defaults['RecordNewOnly'] and 'ParentPrimaryImageTag' not in feature_defaults
         plain = get('/LiveTv/Timers/Defaults')
+        assert plain['ParentPrimaryImageItemId'] == show['Id']
+        assert plain['ParentPrimaryImageTag'] == show['ImageTags']['Primary']
         assert 'Name' not in plain and 'ProgramId' not in plain and plain['RecordNewOnly']
         assert get(f'/LiveTv/Timers/Defaults?programId={uuid.uuid4().hex}') == plain
 
@@ -444,7 +466,7 @@ def timers(check, directory, password, path, now):
         post(f'/LiveTv/Timers/{timer["Id"]}', {'PrePaddingSeconds': 86401}, status=400)
         post(f'/LiveTv/Timers/{uuid.uuid4().hex}', {'Priority': 1}, status=404)
         delete(f'/LiveTv/Timers/{block["Id"]}')
-        get(f'/LiveTv/Timers/{block["Id"]}', status=404)
+        assert_missing_timer(address, token, block['Id'])
         delete(f'/LiveTv/Timers/{block["Id"]}', status=404)
         delete('/LiveTv/Timers/not-an-id', status=404)
 
@@ -493,7 +515,7 @@ def timers(check, directory, password, path, now):
         airing = next(t for t in listed() if t.get('ProgramId') == owned['Id'])
         delete(f'/LiveTv/Timers/{airing["Id"]}')
         assert recorded() == [repeat['Id'], other_channel['Id']]
-        get(f'/LiveTv/Timers/{airing["Id"]}', status=404)
+        assert_missing_timer(address, token, airing['Id'])
         assert 'TimerId' not in get(f'/LiveTv/Programs/{owned["Id"]}')
         post('/LiveTv/Timers', {'ProgramId': owned['Id']})
         single = next(t for t in listed() if t.get('ProgramId') == owned['Id'])

@@ -1,0 +1,215 @@
+{
+ "seed": 20261214,
+ "upstream_version": "12.4.0",
+ "cases": 2501,
+ "matched": 2234,
+ "different": 267,
+ "unallowlisted_differences": 0,
+ "contract_counts": {
+  "conforming": 2101,
+  "jelly_only": 8,
+  "shared": 392
+ },
+ "distinct_contract_violations": [
+  {
+   "case": "GetChannelMappingOptions:single:providerId=-unknown_guid",
+   "jelly": "undocumented status 404",
+   "jelly_status": 404,
+   "upstream": "undocumented status 500",
+   "upstream_status": 500
+  },
+  {
+   "case": "GetRecordingFolders:unknown-query-guid:userId",
+   "jelly": "undocumented status 404",
+   "jelly_status": 404,
+   "upstream": "undocumented status 500",
+   "upstream_status": 500
+  },
+  {
+   "case": "GetRemoteSubtitles:baseline:valid",
+   "jelly": "undocumented status 404",
+   "jelly_status": 404,
+   "upstream": "undocumented status 500",
+   "upstream_status": 500
+  },
+  {
+   "case": "GetUniversalAudioStream:single:maxStreamingBitrate=1",
+   "jelly": "undocumented status 406",
+   "jelly_status": 406,
+   "upstream": "undocumented status 500",
+   "upstream_status": 500
+  },
+  {
+   "case": "GetUniversalAudioStream:single:maxAudioSampleRate=1",
+   "jelly": "undocumented status 406",
+   "jelly_status": 406,
+   "upstream": null,
+   "upstream_status": 200
+  },
+  {
+   "case": "GetSubtitle:single:index=1",
+   "jelly": "undocumented status 404",
+   "jelly_status": 404,
+   "upstream": "undocumented status 500",
+   "upstream_status": 500
+  },
+  {
+   "case": "GetSubtitleWithTicks:single:index=1",
+   "jelly": "undocumented status 404",
+   "jelly_status": 404,
+   "upstream": "undocumented status 500",
+   "upstream_status": 500
+  },
+  {
+   "case": "CreateCollection:post:missing-name",
+   "jelly": "undocumented status 400",
+   "jelly_status": 400,
+   "upstream": "undocumented status 500",
+   "upstream_status": 500
+  }
+ ],
+ "outside_allowlist": [],
+ "deliberate_differences": [
+  {
+   "case_id": "GetPasswordResetProviders:baseline:valid",
+   "jelly_status": 200,
+   "upstream_status": 200,
+   "dimension": "item-set",
+   "details": [
+    "$ upstream=['Jellyfin.Server.Implementations.Users.DefaultPasswordResetProvider'] jelly=[]"
+   ],
+   "allowlist_reason": "Jelly has no password-reset provider by design; scripts/check_devices.py and scripts/check_users.py assert an empty provider list."
+  },
+  {
+   "case_id": "GetAuthProviders:baseline:valid",
+   "jelly_status": 200,
+   "upstream_status": 200,
+   "dimension": "item-set",
+   "details": [
+    "$ upstream=['Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider'] jelly=['Local']"
+   ],
+   "allowlist_reason": "Jelly deliberately exposes the local provider as Name=Local password, Id=Local; scripts/check_devices.py asserts that contract."
+  },
+  {
+   "case_id": "GetSplashscreen:baseline:valid",
+   "jelly_status": 200,
+   "upstream_status": 404,
+   "dimension": "status",
+   "details": [
+    "status upstream=404 jelly=200"
+   ],
+   "allowlist_reason": "Jelly intentionally serves its built-in default splashscreen when no custom image is configured; scripts/check_branding.py asserts a nonempty default."
+  },
+  {
+   "case_id": "GetSplashscreen:single:tag=x",
+   "jelly_status": 200,
+   "upstream_status": 404,
+   "dimension": "status",
+   "details": [
+    "status upstream=404 jelly=200"
+   ],
+   "allowlist_reason": "Jelly intentionally serves its built-in default splashscreen when no custom image is configured; scripts/check_branding.py asserts a nonempty default."
+  },
+  {
+   "case_id": "GetSplashscreen:single:format=png",
+   "jelly_status": 200,
+   "upstream_status": 404,
+   "dimension": "status",
+   "details": [
+    "status upstream=404 jelly=200"
+   ],
+   "allowlist_reason": "Jelly intentionally serves its built-in default splashscreen when no custom image is configured; scripts/check_branding.py asserts a nonempty default."
+  },
+  {
+   "case_id": "GetDrives:baseline:valid",
+   "jelly_status": 200,
+   "upstream_status": 200,
+   "dimension": "item-set",
+   "details": [
+    "$ upstream=['name:Directory:/', 'name:Directory:/scratch', 'name:Directory:/workspaces', 'name:Directory:/nsc/bin', 'name:Directory:/nsc/powertoys', 'name:Directory:/.namespace/devbox', 'name:Directory:/.namespace/socks', 'name:Directory:/.namespace/state'] jelly=['name:Directory:media']"
+   ],
+   "allowlist_reason": "Jelly intentionally exposes the configured media root rather than host mount points; scripts/check_environment.py asserts that contract."
+  },
+  {
+   "case_id": "GetPhysicalPaths:baseline:valid",
+   "jelly_status": 200,
+   "upstream_status": 200,
+   "dimension": "item-set",
+   "details": [
+    "$ upstream=['\"<scratch>/run/upstream/data/data/collections\"', '\"<scratch>/run/media/movies\"', '\"<scratch>/run/media/music\"', '\"<scratch>/run/upstream/data/data/playlists\"', '\"<scratch>/run/media/tv\"'] jelly=['\"<scratch>/run/media/movies\"', '\"<scratch>/run/media/music\"', '\"<scratch>/run/media/tv\"']"
+   ],
+   "allowlist_reason": "Jelly stores collections and playlists in SQLite, so the two server-managed directories Jellyfin lists do not exist. scripts/check_parameter_outcomes.py asserts that every media path matches and that only those two directories differ."
+  },
+  {
+   "case_id": "GetVirtualFolders:baseline:valid",
+   "jelly_status": 200,
+   "upstream_status": 200,
+   "dimension": "item-set",
+   "details": [
+    "$[3].LibraryOptions.PathInfos upstream=['object:Path'] jelly=[]"
+   ],
+   "allowlist_reason": "The Collections library has no directory in Jelly, which stores collections in SQLite. Same decision as GetPhysicalPaths. scripts/check_parameter_outcomes.py compares the options and paths of every media library."
+  },
+  {
+   "case_id": "GetPackages:baseline:valid",
+   "jelly_status": 200,
+   "upstream_status": 200,
+   "dimension": "item-set",
+   "details": [
+    "$ upstream=['object:category,description,guid,imageUrl,name,overview,owner,versions'] jelly=['object:category,description,guid,imageUrl,name,overview,owner,versions', 'object:category,description,guid,imageUrl,name,overview,owner,versions']"
+   ],
+   "allowlist_reason": "Jelly adds its native Intro Skipper port to the catalog so it installs like any plugin. scripts/check_parameter_outcomes.py asserts that repository packages match."
+  },
+  {
+   "case_id": "GetUniversalAudioStream:single:maxAudioSampleRate=1",
+   "jelly_status": 406,
+   "upstream_status": 200,
+   "dimension": "status",
+   "details": [
+    "status upstream=200 jelly=406"
+   ],
+   "allowlist_reason": "Accepted upstream runtime failure: Jellyfin 12.4.0's default universal-audio ffmpeg invocation writes AAC to an .mp3 path and exits with code 234 in this environment. Depending on timing it returns 500 or fails after success headers, so valid default/MP3-output universal-audio comparisons are unreliable. Explicit MP4 transcode-output and invalid-ID rows are not allowlisted."
+  },
+  {
+   "case_id": "GetUniversalAudioStream:single:enableAudioVbrEncoding=false",
+   "jelly_status": 200,
+   "upstream_status": 200,
+   "dimension": "content-type",
+   "details": [
+    "content-type upstream='audio/mpeg' jelly='audio/flac'"
+   ],
+   "allowlist_reason": "Accepted upstream runtime failure: Jellyfin 12.4.0's default universal-audio ffmpeg invocation writes AAC to an .mp3 path and exits with code 234 in this environment. Depending on timing it returns 500 or fails after success headers, so valid default/MP3-output universal-audio comparisons are unreliable. Explicit MP4 transcode-output and invalid-ID rows are not allowlisted."
+  },
+  {
+   "case_id": "GetVideoStream:single:playSessionId=x",
+   "jelly_status": 200,
+   "upstream_status": 200,
+   "dimension": "content-type",
+   "details": [
+    "content-type upstream='audio/flac' jelly='video/quicktime'"
+   ],
+   "allowlist_reason": "Jellyfin caches progressive output under the play session. The audio probe with the same session ran first, so this video request returns its FLAC file. Jelly returns the video."
+  },
+  {
+   "case_id": "ForgotPassword:post:valid",
+   "jelly_status": 200,
+   "upstream_status": 200,
+   "dimension": "field-presence",
+   "details": [
+    "$.PinExpirationDate: upstream=string jelly=null",
+    "$.PinFile: upstream=string jelly=null"
+   ],
+   "allowlist_reason": "Without a password-reset provider Jelly intentionally returns ContactAdmin with null PIN fields; scripts/check_users.py asserts that behavior."
+  },
+  {
+   "case_id": "ForgotPasswordPin:post:invalid-pin",
+   "jelly_status": 200,
+   "upstream_status": 404,
+   "dimension": "status",
+   "details": [
+    "status upstream=404 jelly=200"
+   ],
+   "allowlist_reason": "Without a password-reset provider Jelly intentionally returns 200 with Success=false rather than a PIN lookup failure; scripts/check_users.py asserts that behavior."
+  }
+ ]
+}

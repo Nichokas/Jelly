@@ -1,5 +1,5 @@
 mod folders;
-pub(crate) use folders::{detail, include_members, push_tracks, views};
+pub(crate) use folders::{detail, include_members, push_tracks, storage_libraries, views};
 
 use crate::{ApiError, ApiResult, App, diagnostics::Admin};
 use axum::{

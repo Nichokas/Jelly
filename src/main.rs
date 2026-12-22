@@ -10,6 +10,7 @@ mod catalog;
 mod child;
 mod compress;
 mod configuration;
+mod cors;
 mod diagnostics;
 mod editor;
 mod environment;
@@ -23,12 +24,15 @@ mod livetv;
 mod localization;
 mod lyrics;
 mod metadata;
+mod naming;
 mod nfo;
+mod normalization;
 mod paths;
 mod playback;
 mod plugins;
 mod providers;
 mod recordings;
+mod saver;
 mod scan;
 mod segments;
 mod sessions;
@@ -64,6 +68,8 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct App {
     pub db: SqlitePool,
+    pub runtime: Arc<configuration::Runtime>,
+    pub trickplay: Arc<trickplay::Settings>,
     pub root: Arc<PathBuf>,
     pub server_id: String,
     pub min_resume_ticks: i64,
@@ -204,7 +210,10 @@ async fn refresh_library(
     if !user.can_scan(&app) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
-    refresh(State(app)).await
+    let start = chrono::Utc::now();
+    let status = refresh(State(app.clone())).await?;
+    tasks::scan_completed(&app, start).await;
+    Ok(status)
 }
 
 async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
@@ -298,7 +307,7 @@ fn router(
         .merge(syncplay::routes())
         .merge(tasks::routes())
         .merge(versions::routes())
-        .route("/System/Info", get(configuration::info))
+        .route("/System/Info", get(configuration::authenticated_info))
         .route("/System/Endpoint", get(endpoint))
         .route("/Library/Refresh", post(refresh_library))
         .route("/Library/Media/Updated", post(media_updated))
@@ -355,6 +364,8 @@ fn transcode_settings(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let reports = diagnostics::reports::install()?;
+    cors::init()?;
     let root =
         PathBuf::from(env::var("JFRS_MEDIA").context("Set JFRS_MEDIA to a media directory")?)
             .canonicalize()?;
@@ -428,6 +439,16 @@ async fn main() -> anyhow::Result<()> {
             .execute(&mut *schema)
             .await?;
     }
+    let has_end: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='episode_end')",
+    )
+    .fetch_one(&mut *schema)
+    .await?;
+    if !has_end {
+        sqlx::query("ALTER TABLE entries ADD COLUMN episode_end INTEGER")
+            .execute(&mut *schema)
+            .await?;
+    }
     schema.commit().await?;
     let path = root.to_str().context("Use a UTF-8 media root")?;
     sqlx::query("INSERT OR IGNORE INTO settings VALUES ('root', ?), ('id', ?)")
@@ -451,6 +472,8 @@ async fn main() -> anyhow::Result<()> {
     configuration::init(&db, setup).await?;
     drop(password);
     let app = App {
+        runtime: Arc::new(configuration::Runtime::load(&db).await?),
+        trickplay: Arc::new(trickplay::Settings::load(&db).await?),
         local_setup: Arc::new(std::sync::atomic::AtomicBool::new(
             fresh && setup && address.ip().to_canonical().is_loopback(),
         )),
@@ -473,9 +496,11 @@ async fn main() -> anyhow::Result<()> {
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         encoder: transcode_settings(&file)?,
     };
+    let start = chrono::Utc::now();
     let stats = scan::scan(&app).await?;
     eprintln!("Scan: {stats:?}");
     diagnostics::startup(&app, &stats).await?;
+    tasks::scan_completed(&app, start).await;
     tasks::init(&app).await?;
     livetv::recover(&app)
         .await
@@ -489,8 +514,14 @@ async fn main() -> anyhow::Result<()> {
     let encoder = app.encoder.clone();
     let routes = router(app.clone(), address, control)
         .merge(web)
+        // Inside `access`, so a server closed to remote clients refuses their preflights too.
+        .layer(middleware::from_fn(cors::handle))
         .layer(middleware::from_fn_with_state(app, configuration::access))
         .layer(middleware::from_fn(compress::gzip));
+    let routes = match reports {
+        Some(reports) => reports.observe(routes),
+        None => routes,
+    };
     // A layer on the outer router runs before the inner router matches the path.
     let routes = Router::new()
         .fallback_service(routes)

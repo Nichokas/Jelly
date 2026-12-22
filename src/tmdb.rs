@@ -1,6 +1,7 @@
 mod images;
 mod lookup;
 mod television;
+pub(crate) mod upcoming;
 
 use crate::{ApiError, ApiResult, App, editor::Record, metadata, providers};
 use axum::http::StatusCode;
@@ -280,8 +281,8 @@ pub fn start(app: &App) {
 async fn fill_gaps(app: &App) -> ApiResult<()> {
     let mut cursor = 0_i64;
     loop {
-        let batch: Vec<(i64, String, String, String)> = sqlx::query_as(
-            "SELECT rowid,id,kind,name FROM entries WHERE rowid>? AND kind IN ('Movie','Series')
+        let batch: Vec<(i64, String, String, String, Option<i32>)> = sqlx::query_as(
+            "SELECT rowid,id,kind,name,year FROM entries WHERE rowid>? AND kind IN ('Movie','Series')
             AND id NOT IN (SELECT child FROM extras)
             AND NOT EXISTS(SELECT 1 FROM metadata WHERE owner=entries.id) ORDER BY rowid LIMIT 100",
         )
@@ -291,23 +292,25 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
         if batch.is_empty() {
             return television::fill_gaps(app).await;
         }
-        for (row, id, kind, name) in batch {
+        for (row, id, kind, name, year) in batch {
             cursor = row;
-            let Some((title, year)) = lookup::title_year(&name) else {
-                continue;
-            };
+            // The year can be in a folder name that also names the movie.
+            let found = crate::naming::title(&name);
+            let title = lookup::title_year(&name).map_or(found.name.as_str(), |(title, _)| title);
+            let year = year.or(found.year.and_then(|year| year.try_into().ok()));
             let client = provider(app)?;
             let hits = client
-                .by_name(resource(&kind)?, title, Some(year), &client.language)
+                .by_name(resource(&kind)?, title, year, &client.language)
                 .await?;
             let mut matches = hits.iter().filter(|hit| {
-                hit["ProductionYear"] == year
+                year.is_none_or(|year| hit["ProductionYear"] == year)
                     && hit["Name"].as_str().is_some_and(|value| {
                         crate::library::search_key(value) == crate::library::search_key(title)
                     })
             });
             if let Some(hit) = matches.next()
-                && matches.next().is_none()
+                // Without a year, take TMDb's best match for the title, as Jellyfin does.
+                && (year.is_none() || matches.next().is_none())
                 && let Some(provider_id) = tmdb_id(hit)
             {
                 let record = Record {

@@ -40,6 +40,8 @@ pub(super) struct Entry {
     owner: String,
     #[serde(default)]
     category: String,
+    #[serde(rename = "imageUrl", skip_serializing_if = "Option::is_none")]
+    image_url: Option<String>,
     versions: Vec<Version>,
 }
 
@@ -85,6 +87,12 @@ pub(super) async fn read(repo: &Repository) -> Option<Vec<Entry>> {
             return false;
         };
         entry.guid = id.simple().to_string();
+        entry.image_url = entry.image_url.take().filter(|value| {
+            value.len() <= 2048
+                && reqwest::Url::parse(value).is_ok_and(|url| {
+                    url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+                })
+        });
         entry.versions.retain_mut(|version| {
             if version.version.is_empty() {
                 return false;

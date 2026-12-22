@@ -26,6 +26,19 @@ def run(check, directory):
         titles = {row['Name']: row['Id'] for row in get(movies)['Items']}
         main, cut = titles['A film'], titles['Short cut']
         song, = get('/Items?includeItemTypes=Audio')['Items']
+        counts = '/Items/Counts'
+        before = get(counts)
+        assert not any(get(counts + '?isFavorite=true').values())
+        assert get(counts + '?isFavorite=') == before
+        assert get(counts + '?userId=' + '0' * 32) == before
+        invalid = get(counts + '?isFavorite=123', status=400)
+        assert invalid['errors'] == {'isFavorite': ["The value '123' is not valid."]}
+        get('/UserFavoriteItems/' + cut, method='POST')
+        get('/UserFavoriteItems/' + song['Id'], method='POST')
+        favorites = get(counts + '?ISFAVORITE=True')
+        assert favorites['ItemCount'] == 2 and favorites['MovieCount'] == favorites['SongCount'] == 1
+        others = get(counts + '?isFavorite=false')
+        assert all(others[key] + favorites[key] == count for key, count in before.items())
         merge = '/Videos/MergeVersions?ids='
         split = f'/Videos/{main}/AlternateSources'
         play = f'/Items/{main}/PlaybackInfo'
@@ -40,6 +53,7 @@ def run(check, directory):
         assert row['Id'] == main and row['MediaSourceCount'] == 2
         assert sources(row) == [main, cut]
         assert get('/Items/Counts')['MovieCount'] == 1
+        assert get(counts + '?isFavorite=true')['MovieCount'] == 0
         assert sources(get('/Items/' + main)) == [main, cut]
         assert sources(get(play)) == [main, cut]
         assert sources(get(play, data={'MediaSourceId': cut})) == [cut]

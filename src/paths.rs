@@ -54,6 +54,10 @@ static OFFICIAL: LazyLock<Vec<Template>> = LazyLock::new(|| {
         .collect();
     // These legacy routes still have their own handlers and need the same casing rules.
     paths.extend([
+        // The HLS routes are absent from the OpenAPI inventory.
+        "/Videos/{itemId}/master.m3u8",
+        "/Videos/{itemId}/main.m3u8",
+        "/Videos/{itemId}/hls1/{playlistId}/{segment}",
         "/Users/{userId}/Items",
         "/Users/{userId}/Items/{itemId}",
         "/Users/{userId}/Items/{itemId}/Intros",
@@ -72,8 +76,10 @@ static OBSOLETE: LazyLock<Vec<(Template, Template)>> = LazyLock::new(|| {
         .collect()
 });
 
-fn is_parameter(segment: &str) -> bool {
-    segment.starts_with('{')
+/// A parameter can occupy a whole segment or follow a prefix such as
+/// `Stream.` in a subtitle URL resolved relative to a lower-case HLS path.
+fn parameter_prefix(segment: &str) -> Option<&str> {
+    segment.split_once('{').map(|(prefix, _)| prefix)
 }
 
 /// The number of literal segments when `parts` matches `template`, ignoring case.
@@ -83,10 +89,13 @@ fn literals(template: &[&str], parts: &[&str]) -> Option<usize> {
     }
     let mut count = 0;
     for (expected, actual) in template.iter().zip(parts) {
-        if is_parameter(expected) {
-            if actual.is_empty() {
+        if let Some(prefix) = parameter_prefix(expected) {
+            if actual.len() <= prefix.len()
+                || !actual.get(..prefix.len())?.eq_ignore_ascii_case(prefix)
+            {
                 return None;
             }
+            count += usize::from(!prefix.is_empty());
         } else if expected.eq_ignore_ascii_case(actual) {
             count += 1;
         } else {
@@ -112,9 +121,11 @@ fn fill(template: &[&str], source: &[&str], parts: &[&str]) -> String {
     let mut path = String::new();
     for segment in template {
         path.push('/');
-        if is_parameter(segment) {
-            let index = source.iter().position(|name| name == segment);
-            path.push_str(index.map_or("", |index| parts[index]));
+        if let Some(prefix) = parameter_prefix(segment) {
+            if let Some(index) = source.iter().position(|name| name == segment) {
+                path.push_str(prefix);
+                path.push_str(&parts[index][prefix.len()..]);
+            }
         } else {
             path.push_str(segment);
         }
@@ -239,6 +250,23 @@ mod tests {
         assert_eq!(target("/Items/Latest"), None);
         assert_eq!(target("/web/index.html"), None);
         assert_eq!(target("/"), None);
+    }
+
+    #[test]
+    fn stream_routes_keep_the_format_and_fix_literal_case() {
+        assert_eq!(
+            target("/videos/A/A/subtitles/0/stream.vtt?copyTimestamps=True").as_deref(),
+            Some("/Videos/A/A/Subtitles/0/Stream.vtt?copyTimestamps=true")
+        );
+        assert_eq!(
+            target("/videos/A/A/subtitles/0/123/STREAM.SRT").as_deref(),
+            Some("/Videos/A/A/Subtitles/0/123/Stream.SRT")
+        );
+        assert_eq!(
+            target("/videos/A/STREAM.mp4").as_deref(),
+            Some("/Videos/A/stream.mp4")
+        );
+        assert_eq!(target("/videos/A/A/subtitles/0/wrong.vtt"), None);
     }
 
     #[test]

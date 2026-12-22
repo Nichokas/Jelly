@@ -9,6 +9,7 @@ use axum::{
     response::Response,
 };
 use futures_util::{StreamExt, stream};
+pub(crate) use jobs::extract_keyframes;
 pub use jobs::{Encodings, Owner};
 use serde_json::Value;
 use std::{path::Path, process::Stdio, str::FromStr, time::Duration};
@@ -79,6 +80,7 @@ pub struct Media {
     size: i64,
     pub duration_ticks: Option<i64>,
     streams: Vec<Value>,
+    order: crate::streams::StreamOrder,
 }
 
 impl Media {
@@ -99,23 +101,31 @@ impl Media {
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
         };
         let mut streams = parse(&streams)?;
-        streams.extend(parse(&external)?);
+        let external = parse(&external)?;
+        let order = crate::streams::StreamOrder::new(&external)?;
+        streams.extend(external);
         Ok(Self {
             id,
             path,
             size,
             duration_ticks,
             streams,
+            order,
         })
     }
 
-    fn video(&self) -> Option<&Value> {
+    pub(crate) fn streams(&self) -> &[Value] {
+        &self.streams
+    }
+
+    pub(crate) fn video(&self) -> Option<&Value> {
         self.streams
             .iter()
             .find(|track| track["Type"] == "Video" && track["IsExternal"] != true)
     }
 
-    fn track(&self, kind: &str, index: u32) -> Option<&Value> {
+    pub(crate) fn track(&self, kind: &str, index: u32) -> Option<&Value> {
+        let index = self.order.stored(index)?;
         self.streams
             .iter()
             .find(|track| track["Type"] == kind && track["Index"] == index)
@@ -129,17 +139,22 @@ impl Media {
 
     /// Opens the file through the media root so a swapped symlink cannot escape it.
     async fn open(&self, app: &App) -> ApiResult<std::fs::File> {
-        let (root, path) = (app.media_dir.clone(), self.path.clone());
-        task::spawn_blocking(move || open_media_file(&root, &path))
-            .await
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
-            .map(|(file, _)| file)
+        open_path(app, &self.path).await
     }
 
     pub fn bitrate(&self) -> Option<u64> {
         let seconds = self.seconds()?;
         Some((self.size as f64 * 8.0 / seconds) as u64)
     }
+}
+
+/// Opens an indexed file through the media root so a swapped symlink cannot escape it.
+async fn open_path(app: &App, path: &str) -> ApiResult<std::fs::File> {
+    let (root, path) = (app.media_dir.clone(), path.to_owned());
+    task::spawn_blocking(move || open_media_file(&root, &path))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+        .map(|(file, _)| file)
 }
 
 /// The containers a conversion can write.
@@ -226,6 +241,34 @@ pub struct Video {
     pub profile: String,
     pub level: u32,
     pub range: &'static str,
+}
+
+impl Video {
+    /// Honor lower AVC levels only when the output fits their frame and
+    /// macroblock limits. Bound both VBV rate and the two-second buffer.
+    pub(crate) fn constrain_avc_level(&mut self, level: u32) {
+        let (frame, per_second, max_kbps, buffer_kbits) = match level {
+            10 => (99, 1485, 64, 175),
+            11 => (396, 3000, 192, 500),
+            12 => (396, 6000, 384, 1000),
+            13 => (396, 11880, 768, 2000),
+            20 => (396, 11880, 2000, 2000),
+            21 => (792, 19800, 4000, 4000),
+            22 => (1620, 20250, 4000, 4000),
+            30 => (1620, 40500, 10000, 10000),
+            _ => return,
+        };
+        let w = self.width.div_ceil(16);
+        let h = self.height.div_ceil(16);
+        let blocks = w * h;
+        if blocks <= frame
+            && w.max(h).pow(2) <= 8 * frame
+            && f64::from(blocks) * self.frame_rate <= f64::from(per_second)
+        {
+            self.level = level;
+            self.bitrate = self.bitrate.min(max_kbps * 1000).min(buffer_kbits * 500);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -339,19 +382,21 @@ impl Plan {
             .number::<f64>("MaxFramerate")?
             .or(params.number::<f64>("Framerate")?)
             .filter(|max| *max > 0.0 && *max < source_fps - 0.01);
-        let burn = match params.number::<i32>("SubtitleStreamIndex")? {
-            Some(index) if index >= 0 && burns(params) => {
-                let index = index as u32;
-                let subtitle = media.track("Subtitle", index).ok_or(BAD)?;
-                Some(if subtitle["IsTextSubtitleStream"] == true {
-                    Burn::Text(index)
-                } else if subtitle["IsExternal"] != true {
-                    Burn::Image(index)
-                } else {
-                    return Err(BAD);
-                })
-            }
-            _ => None,
+        let burn = if let Some(index) = params.number::<i32>("SubtitleStreamIndex")?
+            && index >= 0
+            && burns(params)
+            && let Some(subtitle) = media.track("Subtitle", index as u32)
+        {
+            let index = subtitle["Index"].as_u64().ok_or(BAD)?;
+            Some(if subtitle["IsTextSubtitleStream"] == true {
+                Burn::Text(index as u32)
+            } else if subtitle["IsExternal"] != true {
+                Burn::Image(index as u32)
+            } else {
+                return Err(BAD);
+            })
+        } else {
+            None
         };
         let allow = |name| params.flag(name) != Some(false);
         let auto_copy = allow("EnableAutoStreamCopy");
@@ -585,7 +630,16 @@ fn audio(
     auto_copy: bool,
 ) -> ApiResult<Option<Audio>> {
     let track = match params.number::<u32>("AudioStreamIndex")? {
-        Some(index) => media.track("Audio", index).ok_or(BAD)?,
+        Some(index) => media
+            .track("Audio", index)
+            .or_else(|| {
+                // Older clients may have cached the FFmpeg index from before
+                // sidecars moved to the front. Only accept an unambiguous match.
+                let mut audio = media.streams.iter().filter(|s| s["Type"] == "Audio");
+                let only = audio.next()?;
+                (audio.next().is_none() && only["Index"] == index).then_some(only)
+            })
+            .ok_or(BAD)?,
         None => match media
             .streams
             .iter()
@@ -810,6 +864,7 @@ mod tests {
 
     fn media() -> Media {
         Media {
+            order: Default::default(),
             id: "a".into(),
             path: "a.mkv".into(),
             size: 1_000_000,

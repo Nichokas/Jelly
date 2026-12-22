@@ -1,6 +1,7 @@
 pub(crate) mod activity;
+pub(crate) mod reports;
 
-use crate::{ApiError, ApiResult, App, auth::User, catalog::libraries, scan::Stats};
+use crate::{ApiError, ApiResult, App, auth::User, environment::storage_libraries, scan::Stats};
 use axum::{
     Json, Router,
     extract::{FromRequestParts, Query, State},
@@ -15,7 +16,6 @@ use std::{env, path::Path, time::Duration};
 use tokio::{process::Command, time::timeout};
 
 const UNAVAILABLE: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE);
-const LOG_NAME: &str = "startup.log";
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -78,19 +78,19 @@ pub async fn scan_completed(app: &App, stats: &Stats) -> sqlx::Result<()> {
     activity::record(app, stats, "LibraryScanCompleted", "Library scan completed").await
 }
 
-async fn read_log(app: &App) -> ApiResult<(String, String)> {
+async fn read_log(app: &App) -> ApiResult<(String, String, String)> {
     let value: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='startup_log'")
         .fetch_one(&app.db)
         .await?;
     let record: Startup = serde_json::from_str(&value).map_err(|_| UNAVAILABLE)?;
-    let date = DateTime::from_timestamp_millis(record.timestamp)
-        .ok_or(UNAVAILABLE)?
-        .to_rfc3339();
+    let timestamp = DateTime::from_timestamp_millis(record.timestamp).ok_or(UNAVAILABLE)?;
+    let name = timestamp.format("log_%Y%m%d.log").to_string();
+    let date = timestamp.to_rfc3339();
     let text = format!(
         "{date} Startup scan: added={}, updated={}, unchanged={}, removed={}, probe_failures={}\n",
         record.added, record.updated, record.unchanged, record.removed, record.probe_failures
     );
-    Ok((date, text))
+    Ok((name, date, text))
 }
 
 async fn upload(
@@ -111,6 +111,14 @@ async fn upload(
     }
     let name = format!("client-{}.log", uuid::Uuid::new_v4().simple());
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT coalesce(value->>'AllowClientLogUpload',1) FROM settings WHERE key='configuration'",
+    )
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     sqlx::query("INSERT INTO client_logs VALUES (?,?,?)")
         .bind(&name)
         .bind(Utc::now().to_rfc3339())
@@ -124,9 +132,9 @@ async fn upload(
 }
 
 async fn logs(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
-    let (date, text) = read_log(&app).await?;
+    let (name, date, text) = read_log(&app).await?;
     let mut items = vec![json!({
-        "Name":LOG_NAME, "Size":text.len(), "DateCreated":date, "DateModified":date
+        "Name":name, "Size":text.len(), "DateCreated":date, "DateModified":date
     })];
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT name,created,length(CAST(content AS BLOB)) FROM client_logs ORDER BY rowid DESC",
@@ -152,8 +160,12 @@ async fn download(
     State(app): State<App>,
     Query(query): Query<LogQuery>,
 ) -> ApiResult<impl IntoResponse> {
-    let text = if query.name == LOG_NAME {
-        read_log(&app).await?.1
+    let text = if query.name == "startup.log" || query.name.starts_with("log_") {
+        let (name, _, text) = read_log(&app).await?;
+        if query.name != "startup.log" && query.name != name {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        }
+        text
     } else {
         sqlx::query_scalar("SELECT content FROM client_logs WHERE name=?")
             .bind(query.name)
@@ -165,14 +177,11 @@ async fn download(
 }
 
 async fn folder(path: &Path) -> ApiResult<Value> {
-    let path = tokio::fs::canonicalize(path)
-        .await
-        .map_err(|_| UNAVAILABLE)?;
     let mut info = json!({"Path":path.to_str().ok_or(UNAVAILABLE)?});
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let metadata = tokio::fs::metadata(&path).await.map_err(|_| UNAVAILABLE)?;
+        let metadata = tokio::fs::metadata(path).await.map_err(|_| UNAVAILABLE)?;
         info["DeviceId"] = json!(metadata.dev().to_string());
     }
     // GNU df reports bytes without putting mount paths in the parsed columns.
@@ -208,22 +217,50 @@ async fn storage(_: Admin, State(app): State<App>) -> ApiResult<Json<Value>> {
         .await
         .map_err(|_| UNAVAILABLE)?;
     let data = folder(filename.parent().ok_or(UNAVAILABLE)?).await?;
-    let media = folder(&app.root).await?;
-    let sources = libraries(&app).await?;
-    let libraries: Vec<_> = sources
-        .into_iter()
-        .map(|(id, name, _)| json!({"Id":id,"Name":name,"Folders":[media]}))
-        .collect();
+    let mut libraries = Vec::new();
+    let mut checked = std::collections::HashMap::new();
+    for (id, name, paths) in storage_libraries(&app).await? {
+        let mut folders = Vec::new();
+        for path in paths {
+            // A configured path can disappear or become a symlink after registration.
+            // Keep the library visible without reporting storage outside the media root.
+            if !checked.contains_key(&path) {
+                let info = match tokio::fs::canonicalize(&path).await {
+                    Ok(real) if real.starts_with(&*app.root) => folder(&real).await?,
+                    _ => json!({"Path":path}),
+                };
+                checked.insert(path.clone(), info);
+            }
+            folders.push(checked[&path].clone());
+        }
+        // A database-only library such as Collections occupies the data volume
+        // even though it contributes no media paths to the scanner.
+        if folders.is_empty() {
+            folders.push(data.clone());
+        }
+        libraries.push(json!({"Id":id,"Name":name,"Folders":folders}));
+    }
 
-    // Caches live in memory and transcoding uses a pipe. No disk folder exists.
+    // Keyframes and precomputed trickplay image sheets share the SQLite volume.
     let absent = json!({"Path":""});
+    let transcode = match &app.encoder {
+        Some(encoder) => folder(encoder.directory()).await?,
+        None => absent.clone(),
+    };
     let web = match env::var_os("JFRS_WEB") {
-        Some(path) => folder(Path::new(&path)).await?,
+        Some(path) => {
+            folder(
+                &tokio::fs::canonicalize(path)
+                    .await
+                    .map_err(|_| UNAVAILABLE)?,
+            )
+            .await?
+        }
         None => absent.clone(),
     };
     Ok(Json(json!({
         "ProgramDataFolder":data, "InternalMetadataFolder":data, "LogFolder":data,
-        "WebFolder":web, "ImageCacheFolder":absent, "CacheFolder":absent,
-        "TranscodingTempFolder":absent, "Libraries":libraries
+        "WebFolder":web, "ImageCacheFolder":data, "CacheFolder":data,
+        "TranscodingTempFolder":transcode, "Libraries":libraries
     })))
 }

@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""Try Jelly in place of a local Jellyfin, then put Jellyfin back.
+
+detect   lists local Jellyfin instances without changing anything.
+trial    stops one systemd or Docker instance, runs Jelly with its own state,
+         and restarts the original when the trial ends for any reason.
+restore  restarts an original left stopped by a trial that was killed.
+"""
+import argparse
+import fcntl
+import ipaddress
+import math
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+import http.client
+from datetime import datetime, timezone
+from pathlib import Path
+
+SAFE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@:-]{0,200}')
+
+
+class Interrupted(Exception):
+    pass
+
+
+class TrialFailed(Exception):
+    def __init__(self, reason, detail=''):
+        super().__init__(f'{reason}: {detail}' if detail else reason)
+        self.reason, self.detail = reason, detail
+
+
+def run(argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=60)
+
+
+def control(kind, sudo):
+    tool = ['systemctl'] if kind == 'systemd' else ['docker', '--host', 'unix:///var/run/docker.sock']
+    return (['sudo', '-n'] if sudo else []) + tool
+
+
+# Detection only reads state. It records names and states, never command lines.
+
+def systemd_instances():
+    try:
+        result = run(['systemctl', 'list-units', '--all', '--type=service', '--plain',
+                      '--no-legend', '--no-pager', 'jellyfin*'])
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [], f'systemd unavailable: {error.__class__.__name__}'
+    if result.returncode:
+        return [], 'systemd unavailable'
+    found = []
+    for line in result.stdout.splitlines():
+        parts = line.split(None, 4)
+        if len(parts) >= 4 and SAFE_ID.fullmatch(parts[0]):
+            found.append({'id': f'systemd:{parts[0]}', 'running': parts[3] == 'running',
+                          'state': f'{parts[2]}/{parts[3]}', 'supported': True})
+    return found, None
+
+
+def docker_instances(sudo=False):
+    try:
+        result = run(control('docker', sudo) + ['ps', '--all', '--no-trunc', '--format', '{{json .}}'])
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return [], f'docker unavailable: {error.__class__.__name__}'
+    if result.returncode:
+        return [], 'docker unavailable: ' + (result.stderr.strip().splitlines() or ['error'])[-1][:120]
+    found = []
+    for line in result.stdout.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        name = str(row.get('Names', '')).split(',')[0]
+        if 'jellyfin' in (str(row.get('Image', '')) + name).lower() and SAFE_ID.fullmatch(name):
+            found.append({'id': f'docker:{name}', 'running': row.get('State') == 'running',
+                          'state': str(row.get('State', '')), 'image': str(row.get('Image', ''))[:200],
+                          'ports': str(row.get('Ports', ''))[:200], 'supported': True})
+    return found, None
+
+
+def process_instances(managed):
+    """Jellyfin processes that no detected unit or container already covers."""
+    found = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            argv = (entry / 'cmdline').read_bytes().split(b'\0')[:2]
+            cgroup = (entry / 'cgroup').read_text()
+        except OSError:
+            continue
+        names = {os.path.basename(arg.decode(errors='replace')).lower() for arg in argv}
+        if names & {'jellyfin', 'jellyfin.dll'} and not any(m in cgroup for m in managed):
+            found.append({'id': f'process:{entry.name}', 'running': True, 'state': 'running',
+                          'supported': False})
+    return found
+
+
+def detect(sudo=False):
+    instances, notes = [], []
+    for finder in (systemd_instances, lambda: docker_instances(sudo)):
+        found, note = finder()
+        instances += found
+        if note:
+            notes.append(note)
+    units = [i['id'].partition(':')[2] for i in instances if i['id'].startswith('systemd:')]
+    return instances + process_instances(units + ['docker', 'libpod', 'containerd']), notes
+
+
+# A marker written before the original stops lets any later run restore it.
+
+def marker_path(state):
+    return state / 'cutover.json'
+
+
+def write_json(path, value):
+    temporary = path.with_name(path.name + '.tmp')
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as handle:
+        json.dump(value, handle, indent=2)
+        handle.write('\n')
+    os.replace(temporary, path)
+
+
+def is_running(kind, name, sudo):
+    if kind == 'systemd':
+        return run(control(kind, sudo) + ['is-active', '--quiet', name]).returncode == 0
+    result = run(control(kind, sudo) + ['inspect', '--format', '{{.State.Running}}', name])
+    return result.stdout.strip() == 'true'
+
+
+def stop_orphan(pid, jelly, state):
+    """Stop a Jelly left by a killed trial, if that pid still runs that executable."""
+    try:
+        if Path(f'/proc/{pid}/cwd').resolve() != state:
+            return
+        if jelly not in Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace').split('\0'):
+            return
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(100):
+            time.sleep(.1)
+            os.kill(pid, 0)
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def restore(state):
+    """Start the original named by the marker. Safe to repeat."""
+    path = marker_path(state)
+    if not path.exists():
+        return True
+    marker = json.loads(path.read_text())
+    kind, name, sudo = marker['kind'], marker['name'], marker.get('sudo', False)
+    if kind not in ('systemd', 'docker') or not SAFE_ID.fullmatch(name):
+        sys.exit('jellyup: invalid recovery marker')
+    if marker.get('jelly_pid'):
+        stop_orphan(marker['jelly_pid'], marker['jelly'], state)
+    try:
+        if not is_running(kind, name, sudo):
+            started = run(control(kind, sudo) + ['start', name])
+            if started.returncode and not is_running(kind, name, sudo):
+                print(f'jellyup: start failed (exit {started.returncode}). Retry with jellyup restore --state {state}',
+                      file=sys.stderr)
+                return False
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if is_running(kind, name, sudo) and (
+                    not marker.get('health') or health(*marker['health'])):
+                path.unlink()
+                print(f'jellyup: restored {kind}:{name}', file=sys.stderr)
+                return True
+            time.sleep(1)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f'jellyup: restore failed ({type(error).__name__})', file=sys.stderr)
+    print(f'jellyup: could not restore {kind}:{name}. Run: {" ".join(control(kind, sudo))} start {name}',
+          file=sys.stderr)
+    return False
+
+
+def reconcile(state):
+    path = marker_path(state)
+    if not path.exists():
+        return
+    print('jellyup: found a trial that did not finish. Restoring its original first.', file=sys.stderr)
+    if not restore(state):
+        sys.exit(1)
+
+
+def record_failure(state, instance, error, restored, reports):
+    folder = state / 'failures'
+    folder.mkdir(mode=0o700, exist_ok=True)
+    stamp = datetime.now(timezone.utc)
+    path = folder / f'jellyup-{stamp.strftime("%Y%m%dT%H%M%S%fZ")}.json'
+    write_json(path, {'version': 1, 'time': stamp.isoformat(timespec='seconds'), 'instance': instance,
+                      'reason': error.reason, 'detail': error.detail, 'restored': restored,
+                      'jelly_reports': sorted(reports)})
+    return path
+
+
+# The trial loop.
+
+def health(host, port):
+    connection = http.client.HTTPConnection(host, port, timeout=3)
+    try:
+        connection.request('GET', '/health')
+        response = connection.getresponse()
+        return response.status == 200 and response.read(8) == b'Healthy'
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def port_open(host, port):
+    with socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET) as probe:
+        probe.settimeout(1)
+        return probe.connect_ex((host, port)) == 0
+
+
+def new_reports(folder, seen):
+    return {p.name for p in folder.glob('jelly-*.json')} - seen
+
+
+def stop_jelly(child):
+    if child is None or child.poll() is not None:
+        return
+    child.terminate()
+    try:
+        child.wait(15)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+
+
+def trial(args):
+    kind, _, name = args.instance.partition(':')
+    if kind not in ('systemd', 'docker') or not SAFE_ID.fullmatch(name):
+        sys.exit('jellyup: --instance must be systemd:<unit> or docker:<container> from `jellyup detect`')
+    jelly = Path(args.jelly).resolve()
+    if not jelly.is_file() or not os.access(jelly, os.X_OK):
+        sys.exit(f'jellyup: {jelly} is not executable')
+    state = args.state
+    reconcile(state)
+    if not os.environ.get('JFRS_PASSWORD'):
+        sys.exit('jellyup: set JFRS_PASSWORD before stopping Jellyfin')
+    media = Path(os.environ.get('JFRS_MEDIA', ''))
+    if not media.is_absolute() or not media.is_dir():
+        sys.exit('jellyup: set JFRS_MEDIA to an absolute media directory')
+    if state.is_relative_to(media.resolve()):
+        sys.exit('jellyup: keep trial state outside the media directory')
+    if (state / 'jellyfin.db').exists() or (state / 'data' / 'jellyfin.db').exists():
+        sys.exit('jellyup: use a separate directory outside the Jellyfin installation')
+    if any((state / f).is_symlink() for f in ('jelly.db', 'reports', 'failures')):
+        sys.exit('jellyup: refusing symlinks in the trial directory')
+    if not all(math.isfinite(n) for n in (args.interval, args.duration, args.start_timeout)) or (
+            args.interval <= 0 or args.start_timeout <= 0 or args.duration < 0):
+        sys.exit('jellyup: invalid duration, interval or startup timeout')
+    instances, _ = detect(args.sudo and kind == 'docker')
+    match = next((i for i in instances if i['id'] == args.instance), None)
+    if match is None or not match['supported']:
+        sys.exit(f'jellyup: {args.instance} is not a detected systemd or Docker Jellyfin instance')
+    if not match['running']:
+        sys.exit(f'jellyup: {args.instance} is not running, so there is nothing to cut over')
+    if kind == 'docker':
+        auto_remove = run(control(kind, args.sudo) + [
+            'inspect', '--format', '{{.HostConfig.AutoRemove}}', name])
+        if auto_remove.returncode or auto_remove.stdout.strip() != 'false':
+            sys.exit('jellyup: cannot guarantee that this container will survive docker stop')
+    host, _, port = args.bind.rpartition(':')
+    try:
+        host, port = host.strip('[]'), int(port)
+        if not ipaddress.ip_address(host).is_loopback or not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        sys.exit('jellyup: --bind must be a loopback address and port')
+    args.bind = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+    reports = state / 'reports'
+    reports.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(reports, 0o700)
+    if not os.access(reports, os.W_OK):
+        sys.exit('jellyup: cannot write incident reports')
+    seen = {p.name for p in reports.glob('jelly-*.json')}
+
+    def interrupted(signum, _frame):
+        raise Interrupted(signal.Signals(signum).name)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, interrupted)
+    child, failure = None, None
+    marker = {'kind': kind, 'name': name, 'sudo': args.sudo}
+    try:
+        if health(host, port):
+            marker['health'] = [host, port]
+        write_json(marker_path(state), marker)
+        stopped = run(control(kind, args.sudo) + ['stop', name])
+        if stopped.returncode or is_running(kind, name, args.sudo):
+            raise TrialFailed('stop-original-failed', f'exit {stopped.returncode}')
+        deadline = time.monotonic() + 15
+        while port_open(host, port):
+            if time.monotonic() > deadline:
+                raise TrialFailed('port-busy', f'port {port} still in use after stopping the original')
+            time.sleep(.5)
+        env = dict(os.environ, JFRS_DB=str(state / 'jelly.db'), JFRS_BIND=args.bind,
+                   JELLY_REPORT_DIR=str(reports))
+        # A rollback restores the service, not writes beside the original media.
+        env.pop('JFRS_NFO_SAVER', None)
+        child = subprocess.Popen([str(jelly)], cwd=state, env=env, start_new_session=True)
+        write_json(marker_path(state), dict(marker, jelly_pid=child.pid, jelly=str(jelly)))
+        print(f'jellyup: Jelly pid {child.pid} replacing {args.instance}. Press Ctrl-C to restore.',
+              file=sys.stderr)
+        deadline = time.monotonic() + args.start_timeout
+        while not health(host, port):
+            if child.poll() is not None:
+                raise TrialFailed('startup-failed', f'Jelly exited with {child.returncode} before it was healthy')
+            if fresh := new_reports(reports, seen):
+                raise TrialFailed('jelly-report', f'{len(fresh)} new report(s) during startup')
+            if time.monotonic() > deadline:
+                raise TrialFailed('startup-failed', f'not healthy after {args.start_timeout}s')
+            time.sleep(.5)
+        print('jellyup: Jelly is healthy.', file=sys.stderr)
+        ends = time.monotonic() + args.duration if args.duration else None
+        misses = 0
+        while ends is None or time.monotonic() < ends:
+            time.sleep(args.interval)
+            if child.poll() is not None:
+                raise TrialFailed('jelly-exited', f'exit {child.returncode}')
+            if fresh := new_reports(reports, seen):
+                raise TrialFailed('jelly-report', f'{len(fresh)} new report(s)')
+            misses = 0 if health(host, port) else misses + 1
+            if misses >= 3:
+                raise TrialFailed('health-failed', '3 consecutive health checks failed')
+        print('jellyup: trial time is up.', file=sys.stderr)
+    except Interrupted as stop:
+        print(f'jellyup: {stop}, ending the trial.', file=sys.stderr)
+    except TrialFailed as error:
+        failure = error
+        print(f'jellyup: trial failed, {error}', file=sys.stderr)
+    except Exception as error:  # Restore first, whatever went wrong.
+        failure = TrialFailed('jellyup-error', error.__class__.__name__)
+        print(f'jellyup: trial failed, {error!r}', file=sys.stderr)
+    finally:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            stop_jelly(child)
+        finally:
+            restored = restore(state)
+    if not restored and failure is None:
+        failure = TrialFailed('restore-failed')
+    if failure:
+        found = new_reports(reports, seen)
+        path = record_failure(state, args.instance, failure, restored, found)
+        print(f'jellyup: wrote {path}', file=sys.stderr)
+        return 1
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    detect_command = commands.add_parser('detect', help='list local Jellyfin instances (read-only)')
+    detect_command.add_argument('--sudo', action='store_true', help='list local Docker containers with sudo -n')
+    detect_command.add_argument('--json', action='store_true')
+    try_command = commands.add_parser('trial', help='stop the original, run Jelly, then restore the original')
+    try_command.add_argument('--instance', required=True, help='systemd:<unit> or docker:<container>')
+    try_command.add_argument('--jelly', required=True, help='path to the Jelly executable')
+    try_command.add_argument('--state', required=True, help='private folder for Jelly state and failure records')
+    try_command.add_argument('--bind', default='127.0.0.1:8096', help='address Jelly listens on')
+    try_command.add_argument('--yes-stop-original', action='store_true', required=True,
+                             help='confirm that the original may be stopped during the trial')
+    try_command.add_argument('--duration', type=float, default=0, help='seconds to run, 0 for until Ctrl-C')
+    try_command.add_argument('--start-timeout', type=float, default=120)
+    try_command.add_argument('--interval', type=float, default=2)
+    try_command.add_argument('--sudo', action='store_true', help='run systemctl or docker through sudo -n')
+    restore_command = commands.add_parser('restore', help='restart an original left stopped by a killed trial')
+    restore_command.add_argument('--state', required=True)
+    args = parser.parse_args()
+    if args.command == 'detect':
+        instances, notes = detect(args.sudo)
+        if args.json:
+            print(json.dumps({'instances': instances, 'notes': notes}, indent=2))
+        else:
+            for instance in instances:
+                support = '' if instance['supported'] else '  (detect only)'
+                print(f'{instance["id"]}\t{instance["state"]}{support}')
+            for note in notes:
+                print(f'# {note}')
+            if not instances:
+                print('# no Jellyfin instance found')
+        return 0
+    if os.geteuid() == 0:
+        sys.exit('jellyup: use a normal account and --sudo for service control')
+    args.state = Path(args.state).resolve()
+    if args.command == 'restore' and not args.state.exists():
+        return 0
+    args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = args.state.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o022:
+        sys.exit('jellyup: use a private state directory owned by your account')
+    lock = os.open(args.state, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit('jellyup: another trial owns this directory')
+        if args.command == 'restore':
+            return 0 if restore(args.state) else 1
+        return trial(args)
+    finally:
+        os.close(lock)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

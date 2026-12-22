@@ -1,6 +1,11 @@
-//! Data-only dashboard extensions. No assembly or HTML is loaded from the media mount.
+//! Data-only dashboard extensions and the native providers Jellyfin bundles as plugins. No
+//! assembly or HTML is loaded from the media mount.
 pub(crate) mod intro_skipper;
+mod metadata;
 mod packages;
+pub(crate) use packages::{
+    check_repositories, save_repositories, stored_repositories, update_installed,
+};
 
 use crate::{ApiError, ApiResult, App, diagnostics::Admin, stream::open_media};
 use axum::{
@@ -163,6 +168,7 @@ async fn registry(app: &App) -> ApiResult<Vec<Plugin>> {
     }
     installed.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     plugins.extend(installed);
+    plugins.retain(|plugin| metadata::by_id(&plugin.id).is_none());
     for plugin in &mut plugins {
         plugin.disabled = settings.contains_key(&format!("dashboard:{}:disabled", plugin.id));
         plugin.config = parse_config(
@@ -170,7 +176,21 @@ async fn registry(app: &App) -> ApiResult<Vec<Plugin>> {
             settings.get(&format!("dashboard:{}:config", plugin.id)),
         )?;
     }
-    Ok(plugins)
+    let natives = metadata::NATIVE.iter().filter(|native| native.active(app));
+    let mut all: Vec<Plugin> = natives
+        .map(|native| Plugin {
+            id: native.id.into(),
+            name: native.name.into(),
+            version: metadata::VERSION.into(),
+            description: native.description.into(),
+            configuration_file_name: Some(native.file.into()),
+            disabled: false,
+            installed: false,
+            config: native.configuration(),
+        })
+        .collect();
+    all.extend(plugins);
+    Ok(all)
 }
 
 async fn find(app: &App, id: &str, version: Option<&str>) -> ApiResult<Plugin> {
@@ -189,6 +209,9 @@ async fn png(app: &App, plugin: &Plugin) -> ApiResult<Vec<u8>> {
     if plugin.id == intro_skipper::ID {
         return Ok(intro_skipper::IMAGE.to_vec());
     }
+    if let Some(native) = metadata::by_id(&plugin.id) {
+        return Ok(native.image.to_vec());
+    }
     let bytes = read(
         app,
         format!(".jelly/Plugins/{}.png", plugin.id),
@@ -204,7 +227,7 @@ async fn png(app: &App, plugin: &Plugin) -> ApiResult<Vec<u8>> {
 async fn list(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Value>>> {
     let mut items = Vec::new();
     for p in registry(&app).await? {
-        let image = png(&app, &p).await.is_ok();
+        let image = metadata::by_id(&p.id).is_some() || png(&app, &p).await.is_ok();
         let mut item = json!({"Name":p.name,"Description":p.description,"Version":p.version,
           "Id":p.id,"HasImage":image,"CanUninstall":p.installed,"Status":if p.disabled {"Disabled"} else {"Active"}});
         if let Some(file) = p.configuration_file_name {
@@ -257,6 +280,10 @@ async fn update(
     Json(value): Json<Value>,
 ) -> ApiResult<StatusCode> {
     let plugin = find(&app, &id, None).await?;
+    if let Some(native) = metadata::by_id(&plugin.id) {
+        native.update(&value)?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let config = if plugin.id == intro_skipper::ID {
         intro_skipper::update(value)?
     } else {
@@ -275,12 +302,21 @@ async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Jellyfin answers 404 when asked to enable or disable a bundled provider.
+async fn toggleable(app: &App, id: &str, version: &str) -> ApiResult<Plugin> {
+    let plugin = find(app, id, Some(version)).await?;
+    if metadata::by_id(&plugin.id).is_some() {
+        return Err(MISSING);
+    }
+    Ok(plugin)
+}
+
 async fn enable(
     _: Admin,
     State(app): State<App>,
     Path((id, version)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let plugin = find(&app, &id, Some(&version)).await?;
+    let plugin = toggleable(&app, &id, &version).await?;
     sqlx::query("DELETE FROM settings WHERE key=?")
         .bind(format!("dashboard:{}:disabled", plugin.id))
         .execute(&app.db)
@@ -293,7 +329,7 @@ async fn disable(
     State(app): State<App>,
     Path((id, version)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let plugin = find(&app, &id, Some(&version)).await?;
+    let plugin = toggleable(&app, &id, &version).await?;
     sqlx::query("INSERT OR IGNORE INTO settings(key,value) VALUES(?,'1')")
         .bind(format!("dashboard:{}:disabled", plugin.id))
         .execute(&app.db)
@@ -301,30 +337,45 @@ async fn disable(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-struct Pages {
-    #[serde(rename = "enableInMainMenu", alias = "EnableInMainMenu")]
-    menu: Option<bool>,
+fn page_parameter<'a>(query: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    query
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.as_str())
 }
 
 async fn pages(
     _: Admin,
     State(app): State<App>,
-    Query(query): Query<Pages>,
-) -> ApiResult<Json<Vec<Value>>> {
+    Query(query): Query<Vec<(String, String)>>,
+) -> crate::Reply<Json<Vec<Value>>> {
+    // Jellyfin binds an empty nullable boolean as an omitted filter.
+    let filter = match page_parameter(&query, "enableInMainMenu") {
+        None => None,
+        Some(value) if value.trim().is_empty() => None,
+        Some(value) if value.trim().eq_ignore_ascii_case("true") => Some(true),
+        Some(value) if value.trim().eq_ignore_ascii_case("false") => Some(false),
+        Some(value) => return Err(crate::validation_error("enableInMainMenu", value)),
+    };
     let mut pages = Vec::new();
-    for plugin in registry(&app).await? {
+    let mut plugins = registry(&app).await?;
+    // Jellyfin enumerates bundled configuration pages in reverse plugin order.
+    let bundled = plugins.partition_point(|plugin| metadata::by_id(&plugin.id).is_some());
+    plugins[..bundled].reverse();
+    for plugin in plugins {
         let menu_key = if plugin.id == intro_skipper::ID {
             "EnableMainMenu"
         } else {
             "EnableInMainMenu"
         };
         let menu = plugin.config[menu_key].as_bool().unwrap_or(false);
-        if plugin.disabled || query.menu.is_some_and(|show| show != menu) {
+        if plugin.disabled || filter.is_some_and(|show| show != menu) {
             continue;
         }
         let page_name = if plugin.id == intro_skipper::ID {
             intro_skipper::NAME
+        } else if let Some(native) = metadata::by_id(&plugin.id) {
+            native.name
         } else {
             plugin.id.as_str()
         };
@@ -332,27 +383,42 @@ async fn pages(
             "Name":page_name, "PluginId":plugin.id,
             "DisplayName":plugin.name, "EnableInMainMenu":menu
         }));
+        if page_name == metadata::LISTENBRAINZ {
+            pages.push(json!({
+                "Name":metadata::NOTICE, "PluginId":plugin.id,
+                "DisplayName":plugin.name, "EnableInMainMenu":menu
+            }));
+        }
     }
     Ok(Json(pages))
 }
 
-#[derive(Deserialize)]
-struct Page {
-    #[serde(alias = "Name")]
-    name: Option<String>,
-}
-
-async fn page(State(app): State<App>, Query(query): Query<Page>) -> ApiResult<Response> {
-    let name = query.name.as_deref().ok_or(MISSING)?;
-    let plugin = if name == intro_skipper::NAME {
+async fn page(
+    State(app): State<App>,
+    Query(query): Query<Vec<(String, String)>>,
+) -> ApiResult<Response> {
+    let name = page_parameter(&query, "name").ok_or(MISSING)?;
+    let notice = name.eq_ignore_ascii_case(metadata::NOTICE);
+    let native = metadata::by_page(if notice { metadata::LISTENBRAINZ } else { name });
+    let plugin = if name.eq_ignore_ascii_case(intro_skipper::NAME) {
         find(&app, intro_skipper::ID, None).await?
+    } else if let Some(native) = native {
+        find(&app, native.id, None).await?
     } else {
         find(&app, name, None).await?
     };
-    if plugin.disabled {
+    // Bundled provider pages go by their names only, as in Jellyfin.
+    if plugin.disabled || (native.is_none() && metadata::by_id(&plugin.id).is_some()) {
         return Err(MISSING);
     }
-    if plugin.id == intro_skipper::ID {
+    let scripted = if notice {
+        Some("<div data-role=\"page\" class=\"page type-interior pluginConfigurationPage\"> <h1>ListenBrainz Similarity Provider</h1><p>Jelly sends artist MusicBrainz IDs to ListenBrainz Labs to request similar artists. It caches results in memory for up to 14 days.</p></div>".to_owned())
+    } else if plugin.id == intro_skipper::ID {
+        Some(intro_skipper::configuration_page().to_owned())
+    } else {
+        native.map(metadata::Native::page)
+    };
+    if let Some(html) = scripted {
         return Ok((
             [
                 (header::CACHE_CONTROL, "no-store"),
@@ -361,7 +427,7 @@ async fn page(State(app): State<App>, Query(query): Query<Page>) -> ApiResult<Re
                     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'",
                 ),
             ],
-            Html(intro_skipper::configuration_page()),
+            Html(html),
         )
             .into_response());
     }

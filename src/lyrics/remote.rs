@@ -1,4 +1,4 @@
-//! Explicit administrator lookups only. Scanning a track never contacts LRCLIB.
+//! Manual administrator lookups and separately opted-in scheduled downloads.
 use super::{Lyrics, MAX_BYTES, MISSING, parse, store};
 use crate::{
     ApiError, ApiResult, App,
@@ -179,4 +179,87 @@ async fn download(
     }
     let lyrics = source.ok_or(MISSING)?.by_id(&key).await?;
     store(&app, &id, lyrics).await
+}
+
+/// Bulk lookups disclose library contents, so manual search permission alone is insufficient.
+pub(crate) async fn download_missing(app: &App) -> ApiResult<()> {
+    if env::var("JFRS_LRCLIB_AUTO").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    let Some(provider) = Provider::configured().map_err(|_| UNAVAILABLE)? else {
+        return Ok(());
+    };
+    let mut cursor = String::new();
+    let mut queried = false;
+    loop {
+        // Fetch a bounded batch without holding a database connection during network I/O.
+        let batch: Vec<(String, String, String, String, String, i64)> = sqlx::query_as(
+            "SELECT i.id,i.path,m.title,m.artist,m.album,(i.duration_ticks+5000000)/10000000
+             FROM items i JOIN music_tracks m ON m.item_id=i.id
+             WHERE i.id>? AND i.kind='Audio' AND i.duration_ticks>0
+             AND trim(m.title)<>'' AND trim(m.artist)<>'' AND trim(m.album)<>''
+             AND NOT EXISTS(SELECT 1 FROM lyrics WHERE owner=i.id)
+             AND NOT EXISTS(SELECT 1 FROM settings s, json_each(s.value,'$.DisabledLyricFetchers') d
+                            WHERE s.key=? AND d.value='LRCLIB' COLLATE NOCASE)
+             AND NOT EXISTS(SELECT 1 FROM virtual_folders f, json_each(f.paths) p,
+                            json_each(f.options,'$.DisabledLyricFetchers') d
+                            WHERE instr(i.path,p.value || '/')=1 AND d.value='LRCLIB' COLLATE NOCASE)
+             ORDER BY i.id LIMIT 64",
+        )
+        .bind(&cursor)
+        .bind(format!("library_options:{}", crate::library::MUSIC))
+        .fetch_all(&app.db)
+        .await?;
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for (id, path, title, artist, album, duration) in batch {
+            cursor.clone_from(&id);
+            let sidecar = std::path::Path::new(&path).with_extension("lrc");
+            let dir = app.media_dir.clone();
+            let exists = tokio::task::spawn_blocking(move || {
+                sidecar
+                    .to_str()
+                    .is_none_or(|p| crate::stream::open_media_file(&dir, p).is_ok())
+            })
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+            if exists {
+                continue;
+            }
+            if queried {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            queried = true;
+            let record: Record = match provider
+                .fetch(
+                    "get",
+                    &[
+                        ("track_name", &title),
+                        ("artist_name", &artist),
+                        ("album_name", &album),
+                        ("duration", &duration.to_string()),
+                    ],
+                )
+                .await
+            {
+                Err(ApiError(StatusCode::NOT_FOUND)) => continue,
+                result => result?,
+            };
+            if record.track_name.as_ref() != Some(&title)
+                || record.artist_name.as_ref() != Some(&artist)
+                || record.album_name.as_ref() != Some(&album)
+            {
+                continue;
+            }
+            if let Some(lyrics) = record.lyrics() {
+                // A manual upload or rescan may have won the race with the provider.
+                sqlx::query("INSERT OR IGNORE INTO lyrics(owner,content)
+                             SELECT item_id,? FROM music_tracks WHERE item_id=? AND title=? AND artist=? AND album=?")
+                    .bind(serde_json::to_string(&lyrics).map_err(|_| UNAVAILABLE)?)
+                    .bind(&id).bind(&title).bind(&artist).bind(&album)
+                    .execute(&app.db).await?;
+            }
+        }
+    }
 }

@@ -68,6 +68,10 @@ type Cached = Option<(Key, Arc<Guide>)>;
 
 static CACHE: LazyLock<Mutex<Cached>> = LazyLock::new(Mutex::default);
 
+pub(super) async fn invalidate() {
+    *CACHE.lock().await = None;
+}
+
 /// The current guide. A missing, oversized or malformed file yields an empty guide.
 pub async fn load(app: &App) -> Arc<Guide> {
     let Ok(provider) = Provider::current(app).await else {

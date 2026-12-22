@@ -32,9 +32,9 @@ def run(check, directory):
         check.request(address, endpoint, token, data=upload, status=204)
         track, = tracks()
         assert track['Language'] == 'spa' and track['IsHearingImpaired'] and track['IsForced']
-        assert check.request(address, track['DeliveryUrl'].replace('.vtt', '.srt'), token)[1] == text.encode()
+        assert check.request(address, check.subtitle_url(item, track).replace('.vtt', '.srt'), token)[1] == text.encode()
         assert check.request(address, '/Items?subtitleLanguages=spa', token)['TotalRecordCount'] == 1
-        playlist = urljoin(track['DeliveryUrl'], 'subtitles.m3u8?segmentLength=2')
+        playlist = urljoin(check.subtitle_url(item, track), 'subtitles.m3u8?segmentLength=2')
         headers, body = check.request(address, playlist, token, Accept='application/x-mpegURL')
         assert headers.get_content_type() == 'application/x-mpegurl'
         # The unmodified server defaults to a different MIME type from its OpenAPI document.
@@ -57,10 +57,22 @@ def run(check, directory):
         token = check.login(address, password)
         local, uploaded = tracks()
         assert local['Language'] == 'eng' and uploaded['Language'] == 'spa'
-        assert 'Día' in check.request(address, uploaded['DeliveryUrl'], token)[1].decode()
+        assert 'Día' in check.request(address, check.subtitle_url(item, uploaded), token)[1].decode()
         check.request(address, f"{endpoint}/{local['Index']}", token, method='DELETE', status=403)
         check.request(address, f"{endpoint}/{uploaded['Index']}", token, method='DELETE', status=204)
         assert tracks() == [local]
-        check.request(address, uploaded['DeliveryUrl'], token, status=404)
+        check.request(address, check.subtitle_url(item, uploaded), token, status=404)
         assert sidecar.read_text() == original
+
+        # Deleting an upload leaves a hole in the stored index space.
+        check.request(address, endpoint, token, data=upload, status=204)
+        last = dict(upload, Language='fra', Data=text.replace('Día', 'Jour'))
+        check.request(address, endpoint, token, data=last, status=204)
+        check.request(address, endpoint + '/1', token, method='DELETE', status=204)
+        local, french = tracks()
+        assert french['Index'] == 1 and french['Language'] == 'fra'
+        assert 'Jour' in check.request(address, check.subtitle_url(item, french), token)[1].decode()
+        check.request(address, endpoint + '/2', token, method='DELETE', status=404)
+        check.request(address, endpoint + '/1', token, method='DELETE', status=204)
+        assert tracks() == [local]
     print('PASS: uploaded subtitles, timed WebVTT segments, rescan and removal')

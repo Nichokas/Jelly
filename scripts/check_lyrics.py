@@ -3,6 +3,8 @@
 import http.client
 import json
 import secrets
+import subprocess
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
@@ -22,7 +24,7 @@ def provider():
             calls.append((url.path, parse_qs(url.query)))
             if url.path == '/api/search':
                 result = [synced, plain, dict(id=19, instrumental=True)]
-            elif url.path == '/api/get/17':
+            elif url.path in ('/api/get/17', '/api/get'):
                 result = synced
             elif url.path == '/api/get/18':
                 result = plain
@@ -146,4 +148,44 @@ def run(check, directory):
     with check.server(directory, password) as (address, _):
         reader = check.login(address, password)
         assert check.request(address, path, reader) == timed
+    tagged = audio.with_name('Another.flac')
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', str(audio), '-c', 'copy',
+                    '-metadata', 'title=Track', '-metadata', 'artist=Luz', '-metadata', 'album=Sol',
+                    str(tagged)], check=True)
+    job = '/ScheduledTasks/26649fe0aad57557245351f220da916c'
+
+    def download():
+        before = check.request(address, job, admin).get('LastExecutionResult')
+        check.request(address, job.replace('Tasks/', 'Tasks/Running/'), admin, method='POST', status=204)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            result = check.request(address, job, admin).get('LastExecutionResult')
+            if result and result != before:
+                assert result['Status'] == 'Completed', result
+                return
+            time.sleep(.05)
+        raise AssertionError('Lyrics job did not complete')
+
+    with provider() as (gateway, calls):
+        settings.update(gateway)
+        with check.server(directory, password, settings=settings) as (address, _):
+            admin = check.login(address, password)
+            download()
+            assert not calls
+        settings['JFRS_LRCLIB_AUTO'] = '1'
+        tagged.with_suffix('.lrc').write_text(local)
+        with check.server(directory, password, settings=settings) as (address, _):
+            admin = check.login(address, password)
+            download()
+            assert not calls
+            tagged.with_suffix('.lrc').unlink()
+            download()
+            assert calls == [('/api/get', {'track_name': ['Track'], 'artist_name': ['Luz'],
+                                            'album_name': ['Sol'], 'duration': ['2']})], calls
+            download()
+            assert len(calls) == 1
+            songs = check.request(address, '/Items?includeItemTypes=Audio', admin)['Items']
+            assert len(songs) == 2
+            for entry in songs:
+                assert check.request(address, f"/Audio/{entry['Id']}/Lyrics", admin) == timed
     print('PASS: local lyrics, LRCLIB search, preview and offline persistence')

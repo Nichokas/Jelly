@@ -140,9 +140,33 @@ async fn list(
     let total = count(&app, &user, query.clone()).await?;
     music_scope(&mut query);
     let mut sql = filtered(&query, &Page::Library, &user, Projection::FilterOptions);
-    sql.push(" AND facet.kind='Year' ORDER BY ");
+    sql.push(" AND facet.kind='Year' GROUP BY facet.name ORDER BY ");
     if query.sort_by.eq_ignore_ascii_case("Random") {
         sql.push("random()");
+    } else if query.sort_by.is_empty()
+        && !super::hierarchy::roots(&app, Some(&user)).await?.is_empty()
+    {
+        // YearsController takes distinct years in recursive folder order before
+        // paging. A BoxSet contributes the earliest year of its visible movies,
+        // then its linked movies. A movie-only filter skips the set itself.
+        if query.parent_id.is_empty() && user.sees_folder(super::collections::FOLDER) {
+            let include_sets = query.allows_type("BoxSet")
+                && (query.media_types.is_empty() || contains(&query.media_types, "Unknown"));
+            sql.push("min(coalesce((SELECT min(c.name || char(0) || ")
+                .push(if include_sets {
+                    "printf('%04d',CAST(facet.name AS INTEGER))"
+                } else {
+                    "entry.sort_name"
+                })
+                .push(
+                    ") FROM collection_items ci JOIN collections c ON c.id=ci.collection_id
+                      WHERE ci.entry_id=entry.id),char(1114111))),",
+                );
+        }
+        sql.push(
+            "min(CASE entry.kind WHEN 'Movie' THEN '0' WHEN 'Audio' THEN '1'
+            WHEN 'Series' THEN '2' ELSE '3' END || entry.sort_name),facet.name",
+        );
     } else {
         sql.push("CAST(facet.name AS INTEGER)");
         if contains(&query.sort_order, "Descending") {
@@ -196,21 +220,43 @@ async fn detail(
     if !anonymous && let Some(id) = &query.user_id {
         check_legacy_user(&user, id)?;
     }
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM facets WHERE kind='Year' AND name=?1)
-            OR EXISTS(SELECT 1 FROM music_tracks WHERE year=?1
-                AND item_id NOT IN (SELECT child FROM extras))",
-    )
-    .bind(year)
-    .fetch_one(&app.db)
-    .await?;
-    if !exists {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
-    let mut item = dto(&app, year, true, true);
-    super::facets::complete_detail(&app, &user, &mut item).await?;
+    let found = lookup(&app, &user, |known| known == year).await?;
+    let mut item = complete(&app, &user, found.ok_or(ApiError(StatusCode::NOT_FOUND))?).await?;
     if anonymous {
         super::strip_user_fields(&mut item);
     }
     Ok(Json(item))
+}
+
+/// The detail page of a `Year` entry, which clients open by the ID from a list.
+pub(super) async fn by_id(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> {
+    let id = id.replace('-', "").to_ascii_lowercase();
+    if id.as_bytes().get(12) != Some(&b'5') {
+        return Ok(None);
+    }
+    match lookup(app, user, |year| year_id(year) == id).await? {
+        Some(year) => complete(app, user, year).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+async fn complete(app: &App, user: &User, year: i32) -> ApiResult<Value> {
+    let mut item = dto(app, year, true, true);
+    super::facets::complete_detail(app, user, &mut item).await?;
+    Ok(item)
+}
+
+/// Finds a year with at least one item the account may see.
+async fn lookup(app: &App, user: &User, wanted: impl Fn(i32) -> bool) -> ApiResult<Option<i32>> {
+    let years: Vec<i32> = sqlx::query_scalar(&format!(
+        "SELECT CAST(name AS INTEGER) FROM facets WHERE kind='Year'{}
+         UNION SELECT year FROM music_tracks WHERE year IS NOT NULL
+            AND item_id NOT IN (SELECT child FROM extras){}",
+        user.visible("owner", "?1"),
+        user.visible("item_id", "?1")
+    ))
+    .bind(user.visibility())
+    .fetch_all(&app.db)
+    .await?;
+    Ok(years.into_iter().find(|year| wanted(*year)))
 }

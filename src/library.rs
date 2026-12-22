@@ -1,7 +1,11 @@
-use regex_lite::Regex;
+use crate::naming::{self, Library};
+use futures_util::TryStreamExt;
 use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, SqliteConnection};
-use std::{collections::BTreeMap, path::Path, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use uuid::Uuid;
 
@@ -47,34 +51,87 @@ pub fn title_keys(name: &str) -> (String, Option<String>) {
     (key, joined)
 }
 
-/// A title and the year that follows it in a folder or file name, as in `Test Show (2019)`.
-/// Jellyfin reads the year into `ProductionYear` and drops it from a series name.
-pub fn split_year(name: &str) -> (&str, Option<i64>) {
-    static YEAR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(.*?)[ ._]*[\(\[]((?:19|20)[0-9]{2})[\)\]]$").unwrap());
-    match YEAR.captures(name.trim()) {
-        Some(found) if !found[1].trim().is_empty() => (
-            found.get(1).map_or(name, |title| title.as_str().trim()),
-            found[2].parse().ok(),
-        ),
-        _ => (name, None),
-    }
+/// Where an episode's file sits: the directory of its show, and of its season if there is one.
+pub struct Place<'a> {
+    pub show: &'a Path,
+    pub season: Option<&'a Path>,
+    number: Option<i64>,
 }
 
-pub fn show_directory(dir: &Path) -> (&Path, bool) {
-    static SEASON: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^(?:season[ ._-]*[0-9]+|specials)$").unwrap());
-    let nested = dir
-        .file_name()
-        .is_some_and(|part| SEASON.is_match(&part.to_string_lossy()));
-    (
-        if nested {
+pub fn place(dir: &Path) -> Place<'_> {
+    let ancestors: Vec<&Path> = dir
+        .ancestors()
+        .filter(|p| p.file_name().is_some())
+        .collect();
+    if naming::library(dir) == Some(Library::Shows) && ancestors.len() >= 2 {
+        // In a TV library every directory at the top is a show, whatever lies below it.
+        let show = ancestors[ancestors.len() - 2];
+        let season = ancestors.len().checked_sub(3).map(|index| ancestors[index]);
+        let number = season.and_then(|season| naming::season(&name_of(season), &name_of(show)));
+        return Place {
+            show,
+            season: season.filter(|_| number.is_some()),
+            number,
+        };
+    }
+    let nested = naming::is_season_folder(&name_of(dir));
+    Place {
+        show: if nested {
             dir.parent().unwrap_or(dir)
         } else {
             dir
         },
-        nested,
-    )
+        season: nested.then_some(dir),
+        number: nested.then(|| naming::season(&name_of(dir), "")).flatten(),
+    }
+}
+
+fn name_of(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
+}
+
+/// Directories that hold one movie and nothing else but its extras. Jellyfin names the movie
+/// after them.
+#[derive(Default)]
+struct MovieFolders(HashMap<PathBuf, (usize, bool)>);
+
+impl MovieFolders {
+    async fn load(db: &mut SqliteConnection) -> sqlx::Result<Self> {
+        let mut folders = Self::default();
+        let mut paths =
+            sqlx::query_scalar::<_, String>("SELECT path FROM items WHERE kind='Movie'").fetch(db);
+        while let Some(path) = paths.try_next().await? {
+            let path = Path::new(&path);
+            if crate::extras::is_candidate(path, false) {
+                continue;
+            }
+            for (depth, dir) in path.ancestors().skip(1).enumerate() {
+                let (films, nested) = folders.0.entry(dir.to_owned()).or_default();
+                if depth == 0 {
+                    *films += 1;
+                } else {
+                    *nested = true;
+                }
+            }
+        }
+        Ok(folders)
+    }
+
+    fn name(&self, path: &Path, title: &str) -> Option<String> {
+        let dir = path.parent()?;
+        if self.0.get(dir) != Some(&(1, false)) {
+            return None;
+        }
+        let name = name_of(dir).into_owned();
+        let depth = dir.components().count();
+        let first_word = |text: &str| search_key(text).split(' ').next().map(str::to_owned);
+        // A directory at the top may be a library Jelly does not recognize by name.
+        let own = match naming::library(path) {
+            Some(_) => depth >= 2,
+            None => depth >= 2 || (depth == 1 && first_word(&name) == first_word(title)),
+        };
+        own.then_some(name)
+    }
 }
 
 struct Entry {
@@ -85,6 +142,7 @@ struct Entry {
     series: Option<String>,
     season: Option<i64>,
     episode: Option<i64>,
+    episode_end: Option<i64>,
     year: Option<i64>,
     /// The name an earlier scan stored before the year moved out of it.
     previous_name: Option<String>,
@@ -150,6 +208,7 @@ impl Sidecars {
 
 #[derive(Default)]
 struct Batch<'a> {
+    folders: Option<&'a MovieFolders>,
     entries: Vec<Entry>,
     images: Vec<(String, &'static str, &'a Sidecar)>,
     sources: Option<&'a mut crate::metadata::Sources>,
@@ -202,32 +261,44 @@ impl<'a> Batch<'a> {
     }
 
     fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &'a Sidecars) {
-        static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?i)(?:^|[ ._-])s([0-9]{1,3})e([0-9]{1,4})(?:[ ._-]|$)").unwrap()
-        });
         let dir = path.parent().unwrap_or(Path::new(""));
-        let (show, nested) = show_directory(dir);
         let extra = crate::extras::is_candidate(path, audio);
-        let Some((captures, title)) = (!audio && !extra)
-            .then(|| NUMBER.captures(&name))
-            .flatten()
-            .zip(show.file_name())
-        else {
-            let (kind, parent) = if audio {
-                ("Audio", MUSIC)
+        let place = place(dir);
+        let episode = !audio
+            && !extra
+            && place.show.file_name().is_some()
+            && match naming::library(path) {
+                Some(Library::Shows) => true,
+                Some(Library::Movies) => false,
+                None => naming::is_numbered(&name),
+            };
+        if !episode {
+            let title = if audio || extra {
+                naming::Title {
+                    name: name.clone(),
+                    year: None,
+                }
             } else {
-                ("Movie", MOVIES)
+                let found = naming::title(&name);
+                let folder = self.folders.and_then(|f| f.name(path, &found.name));
+                naming::Title {
+                    year: found
+                        .year
+                        .or_else(|| naming::title(folder.as_deref().unwrap_or_default()).year),
+                    name: folder.unwrap_or(found.name),
+                }
             };
             let file = Entry {
                 id,
-                name: name.clone(),
-                kind,
-                parent: parent.into(),
+                name: title.name,
+                kind: if audio { "Audio" } else { "Movie" },
+                parent: if audio { MUSIC } else { MOVIES }.into(),
                 series: None,
                 season: None,
                 episode: None,
-                year: (!audio).then(|| split_year(&name).1).flatten(),
-                previous_name: None,
+                episode_end: None,
+                year: title.year,
+                previous_name: Some(name.clone()),
             };
             self.index(
                 file,
@@ -237,30 +308,50 @@ impl<'a> Batch<'a> {
                 pictures,
             );
             return;
-        };
-        let season: i64 = captures[1].parse().unwrap();
-        let episode: i64 = captures[2].parse().unwrap();
-        let series = Uuid::new_v5(&Uuid::NAMESPACE_OID, show.as_os_str().as_encoded_bytes());
+        }
+        let file = path.to_string_lossy();
+        let numbers = naming::episode(&file)
+            .or_else(|| {
+                // A directory may carry the number when the file inside does not.
+                let folder = (dir != place.show && Some(dir) != place.season)
+                    .then(|| format!("{}.mkv", dir.to_string_lossy()))?;
+                naming::episode(&folder)
+            })
+            .unwrap_or_default();
+        // Jellyfin files these under an unknown season without numbers. A first season keeps
+        // them in order and lets providers match them.
+        let season = numbers.season.or(place.number).unwrap_or(1);
+        let number = numbers.number.or_else(|| {
+            numbers
+                .date
+                .is_none()
+                .then(|| naming::trailing_number(&name))
+                .flatten()
+        });
+        let series = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            place.show.as_os_str().as_encoded_bytes(),
+        );
         let season_id = Uuid::new_v5(&series, &season.to_be_bytes())
             .simple()
             .to_string();
         let series_id = series.simple().to_string();
-        let episode_title =
-            name[captures.get(0).unwrap().end()..].trim_matches([' ', '.', '-', '_']);
-        let folder = title.to_string_lossy().into_owned();
-        let (series_name, year) = split_year(&folder);
+        let folder = name_of(place.show).into_owned();
+        let show = naming::series(&folder);
+        let title = naming::title(&name);
         let entry = Entry {
             id: series_id.clone(),
-            name: series_name.to_owned(),
+            name: show.name,
             kind: "Series",
             parent: TV.into(),
             series: None,
             season: None,
             episode: None,
-            year,
-            previous_name: year.map(|_| folder.clone()),
+            episode_end: None,
+            year: show.year,
+            previous_name: Some(folder),
         };
-        self.index(entry, show, "", true, pictures);
+        self.index(entry, place.show, "", true, pictures);
         let entry = Entry {
             id: season_id.clone(),
             name: season_name(season),
@@ -269,35 +360,38 @@ impl<'a> Batch<'a> {
             series: Some(series_id.clone()),
             season: Some(season),
             episode: None,
+            episode_end: None,
             year: None,
             previous_name: None,
         };
-        if nested {
+        if let Some(dir) = place.season.filter(|_| place.number == Some(season)) {
             self.index(entry, dir, "", true, pictures);
         } else {
-            self.index(entry, show, &format!("season{season:02}"), false, pictures);
+            let prefix = format!("season{season:02}");
+            self.index(entry, place.show, &prefix, false, pictures);
         }
         let entry = Entry {
             id,
-            name: if episode_title.is_empty() {
-                format!("Episode {episode}")
-            } else {
-                episode_title.into()
-            },
+            name: title.name,
+            previous_name: Some(name.clone()),
             kind: "Episode",
             parent: season_id,
             series: Some(series_id),
             season: Some(season),
-            episode: Some(episode),
-            year: None,
-            previous_name: None,
+            episode: number,
+            episode_end: numbers.end,
+            year: title.year.or_else(|| {
+                numbers
+                    .date
+                    .map(|date| i64::from(chrono::Datelike::year(&date)))
+            }),
         };
         self.index(entry, dir, &name, false, pictures);
     }
 
     async fn save(&self, db: &mut SqliteConnection) -> sqlx::Result<()> {
         let mut entries = QueryBuilder::new(
-            "INSERT INTO entries(id,name,search_name,joined_name,kind,parent_id,series_id,season_number,episode_number,year) ",
+            "INSERT INTO entries(id,name,search_name,joined_name,kind,parent_id,series_id,season_number,episode_number,episode_end,year) ",
         );
         entries.push_values(&self.entries, |mut row, entry| {
             let (key, joined) = title_keys(&entry.name);
@@ -310,20 +404,31 @@ impl<'a> Batch<'a> {
                 .push_bind(&entry.series)
                 .push_bind(entry.season)
                 .push_bind(entry.episode)
+                .push_bind(entry.episode_end)
                 .push_bind(entry.year);
         });
         entries
             .push(
-                " ON CONFLICT(id) DO UPDATE SET year=excluded.year WHERE year IS NOT excluded.year",
+                " ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,parent_id=excluded.parent_id,
+                    series_id=excluded.series_id,season_number=excluded.season_number,
+                    episode_number=excluded.episode_number,episode_end=excluded.episode_end,year=excluded.year
+                  WHERE (kind,parent_id,series_id,season_number,episode_number,episode_end,year) IS NOT
+                    (excluded.kind,excluded.parent_id,excluded.series_id,excluded.season_number,
+                     excluded.episode_number,excluded.episode_end,excluded.year)",
             )
             .build()
             .execute(&mut *db)
             .await?;
         for entry in &self.entries {
-            if let Some(previous) = &entry.previous_name {
+            // Older indexes used the raw file or folder name.
+            if let Some(previous) = entry
+                .previous_name
+                .as_ref()
+                .filter(|previous| **previous != entry.name)
+            {
                 let (key, joined) = title_keys(&entry.name);
                 sqlx::query(
-                    "UPDATE entries SET name=?,search_name=?,joined_name=? WHERE id=? AND name=? COLLATE BINARY",
+                    "UPDATE entries SET name=?,search_name=?,joined_name=? WHERE id=? AND name=? COLLATE BINARY AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id)",
                 )
                 .bind(&entry.name)
                 .bind(key)
@@ -356,6 +461,14 @@ pub async fn sync(
     removed: bool,
     mut sources: Option<&mut crate::metadata::Sources>,
 ) -> sqlx::Result<()> {
+    // The rules for names changed. Entries can move between movies and shows.
+    let renamed = new_artwork.is_some()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names:%')",
+        )
+        .fetch_one(&mut *db)
+        .await?;
+    let folders = MovieFolders::load(db).await?;
     let source = if let Some(fingerprint) = new_artwork {
         sqlx::query("DELETE FROM artwork").execute(&mut *db).await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('artwork',?)")
@@ -381,6 +494,7 @@ pub async fn sync(
             break;
         }
         let mut batch = Batch {
+            folders: Some(&folders),
             sources: sources.as_deref_mut(),
             ..Default::default()
         };
@@ -390,29 +504,12 @@ pub async fn sync(
         }
         batch.save(db).await?;
     }
-    if removed {
-        sqlx::query("DELETE FROM entries WHERE kind NOT IN ('Series','Season') AND NOT EXISTS (SELECT 1 FROM items WHERE items.id=entries.id)").execute(&mut *db).await?;
+    crate::tmdb::upcoming::reconcile(db).await?;
+    if removed || renamed {
+        sqlx::query("DELETE FROM entries WHERE id NOT IN (SELECT id FROM tmdb_virtual_episodes) AND kind NOT IN ('Series','Season') AND NOT EXISTS (SELECT 1 FROM items WHERE items.id=entries.id)").execute(&mut *db).await?;
         for kind in ["Season", "Series"] {
             sqlx::query("DELETE FROM entries WHERE kind=? AND NOT EXISTS (SELECT 1 FROM entries child WHERE child.parent_id=entries.id)").bind(kind).execute(&mut *db).await?;
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::split_year;
-
-    #[test]
-    fn years_leave_folder_names() {
-        assert_eq!(split_year("Test Show (2019)"), ("Test Show", Some(2019)));
-        assert_eq!(
-            split_year("Blade Runner [1982]"),
-            ("Blade Runner", Some(1982))
-        );
-        assert_eq!(split_year("2001 (1968)"), ("2001", Some(1968)));
-        assert_eq!(split_year("(2019)"), ("(2019)", None));
-        assert_eq!(split_year("Room 2019"), ("Room 2019", None));
-        assert_eq!(split_year("Show (1850)"), ("Show (1850)", None));
-    }
 }

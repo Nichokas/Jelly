@@ -5,7 +5,10 @@ from contextlib import closing
 import secrets
 import subprocess
 import sys
+import time
 from urllib.parse import quote, urlencode
+
+from check_client_flows import WebSocket
 
 
 def run(check, directory):
@@ -164,6 +167,26 @@ def run(check, directory):
         assert items(f'/Artists?parentId={album}', 'MusicArtist') == {
             name: artists[name] for name in ['Blue Sky', 'Guest']}
 
+        # The two tracks share an album and album artist, each counted once.
+        for entity in (lead, album):
+            for _ in range(2):
+                assert get(f'/UserFavoriteItems/{entity}', method='POST')['IsFavorite']
+            assert get(f'/Items/{entity}')['UserData']['IsFavorite']
+            assert get(f'/UserItems/{entity}/UserData')['IsFavorite']
+        viewer = get('/Users/Me')['Id']
+        assert get(f'/Artists/Blue%20Sky?userId={viewer}')['UserData']['IsFavorite']
+        for route in ('/Artists', '/Artists/AlbumArtists'):
+            assert items(route + '?isFavorite=true', 'MusicArtist') == {'Blue Sky': lead}
+        assert items('/Artists?isFavorite=false', 'MusicArtist') == {'Cloud': cloud, 'Guest': guest}
+        album_filter = '/Items?includeItemTypes=MusicAlbum&isFavorite='
+        assert items(album_filter + 'true', 'MusicAlbum') == {'Light': album}
+        assert items(album_filter + 'false', 'MusicAlbum') == {'Shade': albums['Shade']}
+        assert not items(audio + 'isFavorite=true', 'Audio')
+        counts = get('/Items/Counts?isFavorite=true')
+        assert (counts['ArtistCount'], counts['AlbumCount'], counts['ItemCount']) == (1, 1, 2), counts
+        counts = get('/Items/Counts?isFavorite=false')
+        assert (counts['ArtistCount'], counts['AlbumCount'], counts['SongCount']) == (2, 1, 3), counts
+
         # Search finds songs, albums and artists, never extras.
         for suffix in ['', '?searchTerm=', '?SearchTerm=%20']:
             error = get('/Search/Hints' + suffix, status=400)
@@ -210,6 +233,43 @@ def run(check, directory):
     print('PASS: tagged tracks, artists, albums, genres, similarity, instant mixes and refresh')
     with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
         token = check.login(address, password)
+        other_password = secrets.token_urlsafe()
+        get('/Users/New', data={'Name': 'listener', 'Password': other_password})
+        listener = check.login(address, other_password, 'listener')
+        assert check.request(address, '/Items/Counts?isFavorite=true', listener)['ItemCount'] == 0
+        listener_id = check.request(address, '/Users/Me', listener)['Id']
+
+        def connect(key):
+            return closing(WebSocket(address, f'/socket?ApiKey={key}', {}))
+
+        def changes(socket, user_id):
+            favorites = {}
+            for _, event in socket.messages:
+                if event.get('MessageType') == 'UserDataChanged':
+                    assert event['Data']['UserId'] == user_id, event
+                    for row in event['Data']['UserDataList']:
+                        favorites[row['ItemId']] = row['IsFavorite']
+            return favorites
+
+        # Opposite changes to the same IDs must reach only the corresponding user's socket.
+        with connect(token) as owner, connect(listener) as other:
+            assert owner.status == other.status == 101
+            for entity in (lead, album):
+                path = f'/UserItems/{entity}/UserData'
+                assert get(path)['IsFavorite']
+                assert not check.request(address, path, listener)['IsFavorite']
+                favorite = f'/UserFavoriteItems/{entity}'
+                assert not get(favorite, method='DELETE')['IsFavorite']
+                assert check.request(address, favorite, listener, method='POST')['IsFavorite']
+                assert not get(path)['IsFavorite']
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if len(changes(owner, viewer)) == len(changes(other, listener_id)) == 2:
+                    break
+                time.sleep(.05)
+            assert changes(owner, viewer) == {lead: False, album: False}
+            assert changes(other, listener_id) == {lead: True, album: True}
+        assert get('/Items/Counts?isFavorite=true')['ItemCount'] == 0
         query = urlencode({'name': 'Tunes', 'collectionType': 'music', 'paths': str((media / 'One').resolve())})
         check.request(address, '/Library/VirtualFolders?' + query, token, data={'LibraryOptions': {}}, status=204)
         tunes, = [f['ItemId'] for f in check.request(address, '/Library/VirtualFolders', token)

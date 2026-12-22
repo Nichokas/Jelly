@@ -52,7 +52,25 @@ def run(check, directory):
         scoped = sample('userId=' + user)
         assert names(scoped) == names(library) and all('UserData' in row for row in scoped)
         assert not sample('type=Trailer&userId=' + user)
+        assert not sample('type=ManualPlaylistsFolder')
+        folder, = sample('type=PlaylistsFolder')
+        assert (folder['Type'], folder['Name']) == ('ManualPlaylistsFolder', 'Playlists')
+        assert not sample('type=PlaylistsFolder&userId=' + user)
+        assert get('/Items/' + folder['Id'])['Type'] == 'ManualPlaylistsFolder'
         assert names(sample('type=Movie,Audio')) == movies | songs
+        # Numeric BaseItemKind and MediaType values bind just like named filters.
+        assert names(sample('type=13&type=1')) == movies | songs
+        assert names(sample('TYPE=Movie&Type=1')) == movies | songs
+        assert names(sample('type=13,999&mediaType=1')) == movies
+        assert names(sample('mediaType=2&userId=' + user)) == songs
+        assert not sample('type=999,x')
+        assert not sample('mediaType=-1')
+        assert not sample('type=Movie&mediaType=0')
+        assert names(sample('type=Movie&startIndex=&limit=%20')) == movies
+        assert len(sample('type=Movie&limit=1&limit=2')) == 1
+        assert len(sample('type=Movie&startIndex=-2&limit=2&enableTotalRecordCount=true', 4, -2)) == 2
+        for field, value in [('limit', '-2147483649'), ('startIndex', '2147483648')]:
+            get(f'/Items/Suggestions?type=Movie&{field}={value}', status=400)
         assert names(sample('type=Movie&type=Audio&mediaType=Video')) == movies
         assert names(sample('mediaType=Video')) == movies | extras | {
             (r['Type'], r['Name']) for r in library if r['Type'] == 'Episode'}
@@ -65,13 +83,41 @@ def run(check, directory):
         assert names(sample('type=Movie&userId=' + user)) == movies
         get('/Playlists?name=Diff%20Playlist&mediaType=Audio&ids=' + ids['First Song'],
             data={'Name': 'Diff Playlist', 'IsPublic': False})
+        assert not sample('type=UserView')
+        get('/UserViews')
+        view, = sample('type=UserView')
+        assert view['Name'] == 'Playlists' and view['IsFolder'] and view['CollectionType'] == 'playlists'
+        assert get('/Items/' + view['Id'])['Type'] == 'UserView'
+        assert names(sample()) == pool | {('Playlist', 'Diff Playlist'), ('Genre', 'Soundtrack'),
+                                          ('UserView', 'Playlists')}
         assert names(sample('mediaType=Audio')) == songs | {('Playlist', 'Diff Playlist')}
         assert ('Genre', 'Soundtrack') in names(sample('type=Genre'))
+        scoped_folder, = sample('type=PlaylistsFolder&userId=' + user)
+        assert scoped_folder['Id'] == folder['Id'] != view['Id']
+        assert scoped_folder['UserData']['ItemId'] == folder['Id']
+        assert names(get('/Items?parentId=' + folder['Id'])['Items']) == {('Playlist', 'Diff Playlist')}
+        for kind in ('Genre', 'Studio', 'Person', 'MusicGenre'):
+            scoped_items = sample(f'type={kind}&userId={user}')
+            expected = {entity for entity in entities | {('Genre', 'Soundtrack')} if entity[0] == kind}
+            assert names(scoped_items) == names(sample('type=' + kind)) == expected, kind
+            for row in scoped_items:
+                assert row['UserData']['ItemId'] == row['Id']
+                assert row['UserData']['Key'] == kind + '-' + row['Name']
+        assert names(sample('type=Person,Movie&userId=' + user)) == movies | {
+            entity for entity in entities if entity[0] == 'Person'}
+        assert len(sample('type=Genre&limit=1&enableTotalRecordCount=true&userId=' + user, 4)) == 1
+        get('/Collections?name=Diff%20Collection&ids=' + ids['Alpha River'] + ',' + ids['Feature'], method='POST')
+        additions = {('BoxSet', 'Diff Collection'), ('Playlist', 'Diff Playlist'), ('Folder', 'collections')}
+        assert names(sample('enableTotalRecordCount=true', 45)) == pool | additions | {
+            ('Genre', 'Soundtrack'), ('UserView', 'Playlists'), ('CollectionFolder', 'Collections')}
+        assert names(sample('enableTotalRecordCount=true&userId=' + user, 22)) == names(library) | additions | {
+            ('ManualPlaylistsFolder', 'Playlists')}
         pw = secrets.token_urlsafe()
         reader = get('/Users/New', data={'Name': 'Reader', 'Password': pw})
         admin = token
         token = check.login(address, pw, 'Reader')
         assert names(sample('mediaType=Audio')) == songs
+        assert not sample('type=UserView')
         assert ('Genre', 'Soundtrack') not in names(sample('type=Genre'))
 
         view, = [row for row in get('/UserViews')['Items'] if row['Name'] == 'Movies']
@@ -81,4 +127,6 @@ def run(check, directory):
         assert not sample('mediaType=Audio')
         assert names(sample('userId=' + reader['Id'])) == movies | {('Folder', 'movies')}
         assert ('Person', 'Example Artist') not in names(sample('type=Person'))
+        assert ('Person', 'Example Artist') not in names(sample('type=Person&userId=' + reader['Id']))
+        assert ('Genre', 'Soundtrack') not in names(sample('type=Genre&userId=' + reader['Id']))
     print('PASS: global and user suggestions, played movies, extras, genres and page counts')

@@ -23,10 +23,49 @@ Run it with the release build and the [Jellyfin 12.4 archive](https://repo.jelly
 ```sh
 CARGO_TARGET_DIR=/scratch/cache/opus-clients/target cargo build --release
 CARGO_TARGET_DIR=/scratch/cache/opus-clients/target JFRS_UPSTREAM=/path/to/jellyfin/jellyfin \
-  python3 scripts/check_client_flows.py --out report.json --differences findings/client-flows.json
+  python3 scripts/check_client_flows.py --out report.json --differences findings/client-flows-12.4.json
+python3 scripts/check_client_outcomes.py report.json
+python3 scripts/check_library_notifications.py
 ```
 
 The servers listen on 127.0.0.1:18121 (Jelly) and 127.0.0.1:18122 (Jellyfin). The script re-runs itself in a user and network namespace that has only loopback. A full run takes about 15 minutes. `--recompare report.json` re-diffs saved observations without starting the servers. [client-flows.json](client-flows.json) holds the per-step differences of the run described here, at base d5078b2.
+
+## December 22 retest
+
+The five clients completed all 19 playback paths with the expected watched states. The [remaining differences](client-flows-12.4.json) are the same six as before, in three steps, and none blocks a client. All ten [HLS profiles](../scripts/check_hls.py) still match.
+
+The [subtitle format check](../scripts/check_subtitle_formats.py) sends nine requests to both servers. Decisions and files matched for embedded ASS and PGS tracks and for an ASS file beside the video. Before this change Jelly converted ASS to plain text and offered no PGS track, so a browser needed a converted video for most Blu-ray subtitles. Jelly keeps the original times of an extracted track. Jellyfin moves them by the lead-in of the audio, 23 ms in this fixture.
+
+## December 21 playback and favorites
+
+The [HLS comparison](../scripts/check_hls.py) now fails if a profile differs. All ten profiles matched Jellyfin 12.4 for playback decisions, normalized playlists, segment codecs and dimensions, and the rounded segment start time. The checks also exercise the H.264 level and verify the WebVTT time map against the MPEG-TS offset. This fixture uses software encoding.
+
+The [paired catalog test](../scripts/check_parameter_outcomes.py) marks and removes favorites for series, seasons, artists, albums, playlists, collections, music genres, genres, studios and people. Both servers returned the same favorites in filtered lists and item details. The first six types increase the favorite item count. The four metadata types do not. A person only appears under `/Persons?isFavorite=false` after an explicit removal.
+
+The [music test](../scripts/check_music.py) connects two WebSocket clients after a restart. Each account sees its own changes to the same artist and album. The [permission test](../scripts/check_facet_favorites.py) removes library access, checks that metadata favorites cannot be read or changed, then restores access and verifies the saved choices.
+
+## December 19 client replays
+
+The December 20 rerun reproduced the same counts and all 19 playback outcomes. The [latest differences](client-flows-12.4.json) cover 181 steps across five accounts on the same generated library. The unmodified comparison recorded six degraded differences across three steps, down from 102 in a fresh baseline. It counts individual differences each time they occur. These figures cannot predict how many devices will work.
+
+| Client | Blocking | Degraded | Cosmetic | Playback paths passed |
+| --- | ---: | ---: | ---: | ---: |
+| Android | 0 | 2 | 24 | 4/4 |
+| Android TV | 0 | 3 | 56 | 4/4 |
+| Infuse | 0 | 1 | 42 | 3/3 |
+| Kodi | 0 | 0 | 83 | 4/4 |
+| Swiftfin | 0 | 0 | 77 | 4/4 |
+| **Total** | **0** | **6** | **282** | **19/19** |
+
+The [outcome check](../scripts/check_client_outcomes.py) reads the full local report. It verifies the 17 HTTP range responses, the two HLS playlist and segment sequences, and the last watched state of each item and parent. It also checks how many tokens survive concurrent sign-in. Keep the full report private because it contains session credentials.
+
+- **Android** opened a WebSocket with a valid token in the legacy `api_key` parameter. Jelly accepted it (101) and sent events. The default reference server rejected it (403), accounting for both differences. Jellyfin Web 12.4 also uses that parameter. In a separate Android run with `EnableLegacyAuthorization` enabled on a disposable reference server, both returned 101 and the final states matched. The first event batches still differed. The outcome check verifies Jelly's events against the playback sequence when no reference events exist.
+- **Android TV** received one batch of watched changes from Jelly and two from Jellyfin. The first frames differed on played state and the number of unwatched movies. Both finished with one unwatched movie and two unwatched episodes. The third difference was an initial scan notification during the reference socket's listening window. The [dedicated scan test](../scripts/check_library_notifications.py) waits through the 30-second window, checks additions and removals, and verifies that a user without folder access receives neither. Jelly omits deleted IDs for restricted accounts because their visibility can no longer be established.
+- **Infuse** signed in five times concurrently with one device ID. Each server accepted exactly one resulting token and rejected four. The successful token occupied a different position in the request list.
+
+The [track selection test](../scripts/check_track_preferences.py) checks 50 combinations, including distinguishable audio tones. Jelly now puts external subtitles first in the client response and translates the selected track to the index FFmpeg uses. A scan can move a sidecar to a new index without changing the saved choice. The [attachment test](../scripts/check_attachments.py) checks the contents of the subtitle and both attachments.
+
+The changes also cover episode names without sidecars, requested hierarchy fields, MP4 container aliases, direct `stream.mov` requests, HLS profile constraints and byte ranges, and stream metadata. Older libraries retain their cached probe data until files are probed again. The official TypeScript SDK 1.0.2 passed the movie and series checks. Native clients and optional third-party plugins still need device testing.
 
 ## December 18 client replays
 

@@ -54,13 +54,27 @@ const MEMBERS: &str = "), members(item_id,id,name,kind) AS (
     UNION ALL SELECT item_id,genre_id,genre,'MusicGenre' FROM songs WHERE genre_id IS NOT NULL
 ) ";
 
-pub(super) async fn counts(app: &App, user: &User) -> ApiResult<(i64, i64)> {
+pub(super) async fn counts(
+    app: &App,
+    user: &User,
+    favorite: Option<bool>,
+) -> ApiResult<(i64, i64)> {
     let mut sql = QueryBuilder::new("");
     members(&mut sql, user);
     sql.push(
         " SELECT count(DISTINCT id) FILTER(WHERE kind='MusicArtist'),
          count(DISTINCT id) FILTER(WHERE kind='MusicAlbum') FROM members",
     );
+    if let Some(wanted) = favorite {
+        sql.push(if wanted {
+            " WHERE id IN ("
+        } else {
+            " WHERE id NOT IN ("
+        })
+        .push("SELECT entity_id FROM entity_favorites WHERE user_id=")
+        .push_bind(user.id.clone())
+        .push(")");
+    }
     Ok(sql.build_query_as().fetch_one(&app.db).await?)
 }
 
@@ -68,7 +82,7 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
     if !matches!(page, Page::Library | Page::Hints | Page::Latest) {
         return false;
     }
-    if q.hierarchy.global_suggestions || !q.hierarchy.nodes.is_empty() || q.hierarchy.music {
+    if q.hierarchy.suggestion_facets || !q.hierarchy.nodes.is_empty() || q.hierarchy.music {
         return true;
     }
     if !q.include_item_types.is_empty() {
@@ -81,7 +95,7 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
 
 pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
     members(sql, user);
-    if q.hierarchy.global_suggestions || !q.hierarchy.nodes.is_empty() {
+    if q.hierarchy.suggestion_facets || !q.hierarchy.nodes.is_empty() {
         sql.push(", visible_entries(id) AS (SELECT id FROM entries WHERE id NOT IN (SELECT child FROM extras)");
         crate::access::restrict(sql, user.hidden(), "id");
         sql.push(")");
@@ -122,13 +136,13 @@ pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
         }
     }
     sql.push(") GROUP BY id");
-    if q.hierarchy.global_suggestions {
+    if q.hierarchy.suggestion_facets {
         super::suggestions::append_facets(sql, q, user);
     }
     if !q.hierarchy.nodes.is_empty() {
         sql.push(
             " UNION ALL SELECT NULL,value->>'id',value->>'name',lower(value->>'name'),NULL,
-            lower(value->>'name'),value->>'kind',value->>'parent',NULL,NULL,NULL FROM json_each(",
+            coalesce(value->>'sort',lower(value->>'name')),value->>'kind',value->>'parent',NULL,NULL,NULL FROM json_each(",
         )
         .push_bind(json!(q.hierarchy.nodes).to_string())
         .push(")");
@@ -395,7 +409,12 @@ pub(super) async fn attach<'a>(
             }
         } else {
             item.child_count = Some(t.songs);
-            item.duration_ticks = t.ticks;
+            // Jellyfin adds up an album's tracks, but never an artist's.
+            item.duration_ticks = if item.kind == ARTIST {
+                Some(0)
+            } else {
+                t.ticks
+            };
             data["SongCount"] = json!(t.songs);
             data["AlbumCount"] = json!(t.albums);
             data["RecursiveItemCount"] = json!(t.songs);
@@ -557,6 +576,8 @@ fn complete_detail(item: &mut Value) {
     item["LocalTrailerCount"] = json!(0);
     item["SpecialFeatureCount"] = json!(0);
     if kind != ALBUM {
+        let count = |field: &str| item[field].as_i64().unwrap_or(0);
+        item["ChildCount"] = json!(count("SongCount") + count("AlbumCount"));
         for (field, value) in [
             ("TrailerCount", 0),
             ("MovieCount", 0),
@@ -568,6 +589,9 @@ fn complete_detail(item: &mut Value) {
         ] {
             item[field] = json!(value);
         }
+    }
+    if kind == ALBUM {
+        attach_people(item);
     }
     let Some(fields) = item.as_object_mut() else {
         return;
@@ -583,24 +607,11 @@ fn complete_detail(item: &mut Value) {
                 fields.remove(field);
             }
             fields.insert("ParentId".into(), Value::Null);
+            fields.insert("CanDelete".into(), json!(false));
         }
         ALBUM => {
             fields.remove("AlbumCount");
             fields.remove("SongCount");
-            let artists = |field: &str, role: &str| -> Vec<Value> {
-                fields
-                    .get(field)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|artist| {
-                        json!({"Name":artist["Name"],"Id":artist["Id"],"Role":"","Type":role})
-                    })
-                    .collect()
-            };
-            let mut people = artists("AlbumArtists", "AlbumArtist");
-            people.extend(artists("ArtistItems", "Artist"));
-            fields.insert("People".into(), json!(people));
         }
         _ => {}
     }
@@ -608,6 +619,25 @@ fn complete_detail(item: &mut Value) {
         let ticks = fields.get("RunTimeTicks").cloned().unwrap_or(json!(0));
         fields.insert("CumulativeRunTimeTicks".into(), ticks);
     }
+}
+
+/// Jellyfin credits the tagged artists of tracks and albums as people.
+pub(super) fn attach_people(item: &mut Value) {
+    let people: Vec<Value> = [("AlbumArtists", "AlbumArtist"), ("ArtistItems", "Artist")]
+        .into_iter()
+        .flat_map(|(field, role)| {
+            item[field]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |artist| {
+                    let id =
+                        crate::metadata::facet_id("Person", artist["Name"].as_str().unwrap_or(""));
+                    json!({"Name":artist["Name"],"Id":id,"Role":"","Type":role})
+                })
+        })
+        .collect();
+    item["People"] = json!(people);
 }
 
 pub(super) async fn related(

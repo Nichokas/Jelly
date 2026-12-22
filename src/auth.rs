@@ -281,6 +281,9 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
     .execute(&mut *transaction)
     .await?;
     devices::migrate(&mut transaction).await?;
+    sqlx::raw_sql(include_str!("auth/retained_progress.sql"))
+        .execute(&mut *transaction)
+        .await?;
     quick_connect::migrate(&mut transaction).await?;
     users::migrate(&mut transaction).await?;
     let existing: Option<String> =
@@ -320,10 +323,7 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
     Ok(())
 }
 
-/// Whether `JFRS_QUICKCONNECT=1` enabled Quick Connect.
-pub fn quick_connect_available() -> bool {
-    quick_connect::available()
-}
+pub(crate) use quick_connect::OVERRIDE as QUICK_CONNECT_OVERRIDE;
 
 pub fn public_routes() -> Router<App> {
     let authenticate = post(login).layer(DefaultBodyLimit::max(16 * 1024));
@@ -436,8 +436,17 @@ pub(crate) fn parameter<'header>(
     headers: &'header HeaderMap,
     key: &str,
 ) -> Option<std::borrow::Cow<'header, str>> {
+    header_parameter(headers, key, true)
+}
+
+fn header_parameter<'header>(
+    headers: &'header HeaderMap,
+    key: &str,
+    legacy: bool,
+) -> Option<std::borrow::Cow<'header, str>> {
     ["authorization", "x-emby-authorization"]
         .into_iter()
+        .take(if legacy { 2 } else { 1 })
         .find_map(|header| {
             let (scheme, fields) = headers.get(header)?.to_str().ok()?.trim().split_once(' ')?;
             if !scheme.eq_ignore_ascii_case("MediaBrowser") {
@@ -533,18 +542,26 @@ enum Credential {
     Asset(String),
 }
 
-fn stream_key(request: &Request) -> Option<Credential> {
+fn stream_key(request: &Request, legacy: bool) -> Option<Credential> {
     #[derive(Deserialize)]
     struct StreamQuery {
-        #[serde(alias = "ApiKey", alias = "apiKey")]
-        api_key: String,
+        #[serde(rename = "ApiKey", alias = "apiKey")]
+        key: Option<String>,
+        api_key: Option<String>,
     }
+    let token = || {
+        let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
+        match (query.key, query.api_key) {
+            (Some(key), None) => Some(Credential::Token(key)),
+            (None, Some(key)) if legacy => Some(Credential::Token(key)),
+            _ => None,
+        }
+    };
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return None;
     }
     if request.uri().path() == "/socket" && request.method() == Method::GET {
-        let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
-        return Some(Credential::Token(query.api_key));
+        return token();
     }
     let mut segments = request.uri().path().strip_prefix('/')?.split('/');
     let kind = segments.next()?;
@@ -554,8 +571,7 @@ fn stream_key(request: &Request) -> Option<Credential> {
     // The photo slideshow loads the original with a session token. The
     // artwork cookie must never authorize an original download.
     if (kind, resource) == ("Items", "Download") && segments.next().is_none() {
-        let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
-        return Some(Credential::Token(query.api_key));
+        return token();
     }
     let allowed = match (kind, resource) {
         ("Items", "Images") => matches!(segments.count(), 1 | 2 | 8),
@@ -576,8 +592,8 @@ fn stream_key(request: &Request) -> Option<Credential> {
     if item.is_empty() || !allowed {
         return None;
     }
-    if let Ok(Query(query)) = Query::<StreamQuery>::try_from_uri(request.uri()) {
-        return Some(Credential::Token(query.api_key));
+    if let Some(key) = token() {
+        return Some(key);
     }
     if kind != "Items" && !subtitle {
         return None;
@@ -665,8 +681,12 @@ pub async fn require(
     next: Next,
 ) -> ApiResult<Response> {
     let headers = request.headers();
-    let credential = parameter(headers, "Token")
+    let legacy = app.runtime.legacy_authorization();
+    let credential = header_parameter(headers, "Token", legacy)
         .or_else(|| {
+            if !legacy {
+                return None;
+            }
             ["x-emby-token", "x-mediabrowser-token"]
                 .into_iter()
                 .find_map(|name| {
@@ -680,8 +700,11 @@ pub async fn require(
         })
         .map(|key| Credential::Token(key.into_owned()));
     let url_credential = credential.is_none();
-    let credential = credential.or_else(|| stream_key(&request));
+    let credential = credential.or_else(|| stream_key(&request, legacy));
     let Some(credential) = credential else {
+        if !legacy && request.uri().path() == "/socket" {
+            return Err(ApiError(StatusCode::FORBIDDEN));
+        }
         if app.local_setup.load(std::sync::atomic::Ordering::Acquire)
             && local_wizard(&request, peer)
             && sqlx::query_scalar::<_, bool>(
@@ -792,6 +815,33 @@ pub async fn require(
 }
 
 impl User {
+    /// Resolve an optional counts target without borrowing the administrator's
+    /// visibility or session. A missing target stays scoped to the caller.
+    pub(crate) async fn counts_user(self, app: &App, id: Uuid) -> ApiResult<Self> {
+        let id = id.simple().to_string();
+        if id == self.id {
+            return Ok(self);
+        }
+        if !self.is_admin(app) {
+            return Err(ApiError(StatusCode::FORBIDDEN));
+        }
+        let target = sqlx::query_as::<_, Self>(&format!(
+            "SELECT id, name, '' AS session_id, 0 AS stale,
+                    is_admin AS admin, environment AS operator, allow_downloads AS downloads,
+                    audio_transcoding, video_transcoding, {}
+             FROM users WHERE id=?",
+            *USER_COLUMNS
+        ))
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await?;
+        let Some(mut user) = target else {
+            return Ok(self);
+        };
+        user.hidden = user.limits.document(&app.db).await?;
+        Ok(user)
+    }
+
     pub async fn configuration(&self, app: &App) -> ApiResult<Value> {
         let stored: String = sqlx::query_scalar("SELECT configuration FROM users WHERE id=?")
             .bind(&self.id)

@@ -38,6 +38,19 @@ def run(check, directory):
         physical = get(f'/Items/{movie}/Ancestors' + query)
         assert [(r['Type'], r['Name']) for r in physical] == [('Folder', 'movies'), ('AggregateFolder', 'root')]
         assert physical[0]['ParentId'] == physical[1]['Id'] and all('UserData' not in r for r in physical)
+        for folder in physical:
+            assert folder['DisplayPreferencesId'] and folder['Etag'] and folder['DateCreated']
+            assert folder['ChannelId'] is None and folder['EnableMediaSourceDisplay'] is True
+            assert folder['SortName'] == folder['Name'].lower()
+            assert folder['LockData'] is False and folder['ProviderIds'] == {}
+            assert folder['LocalTrailerCount'] == folder['SpecialFeatureCount'] == 0
+            for field in ('Chapters', 'BackdropImageTags', 'ExternalUrls', 'GenreItems', 'Genres', 'LockedFields',
+                          'People', 'RemoteTrailers', 'Studios', 'Taglines', 'Tags'):
+                assert folder[field] == [], field
+            assert 'ChildCount' not in folder and 'PlayAccess' not in folder
+        assert physical[0]['CanDelete'] is True and physical[1]['CanDelete'] is False
+        assert physical[0]['Path'] == str(directory / 'media/movies')
+        assert physical[1]['ParentId'] is None and physical[1]['ImageTags']['Primary']
         assert get(f'/Items/{series}/Ancestors')[-1]['Type'] == 'UserRootFolder'
         get(f'/Videos/{series}/{movie}/Attachments/0', 400)
         year = get('/Years/2024' + query)

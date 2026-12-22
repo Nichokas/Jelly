@@ -7,6 +7,7 @@
 //! Every provider can point at a loopback gateway that serves the same paths, for tests.
 
 mod itunes;
+mod local_images;
 mod music;
 mod omdb;
 mod options;
@@ -16,7 +17,7 @@ mod search;
 mod similar;
 mod studios;
 
-use crate::{ApiError, ApiResult, App, editor::Record, metadata, tmdb};
+use crate::{ApiError, ApiResult, App, Reply, editor::Record, metadata, tmdb};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -24,7 +25,7 @@ use axum::{
     middleware,
     routing::{get, post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -34,6 +35,7 @@ use uuid::Uuid;
 pub(crate) use options::{
     available as available_type_options, store as store_type_options, stored as type_options,
 };
+pub(crate) use people::refresh as refresh_people;
 pub(crate) use remote::{Picture, Remote};
 pub(crate) use similar::similar;
 
@@ -69,7 +71,11 @@ CREATE VIEW catalog_images AS
     SELECT owner,image_type,path,tag,size,0 FROM artwork a
     WHERE NOT EXISTS (SELECT 1 FROM downloaded_images d WHERE d.owner=a.owner AND d.image_type=a.image_type)
     UNION ALL
-    SELECT entity_id,image_type,path,tag,size,3 FROM entity_images;
+    SELECT entity_id,image_type,path,tag,size,3 FROM entity_images
+    UNION ALL
+    SELECT x.owner,'Primary','extracted.jpg',x.tag,length(x.data),4 FROM extracted_images x
+    WHERE NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=x.owner AND a.image_type='Primary')
+      AND NOT EXISTS (SELECT 1 FROM downloaded_images d WHERE d.owner=x.owner AND d.image_type='Primary');
 ";
 
 /// Creates the entity tables and rebuilds `catalog_images` over them. Run inside the schema
@@ -87,7 +93,8 @@ pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
             .await?;
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *db).await?;
-    sqlx::raw_sql(options::SCHEMA).execute(db).await?;
+    sqlx::raw_sql(options::SCHEMA).execute(&mut *db).await?;
+    sqlx::raw_sql(local_images::SCHEMA).execute(db).await?;
     Ok(())
 }
 
@@ -100,6 +107,29 @@ pub struct Providers {
     listenbrainz: Option<Remote>,
     itunes: Option<itunes::Store>,
     signal: Notify,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MetadataProvider {
+    Tmdb,
+    Omdb,
+    AudioDb,
+    MusicBrainz,
+    ListenBrainz,
+    StudioImages,
+}
+
+impl MetadataProvider {
+    pub(crate) fn active(self, app: &App) -> bool {
+        match self {
+            Self::Tmdb => app.tmdb.is_some(),
+            Self::Omdb => app.providers.omdb.is_some(),
+            Self::AudioDb => app.providers.audiodb.is_some(),
+            Self::MusicBrainz => app.providers.musicbrainz.is_some(),
+            Self::ListenBrainz => app.providers.listenbrainz.is_some(),
+            Self::StudioImages => app.providers.artwork.is_some(),
+        }
+    }
 }
 
 impl Providers {
@@ -127,6 +157,9 @@ pub fn start(app: &App) {
         loop {
             if let Err(error) = run(&app).await {
                 eprintln!("Metadata providers paused: {}", error.0);
+            }
+            if let Err(error) = local_images::fill_gaps(&app).await {
+                eprintln!("Local image providers paused: {}", error.0);
             }
             app.providers.signal.notified().await;
         }
@@ -457,27 +490,23 @@ pub fn routes(app: &App) -> Router<App> {
         )
 }
 
-/// The image providers for an item kind, in Jellyfin's order, with the image types each
-/// supports.
-fn image_sources(app: &App, kind: &str) -> Vec<(&'static str, &'static [&'static str])> {
+/// The bundled image providers for an item kind, in Jellyfin's order, with the image types
+/// each supports. Credentials decide whether a provider can fetch, not whether it is listed.
+fn image_sources(kind: &str) -> Vec<(&'static str, &'static [&'static str])> {
     let mut sources = Vec::new();
-    if app.tmdb.is_some() {
-        let types = tmdb::image_types(kind);
-        if !types.is_empty() {
-            sources.push((tmdb::PROVIDER, types));
-        }
+    let types = tmdb::image_types(kind);
+    if !types.is_empty() {
+        sources.push((tmdb::PROVIDER, types));
     }
-    if app.providers.omdb.is_some() && matches!(kind, "Movie" | "Series" | "Episode") {
+    if matches!(kind, "Movie" | "Trailer" | "Episode") {
         sources.push((omdb::NAME, &["Primary"][..]));
     }
-    if app.providers.audiodb.is_some() {
-        match kind {
-            "MusicArtist" => sources.push((music::AUDIODB, &music::ARTIST_IMAGES[..])),
-            "MusicAlbum" => sources.push((music::AUDIODB, &music::ALBUM_IMAGES[..])),
-            _ => (),
-        }
+    match kind {
+        "MusicArtist" => sources.push((music::AUDIODB, &music::ARTIST_IMAGES[..])),
+        "MusicAlbum" => sources.push((music::AUDIODB, &music::ALBUM_IMAGES[..])),
+        _ => (),
     }
-    if app.providers.artwork.is_some() && kind == "Studio" {
+    if kind == "Studio" {
         sources.push((studios::NAME, &["Thumb"][..]));
     }
     sources
@@ -489,11 +518,51 @@ async fn image_providers(
 ) -> ApiResult<Json<Vec<Value>>> {
     let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
     Ok(Json(
-        image_sources(&app, target.kind())
+        image_sources(target.kind())
             .into_iter()
             .map(|(name, types)| json!({"Name":name,"SupportedImages":types}))
             .collect(),
     ))
+}
+
+const REMOTE_IMAGE_TYPES: [&str; 13] = [
+    "Primary",
+    "Art",
+    "Backdrop",
+    "Banner",
+    "Logo",
+    "Thumb",
+    "Disc",
+    "Box",
+    "Screenshot",
+    "Menu",
+    "Chapter",
+    "BoxRear",
+    "Profile",
+];
+
+fn optional_i32<'de, D>(deserializer: D) -> Result<Option<i32>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Option::<String>::deserialize(deserializer)?;
+    match value.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(value) => value.parse().map(Some).map_err(serde::de::Error::custom),
+    }
+}
+
+fn aspnet_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match String::deserialize(deserializer)?.trim() {
+        value if value.eq_ignore_ascii_case("true") => Ok(true),
+        value if value.eq_ignore_ascii_case("false") => Ok(false),
+        value => Err(serde::de::Error::custom(format!(
+            "invalid boolean value {value:?}"
+        ))),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -503,11 +572,11 @@ pub(crate) struct ImageOptions {
     pub kind: Option<String>,
     #[serde(alias = "ProviderName")]
     provider_name: Option<String>,
-    #[serde(alias = "StartIndex")]
-    start_index: usize,
-    #[serde(alias = "Limit")]
-    limit: Option<usize>,
-    #[serde(alias = "IncludeAllLanguages")]
+    #[serde(alias = "StartIndex", deserialize_with = "optional_i32")]
+    start_index: Option<i32>,
+    #[serde(alias = "Limit", deserialize_with = "optional_i32")]
+    limit: Option<i32>,
+    #[serde(alias = "IncludeAllLanguages", deserialize_with = "aspnet_bool")]
     pub include_all_languages: bool,
 }
 
@@ -515,19 +584,42 @@ impl ImageOptions {
     pub(crate) fn wants(&self, kind: &str) -> bool {
         self.kind
             .as_deref()
-            .is_none_or(|filter| filter.eq_ignore_ascii_case(kind))
+            .map(str::trim)
+            .is_none_or(|filter| filter.is_empty() || filter.eq_ignore_ascii_case(kind))
     }
 }
 
 async fn list(
     State(app): State<App>,
     Path(id): Path<String>,
-    Query(query): Query<ImageOptions>,
-) -> ApiResult<Json<Value>> {
-    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+    Query(mut query): Query<ImageOptions>,
+) -> Reply<Json<Value>> {
+    if let Some(kind) = query
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+    {
+        // Jellyfin binds signed Int32 enum values, even unnamed ones. Those
+        // match no provider, whereas an unknown textual name is invalid.
+        if let Ok(index) = kind.parse::<i32>() {
+            if let Some(name) = usize::try_from(index)
+                .ok()
+                .and_then(|i| REMOTE_IMAGE_TYPES.get(i))
+            {
+                query.kind = Some((*name).to_owned());
+            }
+        } else if !REMOTE_IMAGE_TYPES
+            .iter()
+            .any(|image_type| image_type.eq_ignore_ascii_case(kind))
+        {
+            return Err(crate::validation_error("type", kind));
+        }
+    }
+    let target = Target::load(&mut *app.db.acquire().await.map_err(ApiError::from)?, &id).await?;
     let mut images = Vec::new();
     let mut names = Vec::new();
-    for (name, types) in image_sources(&app, target.kind()) {
+    for (name, types) in image_sources(target.kind()) {
         // Jellyfin lists every provider of the requested type, whichever one is queried.
         if !types.iter().any(|kind| query.wants(kind)) {
             continue;
@@ -536,12 +628,15 @@ async fn list(
         if query
             .provider_name
             .as_deref()
+            .filter(|wanted| !wanted.trim().is_empty())
             .is_some_and(|wanted| !wanted.eq_ignore_ascii_case(name))
         {
             continue;
         }
         let found = match name {
-            tmdb::PROVIDER => tmdb::remote_images(&app, &target, &query).await,
+            tmdb::PROVIDER if app.tmdb.is_some() => {
+                tmdb::remote_images(&app, &target, &query).await
+            }
             omdb::NAME => omdb::images(&app, &target).await,
             music::AUDIODB => music::images(&app, &target).await,
             studios::NAME => studios::images(&app, &target).await,
@@ -559,11 +654,15 @@ async fn list(
         );
     }
     let count = images.len();
-    let images: Vec<_> = images
-        .into_iter()
-        .skip(query.start_index)
-        .take(query.limit.unwrap_or(count))
-        .collect();
+    let start = query
+        .start_index
+        .and_then(|index| usize::try_from(index).ok())
+        .unwrap_or(0);
+    let take = query
+        .limit
+        .map(|limit| usize::try_from(limit).unwrap_or(0))
+        .unwrap_or(count);
+    let images: Vec<_> = images.into_iter().skip(start).take(take).collect();
     Ok(Json(
         json!({"Images":images,"Providers":names,"TotalRecordCount":count}),
     ))
@@ -584,7 +683,7 @@ async fn download(
 ) -> ApiResult<StatusCode> {
     let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
     let provider = provider_of(&app, &query.url).ok_or(INVALID)?;
-    let kind = image_sources(&app, target.kind())
+    let kind = image_sources(target.kind())
         .into_iter()
         .filter(|(name, _)| *name == provider)
         .flat_map(|(_, types)| types.iter())

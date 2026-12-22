@@ -63,63 +63,68 @@ def run(check, directory):
         video = item['Id']
         tracks = item['MediaSources'][0]['MediaStreams']
         assert [(t['Type'], t['Index'], t['IsExternal']) for t in tracks] == [
-            ('Video', 0, False), ('Subtitle', 1, False), ('Subtitle', 2, False), ('Subtitle', 3, True)]
-        eng, spa, fre = tracks[1:]
+            ('Subtitle', 0, True), ('Video', 1, False), ('Subtitle', 2, False), ('Subtitle', 3, False)]
+        fre, _, eng, spa = tracks
+
+        def url(track):
+            return check.subtitle_url(video, track)
+
         base = f'/Videos/{video}/{video}/Subtitles/'
         assert eng['Codec'] == 'subrip' and eng['Language'] == 'eng' and eng['IsDefault']
         assert spa['Codec'] == 'ass' and spa['Title'] == 'Signs' and spa['IsForced']
         for track in (eng, spa):
             assert track['IsTextSubtitleStream'] and track['SupportsExternalStream']
-            assert track['DeliveryMethod'] == 'External' and track['IsExternalUrl'] is False
-            assert track['DeliveryUrl'] == f"{base}{track['Index']}/Stream.vtt"
+            assert 'Path' not in track
         assert eng['DisplayTitle'] == 'English - Default - SUBRIP'
         assert spa['DisplayTitle'] == 'Signs - Spanish - Forced - ASS'
-        assert fre['DeliveryUrl'] == base + '3/Stream.vtt'
+        assert fre['Codec'] == 'subrip' and fre['Path'].endswith('/Muxed.fre.srt')
         playback = get(f'/Items/{video}/PlaybackInfo')['MediaSources'][0]['MediaStreams']
         assert playback == tracks == get(f'/Items/{video}')['MediaStreams']
 
-        check.request(address, eng['DeliveryUrl'], status=401)
-        check.request(address, eng['DeliveryUrl'] + '?api_key=wrong', status=401)
-        srt = text(base + '1/Stream.srt')
+        check.request(address, url(eng), status=401)
+        check.request(address, url(eng) + '?api_key=wrong', status=401)
+        srt = text(base + '2/Stream.srt')
         assert srt.replace('\r\n', '\n') == (
             '1\n00:00:01,500 --> 00:00:03,000\nHello\n\n'
             '2\n00:00:04,000 --> 00:00:05,000\nGoodbye\nfriend\n\n'), srt
-        headers, body = get(eng['DeliveryUrl'])
+        headers, body = get(url(eng))
         assert headers['Content-Type'].startswith('text/vtt')
         assert headers['X-Content-Type-Options'] == 'nosniff'
         assert body.decode() == ('WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nHello\n\n'
                                  '00:00:04.000 --> 00:00:05.000\nGoodbye\nfriend\n\n')
-        assert check.request(address, eng['DeliveryUrl'] + '?api_key=' + token)[1] == body
-        events = json.loads(text(base + '1/Stream.js'))['TrackEvents']
+        assert check.request(address, url(eng) + '?api_key=' + token)[1] == body
+        events = json.loads(text(base + '2/Stream.js'))['TrackEvents']
         assert events == [
             {'Id': '1', 'Text': 'Hello', 'StartPositionTicks': 15000000, 'EndPositionTicks': 30000000},
             {'Id': '2', 'Text': 'Goodbye\nfriend', 'StartPositionTicks': 40000000, 'EndPositionTicks': 50000000}]
-        assert '00:00:02.250 --> 00:00:04.000\n<i>Hola</i>\n' in text(spa['DeliveryUrl'])
-        assert '<font size="20"><i>Hola</i></font>' in text(base + '2/Stream.srt')
-        assert 'Bonjour' in text(fre['DeliveryUrl'])
+        assert '00:00:02.250 --> 00:00:04.000\n<i>Hola</i>\n' in text(url(spa))
+        assert '<font size="20"><i>Hola</i></font>' in text(base + '3/Stream.srt')
+        assert 'Bonjour' in text(url(fre))
 
-        clipped = text(base + '1/20000000/Stream.vtt?endPositionTicks=45000000')
+        clipped = text(base + '2/20000000/Stream.vtt?endPositionTicks=45000000')
         assert clipped == ('WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n\n'
                            '00:00:02.000 --> 00:00:02.500\nGoodbye\nfriend\n\n'), clipped
-        copied = text(base + '1/Stream.vtt?startPositionTicks=35000000&copyTimestamps=true')
+        copied = text(base + '2/Stream.vtt?startPositionTicks=35000000&copyTimestamps=true')
         assert 'Hello' not in copied and '00:00:04.000 --> 00:00:05.000' in copied
-        clipped_srt = text(base + '1/Stream.srt?startPositionTicks=20000000')
+        clipped_srt = text(base + '2/Stream.srt?startPositionTicks=20000000')
         assert clipped_srt.startswith('1\n00:00:00,000 --> 00:00:01,000\nHello\n'), clipped_srt
-        get(base + '1/Stream.vtt?startPositionTicks=30000000&endPositionTicks=10000000', 400)
+        get(base + '2/Stream.vtt?startPositionTicks=30000000&endPositionTicks=10000000', 400)
 
-        headers, manifest = get(base + '1/subtitles.m3u8?segmentLength=4', Accept='application/x-mpegURL')
+        headers, manifest = get(base + '2/subtitles.m3u8?segmentLength=4', Accept='application/x-mpegURL')
         assert headers['Content-Type'] == 'application/x-mpegURL'
         segments = [line for line in manifest.decode().splitlines() if line.startswith('Stream.vtt')]
         assert segments == [
             'Stream.vtt?startPositionTicks=0&endPositionTicks=40000000&copyTimestamps=true&addVttTimeMap=true',
             'Stream.vtt?startPositionTicks=40000000&endPositionTicks=60000000&copyTimestamps=true&addVttTimeMap=true']
-        second = text(base + '1/' + segments[1])
-        assert second.startswith('WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n\n')
+        second = text(base + '2/' + segments[1])
+        assert second.startswith('WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n')
         assert '00:00:04.000 --> 00:00:05.000\nGoodbye' in second and 'Hello' not in second
 
-        for index in ['0', '4', '99', '2147483647']:
+        for index in ['1', '4', '99', '2147483647']:
             get(f'{base}{index}/Stream.vtt', 404)
-        get(base + '1/Stream.ass', 404)
+        for suffix in ('Stream.vtt', '20000000/Stream.vtt'):
+            get(f'{base}2/{suffix}?index=4', 404)
+        get(base + '2/Stream.ass', 404)
         get(f'/Videos/{video}/{"0" * 32}/Subtitles/1/Stream.vtt', 404)
         get(f'/Videos/{"0" * 32}/{"0" * 32}/Subtitles/1/Stream.vtt', 404)
 
@@ -129,8 +134,7 @@ def run(check, directory):
             stream = f'/Videos/{owner}/{owner}/Subtitles/1/'
             track, = [t for t in entry['MediaSources'][0]['MediaStreams'] if t['Type'] == 'Subtitle']
             assert track['Codec'] == 'mov_text' and track['IsTextSubtitleStream']
-            assert track['SupportsExternalStream'] and track['DeliveryMethod'] == 'External'
-            assert track['DeliveryUrl'] == stream + 'Stream.vtt'
+            assert track['SupportsExternalStream']
             source, = get(f'/Items/{owner}/PlaybackInfo')['MediaSources']
             assert source['DefaultSubtitleStreamIndex'] == 1
             assert source['MediaStreams'][1] == track
@@ -138,7 +142,7 @@ def run(check, directory):
             assert video_track['IsAVC'] and video_track['CodecTag'] == 'avc1'
             assert video_track['Level'] > 0 and video_track['RefFrames'] > 0
             assert video_track['IsAnamorphic'] is False
-            assert get(track['DeliveryUrl'])[1] == body
+            assert get(check.subtitle_url(owner, track))[1] == body
             assert text(stream + 'Stream.srt') == srt
             assert json.loads(text(stream + 'Stream.js'))['TrackEvents'] == events
             assert text(stream + '20000000/Stream.vtt?endPositionTicks=45000000') == clipped
@@ -154,18 +158,18 @@ def run(check, directory):
         replacement.replace(movie)
         stat = movie.stat()
         os.utime(movie, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
-        get(base + '1/Stream.srt', 404)
+        get(base + '2/Stream.srt', 404)
         outside = directory / 'Moved.mkv'
         movie.rename(outside)
         movie.symlink_to(outside)
-        get(base + '1/Stream.srt', 404)
+        get(base + '2/Stream.srt', 404)
         movie.unlink()
         outside.rename(movie)
         check.request(address, '/Library/Refresh', token, method='POST', status=204)
         tracks = get(f'/Items/{video}')['MediaStreams']
-        assert [(t['Type'], t['Index']) for t in tracks] == [('Video', 0), ('Subtitle', 1), ('Subtitle', 2)]
-        assert tracks[2]['IsExternal'] and 'Bonjour' in text(tracks[2]['DeliveryUrl'])
-        assert '00:00:00.250 --> 00:00:00.750\nReplaced' in text(base + '1/Stream.vtt')
+        assert [(t['Type'], t['Index']) for t in tracks] == [('Subtitle', 0), ('Video', 1), ('Subtitle', 2)]
+        assert tracks[0]['IsExternal'] and 'Bonjour' in text(url(tracks[0]))
+        assert '00:00:00.250 --> 00:00:00.750\nReplaced' in text(base + '2/Stream.vtt')
 
     # Simulate the old scan record without changing the file or its timestamps.
     with closing(sqlite3.connect(directory / 'test.db')) as db, db:
@@ -180,5 +184,5 @@ def run(check, directory):
         token = check.login(address, password)
         restored_video, restored = get(f'/Items/{mp4_id}')['MediaStreams']
         assert restored_video['Level'] > 0
-        assert restored['SupportsExternalStream'] and get(restored['DeliveryUrl'])[1] == body
+        assert restored['SupportsExternalStream'] and get(check.subtitle_url(mp4_id, restored))[1] == body
     print('PASS: embedded Matroska and MOV text subtitles, SRT/WebVTT/JSON, timing, HLS, file safety and upgrade')

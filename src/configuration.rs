@@ -6,7 +6,76 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
-use std::net::SocketAddr;
+use std::{
+    net::SocketAddr,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+};
+
+/// Hot settings read by response middleware and catalog serialization.
+#[derive(Default)]
+pub struct Runtime {
+    legacy_authorization: AtomicBool,
+    chapter_ticks: AtomicU64,
+    remote_limit: AtomicU64,
+    slow_ms: AtomicU64,
+    saves: tokio::sync::Mutex<()>,
+}
+
+impl Runtime {
+    pub async fn load(db: &sqlx::SqlitePool) -> sqlx::Result<Self> {
+        let runtime = Self::default();
+        let settings: sqlx::types::Json<Value> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key='configuration'")
+                .fetch_one(db)
+                .await?;
+        runtime.update(&settings);
+        Ok(runtime)
+    }
+
+    fn update(&self, settings: &Value) {
+        self.legacy_authorization
+            .store(settings["EnableLegacyAuthorization"] != false, Relaxed);
+        let duration = settings["DummyChapterDuration"].as_u64().unwrap_or(0);
+        self.chapter_ticks
+            .store(duration.saturating_mul(10_000_000), Relaxed);
+        self.remote_limit.store(
+            settings["RemoteClientBitrateLimit"].as_u64().unwrap_or(0),
+            Relaxed,
+        );
+        let threshold = if settings["EnableSlowResponseWarning"] == false {
+            u64::MAX
+        } else {
+            settings["SlowResponseThresholdMs"].as_u64().unwrap_or(500)
+        };
+        self.slow_ms.store(threshold, Relaxed);
+    }
+
+    pub fn legacy_authorization(&self) -> bool {
+        self.legacy_authorization.load(Relaxed)
+    }
+
+    pub fn remote_limit(&self) -> u64 {
+        self.remote_limit.load(Relaxed)
+    }
+
+    pub fn chapters(&self, ticks: Option<i64>) -> Value {
+        let interval = self.chapter_ticks.load(Relaxed);
+        let runtime = ticks.unwrap_or(0);
+        if interval == 0 || !(1..=12 * 3600 * 10_000_000).contains(&runtime) {
+            return json!([]);
+        }
+        let count = (runtime as u64 / interval).max(1);
+        Value::Array(
+            (0..count)
+                .map(|i| {
+                    json!({
+                        "StartPositionTicks":i * interval, "Name":format!("Chapter {}", i+1)
+                    })
+                })
+                .collect(),
+        )
+    }
+}
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -41,7 +110,146 @@ pub async fn init(db: &sqlx::SqlitePool, setup: bool) -> sqlx::Result<()> {
 pub(crate) const MIN_RESUME_PCT: i64 = 5;
 pub(crate) const MAX_RESUME_PCT: i64 = 90;
 
-async fn configuration(State(app): State<App>) -> ApiResult<Json<Value>> {
+fn cast_receivers() -> Value {
+    json!([{"Id":"F007D354","Name":"Stable"},{"Id":"6F511C87","Name":"Unstable"}])
+}
+
+/// Jellyfin 12.4's server-wide provider defaults. Jelly stores these choices per library.
+fn metadata_options() -> Value {
+    let kinds = [
+        "Book",
+        "Movie",
+        "MusicVideo",
+        "Series",
+        "MusicAlbum",
+        "MusicArtist",
+        "BoxSet",
+        "Season",
+        "Episode",
+    ];
+    kinds
+        .iter()
+        .map(|kind| {
+            let (metadata, images) = match *kind {
+                "MusicVideo" => (
+                    json!(["The Open Movie Database"]),
+                    json!(["The Open Movie Database"]),
+                ),
+                "MusicAlbum" | "MusicArtist" => (json!(["TheAudioDB"]), json!([])),
+                _ => (json!([]), json!([])),
+            };
+            json!({"ItemType":kind, "DisabledMetadataSavers":[], "LocalMetadataReaderOrder":[],
+                "DisabledMetadataFetchers":metadata, "MetadataFetcherOrder":[],
+                "DisabledImageFetchers":images, "ImageFetcherOrder":[]})
+        })
+        .collect()
+}
+
+// Only the dashboard needs these fixed settings. The public server info and
+// setup wizard read the small set of stored settings directly.
+fn fixed_settings() -> &'static serde_json::Map<String, Value> {
+    static SETTINGS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        json!({
+            // Catalog items are read from SQLite. The image caches are separate.
+            "CacheSize":0, "CastReceiverApplications":cast_receivers(),
+            "EnableMetrics":false, "MetadataPath":"", "CodecsUsed":[], "ContentTypes":[],
+            "PathSubstitutions":[],
+            "InactiveSessionThreshold":0, "CorsHosts":crate::cors::hosts(),
+            "LibraryScanFanoutConcurrency":0, "ParallelImageEncodingLimit":0,
+            "LibraryMetadataRefreshConcurrency":0,
+            "SortRemoveWords":["the","a","an"], "SortReplaceCharacters":[".","+","%"],
+            "SortRemoveCharacters":[",","&","-","{","}","'"],
+            "EnableNormalizedItemByNameIds":true, "EnableCaseSensitiveItemIds":true,
+            "DisableLiveTvChannelUserDataName":true, "SkipDeserializationForBasicTypes":true,
+            "IsPortAuthorized":true, "SaveMetadataHidden":false, "LibraryMonitorDelay":60,
+            "ImageSavingConvention":"Legacy", "ImageExtractionTimeoutMs":0,
+            "MetadataOptions":metadata_options()
+        })
+    });
+    SETTINGS.as_object().unwrap()
+}
+
+// Jellyfin 12.4 defaults for stored dashboard settings. A database saved before a setting
+// existed reports these until the dashboard saves it.
+fn stored_defaults() -> &'static serde_json::Map<String, Value> {
+    static DEFAULTS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        json!({
+            "EnableLegacyAuthorization":true, "DisplaySpecialsWithinSeasons":true, "EnableExternalContentInSuggestions":true,
+            "EnableFolderView":false, "EnableGroupingMoviesIntoCollections":false,
+            "EnableGroupingShowsIntoCollections":false, "RemoteClientBitrateLimit":0,
+            "EnableSlowResponseWarning":true, "SlowResponseThresholdMs":500,
+            "DummyChapterDuration":0, "ChapterImageResolution":"MatchSource",
+            "LogFileRetentionDays":3,
+            "TrickplayOptions":{
+                "EnableHwAcceleration":false, "EnableHwEncoding":false,
+                "EnableKeyFrameOnlyExtraction":false, "ScanBehavior":"NonBlocking",
+                "ProcessPriority":"BelowNormal", "Interval":10000, "WidthResolutions":[320],
+                "TileWidth":10, "TileHeight":10, "Qscale":4, "JpegQuality":90, "ProcessThreads":1
+            }
+        })
+    });
+    DEFAULTS.as_object().unwrap()
+}
+
+pub(crate) fn trickplay_defaults() -> &'static Value {
+    &stored_defaults()["TrickplayOptions"]
+}
+
+fn int_in(value: &Value, range: std::ops::RangeInclusive<i64>) -> bool {
+    value.as_i64().is_some_and(|n| range.contains(&n))
+}
+
+const INT32: std::ops::RangeInclusive<i64> = 0..=i32::MAX as i64;
+
+const CHAPTER_RESOLUTIONS: [&str; 9] = [
+    "MatchSource",
+    "P144",
+    "P240",
+    "P360",
+    "P480",
+    "P720",
+    "P1080",
+    "P1440",
+    "P2160",
+];
+
+// The ranges are the dashboard form's limits. Jelly has no hardware trickplay path, because
+// encoding accepts only software acceleration, so it refuses to enable one.
+fn valid_trickplay(value: &Value) -> bool {
+    let Some(fields) = value.as_object() else {
+        return false;
+    };
+    fields.iter().all(|(key, value)| match key.as_str() {
+        "EnableHwAcceleration" | "EnableHwEncoding" => value == false,
+        "EnableKeyFrameOnlyExtraction" => value.is_boolean(),
+        "ScanBehavior" => matches!(value.as_str(), Some("Blocking" | "NonBlocking")),
+        "ProcessPriority" => matches!(
+            value.as_str(),
+            Some("Normal" | "Idle" | "High" | "RealTime" | "BelowNormal" | "AboveNormal")
+        ),
+        "Interval" | "TileWidth" | "TileHeight" => int_in(value, 1..=i32::MAX as i64),
+        "WidthResolutions" => value.as_array().is_some_and(|widths| {
+            !widths.is_empty() && widths.iter().all(|w| int_in(w, 1..=i32::MAX as i64))
+        }),
+        "Qscale" => int_in(value, 2..=31),
+        "JpegQuality" => int_in(value, 1..=100),
+        "ProcessThreads" => int_in(value, INT32),
+        _ => false,
+    })
+}
+
+async fn configuration(state: State<App>) -> ApiResult<Json<Value>> {
+    let repositories = crate::plugins::stored_repositories(&state.0).await?;
+    let Json(mut config) = stored_settings(state).await?;
+    config["PluginRepositories"] = json!(repositories);
+    config
+        .as_object_mut()
+        .unwrap()
+        .extend(fixed_settings().clone());
+    Ok(Json(config))
+}
+
+async fn stored_settings(State(app): State<App>) -> ApiResult<Json<Value>> {
     let config: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='configuration'")
         .fetch_one(&app.db)
         .await?;
@@ -52,6 +260,7 @@ async fn configuration(State(app): State<App>) -> ApiResult<Json<Value>> {
         .as_object_mut()
         .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     for (key, default) in [
+        ("ActivityLogRetentionDays", 30),
         ("MinResumePct", MIN_RESUME_PCT),
         ("MaxResumePct", MAX_RESUME_PCT),
         (
@@ -63,16 +272,94 @@ async fn configuration(State(app): State<App>) -> ApiResult<Json<Value>> {
     ] {
         fields.entry(key).or_insert_with(|| json!(default));
     }
-    // Set by `JFRS_QUICKCONNECT`, not stored, so the dashboard checkbox shows the real state.
-    config["QuickConnectAvailable"] = json!(crate::auth::quick_connect_available());
+    fields.entry("AllowClientLogUpload").or_insert(json!(true));
+    fields.entry("LibraryUpdateDuration").or_insert(json!(30));
+    for (key, default) in stored_defaults() {
+        match (fields.get_mut(key), default) {
+            // A partial save keeps the other nested defaults.
+            (Some(Value::Object(saved)), Value::Object(default)) => {
+                for (name, value) in default {
+                    saved.entry(name).or_insert_with(|| value.clone());
+                }
+            }
+            (Some(_), _) => {}
+            (None, _) => {
+                fields.insert(key.clone(), default.clone());
+            }
+        }
+    }
+    fields
+        .entry("QuickConnectAvailable")
+        .or_insert(json!(false));
+    if let Some(value) = *crate::auth::QUICK_CONNECT_OVERRIDE {
+        config["QuickConnectAvailable"] = json!(value);
+    }
     Ok(Json(config))
+}
+
+pub async fn authenticated_info(
+    State(app): State<App>,
+    Extension(address): Extension<SocketAddr>,
+    Extension(user): Extension<crate::auth::User>,
+) -> ApiResult<Json<Value>> {
+    let Json(mut info) = info(State(app.clone()), Extension(address)).await?;
+    let architecture = match std::env::consts::ARCH {
+        "x86_64" => "X64",
+        "x86" => "X86",
+        "aarch64" => "Arm64",
+        "arm" => "Arm",
+        other => other,
+    };
+    let fields = info
+        .as_object_mut()
+        .ok_or(ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    fields.extend(
+        json!({
+            "OperatingSystemDisplayName":std::env::consts::OS,
+            "SystemArchitecture":architecture, "WebSocketPortNumber":address.port(),
+            "HasPendingRestart":false, "IsShuttingDown":false, "SupportsLibraryMonitor":false,
+            "HasUpdateAvailable":false, "CanSelfRestart":cfg!(unix), "CanLaunchWebBrowser":false,
+            "EncoderLocation":if app.encoder.is_some() {"System"} else {""},
+            "CompletedInstallations":[],
+            "CastReceiverApplications":cast_receivers()
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    if user.is_admin(&app) {
+        let options = app.db.connect_options();
+        let file = tokio::fs::canonicalize(options.get_filename())
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        let dir = file
+            .parent()
+            .ok_or(ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        // Metadata and client logs are in SQLite. The in-memory cache has no path.
+        for key in [
+            "ProgramDataPath",
+            "InternalMetadataPath",
+            "ItemsByNamePath",
+            "LogPath",
+        ] {
+            info[key] = json!(dir);
+        }
+        info["CachePath"] = json!("");
+        info["WebPath"] = json!(std::env::var("JFRS_WEB").unwrap_or_default());
+        info["TranscodingTempPath"] = json!(
+            app.encoder
+                .as_ref()
+                .map_or(std::path::Path::new(""), |e| e.directory())
+        );
+    }
+    Ok(Json(info))
 }
 
 pub async fn info(
     State(app): State<App>,
     axum::Extension(address): axum::Extension<SocketAddr>,
 ) -> ApiResult<Json<Value>> {
-    let Json(config) = configuration(State(app.clone())).await?;
+    let Json(config) = stored_settings(State(app.clone())).await?;
     Ok(Json(json!({
         "ServerName":config["ServerName"], "Id":app.server_id, "Version":"12.4.0",
         "ProductName":"Jelly", "OperatingSystem":std::env::consts::OS,
@@ -88,7 +375,7 @@ const STARTUP_FIELDS: [&str; 4] = [
 ];
 
 async fn startup(_: Setup, state: State<App>) -> ApiResult<Json<Value>> {
-    let Json(mut config) = configuration(state).await?;
+    let Json(mut config) = stored_settings(state).await?;
     config
         .as_object_mut()
         .unwrap()
@@ -125,6 +412,7 @@ async fn apply(app: &App, changes: Value) -> ApiResult<StatusCode> {
         return Err(invalid);
     };
     let mut stored = serde_json::Map::new();
+    let mut repositories = None;
     for (key, value) in fields {
         // The dashboard's general page sends these with every save. Jelly has no setting for
         // them, so it accepts only the values that describe what it does.
@@ -134,14 +422,19 @@ async fn apply(app: &App, changes: Value) -> ApiResult<StatusCode> {
                 Some(value.is_null() || value == 0)
             }
             "QuickConnectAvailable" => {
-                Some(value.as_bool() == Some(crate::auth::quick_connect_available()))
+                crate::auth::QUICK_CONNECT_OVERRIDE.map(|forced| value.as_bool() == Some(forced))
             }
-            _ => None,
+            _ => fixed_settings().get(key).map(|expected| expected == value),
         };
         if let Some(valid) = fixed {
             if !valid {
                 return Err(invalid);
             }
+            continue;
+        }
+        if key == "PluginRepositories" {
+            let list = serde_json::from_value(value.clone()).map_err(|_| invalid)?;
+            repositories = Some(crate::plugins::check_repositories(list)?);
             continue;
         }
         let valid = match key.as_str() {
@@ -150,7 +443,10 @@ async fn apply(app: &App, changes: Value) -> ApiResult<StatusCode> {
                     !s.trim().is_empty() && s.len() <= 128 && !s.contains(char::is_control)
                 })
             }
-            "IsStartupWizardCompleted" => value.is_boolean(),
+            "IsStartupWizardCompleted" | "AllowClientLogUpload" | "QuickConnectAvailable" => {
+                value.is_boolean()
+            }
+            "LibraryUpdateDuration" => value.as_u64().is_some_and(|s| s <= i32::MAX as u64),
             "MinResumePct" | "MinAudiobookResume" => value.as_u64().is_some_and(|n| n <= 100),
             "MaxResumePct" | "MaxAudiobookResume" => {
                 value.as_u64().is_some_and(|n| (1..=100).contains(&n))
@@ -159,6 +455,21 @@ async fn apply(app: &App, changes: Value) -> ApiResult<StatusCode> {
             "ActivityLogRetentionDays" => {
                 value.is_null() || value.as_u64().is_some_and(|days| days <= i32::MAX as u64)
             }
+            "EnableLegacyAuthorization"
+            | "DisplaySpecialsWithinSeasons"
+            | "EnableExternalContentInSuggestions"
+            | "EnableFolderView"
+            | "EnableGroupingMoviesIntoCollections"
+            | "EnableGroupingShowsIntoCollections"
+            | "EnableSlowResponseWarning" => value.is_boolean(),
+            "RemoteClientBitrateLimit" | "LogFileRetentionDays" => int_in(value, INT32),
+            "SlowResponseThresholdMs" => int_in(value, 0..=i64::MAX),
+            // Jellyfin treats zero or less as off.
+            "DummyChapterDuration" => int_in(value, i32::MIN as i64..=i32::MAX as i64),
+            "ChapterImageResolution" => value
+                .as_str()
+                .is_some_and(|s| CHAPTER_RESOLUTIONS.contains(&s)),
+            "TrickplayOptions" => valid_trickplay(value),
             _ => false,
         };
         if !valid {
@@ -166,10 +477,26 @@ async fn apply(app: &App, changes: Value) -> ApiResult<StatusCode> {
         }
         stored.insert(key.clone(), value.clone());
     }
-    sqlx::query("UPDATE settings SET value=json_patch(value, ?) WHERE key='configuration'")
-        .bind(Value::Object(stored).to_string())
-        .execute(&app.db)
-        .await?;
+    // Publish the committed snapshot in the same order as dashboard saves.
+    let _save = app.runtime.saves.lock().await;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if stored.get("QuickConnectAvailable") == Some(&Value::Bool(false)) {
+        sqlx::query("DELETE FROM quick_connect")
+            .execute(&mut *tx)
+            .await?;
+    }
+    let saved: sqlx::types::Json<Value> = sqlx::query_scalar(
+        "UPDATE settings SET value=json_patch(value, ?) WHERE key='configuration' RETURNING value",
+    )
+    .bind(Value::Object(stored).to_string())
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(list) = &repositories {
+        crate::plugins::save_repositories(&mut *tx, list).await?;
+    }
+    tx.commit().await?;
+    app.runtime.update(&saved);
+    app.trickplay.update(&saved);
     if changes["IsStartupWizardCompleted"] == true {
         app.local_setup
             .store(false, std::sync::atomic::Ordering::Release);
@@ -188,57 +515,129 @@ async fn first_user(_: Setup, State(app): State<App>) -> ApiResult<Json<Value>> 
     Ok(Json(json!({"Name":name})))
 }
 
-async fn metadata(_: Admin, State(app): State<App>) -> Json<Value> {
-    let providers: Vec<_> = app
-        .tmdb
-        .is_some()
-        .then_some("TheMovieDb")
-        .into_iter()
-        .collect();
-    Json(
-        json!({"LocalMetadataReaderOrder":["Nfo"], "MetadataFetcherOrder":providers,
-        "ImageFetcherOrder":providers, "DisabledMetadataSavers":[], "DisabledMetadataFetchers":[],
-        "DisabledImageFetchers":[]}),
-    )
+// These are order overrides. Available readers and providers belong in /Libraries/AvailableOptions.
+async fn metadata(_: Admin) -> Json<Value> {
+    Json(json!({
+        "LocalMetadataReaderOrder": [], "MetadataFetcherOrder": [], "ImageFetcherOrder": [],
+        "DisabledMetadataSavers": [], "DisabledMetadataFetchers": [], "DisabledImageFetchers": []
+    }))
+}
+
+// Dashboard defaults for a new library. A zero limit disables that image type.
+fn default_images(kind: &str) -> Vec<Value> {
+    let choices: &[(&str, u8)] = match kind {
+        "Series" => &[
+            ("Backdrop", 1),
+            ("Art", 0),
+            ("Primary", 1),
+            ("Banner", 1),
+            ("Thumb", 1),
+            ("Logo", 1),
+        ],
+        "Season" => &[("Backdrop", 0), ("Primary", 1), ("Banner", 0), ("Thumb", 0)],
+        "Episode" => &[("Backdrop", 0), ("Primary", 1)],
+        "Movie" | "MusicVideo" => &[
+            ("Backdrop", 1),
+            ("Art", 0),
+            ("Disc", 0),
+            ("Primary", 1),
+            ("Banner", 0),
+            ("Thumb", 1),
+            ("Logo", 1),
+        ],
+        "MusicArtist" => &[("Backdrop", 1), ("Banner", 0), ("Art", 0), ("Logo", 1)],
+        "MusicAlbum" => &[("Backdrop", 0), ("Disc", 0)],
+        "BoxSet" => &[
+            ("Backdrop", 1),
+            ("Primary", 1),
+            ("Thumb", 1),
+            ("Logo", 1),
+            ("Art", 0),
+            ("Disc", 0),
+            ("Banner", 0),
+        ],
+        _ => &[],
+    };
+    choices
+        .iter()
+        .map(|&(name, limit)| {
+            let width = if name == "Backdrop" { 1280 } else { 0 };
+            json!({"Type":name,"Limit":limit,"MinWidth":width})
+        })
+        .collect()
 }
 
 async fn library_options(
     _: Admin,
     State(app): State<App>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> Json<Value> {
-    let new_library = params
-        .get("isNewLibrary")
-        .or_else(|| params.get("IsNewLibrary"))
-        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-    let collection = params
-        .get("libraryContentType")
-        .or_else(|| params.get("LibraryContentType"))
-        .map(String::as_str);
+    axum::extract::Query(params): axum::extract::Query<Vec<(String, String)>>,
+) -> crate::Reply<Json<Value>> {
+    let first = |name: &str| {
+        params
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    };
+    let new_library = match first("isNewLibrary") {
+        None => false,
+        Some(value) if value.trim().eq_ignore_ascii_case("true") => true,
+        Some(value) if value.trim().eq_ignore_ascii_case("false") => false,
+        Some(value) if value.trim().is_empty() => {
+            return Err(crate::validation_problem(
+                "isNewLibrary",
+                "The value '' is invalid.".into(),
+            ));
+        }
+        Some(value) => return Err(crate::validation_error("isNewLibrary", value)),
+    };
+    let collection = first("libraryContentType")
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let kinds: &[&str] = match collection.as_str() {
+        "movies" => &["Movie"],
+        "tvshows" => &["Series", "Season", "Episode"],
+        "music" => &["MusicArtist", "MusicAlbum", "Audio", "MusicVideo"],
+        "musicvideos" => &["MusicVideo"],
+        "homevideos" | "photos" => &["Video", "Photo"],
+        "books" => &["Book", "AudioBook"],
+        "playlists" => &["Playlist"],
+        "boxsets" => &["BoxSet"],
+        _ => &["Series", "Season", "Episode", "Movie"],
+    };
     let mut types = Vec::new();
-    for (category, kinds) in [
-        ("movies", &["Movie"][..]),
-        ("tvshows", &["Series", "Season", "Episode"][..]),
-        ("music", &["MusicAlbum", "MusicArtist", "Audio"][..]),
-        ("boxsets", &["BoxSet"][..]),
-    ] {
-        if collection.is_some_and(|value| {
-            !matches!(value, "unknown" | "folders") && !value.eq_ignore_ascii_case(category)
-        }) {
-            continue;
-        }
-        for kind in kinds {
-            let mut options = crate::providers::available_type_options(&app, kind, new_library);
-            options["Type"] = json!(kind);
-            options["SupportedImageTypes"] = json!(["Primary", "Backdrop"]);
-            types.push(options);
-        }
+    for &kind in kinds {
+        let mut options = crate::providers::available_type_options(&app, kind, new_library);
+        let images: &[&str] = match kind {
+            "MusicArtist" => &["Primary", "Logo", "Banner", "Backdrop"],
+            "MusicAlbum" => &["Primary", "Disc"],
+            "Video" | "MusicVideo" => &["Primary", "Backdrop", "Logo"],
+            "Audio" | "Book" | "AudioBook" => &["Primary"],
+            _ => crate::tmdb::image_types(kind),
+        };
+        options["Type"] = json!(kind);
+        options["SupportedImageTypes"] = json!(images);
+        options["DefaultImageOptions"] = Value::Array(default_images(kind));
+        types.push(options);
     }
-    Json(
-        json!({"MetadataSavers":[],"MetadataReaders":[{"Name":"Nfo","DefaultEnabled":true}],
-        "SubtitleFetchers":[],"LyricFetchers":[],"MediaSegmentProviders":[{"Name":"Local JSON","DefaultEnabled":true}],
+    let readers = if matches!(collection.as_str(), "playlists" | "books" | "boxsets") {
+        json!([])
+    } else {
+        json!([{"Name":"Nfo","DefaultEnabled":true}])
+    };
+    // Jellyfin 12.4 enables savers by default only when editing an existing library. Jelly
+    // offers its NFO saver only where it can write and the operator permits media writes.
+    let savers = if crate::saver::permitted() && crate::saver::supports(&collection) {
+        json!([{"Name":crate::saver::NAME,"DefaultEnabled":!new_library}])
+    } else {
+        json!([])
+    };
+    // Local segment sidecars are read unconditionally. There is no selectable
+    // provider for the library form to enable or disable.
+    Ok(Json(
+        json!({"MetadataSavers":savers,"MetadataReaders":readers,
+        "SubtitleFetchers":[],"LyricFetchers":[],"MediaSegmentProviders":[],
         "TypeOptions":types}),
-    )
+    ))
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -259,13 +658,21 @@ async fn remote_enabled(app: &App) -> ApiResult<bool> {
 // Jellyfin Web posts the entire network form. Only the access policy is
 // mutable at runtime. Reflect the listener and reject changes to fixed fields.
 fn listener_options(address: SocketAddr) -> Value {
+    // Keep the standard virtual-interface prefix in the form. An explicit
+    // listener does not enumerate or filter adapters, so the toggle stays off.
+    let bind_addresses: Vec<_> = (!address.ip().is_unspecified())
+        .then_some(address.ip())
+        .into_iter()
+        .collect();
     json!({
         "BaseUrl":"", "EnableHttps":false, "RequireHttps":false,
         "CertificatePath":"", "CertificatePassword":"",
         "InternalHttpPort":address.port(), "PublicHttpPort":address.port(),
         "InternalHttpsPort":8920, "PublicHttpsPort":8920,
+        "EnableUPnP":false,"EnablePublishedServerUriByRequest":false,
+        "IgnoreVirtualInterfaces":false,"VirtualInterfaceNames":["veth"],
         "AutoDiscovery":false, "EnableIPv4":address.is_ipv4(), "EnableIPv6":address.is_ipv6(),
-        "LocalNetworkSubnets":[], "LocalNetworkAddresses":[], "KnownProxies":[],
+        "LocalNetworkSubnets":[], "LocalNetworkAddresses":bind_addresses, "KnownProxies":[],
         "RemoteIPFilter":[], "IsRemoteIPFilterBlacklist":false, "PublishedServerUriBySubnet":[]
     })
 }
@@ -318,5 +725,20 @@ pub async fn access(
     if !crate::in_network(peer.ip().to_canonical()) && !remote_enabled(&app).await? {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
-    Ok(next.run(request).await)
+    let threshold = app.runtime.slow_ms.load(Relaxed);
+    let start = std::time::Instant::now();
+    let mut response = next.run(request).await;
+    let elapsed = start.elapsed();
+    if elapsed > std::time::Duration::from_millis(threshold) {
+        // URLs, headers and request bodies may contain access tokens.
+        eprintln!(
+            "Slow HTTP response: {} ms, status {}",
+            elapsed.as_millis(),
+            response.status()
+        );
+    }
+    response
+        .headers_mut()
+        .insert("x-response-time-ms", (elapsed.as_millis() as u64).into());
+    Ok(response)
 }

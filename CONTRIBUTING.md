@@ -37,6 +37,23 @@ diff -u docs/operations.tsv target/operations.tsv
 
 Review changes and include the updated inventory with your patch. Follow the [spec update procedure](spec/README.md) to compare a new upstream release. Do not change the pin just to make a test pass.
 
+Run the [response audit](scripts/response_contract.py) to check both servers against the pinned schema independently of the comparison allowlist.
+
+```bash
+uv run --no-project --with openapi-schema-validator==0.9.0 python scripts/response_contract_test.py
+uv run --no-project --with openapi-schema-validator==0.9.0 python scripts/diff_params.py --check-contract
+```
+
+The report records the first problem for each response. A shared problem requires the same HTTP status and diagnostic on both servers. The audit checks documented statuses, empty 204 responses, media types and JSON or text schemas. It does not decode binary media. Inspect `contract.jelly_only_by_reference` to distinguish failures against a conforming reference from requests that also failed on Jellyfin. The command exits with status 1 for a distinct Jelly violation or a comparison outside the allowlist.
+
+After the parameter run, use the same scratch directory and release binary for the [paired checks](scripts/check_parameter_outcomes.py). Run these separately because both scripts use ports 18131 and 18132.
+
+```bash
+python3 scripts/check_parameter_outcomes.py
+```
+
+The checks compare task definitions and filter behavior, sign in a second device with Quick Connect, supply the same OMDb record to both servers, and compare the full suggestion pools before and after resolving a user library. They switch both servers between strict and legacy WebSocket authorization, compare saved library options and exercise settings saves on both dashboards, compare seven track selections and fetch the timed subtitle from both servers. A second Jelly instance uses loopback providers to compare plugin entries, configuration pages, tuner types, repositories and one shared package with Jellyfin. The check fails on a missing, additional or reordered task. It checks all 20 default jobs. These checks leave the raw parameter score unchanged.
+
 ## Compare clients and servers
 
 To compare ordered search results, movie metadata, and genre, studio, and people lists with Jellyfin 12.4, run the following command. The script creates a temporary upstream configuration and media directory on a separate loopback port.
@@ -56,6 +73,8 @@ python3 scripts/check_hls.py
 python3 scripts/check_next_up.py
 python3 scripts/check_music_order.py
 python3 scripts/check_client_flows.py --out /scratch/cache/client-report.json
+python3 scripts/check_client_outcomes.py /scratch/cache/client-report.json
+python3 scripts/check_library_notifications.py
 ```
 
 The parental rating table comes from the same release. Regenerate it with `python3 -I scripts/extract_ratings.py /path/to/jellyfin > src/access/ratings.json`. The HLS check prints each difference in playback decisions, conversion URLs, playlists and segment streams.

@@ -19,10 +19,96 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | December 17 activity, suggestions, TV and playback `16cd68e` | 2,122 | 84.85% | 379 | 64 |
 | December 17 playlist mixes `031a9cf` | 2,124 | 84.93% | 377 | 62 |
 | December 18 years, channels and fonts `b60c3ae` | 2,140 | 85.57% | 361 | 94 |
+| December 19 alpha trial integration | 2,145 | 85.77% | 356 | 89 |
+| December 19 response audit | 2,191 | 87.60% | 310 | 45 |
+| December 19 track and library integration | 2,193 | 87.68% | 308 | 43 |
+| December 20 dashboard and storage integration | 2,194 | 87.72% | 307 | 43 |
+| December 20 scheduled tasks | 2,199 | 87.92% | 302 | 38 |
+| December 20 provider and playback checks | 2,200 | 87.96% | 301 | 38 |
+| December 21 playback history and favorites | 2,199 | 87.92% | 302 | 38 |
+| December 22 equal configuration, details and names | 2,234 | 89.32% | 267 | 0 |
 
-![Matches rose from 30.11% to 85.57%. Differences outside the allowlist fell from 1,488 to 94.](parity.png)
+![Matches rose from 30.11% to 89.32%. Differences outside the allowlist fell from 1,488 to 0.](parity.png)
 
 *Figure 1. Each point and bar corresponds to one row above, in order. The left panel counts all 2,501 comparisons. The right panel uses a logarithmic scale and excludes accepted differences. Rebuild with `uv run scripts/parity_figure.py`.*
+
+## December 22 comparison
+
+The release matched 2,234 of 2,501 cases, and **no difference remains outside the allowlist**. Of the 267 differences, 253 are requests where Jellyfin answers with HTTP 500. The other 14 are listed below. An earlier run of the same day had 251 and 16, because Jellyfin fails some audio requests before and some after it sends the headers.
+
+Part of the gain comes from the test, not from Jelly. The comparison used to run Jelly without providers, plugin repository, web client or tuner support, all of which a default Jellyfin has. Both servers now use the same loopback providers, repository, browser origins, web bundle and library options. We measured the two effects apart.
+
+| Comparison | Matches | Outside the allowlist |
+| --- | ---: | ---: |
+| December 21 | 2,199 | 38 |
+| Subtitle fields and Quick Connect errors fixed, previous configuration | 2,206 | 30 |
+| The same build with equal configuration | 2,222 | 14 |
+| Remaining differences fixed | 2,234 | 0 |
+
+Three changes in the test exposed defects that it had hidden.
+
+- Suggestions are random, so the comparison stopped at their order. Ignoring the order showed that Jelly left out most fields. It now sends the full item, as Jellyfin does.
+- The fixture movies were hard links with one timestamp, which gave the latest row no correct order. Separate copies showed that Jelly grouped a full page differently. The [latest check](../scripts/check_latest.py) covers how Jellyfin chooses between an episode, a season and a series.
+- The corpus only opens the detail page of a movie. A [paired check](../scripts/check_parameter_outcomes.py) of 50 items of 22 types found missing fields on collections, playlists and folders, a 404 for years and wrong counts for music and genres. All 50 now match in fields, counts and sort names.
+
+These differences stay by design. The [saved report](params-open-12.4.json) has the details of each.
+
+| Case | Jelly | Reason |
+| --- | --- | --- |
+| Physical paths and the Collections library (2) | No directories for collections and playlists | Both live in SQLite |
+| Packages (1) | Also lists Intro Skipper | It is a native port that installs like a plugin |
+| Splash screen (3) | Serves a default image | Jellyfin returns 404 until one is configured |
+| Drives (1) | Lists the media root | Host mount points stay private |
+| Password reset and sign-in providers (4) | Its own provider names, no reset PIN | Resets go through an administrator |
+| Universal audio (2) | The original FLAC, or 406 for a 1 Hz limit | Jellyfin's conversion fails for this file |
+| Video stream with a reused session (1) | The video | Jellyfin returns its cached audio file |
+
+We removed 76 exceptions that no longer matched anything. The allowlist holds 22 entries.
+
+### A real library
+
+We ran the release beside the official 12.4.0 server of one user, on loopback and with read-only access to 202 videos. The first attempt misread 48 of 194 episodes as movies, merged two shows named only by their `S01` folders and indexed a hidden download folder. The synthetic corpus had never used names like those. Jelly now applies Jellyfin's own naming rules. All 202 files got the same type, season and episode number, except for ten episodes that Jellyfin leaves unnumbered. Titles still differ where Jellyfin had metadata from TMDb, which this run could not reach.
+
+The same library showed that 37 videos with PGS subtitles would have needed conversion. With the original PGS and ASS tracks available, all 202 offered direct play for a browser profile. One random 64 KiB range of each file matched the bytes on disk. The run did not include a real client, transcoding or a migration of accounts and history.
+
+## December 21 comparison
+
+The release matched 2,199 of 2,501 cases. Of the 302 differences, 255 had HTTP 500 on Jellyfin. The same 38 cases fell outside the allowlist as on December 20. One concurrent run also saw Jellyfin omit `LastPlayedDate` in the favorite and rating responses after playback. Both fields matched on two subsequent runs. We kept the comparison unchanged.
+
+The [paired tests](../scripts/check_parameter_outcomes.py) also cover ten types of favorites and a brief replay of a watched video. Opening a watched video and immediately closing it now preserves its playback date. The [resume test](../scripts/check_resume_sequences.py) checks the date again below and above the resume threshold after a restart. These extra cases are separate from the fixed corpus.
+
+## December 20 comparison
+
+That run matched 2,200 of 2,501 cases. The difference of one match from the previous run is within the observed variation in streaming responses. All five scheduled task comparisons now match. The paired check requires all 20 task definitions in order, including identifiers, descriptions, visibility, triggers and both values of each filter. Of the 301 differences, 251 had a Jellyfin 500 response. We removed the obsolete exception for a 401 on Quick Connect state requests. Jelly returns the documented 404 problem object with the detail `Unknown secret`. Jellyfin sends the same text as a JSON string. Both probes still count as differences.
+
+The 38 differences outside the allowlist included these groups.
+
+- The comparison still checks random suggestion order and page membership. Separate comparisons of the indexed candidate sets matched for 45 global entries and 22 user entries. The [suggestion checks](../scripts/check_suggestions.py) cover folder identities, private playlists and user data.
+- The reference found a poster through OMDb in six queries where Jelly ran without credentials. The paired run also checks ten numeric image filters outside the original corpus. Jellyfin accepts signed integers, maps zero to Primary and returns no providers for undefined values such as 13 and -1. With both servers connected to identical loopback providers, [the remote search comparison](../scripts/check_remote_search.py) matched 83 of 83 answers.
+- External subtitles now precede embedded tracks. Seven media response comparisons still differ. Jelly provides delivery URLs and keeps local subtitle paths private. The [client replays](clients.md#december-19-client-replays) verified 19 playback paths and final watched states.
+- The remaining administration differences include the installed plugins and their configuration pages, metadata writers, library paths and configuration. HDHomeRun playback requires network opt-in. Jelly does not advertise it by default. The [scheduler check](../scripts/check_tasks.py) runs database optimization and verifies SQLite statistics and integrity.
+
+The [paired run](../scripts/check_parameter_outcomes.py) checks results that the raw comparison cannot distinguish from configuration or timing differences. The same seven item and playback requests returned matching track indices, codecs, languages, default and forced flags and display titles. Both subtitle endpoints delivered the same cue and timestamps. Six plugin entries and their dashboard pages matched exactly with all six providers configured. Both servers listed the same tuner types, saved the same repository and returned the same package version and image URL. With local extraction and music NFO export implemented, 15 complete library option forms matched with the same providers and write permissions. These included new and existing movie, TV, music, mixed and playlist libraries. The saved options for all three indexed libraries also matched. The two WebSocket authorization modes agreed for each of `ApiKey`, `apiKey` and `api_key`. Both servers returned matching configured CORS origins and reported disk usage for the web bundle and both cache locations after resizing a poster. These checks do not change the raw score.
+
+With the web bundle omitted from Jelly, the storage response lacks disk statistics for that folder. Jelly stores collections and playlists in SQLite, so its physical media directory list excludes two server-managed paths. The servers also use different default browser origin policies.
+
+## Response audit
+
+The [audit](../scripts/response_contract.py) checked all 2,501 cases against the pinned OpenAPI 12.4 document. Jelly passed the response checks in 2,103 cases, including all 1,849 in which the reference passed. Both servers had the same status and first validation problem in 390 cases. These include undocumented 400 and 404 responses, a missing timer returned as JSON null, and media types used by the official server. Matching a diagnostic does not establish identical response bodies.
+
+Eight cases had a different violation on Jelly. Jellyfin returned 500 in all eight. In an earlier run with `maxAudioSampleRate=1`, Jellyfin returned 200 but the FFmpeg log showed AAC encoding at 1 Hz failed and wrote no packets. The schema check only sees the status and content type for binary responses. Jelly returned 404 for five missing resources (a provider mapping, a recording user, a remote subtitle and two subtitle tracks), 406 for two impossible audio constraints, and 400 for a collection without a name. The audit retains all eight. The [run instructions](../CONTRIBUTING.md#check-the-contract) explain what it validates.
+
+The December 19 response audit recorded 2,191 matches and 310 differences, including 255 reference errors with status 500. The allowlist did not change. The 45 differences outside it include random suggestions, external artwork, scheduled jobs and stream indices. That build still exposed the internal FFmpeg indices when it found external subtitles.
+
+The year queries in this run matched after traversing library folders and linked collection members before deduplication and paging. Explicit year sorting remains available. The [hierarchy check](../scripts/check_hierarchy.py) exercises both paths with the collection present and checks the initial order before collection creation. Other scans can produce different orders in Jellyfin.
+
+## Earlier runs
+
+The December 19 comparison ran all 2,501 cases with seed `20261214` and the same allowlist. The old binary reproduced 2,140 matches. Setting Jelly's minimum resume duration to 300 seconds to match Jellyfin raised that to 2,142. The old test let Jelly resume a four-second video. Jellyfin marked it played. That changed the subsequent favorite and rating responses.
+
+The integrated binary matched 2,145 cases. Three more matches came from default metadata options and the catalog of remote image providers. The catalog lists providers even without credentials. Six image queries still returned different counts. The scan task now has the default 12-hour trigger, but the task response still differs. The largest remaining groups outside the allowlist were years (33), suggestions (9), remote images (6), and scheduled task lists (5).
+
+Of the 356 differences, 254 involved a Jellyfin HTTP 500 in this run. Excluding those responses leaves 2,145 matches in 2,247 comparisons (95.46%). The number of reference errors varied between 254 and 255 across runs. This measures the sampled responses only. It does not cover transferring accounts, settings, or watch history.
 
 The December 17 runs added 34 matches with the same 2,501 cases and the same allowlist. All activity log cases now match. Playlist mixes report the full candidate count even at a limit of zero. An administrator querying a nonexistent user gets the mix without account data. Jelly records downloads with user and item IDs and keeps restart diagnostics in `startup.log`. The [audio check](../scripts/check_audio_progressive.py) uses ffprobe to verify that requesting a movie soundtrack returns a single audio stream. The [subtitle check](../scripts/check_subtitle_edits.py) verifies both the default HLS media type from the running server and the explicitly requested OpenAPI type.
 
@@ -34,7 +120,7 @@ The December 18 run gained 16 matches and lost none. Fourteen were year queries,
 
 Removing 48 obsolete exceptions exposed 33 year ordering and pagination differences that the old count exceptions had hidden. The reference server can return different year orders across fresh scans. The comparison still checks exact page contents and order. Of the 94 differences outside the allowlist, the largest groups were years (33), suggestions (9), remote images (7), scheduled tasks (5), latest media (4) and library options (4).
 
-The other 267 differences include 255 cases where Jellyfin returned HTTP 500. These came from trailers (225), universal audio (20) and other operations (10). Jelly does not reproduce those failures. Excluding only those 255 cases gives 2,140 matches out of 2,246 (95.28%). The chart retains all 2,501 cases, including the 12 other accepted differences.
+In the December 18 run, the other 267 differences included 255 cases where Jellyfin returned HTTP 500. These came from trailers (225), universal audio (20) and other operations (10). Jelly does not reproduce those failures. Excluding only those 255 cases gives 2,140 matches out of 2,246 (95.28%). The chart retains all 2,501 cases, including the 12 other accepted differences.
 
 The [suggestions check](../scripts/check_suggestions.py) separately checks the candidate set, private playlists, library restrictions and page counts. Random order can differ even when the sets match. The four latest-media cases returned the same movies in a different order. All four files are hard links with identical timestamps. Repeating the scan on clean 12.4 servers produced several different orders. Jelly breaks this tie by descending sort name. The comparison still checks exact order.
 

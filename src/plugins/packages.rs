@@ -34,7 +34,7 @@ pub(super) fn routes() -> Router<App> {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase")]
-struct Repository {
+pub(crate) struct Repository {
     #[serde(alias = "name")]
     name: String,
     #[serde(alias = "url")]
@@ -60,13 +60,15 @@ impl Repository {
 }
 
 async fn repositories(_: Admin, State(app): State<App>) -> ApiResult<Json<Vec<Repository>>> {
+    stored_repositories(&app).await.map(Json)
+}
+
+pub(crate) async fn stored_repositories(app: &App) -> ApiResult<Vec<Repository>> {
     let raw: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='repositories'")
             .fetch_optional(&app.db)
             .await?;
-    Ok(Json(
-        serde_json::from_str(raw.as_deref().unwrap_or("[]")).map_err(|_| UNAVAILABLE)?,
-    ))
+    serde_json::from_str(raw.as_deref().unwrap_or("[]")).map_err(|_| UNAVAILABLE)
 }
 
 async fn set_repositories(
@@ -74,6 +76,11 @@ async fn set_repositories(
     State(app): State<App>,
     Json(repos): Json<Vec<Repository>>,
 ) -> ApiResult<StatusCode> {
+    save_repositories(&app.db, &check_repositories(repos)?).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) fn check_repositories(repos: Vec<Repository>) -> ApiResult<Vec<Repository>> {
     if repos.len() > 16 {
         return Err(INVALID);
     }
@@ -86,11 +93,18 @@ async fn set_repositories(
             return Err(INVALID);
         }
     }
+    Ok(repos)
+}
+
+pub(crate) async fn save_repositories(
+    db: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+    repos: &[Repository],
+) -> sqlx::Result<()> {
     sqlx::query("INSERT OR REPLACE INTO settings VALUES ('repositories',?)")
         .bind(json!(repos).to_string())
-        .execute(&app.db)
+        .execute(db)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 struct Release {
@@ -341,4 +355,60 @@ async fn cancel(_: Admin, State(app): State<App>, Path(id): Path<String>) -> Api
         return Err(MISSING);
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Only installed, explicitly selected data descriptors can update automatically.
+/// Remote manifests are browse-only and no assemblies are downloaded or executed.
+pub(crate) async fn update_installed(app: &App) -> ApiResult<()> {
+    let selected: HashSet<_> = std::env::var("JFRS_PLUGIN_AUTO_UPDATE")
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|s| Uuid::parse_str(s).ok())
+        .map(|id| id.simple().to_string())
+        .collect();
+    if selected.is_empty() {
+        return Ok(());
+    }
+    let packages = catalog(Admin, app, false).await?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    for package in packages {
+        let Package::Local(releases) = package else {
+            continue;
+        };
+        let latest = &releases[0];
+        let id = &latest.descriptor.id;
+        if !selected.contains(id) || id == intro_skipper::ID || super::metadata::by_id(id).is_some()
+        {
+            continue;
+        }
+        let key = format!("dashboard:installed:{id}");
+        let current: Option<String> = sqlx::query_scalar(
+            "SELECT value FROM settings WHERE key=? AND NOT EXISTS (
+                SELECT 1 FROM settings WHERE key IN (?,?))",
+        )
+        .bind(&key)
+        .bind(format!("dashboard:pending:{id}"))
+        .bind(format!("dashboard:{id}:disabled"))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(current) = current else {
+            continue;
+        };
+        let plugin: Plugin = serde_json::from_str(&current).map_err(|_| UNAVAILABLE)?;
+        let version: Vec<u32> = plugin
+            .version
+            .split('.')
+            .map(str::parse)
+            .collect::<Result<_, _>>()
+            .map_err(|_| UNAVAILABLE)?;
+        if latest.number > version && latest.descriptor.name == plugin.name {
+            sqlx::query("UPDATE settings SET value=? WHERE key=?")
+                .bind(json!(latest.descriptor).to_string())
+                .bind(key)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
 }

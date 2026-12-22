@@ -97,6 +97,9 @@ pub(super) fn describe(dto: &mut Value, kind: &str) {
         dto["Name"] = json!("Theme Song");
     } else if kind == "Trailer" && name.to_ascii_lowercase().ends_with("-trailer") {
         dto["Name"] = json!("Trailer");
+        if dto["SortName"].is_string() {
+            dto["SortName"] = json!("trailer");
+        }
     }
 }
 
@@ -185,7 +188,9 @@ async fn related(
         Group::Parts => "kind='Part'",
     };
     let hidden = user.visible("entry.id", "?3");
-    let sql = format!("{COLUMNS}link.kind extra_kind,link.owner extra_owner,metadata.details metadata,{STREAMS}
+    let sql = format!("{COLUMNS}coalesce(progress.favorite,0) AS favorite,link.kind extra_kind,link.owner extra_owner,
+        (SELECT json_object('PremiereDate',m.summary->>'PremiereDate','ProductionYear',coalesce(m.summary->>'ProductionYear',e.year))
+            FROM entries e LEFT JOIN metadata m ON m.owner=e.id WHERE e.id=link.owner) extra_dates,metadata.details metadata,{STREAMS}
         FROM (SELECT child,owner,kind,position part_order FROM extras WHERE owner IN (SELECT value FROM json_each(?1)) AND {condition}) link
         JOIN entries entry ON entry.id=link.child JOIN items ON items.id=entry.id
         LEFT JOIN metadata ON metadata.owner=entry.id

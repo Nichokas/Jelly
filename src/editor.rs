@@ -324,9 +324,10 @@ async fn update(
         Target::Entry(item) => {
             let mut details = item.data()?;
             edit(&mut details, update)?;
-            metadata::store(&mut tx, &item.id, "manual", &item.fallback, details).await?;
+            metadata::store(&mut tx, &item.id, "manual", &item.fallback, details.clone()).await?;
+            crate::saver::save(&app, &mut tx, &item.id, &item.fallback, &details).await;
         }
-        Target::Entity(Entity { id, .. }) => {
+        Target::Entity(Entity { id, kind, name }) => {
             let mut details = providers::entity_details(&mut tx, &[&id])
                 .await?
                 .remove(&id)
@@ -336,6 +337,9 @@ async fn update(
                 fields.retain(|key, _| ENTITY_FIELDS.contains(&key.as_str()));
             }
             providers::store_entity(&mut tx, &id, &details).await?;
+            if matches!(kind.as_str(), "MusicAlbum" | "MusicArtist") {
+                crate::saver::save_music(&app, &mut tx, &id, &kind, &name, &details).await;
+            }
         }
     }
     tx.commit().await?;
@@ -346,6 +350,10 @@ async fn update(
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Refresh {
+    #[serde(alias = "MetadataRefreshMode")]
+    metadata_refresh_mode: Option<String>,
+    #[serde(alias = "ImageRefreshMode")]
+    image_refresh_mode: Option<String>,
     #[serde(alias = "ReplaceAllMetadata")]
     replace_all_metadata: bool,
     #[serde(alias = "ReplaceAllImages")]
@@ -358,11 +366,24 @@ async fn refresh(
     State(app): State<App>,
     Path(id): Path<String>,
     Query(query): Query<Refresh>,
-) -> ApiResult<StatusCode> {
-    if query.regenerate_trickplay {
-        return Err(ApiError(StatusCode::NOT_IMPLEMENTED));
+) -> crate::Reply<StatusCode> {
+    for (key, mode) in [
+        ("metadataRefreshMode", query.metadata_refresh_mode),
+        ("imageRefreshMode", query.image_refresh_mode),
+    ] {
+        if let Some(value) = mode
+            && !["None", "ValidationOnly", "Default", "FullRefresh"]
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(value.trim()))
+            && !matches!(value.trim().parse::<i32>(), Ok(0..=3))
+        {
+            return Err(crate::validation_error(key, &value));
+        }
     }
-    let item = Record::load(&mut *app.db.acquire().await?, &id).await?;
+    if query.regenerate_trickplay {
+        return Err(ApiError(StatusCode::NOT_IMPLEMENTED).into());
+    }
+    let item = Record::load(&mut *app.db.acquire().await.map_err(ApiError::from)?, &id).await?;
     scan::scan_with_reset(
         &app,
         query.replace_all_metadata.then_some(&item.id),

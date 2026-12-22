@@ -41,19 +41,55 @@ def run(check, directory):
             assert headers.get_content_type() == mime and data, query
             audio = probe(data)
             assert (audio['codec_name'], audio['sample_rate'], audio['channels']) == (codec, '44100', 1), query
+        # A direct-play profile that requires conversion still negotiates audio.
+        for query in ('container=mp4', 'container=MP4%7Caac'):
+            url = f"/Audio/{track['Id']}/universal?{query}"
+            headers, data = check.request(address, url, admin)
+            assert headers.get_content_type() == 'audio/mp4' and data[4:8] == b'ftyp'
+            assert probe(data)['codec_name'] == 'aac'
+
         # Jellyfin serves audio-only MP4 and MPEG-TS with video MIME types.
         # The OpenAPI response for this route declares only audio/*.
-        for container, mime in [('mp4', 'video/mp4'), ('ts', 'video/mp2t')]:
+        for url, mime in [
+            (path + '?container=mp4', 'video/mp4'),
+            (path + '?container=ts', 'video/mp2t'),
+            (f"/Audio/{track['Id']}/universal?transcodingContainer=mp4", 'video/mp4'),
+        ]:
             with closing(http.client.HTTPConnection(address, timeout=15)) as client:
-                client.request('GET', path + '?container=' + container, headers={'X-Emby-Token': admin})
+                client.request('GET', url, headers={'X-Emby-Token': admin})
                 response = client.getresponse()
                 assert response.status == 200 and response.headers.get_content_type() == mime
                 data = response.read()
                 assert probe(data)['codec_name'] == 'aac'
-                if container == 'mp4':
-                    assert data[4:8] == b'ftyp'
+                if mime == 'video/mp4':
+                    assert data[4:8] == b'ftyp' and response.getheader('Vary') == 'Accept'
                 else:
                     assert data[0] == data[188] == 0x47
+
+        for url in (path + '?container=mp4', f"/Audio/{track['Id']}/universal?transcodingContainer=mp4"):
+            for accept, mime in [
+                ('audio/mp4', 'audio/mp4'),
+                ('Audio/*, */*', 'audio/mp4'),
+                ('audio/mp4;q=0, audio/*', 'video/mp4'),
+                ('audio/*;q=0.2, video/mp4', 'video/mp4'),
+                ('video/mp4;q=0, audio/*;q=0.5', 'audio/mp4'),
+                ('*/*', 'video/mp4'),
+                ('audio/*;q=0, video/*;q=0', None),
+            ]:
+                method = 'GET' if accept == 'audio/mp4' else 'HEAD'
+                with closing(http.client.HTTPConnection(address, timeout=15)) as client:
+                    client.request(method, url, headers={'X-Emby-Token': admin, 'Accept': accept})
+                    response = client.getresponse()
+                    if mime is None:
+                        assert response.status == 406, accept
+                        continue
+                    assert response.status == 200 and response.headers.get_content_type() == mime, accept
+                    assert response.getheader('Vary') == 'Accept'
+                    data = response.read()
+                    if method == 'GET':
+                        assert data[4:8] == b'ftyp' and probe(data)['codec_name'] == 'aac'
+                    else:
+                        assert not data
 
         _, data = get('audioCodec=mp3&audioBitRate=64000&startTimeTicks=10000000')
         assert int(probe(data)['bit_rate']) == 64000

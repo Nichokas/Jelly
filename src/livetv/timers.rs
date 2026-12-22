@@ -12,7 +12,7 @@
 //! accounts. Only administrators can create, change or cancel them.
 
 use super::{
-    bad, boolean, date, iso,
+    SERVICE, bad, boolean, date, iso,
     options::Options,
     program_dto, recorder, result, uuid,
     xmltv::{self, Guide, Program},
@@ -105,7 +105,9 @@ CREATE TABLE IF NOT EXISTS livetv_recordings(
 CREATE INDEX IF NOT EXISTS livetv_recordings_series ON livetv_recordings(series_timer_id);
 ";
 
-const SERVICE: &str = "Jelly";
+// Jellyfin uses the GUID of the UTF-16LE MD5 of "emby4" for an unsaved series timer
+// (built-in service name, empty external ID, internal version 4).
+const DEFAULT_SERIES_ID: &str = "eb075d6a62e2edc6b764a304633d33c0";
 const NO_CHANNEL: &str = "00000000000000000000000000000000";
 const KEEP_UNTIL: [&str; 4] = [
     "UntilDeleted",
@@ -491,16 +493,13 @@ fn day_names(days: &str) -> Vec<&'static str> {
 fn series_dto(app: &App, guide: &Guide, row: &SeriesRow) -> Value {
     let channel = row.channel_id.as_deref().unwrap_or(NO_CHANNEL);
     let mut dto = json!({
-        "Type": "SeriesTimer", "ServerId": app.server_id, "ServiceName": SERVICE,
+        "Id": row.id, "Type": "SeriesTimer", "ServerId": app.server_id, "ServiceName": SERVICE,
         "ChannelId": channel,
         "StartDate": iso(timestamp(row.start_at)), "EndDate": iso(timestamp(row.end_at)),
         "RecordAnyTime": row.record_any_time, "RecordAnyChannel": row.record_any_channel,
         "RecordNewOnly": row.record_new_only, "SkipEpisodesInLibrary": row.skip_in_library,
         "KeepUpTo": row.keep_up_to, "Days": day_names(&row.days), "ImageTags": {},
     });
-    if !row.id.is_empty() {
-        dto["Id"] = json!(row.id);
-    }
     if !row.name.is_empty() {
         dto["Name"] = json!(row.name);
     }
@@ -693,16 +692,18 @@ pub async fn series_name(app: &App, id: &str) -> ApiResult<Option<String>> {
     Ok(name.map(|name| name.to_lowercase()))
 }
 
-async fn load_timer(app: &App, id: &str) -> ApiResult<TimerRow> {
-    let id = uuid(id).map_err(|_| not_found())?;
+async fn load_timer(app: &App, id: &str) -> ApiResult<Option<TimerRow>> {
+    let Ok(id) = uuid(id) else {
+        return Ok(None);
+    };
     sqlx::query_as(&format!(
         "SELECT {TIMER_COLUMNS} FROM livetv_timers
          WHERE id = ? AND NOT cancelled AND status != 'Completed'"
     ))
     .bind(id)
     .fetch_optional(&app.db)
-    .await?
-    .ok_or_else(not_found)
+    .await
+    .map_err(Into::into)
 }
 
 async fn load_series(app: &App, id: &str) -> ApiResult<SeriesRow> {
@@ -751,11 +752,11 @@ async fn timers(State(app): State<App>, RawQuery(query): RawQuery) -> ApiResult<
     Ok(result(items.len(), 0, items))
 }
 
-async fn timer(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn timer(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Option<Value>>> {
     let guide = xmltv::load(&app).await;
     let marks = marks(&app, &guide).await?;
     let row = load_timer(&app, &id).await?;
-    Ok(Json(timer_dto(&app, &guide, &marks, &row)))
+    Ok(Json(row.map(|row| timer_dto(&app, &guide, &marks, &row))))
 }
 
 async fn create_timer(
@@ -851,7 +852,7 @@ async fn update_timer(
     require_manager(&app, &user)?;
     let body = Body::parse(body)?;
     schema(&app).await?;
-    let row = load_timer(&app, &id).await?;
+    let row = load_timer(&app, &id).await?.ok_or_else(not_found)?;
     let r = body.recording(&row.recording)?;
     sqlx::query(
         "UPDATE livetv_timers SET priority = ?, pre_padding = ?, post_padding = ?,
@@ -878,7 +879,7 @@ async fn cancel_timer(
 ) -> ApiResult<StatusCode> {
     require_manager(&app, &user)?;
     schema(&app).await?;
-    let row = load_timer(&app, &id).await?;
+    let row = load_timer(&app, &id).await?.ok_or_else(not_found)?;
     // Cancelling a recording in progress stops it and keeps what it captured, as in Jellyfin.
     recorder::stop(&row.id);
     // A series timer's airing keeps a hidden row so the guide refresh does not restore it.
@@ -904,7 +905,7 @@ async fn configured(app: &App) -> ApiResult<Recording> {
 /// The series timer a client starts from, filled from a guide program when one is named.
 fn default_series(guide: &Guide, program: Option<&Program>, recording: Recording) -> SeriesRow {
     let mut row = SeriesRow {
-        id: String::new(),
+        id: DEFAULT_SERIES_ID.into(),
         name: String::new(),
         channel_id: None,
         program_id: None,
@@ -930,11 +931,15 @@ fn default_series(guide: &Guide, program: Option<&Program>, recording: Recording
     row
 }
 
-async fn defaults(State(app): State<App>, RawQuery(query): RawQuery) -> ApiResult<Json<Value>> {
+async fn defaults(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    RawQuery(query): RawQuery,
+) -> ApiResult<Json<Value>> {
     let pairs: Vec<(String, String)> =
         serde_urlencoded::from_str(query.as_deref().unwrap_or("")).map_err(|_| bad())?;
     let guide = xmltv::load(&app).await;
-    // Like Jellyfin, an unknown program yields the plain defaults.
+    // An unknown program falls back to the plain defaults.
     let program = pairs
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case("programId"))
@@ -942,6 +947,27 @@ async fn defaults(State(app): State<App>, RawQuery(query): RawQuery) -> ApiResul
         .and_then(|id| find_program(&guide, &id));
     let row = default_series(&guide, program, configured(&app).await?);
     let mut dto = series_dto(&app, &guide, &row);
+    // Jellyfin searches the library without a title filter for plain defaults.
+    let mut images = sqlx::QueryBuilder::new(
+        "SELECT e.id, i.tag FROM entries e JOIN item_images i ON i.owner = e.id
+         WHERE e.kind = 'Series' AND i.image_type = 'Primary' AND i.image_index = 0",
+    );
+    if let Some(program) = program {
+        images
+            .push(" AND e.name = ")
+            .push_bind(&program.title)
+            .push(" COLLATE NOCASE");
+    }
+    crate::access::restrict(&mut images, user.hidden(), "e.id");
+    images.push(" ORDER BY e.name COLLATE NOCASE, e.id LIMIT 1");
+    if let Some((id, tag)) = images
+        .build_query_as::<(String, String)>()
+        .fetch_optional(&app.db)
+        .await?
+    {
+        dto["ParentPrimaryImageItemId"] = json!(id);
+        dto["ParentPrimaryImageTag"] = json!(tag);
+    }
     if let Some(overview) = program.and_then(|p| p.overview.as_ref()) {
         dto["Overview"] = json!(overview);
     }

@@ -23,7 +23,10 @@ def run(check, directory):
         return request(address, '/QuickConnect/Initiate', method='POST', Authorization=client(device))
 
     def connect(address, secret, status=200):
-        return request(address, '/QuickConnect/Connect?secret=' + secret, status=status)
+        result = request(address, '/QuickConnect/Connect?secret=' + secret, status=status)
+        if status == 404:
+            assert result == 'Unknown secret'
+        return result
 
     def authorize(address, token, code, user=None, status=200):
         path = '/QuickConnect/Authorize?code=' + code + (f'&userId={user}' if user else '')
@@ -41,7 +44,7 @@ def run(check, directory):
         assert request(address, '/QuickConnect/Enabled') is False
         request(address, '/QuickConnect/Initiate', method='POST', Authorization=client('tv'), status=401)
         connect(address, 'unknown', status=401)
-        authorize(address, viewer, '123456', status=403)
+        authorize(address, viewer, '123456', status=401)
         sign_in(address, 'unknown', 'tv', status=401)
 
     with check.server(directory, guest_password, 'guest') as (address, _):
@@ -139,3 +142,30 @@ def run(check, directory):
         assert authorize(address, guest, other['Code']) is True
         assert sign_in(address, other['Secret'], 'tv-8')['User']['Id'] == guest_id
         assert sign_in(address, pending['Secret'], 'tv-7')['User']['Id'] != guest_id
+
+    system = '/System/Configuration'
+    with check.server(directory, new_password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        owner = check.login(address, new_password)
+        form = request(address, system, owner)
+        assert form['QuickConnectAvailable'] is False
+        request(address, system, owner, data=dict(form, QuickConnectAvailable=True, ServerName='TV'), status=204)
+        assert request(address, '/QuickConnect/Enabled') is True
+        pending = initiate(address, 'tv-9')
+        assert authorize(address, owner, pending['Code']) is True
+
+    with check.server(directory, new_password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        owner = check.login(address, new_password)
+        saved = request(address, system, owner)
+        assert saved['QuickConnectAvailable'] is True and saved['ServerName'] == 'TV'
+        assert connect(address, pending['Secret'])['Authenticated'] is True
+        request(address, system, owner, data={'QuickConnectAvailable': False}, status=204)
+        connect(address, pending['Secret'], status=401)
+        request(address, system, owner, data={'QuickConnectAvailable': True}, status=204)
+        connect(address, pending['Secret'], status=404)
+        sign_in(address, pending['Secret'], 'tv-9', status=401)
+
+    with check.server(directory, new_password, settings={'JFRS_ADMIN': '1', 'JFRS_QUICKCONNECT': '0'}) as (address, _):
+        owner = check.login(address, new_password)
+        assert request(address, system, owner)['QuickConnectAvailable'] is False
+        request(address, system, owner, data={'QuickConnectAvailable': True}, status=400)
+        assert request(address, '/QuickConnect/Enabled') is False
