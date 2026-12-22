@@ -22,7 +22,8 @@ Environment=JFRS_TRANSCODE=1
 # Provider keys, such as JFRS_TMDB_TOKEN. Keep the file readable by root only.
 EnvironmentFile=-/etc/jelly/env
 # At boot Jellyfin starts too. It ignores a stop until it has started, and answers 503 here until then.
-ExecStartPre=/bin/sh -c 'for i in $(seq 60); do curl -fs -o /dev/null http://127.0.0.1:8096/System/Info/Public && sleep 5 && break; sleep 2; done'
+# If it never gets there, this unit fails and leaves it alone.
+ExecStartPre=/bin/sh -c 'for i in $(seq 60); do curl -fs -o /dev/null http://127.0.0.1:8096/System/Ping && sleep 5 && exit 0; sleep 2; done; exit 1'
 ExecStart=/opt/jelly/jellyup trial --instance systemd:jellyfin.service --jelly /opt/jelly/jelly \
 	--state /var/lib/jelly --import-from /var/lib/jellyfin /etc/jellyfin \
 	--hold /run/jelly/active --yes-stop-original
