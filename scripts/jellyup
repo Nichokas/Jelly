@@ -144,8 +144,9 @@ def orphans(jelly, state):
         if not entry.name.isdigit():
             continue
         try:
-            if (entry / 'cwd').resolve() == state and jelly in (
-                    entry / 'cmdline').read_bytes().decode(errors='replace').split('\0'):
+            # The program itself, or a script and its interpreter. jellyup names Jelly further on.
+            program = (entry / 'cmdline').read_bytes().decode(errors='replace').split('\0')[:2]
+            if jelly in program and (entry / 'cwd').resolve() == state:
                 yield int(entry.name)
         except OSError:
             continue

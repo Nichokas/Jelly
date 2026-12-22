@@ -121,7 +121,9 @@ class Rig:
     def start(self, state, *extra, instance='systemd:jellyfin.service', mode='ok', **env):
         argv = [sys.executable, str(JELLYUP), 'trial', '--instance', instance, '--jelly', str(self.jelly),
                 '--state', str(state), '--bind', f'127.0.0.1:{free_port()}', '--interval', '.3', *extra]
-        return subprocess.Popen(argv, env=dict(self.env, FAKE_JELLY_MODE=mode, **env),
+        # The service runs jellyup inside the state directory, as Jelly itself does.
+        state.mkdir(mode=0o700, exist_ok=True)
+        return subprocess.Popen(argv, cwd=state, env=dict(self.env, FAKE_JELLY_MODE=mode, **env),
                                 stderr=subprocess.PIPE, text=True)
 
     def trial(self, state, *extra, **options):
