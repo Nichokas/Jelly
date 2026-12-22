@@ -127,7 +127,7 @@ The next `jellyup trial` with the same `--state` also restores the original befo
 
 ## Keep Jelly running
 
-The files in [scripts/systemd](../scripts/systemd) run a trial without an end as a service. Jelly runs under its own account. That account may stop and start `jellyfin.service` and has no other rights. After a failure Jellyfin serves again, and Jelly waits until you start the service or the machine reboots.
+The files in [scripts/systemd](../scripts/systemd) run a trial without an end as a service. Jelly runs under its own account. That account may stop and start `jellyfin.service` and has no other rights. After a failure Jellyfin serves again, and Jelly waits until you start the service or the machine reboots. To rehearse that, kill the Jelly process and check that Jellyfin answers.
 
 Edit both media paths in `jelly.service` first. Then install the files as root.
 
