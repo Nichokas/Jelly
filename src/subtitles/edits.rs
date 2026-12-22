@@ -121,31 +121,78 @@ pub(super) async fn save(
     if !convert(&text, "srt", Timing::default())?.contains(" --> ") {
         return Err(INVALID);
     }
-    let stream = json!({
-        "Type":"Subtitle","Codec":codec,"Language":language,
-        "DisplayTitle":language,"IsExternal":true, "IsDefault":false,
-        "IsForced":upload.is_forced,"IsHearingImpaired":upload.is_hearing_impaired,
-        "IsTextSubtitleStream":true,"SupportsExternalStream":true,
-        "DeliveryMethod":"External","IsExternalUrl":false
-    })
-    .to_string();
+    let flags = (upload.is_forced, upload.is_hearing_impaired);
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     if missing_only && has_language(&mut *tx, &owner, &language).await? {
         return Ok(StatusCode::NO_CONTENT);
     }
+    insert(&mut tx, &owner, &codec, &language, flags, &text).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn insert(
+    db: &mut SqliteConnection,
+    owner: &str,
+    codec: &str,
+    language: &str,
+    (forced, impaired): (bool, bool),
+    text: &str,
+) -> ApiResult<()> {
+    let stream = json!({
+        "Type":"Subtitle","Codec":codec,"Language":language,
+        "DisplayTitle":language,"IsExternal":true, "IsDefault":false,
+        "IsForced":forced,"IsHearingImpaired":impaired,
+        "IsTextSubtitleStream":true,"SupportsExternalStream":true,
+        "DeliveryMethod":"External","IsExternalUrl":false
+    })
+    .to_string();
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO subtitle_uploads(owner,stream,content)
          SELECT id,?,? FROM items WHERE id=? AND kind='Movie' RETURNING id",
     )
     .bind(&stream)
     .bind(text)
-    .bind(&owner)
-    .fetch_optional(&mut *tx)
+    .bind(owner)
+    .fetch_optional(&mut *db)
     .await?
     .ok_or(MISSING)?;
-    index(&mut tx, id, &owner, &stream).await?;
+    index(db, id, owner, &stream).await?;
+    Ok(())
+}
+
+/// Adds a subtitle another server downloaded. False when Jelly already has it, `None` when Jelly
+/// cannot read it.
+pub(crate) async fn import(
+    app: &App,
+    owner: &str,
+    codec: &str,
+    language: &str,
+    flags: (bool, bool),
+    text: String,
+) -> anyhow::Result<Option<bool>> {
+    if !convert(&text, "srt", Timing::default()).is_ok_and(|text| text.contains(" --> ")) {
+        return Ok(None);
+    }
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM subtitle_uploads WHERE owner=? AND content=?)",
+    )
+    .bind(owner)
+    .bind(&text)
+    .fetch_one(&mut *tx)
+    .await?;
+    if known {
+        return Ok(Some(false));
+    }
+    if insert(&mut tx, owner, codec, language, flags, &text)
+        .await
+        .is_err()
+    {
+        return Ok(None);
+    }
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Some(true))
 }
 
 async fn remove(

@@ -224,7 +224,37 @@ struct Credentials {
     pw: String,
 }
 
+/// Jellyfin 12.4 stores `$PBKDF2-SHA512$iterations=N$<salt>$<hash>`, salt and hash in hex.
+const JELLYFIN_HASH: &str = "$PBKDF2-SHA512$iterations=";
+
+fn jellyfin_hash(hash: &str) -> Option<(u32, Vec<u8>, Vec<u8>)> {
+    let hex = |text: &str| -> Option<Vec<u8>> {
+        (!text.is_empty() && text.len().is_multiple_of(2) && text.is_ascii()).then_some(())?;
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
+            .collect()
+    };
+    let mut parts = hash.strip_prefix(JELLYFIN_HASH)?.split('$');
+    let rounds = parts
+        .next()?
+        .parse()
+        .ok()
+        .filter(|n| (1..=10_000_000).contains(n))?;
+    let (salt, digest) = (hex(parts.next()?)?, hex(parts.next()?)?);
+    (parts.next().is_none() && digest.len() >= 32).then_some((rounds, salt, digest))
+}
+
 fn password_matches(password: &str, hash: &str) -> Result<bool, Error> {
+    if let Some((rounds, salt, digest)) = jellyfin_hash(hash) {
+        let mut found = vec![0; digest.len()];
+        pbkdf2::pbkdf2_hmac::<sha2::Sha512>(password.as_bytes(), &salt, rounds, &mut found);
+        let difference = found
+            .iter()
+            .zip(&digest)
+            .fold(0, |all, (a, b)| all | (a ^ b));
+        return Ok(difference == 0);
+    }
     match Argon2::default().verify_password(password.as_bytes(), &PasswordHash::new(hash)?) {
         Ok(()) => Ok(true),
         Err(Error::Password) => Ok(false),
@@ -238,11 +268,99 @@ fn hash_password(password: &str) -> Result<String, Error> {
         .to_string())
 }
 
-pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        !username.trim().is_empty() && !password.is_empty(),
-        "Missing credentials"
-    );
+pub struct ImportedAccount {
+    pub id: String,
+    pub created: bool,
+    pub usable_password: bool,
+}
+
+/// Adds a Jellyfin account with its id, so sign-ins and history keep pointing at it. An account
+/// that already has the id or the name is left alone.
+pub async fn import_account(
+    db: &mut SqliteConnection,
+    id: &str,
+    name: &str,
+    password: Option<&str>,
+    policy: &Value,
+    configuration: &Value,
+    last_login: Option<i64>,
+) -> anyhow::Result<ImportedAccount> {
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM users WHERE id=?1 OR name=?2 ORDER BY id<>?1 LIMIT 1")
+            .bind(id)
+            .bind(name)
+            .fetch_optional(&mut *db)
+            .await?;
+    if let Some(id) = existing {
+        return Ok(ImportedAccount {
+            id,
+            created: false,
+            usable_password: true,
+        });
+    }
+    let stored = password.filter(|hash| !hash.is_empty());
+    let usable_password = stored.is_none_or(|hash| jellyfin_hash(hash).is_some());
+    let hash = match stored {
+        Some(hash) if usable_password => hash.to_owned(),
+        // Nobody knows this password, so an administrator has to set a new one.
+        Some(_) => hash_password(&Uuid::new_v4().to_string())?,
+        // Jellyfin signs this account in with an empty password.
+        None => hash_password("")?,
+    };
+    users::import(db, id, name, &hash, policy, configuration, last_login).await?;
+    Ok(ImportedAccount {
+        id: id.to_owned(),
+        created: true,
+        usable_password,
+    })
+}
+
+/// Keeps a client signed in with the token Jellyfin gave it. Jellyfin sign-ins do not expire.
+pub async fn import_session(
+    db: &mut SqliteConnection,
+    user_id: &str,
+    token: &str,
+    [device_id, device, client, version]: [&str; 4],
+    last_activity: Option<i64>,
+) -> sqlx::Result<String> {
+    let id = Uuid::new_v4().simple().to_string();
+    sqlx::query(
+        "INSERT INTO sessions(id,token_hash,user_id,expires_at,device_id,device_name,client,version,last_activity)
+         VALUES (?,?,?,253402300799,?,?,?,?,?)",
+    )
+    .bind(&id)
+    .bind(Sha256::digest(token.as_bytes()).to_vec())
+    .bind(user_id)
+    .bind(device_id)
+    .bind(device)
+    .bind(client)
+    .bind(version)
+    .bind(last_activity)
+    .execute(db)
+    .await?;
+    Ok(id)
+}
+
+/// Keeps an API key. Jelly keys act for an administrator, as `keys::create` does.
+pub async fn import_key(
+    db: &mut SqliteConnection,
+    owner: &str,
+    name: &str,
+    token: &str,
+    created: Option<i64>,
+) -> sqlx::Result<()> {
+    let device = Uuid::new_v4().simple().to_string();
+    let client = [device.as_str(), "API key", name, ""];
+    let session = import_session(db, owner, token, client, created).await?;
+    sqlx::query("INSERT INTO app_keys(session_id,created) VALUES (?,coalesce(?,unixepoch()))")
+        .bind(session)
+        .bind(created)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn migrate(db: &SqlitePool) -> anyhow::Result<()> {
     let mut transaction = db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS users (
@@ -286,6 +404,24 @@ pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Re
         .await?;
     quick_connect::migrate(&mut transaction).await?;
     users::migrate(&mut transaction).await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+/// Whether an administrator can sign in without `JFRS_PASSWORD`, as after an import.
+pub async fn has_administrator(db: &SqlitePool) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE is_admin AND NOT is_disabled)")
+        .fetch_one(db)
+        .await
+}
+
+/// Provisions the `JFRS_USER` account.
+pub async fn init(db: &SqlitePool, username: &str, password: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !username.trim().is_empty() && !password.is_empty(),
+        "Missing credentials"
+    );
+    let mut transaction = db.begin_with("BEGIN IMMEDIATE").await?;
     let existing: Option<String> =
         sqlx::query_scalar("SELECT password_hash FROM users WHERE name = ?")
             .bind(username)
@@ -674,6 +810,41 @@ fn local_wizard(request: &Request, peer: SocketAddr) -> bool {
         .is_none_or(|origin| origin.as_bytes() == format!("http://{host}").as_bytes())
 }
 
+/// Media routes Jellyfin 12.4 serves without credentials. Native clients give these URLs to
+/// image loaders and players that send no token. Listings, downloads and conversion stay closed.
+fn public_media(request: &Request) -> bool {
+    if !matches!(*request.method(), Method::GET | Method::HEAD) {
+        return false;
+    }
+    let path: Vec<&str> = request.uri().path().split('/').skip(1).collect();
+    match path.as_slice() {
+        ["UserImage"] => true,
+        [
+            "Items" | "Artists" | "Genres" | "MusicGenres" | "Persons" | "Studios",
+            _,
+            "Images",
+            rest @ ..,
+        ] => matches!(rest.len(), 1 | 2 | 8),
+        ["Videos" | "Audio", _, resource] => {
+            *resource == "stream" || resource.starts_with("stream.")
+        }
+        ["Videos", _, _, "Subtitles", rest @ ..] => {
+            matches!(rest.len(), 2 | 3)
+                && rest.last().is_some_and(|name| name.starts_with("Stream."))
+        }
+        ["Videos", _, _, "Attachments", _] => true,
+        _ => false,
+    }
+}
+
+async fn as_guest(mut request: Request, next: Next) -> ApiResult<Response> {
+    if let Some(response) = crate::validation::validate_identifiers(&request) {
+        return Ok(response);
+    }
+    request.extensions_mut().insert(User::guest());
+    Ok(next.run(request).await)
+}
+
 pub async fn require(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -714,6 +885,9 @@ pub async fn require(
             request.extensions_mut().insert(Setup);
             return Ok(next.run(request).await);
         }
+        if public_media(&request) {
+            return as_guest(request, next).await;
+        }
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     };
     let token = match &credential {
@@ -732,7 +906,7 @@ pub async fn require(
             key,
         ),
     };
-    let mut user = sqlx::query_as::<_, User>(&format!(
+    let user = sqlx::query_as::<_, User>(&format!(
         "SELECT users.id, users.name, sessions.id AS session_id,
             COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
             users.is_admin AS admin, users.environment AS operator, users.allow_downloads AS downloads,
@@ -742,8 +916,14 @@ pub async fn require(
     ))
     .bind(Sha256::digest(key).to_vec())
     .fetch_optional(&app.db)
-    .await?
-    .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
+    .await?;
+    let Some(mut user) = user else {
+        // Jellyfin ignores a bad token on these routes, such as one from an ended session.
+        if public_media(&request) {
+            return as_guest(request, next).await;
+        }
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    };
     if !user.grants.remote_access && !crate::in_network(peer.ip().to_canonical()) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
@@ -815,6 +995,24 @@ pub async fn require(
 }
 
 impl User {
+    /// Whoever requests `public_media` without a session. It can read original files only.
+    fn guest() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            session_id: String::new(),
+            stale: false,
+            admin: false,
+            operator: false,
+            downloads: false,
+            audio_transcoding: false,
+            video_transcoding: false,
+            limits: crate::access::Limits::default(),
+            grants: users::Grants::playback_only(),
+            hidden: None,
+        }
+    }
+
     /// Resolve an optional counts target without borrowing the administrator's
     /// visibility or session. A missing target stays scoped to the caller.
     pub(crate) async fn counts_user(self, app: &App, id: Uuid) -> ApiResult<Self> {
@@ -1018,5 +1216,21 @@ impl Permission for SubtitleManagement {
 impl Permission for LyricManagement {
     fn granted(user: &User, app: &App) -> bool {
         user.manages_lyrics(app)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::password_matches;
+
+    #[test]
+    fn jellyfin_password_hashes_verify() {
+        let hash = "$PBKDF2-SHA512$iterations=210000$00112233445566778899AABBCCDDEEFF$ACF3BD4819F02DFCD36E0A74A1DC56C3DC6CC3FD6350523E4F9A5988B12B99438F8409C1C75C5E22A7E69A3B17D39FD0ECE75662CFB37C0DB67523589AB2A994";
+        assert!(password_matches("contraseña", hash).unwrap());
+        assert!(!password_matches("contrasena", hash).unwrap());
+        assert!(!password_matches("", hash).unwrap());
+        // A damaged hash is an error, never a match.
+        assert!(password_matches("contraseña", &hash[..60]).is_err());
+        assert!(password_matches("", "$PBKDF2-SHA512$iterations=210000$$").is_err());
     }
 }

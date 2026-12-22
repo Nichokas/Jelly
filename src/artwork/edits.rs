@@ -129,7 +129,7 @@ impl Blob {
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
     }
 
-    fn parse(body: &[u8]) -> ApiResult<Self> {
+    pub fn parse(body: &[u8]) -> ApiResult<Self> {
         let data = match image::guess_format(body) {
             Ok(_) => body.to_vec(),
             Err(_) => base64(body).ok_or(BAD_REQUEST)?,

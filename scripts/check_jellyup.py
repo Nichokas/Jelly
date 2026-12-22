@@ -50,6 +50,13 @@ FAKE_JELLY = r'''#!/usr/bin/env python3
 import http.server, json, os, sys, threading, time
 mode = os.environ['FAKE_JELLY_MODE']
 assert 'JFRS_NFO_SAVER' not in os.environ
+if sys.argv[1:2] == ['import']:
+    assert 'JFRS_PASSWORD' not in os.environ
+    services = json.load(open(os.environ['FAKE_STATE']))
+    running = services['systemctl']['jellyfin.service'] == 'active'
+    services['log'].append(' '.join(sys.argv[1:]) + (' beside' if running else ' after'))
+    json.dump(services, open(os.environ['FAKE_STATE'], 'w'))
+    sys.exit(mode == 'import-breaks' or (mode == 'late-import-breaks' and not running))
 json.dump({'cwd': os.getcwd(), 'db': os.environ['JFRS_DB'], 'reports': os.environ['JELLY_REPORT_DIR']},
           open(os.environ['FAKE_JELLY_SEEN'], 'w'))
 if mode == 'crash':
@@ -211,6 +218,24 @@ def main():
         assert rig.services()['log'] == ['systemctl stop jellyfin.service', 'systemctl start jellyfin.service']
         assert rig.services()['systemctl']['jellyfin.service'] == 'active'
 
+        # An import runs beside the original and again once it has stopped. The hold file spans the trial.
+        copy = ('--yes-stop-original', '--import-from', '/data', '/config')
+        hold = root / 'hold'
+        state = rig.reset()
+        proc = rig.start(state, *copy, '--hold', str(hold), '--duration', '2', JFRS_PASSWORD='')
+        deadline = time.monotonic() + 20
+        while not hold.exists():
+            assert time.monotonic() < deadline and proc.poll() is None
+            time.sleep(.05)
+        _, err = proc.communicate(timeout=60)
+        assert proc.returncode == 0 and not hold.exists(), err
+        assert rig.services()['log'] == ['import /data /config beside', 'systemctl stop jellyfin.service',
+                                         'import /data /config after', 'systemctl start jellyfin.service'], err
+        state = rig.reset()
+        code, err = rig.trial(state, *copy, mode='import-breaks')
+        assert code != 0 and rig.services()['log'] == ['import /data /config beside'], err
+        expect_failure(rig, 'import-failed', 'late-import-breaks', *copy)
+
         # Ctrl-C ends the trial and restores without a failure record.
         state = rig.reset()
         proc = rig.start(state, '--yes-stop-original')
@@ -237,10 +262,13 @@ def main():
         while not marker.exists() or 'jelly_pid' not in marker.read_text():
             assert time.monotonic() < deadline
             time.sleep(.1)
-        orphan = json.loads((state / 'cutover.json').read_text())['jelly_pid']
+        saved = json.loads(marker.read_text())
+        orphan = saved.pop('jelly_pid')
         proc.kill()
         proc.wait()  # The orphan Jelly still holds the stderr pipe, so do not read to EOF.
         proc.stderr.close()
+        # The trial can die between starting Jelly and saving its pid.
+        marker.write_text(json.dumps(saved))
         assert rig.services()['systemctl']['jellyfin.service'] == 'inactive'
         subprocess.run([sys.executable, str(JELLYUP), 'restore', '--state', str(state)], env=rig.env, check=True,
                        capture_output=True)
@@ -266,7 +294,7 @@ def main():
         state = rig.reset(systemd='inactive')
         code, err = rig.trial(state, '--yes-stop-original')
         assert code != 0 and 'not running' in err and rig.services()['log'] == [], err
-    print('PASS: jellyup detect, timed trial, docker, five failure kinds, stop failure, Ctrl-C, killed trial, refusals')
+    print('PASS: jellyup detect, timed trial, docker, import, six failure kinds, stop failure, Ctrl-C, killed trial, refusals')
 
 
 if __name__ == '__main__':

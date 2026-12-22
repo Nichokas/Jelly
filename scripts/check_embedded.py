@@ -81,8 +81,7 @@ def run(check, directory):
         playback = get(f'/Items/{video}/PlaybackInfo')['MediaSources'][0]['MediaStreams']
         assert playback == tracks == get(f'/Items/{video}')['MediaStreams']
 
-        check.request(address, url(eng), status=401)
-        check.request(address, url(eng) + '?api_key=wrong', status=401)
+        assert check.request(address, url(eng))[1] == check.request(address, url(eng) + '?api_key=wrong')[1]
         srt = text(base + '2/Stream.srt')
         assert srt.replace('\r\n', '\n') == (
             '1\n00:00:01,500 --> 00:00:03,000\nHello\n\n'

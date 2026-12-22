@@ -406,6 +406,13 @@ async fn update(
     apply(&app, changes).await
 }
 
+/// Saves one setting from another server. False when Jelly has no such value.
+pub async fn import(app: &App, key: &str, value: Value) -> bool {
+    let mut change = serde_json::Map::new();
+    change.insert(key.to_owned(), value);
+    apply(app, Value::Object(change)).await.is_ok()
+}
+
 async fn apply(app: &App, changes: Value) -> ApiResult<StatusCode> {
     let invalid = ApiError(StatusCode::BAD_REQUEST);
     let Some(fields) = changes.as_object() else {

@@ -295,4 +295,5 @@ Login with lower-case `username` (Kodi), unquoted and percent-encoded `Authoriza
 - Infuse is inferred except for the captured requests. Its progress reports and socket use are guesses.
 - Android's home and browse requests stand in for Jellyfin Web, which PORTING.md already covers. The native part is playback.
 - The media has no music, Live TV, collections or external subtitles. No step requests images.
+- The replays add the token to every stream URL. On December 22 a request without credentials showed that Jellyfin 12.4 serves artwork, original files, attachments and subtitles to anyone, while Jelly answered 401. Clients that rely on this would have shown no posters. Jelly now answers like Jellyfin, and `check.py` covers it.
 - Until B1–B7 are fixed, a real Android TV or Kodi stops at sign-in or setup. The later steps show what would come next, not what a user sees today.

@@ -388,7 +388,7 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     }
     for images in found.values() {
         for image in images {
-            super::analyze_local(&app.media_dir, &image.path, &image.tag).await;
+            super::analyze_local(app, &image.path, &image.tag).await;
         }
     }
     let tag = |wanted: &(Kind, String), image: &str| {

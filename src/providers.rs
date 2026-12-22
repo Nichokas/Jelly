@@ -12,7 +12,7 @@ mod music;
 mod omdb;
 mod options;
 mod people;
-mod remote;
+pub(crate) mod remote;
 mod search;
 mod similar;
 mod studios;
@@ -705,7 +705,7 @@ async fn download(
 }
 
 /// The tag of downloaded image bytes, which changes with the content.
-fn tag(bytes: &[u8]) -> String {
+pub(crate) fn tag(bytes: &[u8]) -> String {
     Uuid::new_v5(&Uuid::NAMESPACE_URL, bytes)
         .simple()
         .to_string()

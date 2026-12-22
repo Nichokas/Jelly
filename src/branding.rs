@@ -84,6 +84,25 @@ async fn configuration(State(app): State<App>) -> ApiResult<Json<Branding>> {
     Ok(Json(options.unwrap_or_default()))
 }
 
+/// Saves the branding of another server.
+pub async fn import(
+    db: &sqlx::SqlitePool,
+    login_disclaimer: Option<String>,
+    custom_css: Option<String>,
+    splashscreen_enabled: bool,
+) -> anyhow::Result<()> {
+    let options = Branding {
+        login_disclaimer,
+        custom_css,
+        splashscreen_enabled,
+    };
+    sqlx::query("INSERT OR REPLACE INTO settings VALUES ('branding', ?)")
+        .bind(serde_json::to_string(&options)?)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 async fn update(
     _: Admin,
     State(app): State<App>,

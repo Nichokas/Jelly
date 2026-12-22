@@ -47,7 +47,7 @@ def run(check, directory):
         png(f'/0/{tag}/Png/0/24/0/0', (16, 24))
 
         long_path = f'{url}/0/{tag}/Jpg/32/48/0/0'
-        check.request(address, long_path, status=401)
+        assert check.request(address, long_path)[0]['Content-Type'] == 'image/jpeg'
         head, empty = check.request(address, long_path + '?api_key=' + token, method='HEAD')
         headers, jpg = check.request(address, long_path, Cookie=cookie)
         assert headers['Content-Type'] == 'image/jpeg' and jpg.startswith(b'\xff\xd8\xff')
