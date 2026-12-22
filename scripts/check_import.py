@@ -15,6 +15,7 @@ import os
 import secrets
 import shutil
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -246,6 +247,17 @@ def run(root, original, jelly):
         state = provision(address, media, root)
         before = {path: path.stat().st_mtime_ns for path in (folder / 'data').rglob('*') if path.is_file()
                   and 'jellyfin.db' in path.name}
+        # A run that fails after the accounts still brings the settings when it is repeated.
+        damaged = root / 'damaged'
+        damaged.mkdir()
+        (damaged / 'system.xml').write_text('<ServerConfiguration>')
+        retry = {'cwd': state_folder, 'env': env | {'JFRS_DB': str(root / 'retry.db')}, 'capture_output': True}
+        failed = subprocess.run([jelly, 'import', folder / 'data', damaged], **retry)
+        assert failed.returncode == 1 and b'Invalid system.xml' in failed.stderr, failed.stderr
+        again = subprocess.run([jelly, 'import', folder / 'data', folder / 'config'], **retry)
+        assert again.returncode == 0, again.stderr.decode()
+        with sqlite3.connect(root / 'retry.db') as db:
+            assert db.execute("SELECT value->>'ServerName' FROM settings WHERE key='configuration'").fetchone() == ('Casa',)
         first = copy()
         assert before == {path: path.stat().st_mtime_ns for path in before}, 'The import wrote to Jellyfin'
         assert 'accounts: 4' in first and 'evenings is disabled' in first, first
@@ -253,11 +265,18 @@ def run(root, original, jelly):
         late = next(item for item in titles(address, state['owner']).values() if item['Name'].endswith('S01E02'))
         time.sleep(1.1)
         ok(address, f'/UserPlayedItems/{late["Id"]}', state['owner'], method='POST')
+        # So can a favorite without a play date, a cleared one, and a sign-in.
+        names = {item['Name'].split(' (')[0]: item['Id'] for item in titles(address, state['owner']).values()}
+        ok(address, f'/UserFavoriteItems/{names["Secret"]}', state['owner'], method='POST')
+        ok(address, f'/UserFavoriteItems/{names["Beta"]}', state['owner'], method='DELETE')
+        ok(address, f'/UserPlayedItems/{names["Show - S01E01"]}', state['owner'], method='DELETE')
+        state['late'] = ok(address, '/Users/AuthenticateByName', data={
+            'Username': 'owner', 'Pw': state['password']}, device='owner-phone')['AccessToken']
         theirs = snapshot(address, state)
         server.terminate()
         server.wait(timeout=30)
         second = copy()
-        assert 'accounts' not in second and 'watch states: 1' in second, second
+        assert 'accounts' not in second and 'watch states: 4' in second and 'sign-ins: 1' in second, second
         replacement = subprocess.Popen([jelly], env=env, cwd=state_folder, stdout=subprocess.DEVNULL)
         upstream._wait_ready(ours)
         actual = snapshot(ours, state)
@@ -265,6 +284,7 @@ def run(root, original, jelly):
                     for key in sorted(theirs.keys() | actual.keys()) if theirs.get(key) != actual.get(key)]
         assert not problems, '\n'.join(problems)
 
+        assert call(ours, '/Users/Me', state['late'])[0] == 200
         login = lambda name, password: call(ours, '/Users/AuthenticateByName',
                                             data={'Username': name, 'Pw': password}, device='new')[0]
         assert login('owner', state['password']) == login('Niño', state['kid_password']) == login('open', '') == 200
@@ -281,8 +301,10 @@ def run(root, original, jelly):
         upstream._wait_ready(ours)
         ok(ours, f'/UserPlayedItems/{alpha["Id"]}', state['owner'], method='POST')
         changed = ok(ours, f'/Items/{alpha["Id"]}', state['owner'])['UserData']
+        ok(ours, '/Sessions/Logout', state['late'], method='POST')
         assert 'accounts' not in copy()
         assert ok(ours, f'/Items/{alpha["Id"]}', state['owner'])['UserData'] == changed
+        assert call(ours, '/Users/Me', state['late'])[0] == 401, 'The import revived a session that signed out'
         print(f'PASS: {len(theirs)} client views match Jellyfin after the import, with the same tokens and passwords')
     finally:
         for process in (server, replacement):

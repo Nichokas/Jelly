@@ -272,6 +272,8 @@ pub struct ImportedAccount {
     pub id: String,
     pub created: bool,
     pub usable_password: bool,
+    /// Whether Jelly still has the password Jellyfin stores.
+    pub same_password: bool,
 }
 
 /// Adds a Jellyfin account with its id, so sign-ins and history keep pointing at it. An account
@@ -285,17 +287,19 @@ pub async fn import_account(
     configuration: &Value,
     last_login: Option<i64>,
 ) -> anyhow::Result<ImportedAccount> {
-    let existing: Option<String> =
-        sqlx::query_scalar("SELECT id FROM users WHERE id=?1 OR name=?2 ORDER BY id<>?1 LIMIT 1")
-            .bind(id)
-            .bind(name)
-            .fetch_optional(&mut *db)
-            .await?;
-    if let Some(id) = existing {
+    let existing: Option<(String, String)> = sqlx::query_as(
+        "SELECT id,password_hash FROM users WHERE id=?1 OR name=?2 ORDER BY id<>?1 LIMIT 1",
+    )
+    .bind(id)
+    .bind(name)
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some((id, hash)) = existing {
         return Ok(ImportedAccount {
             id,
             created: false,
             usable_password: true,
+            same_password: password == Some(hash.as_str()),
         });
     }
     let stored = password.filter(|hash| !hash.is_empty());
@@ -312,23 +316,24 @@ pub async fn import_account(
         id: id.to_owned(),
         created: true,
         usable_password,
+        same_password: usable_password,
     })
 }
 
 /// Keeps a client signed in with the token Jellyfin gave it. Jellyfin sign-ins do not expire.
+/// `None` when Jelly already knows the token.
 pub async fn import_session(
     db: &mut SqliteConnection,
     user_id: &str,
     token: &str,
     [device_id, device, client, version]: [&str; 4],
     last_activity: Option<i64>,
-) -> sqlx::Result<String> {
-    let id = Uuid::new_v4().simple().to_string();
-    sqlx::query(
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
         "INSERT INTO sessions(id,token_hash,user_id,expires_at,device_id,device_name,client,version,last_activity)
-         VALUES (?,?,?,253402300799,?,?,?,?,?)",
+         VALUES (?,?,?,253402300799,?,?,?,?,?) ON CONFLICT(token_hash) DO NOTHING RETURNING id",
     )
-    .bind(&id)
+    .bind(Uuid::new_v4().simple().to_string())
     .bind(Sha256::digest(token.as_bytes()).to_vec())
     .bind(user_id)
     .bind(device_id)
@@ -336,9 +341,8 @@ pub async fn import_session(
     .bind(client)
     .bind(version)
     .bind(last_activity)
-    .execute(db)
-    .await?;
-    Ok(id)
+    .fetch_optional(db)
+    .await
 }
 
 /// Keeps an API key. Jelly keys act for an administrator, as `keys::create` does.
@@ -351,7 +355,9 @@ pub async fn import_key(
 ) -> sqlx::Result<()> {
     let device = Uuid::new_v4().simple().to_string();
     let client = [device.as_str(), "API key", name, ""];
-    let session = import_session(db, owner, token, client, created).await?;
+    let Some(session) = import_session(db, owner, token, client, created).await? else {
+        return Ok(());
+    };
     sqlx::query("INSERT INTO app_keys(session_id,created) VALUES (?,coalesce(?,unixepoch()))")
         .bind(session)
         .bind(created)

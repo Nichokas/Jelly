@@ -2,8 +2,8 @@
 //!
 //! The Jellyfin files are opened read-only. A run adds what Jelly lacks and never undoes work
 //! done in Jelly, so it can run beside a live Jellyfin and again at the moment of the switch:
-//! an account that already exists keeps its password, policy and sessions, and the newer watch
-//! state of each title wins. Item ids differ between the servers, so titles match by path.
+//! an account that already exists keeps its password and policy, and only sign-ins made since the
+//! last run are added. A watch state that changed in Jelly gives way only to a later play date. Item ids differ between the servers, so titles match by path.
 
 use crate::{
     App, artwork, auth,
@@ -35,8 +35,11 @@ pub struct Source {
     /// Jelly account ids by Jellyfin account id.
     accounts: HashMap<String, String>,
     folders: Folders,
-    /// Whether this run created the first accounts, so server settings are still Jelly's defaults.
-    fresh: bool,
+    /// When this run started, in Jellyfin's date format.
+    started: String,
+    /// When the last complete run started. `None` until one completes, so a failed first run
+    /// still brings the server settings over when it is repeated.
+    last: Option<String>,
     report: Report,
 }
 
@@ -244,7 +247,8 @@ impl Source {
             config,
             accounts: HashMap::new(),
             folders,
-            fresh: false,
+            started: Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+            last: None,
             report,
         })
     }
@@ -257,10 +261,13 @@ impl Source {
             .context("Unsupported Jellyfin account table")?;
         ensure!(!accounts.is_empty(), "This Jellyfin has no accounts");
         let mut tx = jelly.begin_with("BEGIN IMMEDIATE").await?;
-        self.fresh = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM users)")
+        let fresh: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM users)")
             .fetch_one(&mut *tx)
             .await?;
-        if self.fresh {
+        self.last = sqlx::query_scalar("SELECT value FROM settings WHERE key='jellyfin_import'")
+            .fetch_optional(&mut *tx)
+            .await?;
+        if fresh {
             // Clients file their sign-in under the server id.
             let id = std::fs::read_to_string(self.data.join("data/device.txt"))
                 .context("Cannot read Jellyfin's server id")?;
@@ -299,18 +306,27 @@ impl Source {
             }
             if imported.created {
                 self.report.add("accounts", 1);
-                self.sessions(&mut tx, &account.id, &imported.id).await?;
+                self.sessions(&mut tx, &account.id, &imported.id, None)
+                    .await?;
                 self.preferences(&mut tx, &account.id, &imported.id).await?;
                 self.portrait(&mut tx, &account.id, &imported.id).await?;
             } else {
                 self.report.warnings.truncate(earlier);
+                // An older token that is missing here was signed out in Jelly. After a password
+                // change in Jelly, the old password must not open new sessions.
+                if let Some(last) = self.last.clone()
+                    && imported.same_password
+                {
+                    self.sessions(&mut tx, &account.id, &imported.id, Some(&last))
+                        .await?;
+                }
             }
             if policy["IsAdministrator"] == true && policy["IsDisabled"] != true {
                 administrator.get_or_insert(imported.id.clone());
             }
             self.accounts.insert(source, imported.id);
         }
-        if self.fresh {
+        if fresh {
             let owner = administrator.context("This Jellyfin has no enabled administrator")?;
             let keys: Vec<(String, String, String)> =
                 sqlx::query_as("SELECT Name,AccessToken,DateCreated FROM ApiKeys ORDER BY Id")
@@ -360,9 +376,8 @@ impl Source {
             "EnableContentDeletionFromFolders": self.folders.granted(&folders(DELETION_FOLDERS)),
         });
         for (kind, name) in PERMISSIONS {
-            let value = *permissions
-                .get(&kind)
-                .with_context(|| format!("The permission {name} is missing"))?;
+            // Jellyfin reads a missing permission as denied.
+            let value = permissions.get(&kind).copied().unwrap_or(false);
             policy[name] = json!(value);
         }
         let mut blocked = values(BLOCK_UNRATED);
@@ -417,7 +432,13 @@ impl Source {
         Ok((policy, configuration))
     }
 
-    async fn sessions(&mut self, tx: &mut SqliteConnection, from: &str, to: &str) -> Result<()> {
+    async fn sessions(
+        &mut self,
+        tx: &mut SqliteConnection,
+        from: &str,
+        to: &str,
+        since: Option<&str>,
+    ) -> Result<()> {
         #[derive(FromRow)]
         #[sqlx(rename_all = "PascalCase")]
         struct Device {
@@ -432,13 +453,15 @@ impl Source {
         let devices: Vec<Device> = sqlx::query_as(
             "SELECT d.AccessToken,d.AppName,d.AppVersion,d.DeviceName,d.DeviceId,d.DateLastActivity,
                 o.CustomName
-             FROM Devices d LEFT JOIN DeviceOptions o ON o.DeviceId=d.DeviceId WHERE d.UserId=?",
+             FROM Devices d LEFT JOIN DeviceOptions o ON o.DeviceId=d.DeviceId
+             WHERE d.UserId=? AND (?2 IS NULL OR d.DateCreated>=?2)",
         )
         .bind(from)
+        .bind(since)
         .fetch_all(&self.db)
         .await?;
         for device in devices {
-            auth::import_session(
+            let added = auth::import_session(
                 tx,
                 to,
                 &device.access_token,
@@ -451,6 +474,7 @@ impl Source {
                 date(&device.date_last_activity).map(|d| d.timestamp()),
             )
             .await?;
+            self.report.add("sign-ins", usize::from(added.is_some()));
             if let Some(name) = device.custom_name.filter(|name| !name.trim().is_empty()) {
                 sqlx::query(
                     "INSERT OR IGNORE INTO device_options(device_id,custom_name) VALUES (?,?)",
@@ -460,7 +484,6 @@ impl Source {
                 .execute(&mut *tx)
                 .await?;
             }
-            self.report.add("sign-ins", 1);
         }
         Ok(())
     }
@@ -600,7 +623,7 @@ impl Source {
 
     /// Copies server settings, titles, artwork and watch history. Runs after a scan.
     pub async fn library(mut self, app: &App) -> Result<()> {
-        if self.fresh {
+        if self.last.is_none() {
             self.settings(app).await?;
         }
         let titles = self.titles(app).await?;
@@ -618,7 +641,11 @@ impl Source {
                 "Jelly shows {unknown} file(s) that Jellyfin does not list."
             ));
         }
-        for (what, count) in &self.report.counts {
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('jellyfin_import',?)")
+            .bind(&self.started)
+            .execute(&app.db)
+            .await?;
+        for (what, count) in self.report.counts.iter().filter(|(_, count)| **count > 0) {
             println!("{what}: {count}");
         }
         for warning in &self.report.warnings {
@@ -760,7 +787,11 @@ impl Source {
                     .await?;
             }
             // Jelly reads music from its tags.
-            if kind == "Audio" || described.contains(&id) {
+            if kind == "Audio" {
+                continue;
+            }
+            self.pictures(app, &item.id, &id).await?;
+            if described.contains(&id) {
                 continue;
             }
             let mut details = Map::new();
@@ -820,19 +851,6 @@ impl Source {
             metadata::store(&mut tx, &id, "tmdb", fallback, Value::Object(details)).await?;
             tx.commit().await?;
             self.report.add("titles with metadata", 1);
-            for image in self.images(&item.id).await? {
-                // A picture beside the media is already in the catalog.
-                if image.path.starts_with(&*root) {
-                    continue;
-                }
-                match image.read(app).await? {
-                    Some(picture) => {
-                        picture.save(&mut *app.db.acquire().await?, &id).await?;
-                        self.report.add("title images", 1);
-                    }
-                    None => self.report.add("skipped images", 1),
-                }
-            }
         }
         ensure!(
             !found.is_empty() || items.is_empty(),
@@ -845,6 +863,29 @@ impl Source {
                 .warn(format!("{lost} Jellyfin title(s) have no match in Jelly."));
         }
         Ok(found)
+    }
+
+    /// Adds the pictures a title lacks, including those an earlier run could not read.
+    async fn pictures(&mut self, app: &App, item: &str, id: &str) -> Result<()> {
+        let known: Vec<String> =
+            sqlx::query_scalar("SELECT image_type FROM downloaded_images WHERE owner=?")
+                .bind(id)
+                .fetch_all(&app.db)
+                .await?;
+        for image in self.images(item).await? {
+            // A picture beside the media is already in the catalog.
+            if image.path.starts_with(&*app.root) || known.iter().any(|kind| kind == image.kind) {
+                continue;
+            }
+            match image.read(app).await? {
+                Some(picture) => {
+                    picture.save(&mut *app.db.acquire().await?, id).await?;
+                    self.report.add("title images", 1);
+                }
+                None => self.report.add("skipped images", 1),
+            }
+        }
+        Ok(())
     }
 
     async fn cast(&self, item: &str) -> Result<Vec<Value>> {
@@ -993,16 +1034,18 @@ impl Source {
             audio_stream_index: Option<i64>,
             subtitle_stream_index: Option<i64>,
         }
-        // Jellyfin keeps one row per provider id of a title. The latest one is current.
+        // Jellyfin keeps a row per provider id of a title, and one under the title's own id that
+        // every change updates. Rows under ids from older metadata can be out of date.
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT u.*,b.Type,b.Name FROM UserData u JOIN BaseItems b ON b.Id=u.ItemId
-             WHERE b.Type<>'PLACEHOLDER' ORDER BY u.LastPlayedDate",
+             WHERE b.Type<>'PLACEHOLDER'
+             ORDER BY lower(u.CustomDataKey)=lower(u.ItemId),u.LastPlayedDate",
         )
         .fetch_all(&self.db)
         .await
         .context("Unsupported Jellyfin watch history table")?;
         let mut states: BTreeMap<(String, String), Row> = BTreeMap::new();
-        for mut row in rows {
+        for row in rows {
             let Some(user) = self.accounts.get(&simple(&row.user_id)) else {
                 continue;
             };
@@ -1014,31 +1057,39 @@ impl Source {
                 }
                 _ => continue,
             };
-            let key = (user.clone(), id);
-            if let Some(older) = states.get(&key) {
-                row.played |= older.played;
-                row.is_favorite |= older.is_favorite;
-                row.play_count = row.play_count.max(older.play_count);
-                row.rating = row.rating.or(older.rating);
-                row.likes = row.likes.or(older.likes);
-                row.audio_stream_index = row.audio_stream_index.or(older.audio_stream_index);
-                row.subtitle_stream_index =
-                    row.subtitle_stream_index.or(older.subtitle_stream_index);
-            }
-            states.insert(key, row);
+            states.insert((user.clone(), id), row);
         }
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        // What the last run left in Jelly. A row that still matches has not changed since.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS imported_progress(
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, item_id TEXT NOT NULL,
+                state TEXT NOT NULL, PRIMARY KEY(user_id,item_id)
+            ) WITHOUT ROWID",
+        )
+        .execute(&mut *tx)
+        .await?;
+        const STATE: &str = "json_array(position,played,favorite,play_count,last_played,rating)";
         for ((user, id), state) in states {
             let rating = state
                 .rating
                 .or(state.likes.map(|liked| if liked { 10.0 } else { 1.0 }));
-            let saved = sqlx::query(
+            let before: Option<String> = sqlx::query_scalar(&format!(
+                "SELECT {STATE} FROM progress WHERE user_id=? AND item_id=?"
+            ))
+            .bind(&user)
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            sqlx::query(
                 "INSERT INTO progress(user_id,item_id,position,played,favorite,play_count,last_played,rating)
                  SELECT ?,id,?,?,?,?,?,? FROM items WHERE id=?
                  ON CONFLICT(user_id,item_id) DO UPDATE SET position=excluded.position,
                     played=excluded.played,favorite=excluded.favorite,play_count=excluded.play_count,
                     last_played=excluded.last_played,rating=excluded.rating
-                 WHERE julianday(excluded.last_played)>coalesce(julianday(progress.last_played),0)",
+                 WHERE julianday(excluded.last_played)>coalesce(julianday(progress.last_played),0)
+                    OR EXISTS(SELECT 1 FROM imported_progress p
+                        WHERE p.user_id=progress.user_id AND p.item_id=progress.item_id AND p.state=?)",
             )
             .bind(&user)
             .bind(state.playback_position_ticks.max(0))
@@ -1054,17 +1105,27 @@ impl Source {
             )
             .bind(rating)
             .bind(&id)
+            .bind(&before)
             .execute(&mut *tx)
             .await?;
-            if saved.rows_affected() > 0 {
+            let after: Option<String> = sqlx::query_scalar(&format!(
+                "SELECT {STATE} FROM progress WHERE user_id=? AND item_id=?"
+            ))
+            .bind(&user)
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if after != before {
                 self.report.add("watch states", 1);
-            }
-            let playable: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM items WHERE id=?)")
+                sqlx::query("INSERT OR REPLACE INTO imported_progress VALUES (?,?,?)")
+                    .bind(&user)
                     .bind(&id)
-                    .fetch_one(&mut *tx)
+                    .bind(&after)
+                    .execute(&mut *tx)
                     .await?;
-            if !playable {
+            }
+            // A series, person or studio can only be a favorite.
+            if after.is_none() {
                 if state.is_favorite {
                     let saved = sqlx::query("INSERT OR IGNORE INTO entity_preferences(user_id,entity_id,favorite) VALUES (?,?,1)")
                         .bind(&user).bind(&id).execute(&mut *tx).await?;
@@ -1084,7 +1145,11 @@ impl Source {
                     index => order.stored(index.try_into().ok()?).map(i64::from),
                 }
             };
-            sqlx::query("INSERT OR IGNORE INTO track_selections(user_id,item_id,audio,subtitle) VALUES (?,?,?,?)")
+            sqlx::query(
+                "INSERT INTO track_selections(user_id,item_id,audio,subtitle) VALUES (?,?,?,?)
+                 ON CONFLICT(user_id,item_id) DO UPDATE SET
+                    audio=coalesce(audio,excluded.audio),subtitle=coalesce(subtitle,excluded.subtitle)",
+            )
                 .bind(&user)
                 .bind(&id)
                 .bind(stored(state.audio_stream_index).filter(|index| *index >= 0))

@@ -32,7 +32,7 @@ Each line shows an instance ID and its state.
 | Metadata and artwork | Titles, descriptions, cast, one picture per type, downloaded SRT and VTT subtitles |
 | Server settings | Name, language, resume limits, Quick Connect, trickplay, x264 settings and branding |
 
-Jellyfin's files are opened read-only. The first copy runs while Jellyfin still serves. If it fails, Jellyfin is never stopped. After the stop, a second copy adds what changed. An account that Jelly already has keeps its password, permissions and sessions. For each title, the later watch date wins.
+Jellyfin's files are opened read-only. The first copy runs while Jellyfin still serves. If it fails, Jellyfin is never stopped. After the stop, a second copy adds what changed. An account that Jelly already has keeps its password and permissions, and gains the sign-ins made in Jellyfin since the last copy. Sessions that ended in Jelly stay ended. A watch state that nobody changed in Jelly follows Jellyfin. If both changed, the later watch date wins.
 
 `JFRS_MEDIA` must be the folder that holds the Jellyfin libraries, at the same path. Do not set `JFRS_PASSWORD`. You sign in with the accounts you already have.
 

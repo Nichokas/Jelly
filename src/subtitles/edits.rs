@@ -131,6 +131,17 @@ pub(super) async fn save(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn described(codec: &str, language: &str, (forced, impaired): (bool, bool)) -> String {
+    json!({
+        "Type":"Subtitle","Codec":codec,"Language":language,
+        "DisplayTitle":language,"IsExternal":true, "IsDefault":false,
+        "IsForced":forced,"IsHearingImpaired":impaired,
+        "IsTextSubtitleStream":true,"SupportsExternalStream":true,
+        "DeliveryMethod":"External","IsExternalUrl":false
+    })
+    .to_string()
+}
+
 async fn insert(
     db: &mut SqliteConnection,
     owner: &str,
@@ -139,14 +150,7 @@ async fn insert(
     (forced, impaired): (bool, bool),
     text: &str,
 ) -> ApiResult<()> {
-    let stream = json!({
-        "Type":"Subtitle","Codec":codec,"Language":language,
-        "DisplayTitle":language,"IsExternal":true, "IsDefault":false,
-        "IsForced":forced,"IsHearingImpaired":impaired,
-        "IsTextSubtitleStream":true,"SupportsExternalStream":true,
-        "DeliveryMethod":"External","IsExternalUrl":false
-    })
-    .to_string();
+    let stream = described(codec, language, (forced, impaired));
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO subtitle_uploads(owner,stream,content)
          SELECT id,?,? FROM items WHERE id=? AND kind='Movie' RETURNING id",
@@ -176,10 +180,11 @@ pub(crate) async fn import(
     }
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let known: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM subtitle_uploads WHERE owner=? AND content=?)",
+        "SELECT EXISTS(SELECT 1 FROM subtitle_uploads WHERE owner=? AND content=? AND stream=?)",
     )
     .bind(owner)
     .bind(&text)
+    .bind(described(codec, language, flags))
     .fetch_one(&mut *tx)
     .await?;
     if known {
