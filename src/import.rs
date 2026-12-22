@@ -1052,8 +1052,19 @@ impl Source {
             let kind = row.kind.rsplit('.').next().unwrap_or_default();
             let id = match (titles.get(&simple(&row.item_id)), &row.name) {
                 (Some(id), _) => id.clone(),
-                (None, Some(name)) if matches!(kind, "Person" | "Studio" | "Genre") => {
+                (None, Some(name))
+                    if matches!(
+                        kind,
+                        "Person" | "Studio" | "Genre" | "MusicGenre" | "MusicArtist"
+                    ) =>
+                {
                     metadata::facet_id(kind, name)
+                }
+                (None, _) if kind == "MusicAlbum" => {
+                    match self.album(app, titles, &row.item_id).await? {
+                        Some(id) => id,
+                        None => continue,
+                    }
                 }
                 _ => continue,
             };
@@ -1159,6 +1170,30 @@ impl Source {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// The album Jelly built from the tags of this Jellyfin album's songs.
+    async fn album(
+        &self,
+        app: &App,
+        titles: &HashMap<String, String>,
+        album: &str,
+    ) -> Result<Option<String>> {
+        let songs: Vec<String> = sqlx::query_scalar("SELECT Id FROM BaseItems WHERE ParentId=?")
+            .bind(album)
+            .fetch_all(&self.db)
+            .await?;
+        let songs: Vec<&String> = songs
+            .iter()
+            .filter_map(|id| titles.get(&simple(id)))
+            .collect();
+        Ok(sqlx::query_scalar(
+            "SELECT album_id FROM music_tracks WHERE album_id IS NOT NULL
+             AND item_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+        )
+        .bind(json!(songs).to_string())
+        .fetch_optional(&app.db)
+        .await?)
     }
 
     /// Biographies, ids and portraits of the people in the catalog, and studio artwork.

@@ -224,36 +224,57 @@ struct Credentials {
     pw: String,
 }
 
-/// Jellyfin 12.4 stores `$PBKDF2-SHA512$iterations=N$<salt>$<hash>`, salt and hash in hex.
-const JELLYFIN_HASH: &str = "$PBKDF2-SHA512$iterations=";
+/// A password hash as Jellyfin 12.4 stores it: `$<id>$iterations=N$<salt>$<hash>` in hex.
+struct JellyfinHash {
+    legacy: bool,
+    rounds: u32,
+    salt: Vec<u8>,
+    digest: Vec<u8>,
+}
 
-fn jellyfin_hash(hash: &str) -> Option<(u32, Vec<u8>, Vec<u8>)> {
-    let hex = |text: &str| -> Option<Vec<u8>> {
-        (!text.is_empty() && text.len().is_multiple_of(2) && text.is_ascii()).then_some(())?;
-        (0..text.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
-            .collect()
-    };
-    let mut parts = hash.strip_prefix(JELLYFIN_HASH)?.split('$');
-    let rounds = parts
-        .next()?
-        .parse()
-        .ok()
-        .filter(|n| (1..=10_000_000).contains(n))?;
-    let (salt, digest) = (hex(parts.next()?)?, hex(parts.next()?)?);
-    (parts.next().is_none() && digest.len() >= 32).then_some((rounds, salt, digest))
+impl JellyfinHash {
+    fn parse(hash: &str) -> Option<Self> {
+        let hex = |text: &str| -> Option<Vec<u8>> {
+            (!text.is_empty() && text.len().is_multiple_of(2) && text.is_ascii()).then_some(())?;
+            (0..text.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
+                .collect()
+        };
+        let mut parts = hash.strip_prefix('$')?.split('$');
+        // Accounts from before 10.8 keep the SHA-1 form until their next sign-in.
+        let (legacy, length) = match parts.next()? {
+            "PBKDF2-SHA512" => (false, 64),
+            "PBKDF2" => (true, 32),
+            _ => return None,
+        };
+        let rounds = parts.next()?.strip_prefix("iterations=")?.parse().ok()?;
+        let (salt, digest) = (hex(parts.next()?)?, hex(parts.next()?)?);
+        ((1..=10_000_000).contains(&rounds) && digest.len() == length && parts.next().is_none())
+            .then_some(Self {
+                legacy,
+                rounds,
+                salt,
+                digest,
+            })
+    }
+
+    fn matches(&self, password: &str) -> bool {
+        let mut found = vec![0; self.digest.len()];
+        let derive = if self.legacy {
+            pbkdf2::pbkdf2_hmac::<sha1::Sha1>
+        } else {
+            pbkdf2::pbkdf2_hmac::<sha2::Sha512>
+        };
+        derive(password.as_bytes(), &self.salt, self.rounds, &mut found);
+        let pairs = found.iter().zip(&self.digest);
+        pairs.fold(0, |all, (a, b)| all | (a ^ b)) == 0
+    }
 }
 
 fn password_matches(password: &str, hash: &str) -> Result<bool, Error> {
-    if let Some((rounds, salt, digest)) = jellyfin_hash(hash) {
-        let mut found = vec![0; digest.len()];
-        pbkdf2::pbkdf2_hmac::<sha2::Sha512>(password.as_bytes(), &salt, rounds, &mut found);
-        let difference = found
-            .iter()
-            .zip(&digest)
-            .fold(0, |all, (a, b)| all | (a ^ b));
-        return Ok(difference == 0);
+    if let Some(hash) = JellyfinHash::parse(hash) {
+        return Ok(hash.matches(password));
     }
     match Argon2::default().verify_password(password.as_bytes(), &PasswordHash::new(hash)?) {
         Ok(()) => Ok(true),
@@ -303,7 +324,7 @@ pub async fn import_account(
         });
     }
     let stored = password.filter(|hash| !hash.is_empty());
-    let usable_password = stored.is_none_or(|hash| jellyfin_hash(hash).is_some());
+    let usable_password = stored.is_none_or(|hash| JellyfinHash::parse(hash).is_some());
     let hash = match stored {
         Some(hash) if usable_password => hash.to_owned(),
         // Nobody knows this password, so an administrator has to set a new one.
@@ -1235,6 +1256,9 @@ mod tests {
         assert!(password_matches("contraseña", hash).unwrap());
         assert!(!password_matches("contrasena", hash).unwrap());
         assert!(!password_matches("", hash).unwrap());
+        let legacy = "$PBKDF2$iterations=1000$00112233445566778899AABBCCDDEEFF$0D985941FB3BF05981850CB50A0F90BC366809C915C965A50581CD5038FF6D7D";
+        assert!(password_matches("contraseña", legacy).unwrap());
+        assert!(!password_matches("otra", legacy).unwrap());
         // A damaged hash is an error, never a match.
         assert!(password_matches("contraseña", &hash[..60]).is_err());
         assert!(password_matches("", "$PBKDF2-SHA512$iterations=210000$$").is_err());

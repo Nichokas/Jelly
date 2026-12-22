@@ -86,11 +86,25 @@ def picture(path, size):
 
 def make_media(media):
     video(media / 'Movies/Alpha (2020)/Alpha (2020).mkv', 600)
+    song(media / 'Music/The Band/Record/01 Tune.flac')
     for name in ('Movies/Beta (2021)/Beta (2021).mkv', 'Movies/Secret (2022)/Secret (2022).mkv',
                  'TV/Show/Season 1/Show - S01E01.mkv', 'TV/Show/Season 1/Show - S01E02.mkv',
                  'TV/Show/Season 1/Show - S01E03.mkv'):
         (media / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(media / 'Movies/Alpha (2020)/Alpha (2020).mkv', media / name)
+
+
+def song(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=d=2', '-metadata', 'title=Tune',
+                    '-metadata', 'artist=The Band', '-metadata', 'album_artist=The Band', '-metadata', 'album=Record',
+                    str(path)], check=True)
+
+
+def music(address, token):
+    """The album and the artist, which both servers build from tags."""
+    album, = ok(address, '/Items?recursive=true&includeItemTypes=MusicAlbum', token)['Items']
+    return album, ok(address, '/Artists/' + quote('The Band'), token)
 
 
 def titles(address, token):
@@ -114,8 +128,9 @@ def provision(address, media, root):
     session = login('owner', password, 'owner-tv')
     owner, admin = session['AccessToken'], session['User']['Id']
     options = {'EnableInternetProviders': False, 'TypeOptions': [
-        {'Type': kind, 'MetadataFetchers': [], 'ImageFetchers': []} for kind in ('Movie', 'Series', 'Season', 'Episode')]}
-    for name, kind, folder in (('Films', 'movies', 'Movies'), ('Shows', 'tvshows', 'TV')):
+        {'Type': kind, 'MetadataFetchers': [], 'ImageFetchers': []} for kind in ('Movie', 'Series', 'Season', 'Episode', 'MusicAlbum', 'MusicArtist', 'Audio')]}
+    for name, kind, folder in (('Films', 'movies', 'Movies'), ('Shows', 'tvshows', 'TV'),
+                               ('Songs', 'music', 'Music')):
         query = urlencode({'name': name, 'collectionType': kind, 'paths': str(media / folder)})
         ok(address, '/Library/VirtualFolders?' + query, owner, {'LibraryOptions': options})
     ok(address, '/Library/Refresh', owner, method='POST')
@@ -168,6 +183,8 @@ def provision(address, media, root):
     ok(address, f'/UserFavoriteItems/{ids["Beta"]}', owner, method='POST')
     ok(address, f'/UserFavoriteItems/{ids["Show"]}', owner, method='POST')
     ok(address, f'/UserPlayedItems/{ids["Beta"]}', child, method='POST')
+    for entity in music(address, owner):
+        ok(address, f'/UserFavoriteItems/{entity["Id"]}', owner, method='POST')
     ok(address, '/Auth/Keys?app=guard', owner, method='POST')
     key = ok(address, '/Auth/Keys', owner)['Items'][0]['AccessToken']
     page = '/DisplayPreferences/usersettings?client=emby'
@@ -209,6 +226,7 @@ def snapshot(address, state):
                 'LastPlayed': (data.get('LastPlayedDate') or '')[:19] if item['Type'] in ('Movie', 'Episode') else None}
         for route in ('/UserItems/Resume?mediaTypes=Video', '/Shows/NextUp'):
             result[f'{name} {route}'] = [item['Name'] for item in ok(address, route, token)['Items']]
+    result['music'] = [(item['Name'], item['UserData']['IsFavorite']) for item in music(address, owner)]
     result['devices'] = sorted((d['Id'], d['LastUserName'], d['AppName'])
                                for d in ok(address, '/Devices', owner)['Items'] if d['AppName'] != 'guard')
     result['keys'] = [item['AppName'] for item in ok(address, '/Auth/Keys', owner)['Items']]
