@@ -86,7 +86,8 @@ def picture(path, size):
 
 def make_media(media):
     video(media / 'Movies/Alpha (2020)/Alpha (2020).mkv', 600)
-    song(media / 'Music/The Band/Record/01 Tune.flac')
+    song(media / 'Music/The Band/Record/CD1/01 Tune.flac')
+    song(media / 'Music/The Band/Record/CD2/01 Tune.flac')
     for name in ('Movies/Beta (2021)/Beta (2021).mkv', 'Movies/Secret (2022)/Secret (2022).mkv',
                  'TV/Show/Season 1/Show - S01E01.mkv', 'TV/Show/Season 1/Show - S01E02.mkv',
                  'TV/Show/Season 1/Show - S01E03.mkv'):

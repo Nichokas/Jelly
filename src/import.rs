@@ -1179,10 +1179,12 @@ impl Source {
         titles: &HashMap<String, String>,
         album: &str,
     ) -> Result<Option<String>> {
-        let songs: Vec<String> = sqlx::query_scalar("SELECT Id FROM BaseItems WHERE ParentId=?")
-            .bind(album)
-            .fetch_all(&self.db)
-            .await?;
+        // Songs can sit in a folder per disc.
+        let songs: Vec<String> =
+            sqlx::query_scalar("SELECT ItemId FROM AncestorIds WHERE ParentItemId=?")
+                .bind(album)
+                .fetch_all(&self.db)
+                .await?;
         let songs: Vec<&String> = songs
             .iter()
             .filter_map(|id| titles.get(&simple(id)))
