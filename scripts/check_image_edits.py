@@ -98,7 +98,14 @@ def run(check, directory):
         send(address, '/UserImage', viewer, base64.b64encode(yellow), content_type='image/png')
         headers, data = get('/UserImage')
         assert data == yellow and headers['Content-Type'] == 'image/png'
-        assert check.request(address, f'/Users/{viewer_id}/Images/Primary?tag=test')[1] == yellow
+        # Jellyfin Web requests this alias without credentials. Only /UserImage is in OpenAPI.
+        connection = http.client.HTTPConnection(address, timeout=20)
+        try:
+            connection.request('GET', f'/Users/{viewer_id}/Images/Primary?tag=test')
+            avatar = connection.getresponse()
+            assert avatar.status == 200 and avatar.read() == yellow
+        finally:
+            connection.close()
         head, empty = get(f'/UserImage?userId={viewer_id}', method='HEAD')
         assert empty == b'' and head['ETag'] == headers['ETag']
         assert int(head['Content-Length']) == len(yellow)
