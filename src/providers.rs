@@ -65,17 +65,34 @@ CREATE TABLE IF NOT EXISTS provider_checks(
 -- Music lookups before MusicBrainz details were checked under this name.
 DELETE FROM provider_checks WHERE provider='music';
 DROP VIEW IF EXISTS catalog_images;
+DROP VIEW IF EXISTS preferred_downloads;
+DROP VIEW IF EXISTS episode_placeholders;
+CREATE INDEX IF NOT EXISTS episode_cover_tag ON downloaded_images(tag) WHERE image_type='Primary';
+CREATE VIEW episode_placeholders AS
+    SELECT d.owner FROM downloaded_images d JOIN entries e ON e.id=d.owner
+    WHERE e.kind='Episode' AND d.image_type='Primary'
+      AND (EXISTS(SELECT 1 FROM image_analyses a WHERE a.tag=d.tag AND a.width<a.height)
+        OR EXISTS(SELECT 1 FROM downloaded_images other JOIN entries sibling ON sibling.id=other.owner
+                  WHERE other.image_type='Primary' AND other.tag=d.tag AND other.owner<>d.owner
+                    AND sibling.kind='Episode' AND sibling.series_id=e.series_id));
+-- Keep the imported image available until a better one actually exists.
+CREATE VIEW preferred_downloads AS
+    SELECT owner,image_type,path,tag,size FROM downloaded_images d
+    WHERE d.image_type<>'Primary'
+       OR (NOT EXISTS(SELECT 1 FROM extracted_images x WHERE x.owner=d.owner)
+           AND NOT EXISTS(SELECT 1 FROM artwork a WHERE a.owner=d.owner AND a.image_type='Primary'))
+       OR NOT EXISTS(SELECT 1 FROM episode_placeholders p WHERE p.owner=d.owner);
 CREATE VIEW catalog_images AS
-    SELECT owner,image_type,path,tag,size,1 AS downloaded FROM downloaded_images
+    SELECT owner,image_type,path,tag,size,1 AS downloaded FROM preferred_downloads
     UNION ALL
     SELECT owner,image_type,path,tag,size,0 FROM artwork a
-    WHERE NOT EXISTS (SELECT 1 FROM downloaded_images d WHERE d.owner=a.owner AND d.image_type=a.image_type)
+    WHERE NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=a.owner AND d.image_type=a.image_type)
     UNION ALL
     SELECT entity_id,image_type,path,tag,size,3 FROM entity_images
     UNION ALL
     SELECT x.owner,'Primary','extracted.jpg',x.tag,length(x.data),4 FROM extracted_images x
     WHERE NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=x.owner AND a.image_type='Primary')
-      AND NOT EXISTS (SELECT 1 FROM downloaded_images d WHERE d.owner=x.owner AND d.image_type='Primary');
+      AND NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=x.owner AND d.image_type='Primary');
 ";
 
 /// Creates the entity tables and rebuilds `catalog_images` over them. Run inside the schema
@@ -94,7 +111,14 @@ pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *db).await?;
     sqlx::raw_sql(options::SCHEMA).execute(&mut *db).await?;
-    sqlx::raw_sql(local_images::SCHEMA).execute(db).await?;
+    sqlx::raw_sql(local_images::SCHEMA)
+        .execute(&mut *db)
+        .await?;
+    // Extracted images reference the library even when it still uses the defaults.
+    sqlx::query("INSERT OR IGNORE INTO library_type_options VALUES(?, '[]')")
+        .bind(crate::library::TV)
+        .execute(db)
+        .await?;
     Ok(())
 }
 

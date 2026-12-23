@@ -115,6 +115,7 @@ pub fn routes() -> Router<App> {
             "/Items/{id}/Images/{imageType}/{imageIndex}/Index",
             post(edits::reorder),
         )
+        .route("/Users/{userId}/Images/Primary", get(users::image))
         .route(
             "/UserImage",
             get(users::image).post(users::upload).delete(users::remove),
@@ -309,9 +310,17 @@ fn refresh_blur_hashes(item: &mut Value, inherited_primary: Option<&str>) {
     item["ImageBlurHashes"] = Value::Object(hashes);
 }
 
-/// The child whose primary image stands in for a library view. Jellyfin draws a collage of
-/// the view's children; Jelly shows its first visible child with a poster.
-async fn view_image_owner(app: &App, user: &User, view: &str) -> ApiResult<Option<String>> {
+pub(crate) async fn analyze_download(app: &App, owner: &str, tag: &str) -> ApiResult<()> {
+    analyze_artwork(app, "", owner, "Primary", tag, 1)
+        .await
+        .map(|_| ())
+}
+
+async fn view_image(
+    app: &App,
+    user: &User,
+    view: &str,
+) -> ApiResult<Option<(String, &'static str)>> {
     let libraries: &[&str] = match view {
         library::MOVIES | library::MUSIC | library::TV => &[view],
         // The root folder's collage draws on every library.
@@ -321,42 +330,44 @@ async fn view_image_owner(app: &App, user: &User, view: &str) -> ApiResult<Optio
         _ => return Ok(None),
     };
     for library in libraries {
-        if let Some(owner) = first_poster(app, user, library).await? {
-            return Ok(Some(owner));
+        let sql = format!(
+            "SELECT entries.id, image_type FROM entries JOIN item_images ON item_images.owner=entries.id
+             WHERE entries.parent_id=?1 AND image_type IN ('Thumb','Backdrop','Primary')
+             AND image_index=0 {}
+             ORDER BY CASE image_type WHEN 'Thumb' THEN 0 WHEN 'Backdrop' THEN 1 ELSE 2 END, entries.id LIMIT 1",
+            user.visible("entries.id", "?2")
+        );
+        if let Some((id, kind)) = sqlx::query_as::<_, (String, String)>(&sql)
+            .bind(library)
+            .bind(user.visibility())
+            .fetch_optional(&app.db)
+            .await?
+        {
+            return Ok(Some((id, image_type(&kind)?)));
         }
     }
     Ok(None)
 }
 
-async fn first_poster(app: &App, user: &User, view: &str) -> ApiResult<Option<String>> {
-    let sql = format!(
-        "SELECT min(entries.id) FROM entries JOIN item_images ON item_images.owner=entries.id
-         WHERE entries.parent_id=?1 AND item_images.image_type='Primary'
-         AND item_images.image_index=0 {}",
-        user.visible("entries.id", "?2")
-    );
-    Ok(sqlx::query_scalar(&sql)
-        .bind(view)
-        .bind(user.visibility())
-        .fetch_one(&app.db)
-        .await?)
-}
-
-/// Gives library views the primary image of the child `view_image_owner` picks.
 pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) -> ApiResult<()> {
     for view in views {
         let Some(owner) = view["Id"].as_str() else {
             continue;
         };
-        let Some(owner) = view_image_owner(app, user, owner).await? else {
+        let Some((owner, kind)) = view_image(app, user, owner).await? else {
             continue;
         };
         let mut source = [json!({"Id":owner})];
         attach(app, &mut source).await?;
         let [source] = source;
-        if let Some(tag) = source["ImageTags"]["Primary"].as_str() {
+        let tag = if kind == "Backdrop" {
+            &source["BackdropImageTags"][0]
+        } else {
+            &source["ImageTags"][kind]
+        };
+        if let Some(tag) = tag.as_str() {
             view["ImageTags"]["Primary"] = json!(tag);
-            view["ImageBlurHashes"]["Primary"] = source["ImageBlurHashes"]["Primary"].clone();
+            refresh_blur_hashes(view, None);
             if let Some(ratio) = cached_aspect(tag) {
                 view["PrimaryImageAspectRatio"] = json!(ratio);
             }
@@ -432,7 +443,17 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
         if let Some(primary) = &series_primary {
             item["SeriesPrimaryImageTag"] = primary.clone();
         }
-        if matches!(item["Type"].as_str(), Some("Season" | "Episode")) {
+        if item["Type"] == "Episode"
+            && !tags.images.contains_key("Thumb")
+            && let Some(primary) = tags.images.get("Primary")
+        {
+            // Web prefers the series backdrop over an episode's Primary on the home screen.
+            item["ImageTags"]["Thumb"] = primary.clone();
+        }
+        if matches!(
+            item["Type"].as_str(),
+            Some("Season" | "Episode" | "Series" | "Movie")
+        ) {
             let primary = tags
                 .images
                 .get("Primary")
@@ -639,7 +660,7 @@ async fn image(
 ) -> Reply<Response> {
     let index = request.image_index.or(query.image_index).unwrap_or(0);
     let chapter = request.image_type.eq_ignore_ascii_case("Chapter");
-    let kind = if chapter {
+    let mut kind = if chapter {
         "Chapter"
     } else {
         image_type(&request.image_type)?
@@ -665,11 +686,26 @@ async fn image(
     let mut owner = owner_id(request.id);
     if kind == "Primary"
         && index == 0
-        && let Some(child) = view_image_owner(&app, &user, &owner).await?
+        && let Some((child, image)) = view_image(&app, &user, &owner).await?
     {
         owner = child;
+        kind = image;
     }
-    let picture = match stored(&app, owner.clone(), kind, index).await {
+    let mut result = stored(&app, owner.clone(), kind, index).await;
+    if matches!(result, Err(ApiError(StatusCode::NOT_FOUND)))
+        && kind == "Thumb"
+        && index == 0
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE id=? AND kind='Episode')",
+        )
+        .bind(&owner)
+        .fetch_one(&app.db)
+        .await
+        .map_err(ApiError::from)?
+    {
+        result = stored(&app, owner.clone(), "Primary", 0).await;
+    }
+    let picture = match result {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
             if kind == "Primary"
                 && index == 0

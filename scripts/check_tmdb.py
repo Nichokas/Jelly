@@ -7,6 +7,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from check_image_edits import picture
+
 
 def run(check, directory):
     media = directory / 'media'
@@ -15,6 +17,8 @@ def run(check, directory):
     poster = directory / 'art.png'
     check.make_poster(poster)
     png = poster.read_bytes()
+    first_still = picture(directory / 'still.png', 'red', '160x90')
+    second_still = picture(directory / 'night.png', 'navy', '160x90')
     show = media / 'Television'
     show.mkdir()
     (show / 'S01E01 - First.mp4').hardlink_to(movie)
@@ -59,8 +63,10 @@ def run(check, directory):
                 '/3/tv/21/season/1/images': {'posters': images},
                 '/3/tv/21/season/1/episode/1': episode,
                 '/3/tv/21/season/1/episode/1/images': {'stills': images},
-                '/3/tv/21/season/1/episode/2': dict(episode, id=213, name='Noche', episode_number=2),
-                '/t/p/original/season.png': png, '/t/p/original/still.png': png,
+                '/3/tv/21/season/1/episode/2': dict(episode, id=213, name='Noche', episode_number=2,
+                                                    still_path='/night.png'),
+                '/t/p/original/season.png': png, '/t/p/original/still.png': first_still,
+                '/t/p/original/night.png': second_still,
                 '/3/movie/123/images': {'posters': images},
                 '/3/movie/124': dict(title, id=124, title='Bad', poster_path='/broken.png'),
                 '/t/p/original/film.png': png, '/t/p/original/art.png': png,
@@ -195,7 +201,7 @@ def run(check, directory):
             assert saved['SeriesName'] == 'The Show' and saved['PremiereDate'].startswith('1999-03-09')
             assert saved['ProviderIds'] == {'Tmdb': '212', 'Tvdb': '1234'}
             assert saved['Overview'] == 'The first episode' and saved['People'][0]['Role'] == 'Eva'
-            assert get(episode_path + '/Images/Primary')[1] == png
+            assert get(episode_path + '/Images/Primary')[1] == first_still
             assert get('/Items?searchTerm=amanecer&includeItemTypes=Episode')['Items'][0]['Id'] == first['Id']
         (show / 'S01E02 - Second.mp4').hardlink_to(movie)
         (show / 'S01E03 - Third.mp4').hardlink_to(movie)
@@ -223,7 +229,7 @@ def run(check, directory):
         worker.join()
     with check.server(directory, password, 'editor', settings={'JFRS_ADMIN': '1'}) as (address, _):
         assert get(episode_path)['ProviderIds'] == saved['ProviderIds']
-        assert get(episode_path + '/Images/Primary')[1] == png
+        assert get(episode_path + '/Images/Primary')[1] == first_still
         assert get(season_path)['Name'] == 'Primavera'
         assert get(route) == info and get(route + '/Images/Primary')[1] == png
         original, _ = get(route + '/Images/Primary', method='HEAD')

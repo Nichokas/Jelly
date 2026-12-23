@@ -845,7 +845,7 @@ fn public_media(request: &Request) -> bool {
     }
     let path: Vec<&str> = request.uri().path().split('/').skip(1).collect();
     match path.as_slice() {
-        ["UserImage"] => true,
+        ["UserImage"] | ["Users", _, "Images", "Primary"] => true,
         [
             "Items" | "Artists" | "Genres" | "MusicGenres" | "Persons" | "Studios",
             _,
@@ -1130,6 +1130,10 @@ impl User {
     /// `EnableMediaPlayback`, which binds administrators too.
     pub fn can_play(&self) -> bool {
         self.grants.playback
+    }
+
+    pub fn can_remux(&self) -> bool {
+        self.grants.remuxing
     }
 
     pub fn manages_collections(&self, app: &App) -> bool {
