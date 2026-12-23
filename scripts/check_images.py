@@ -93,10 +93,12 @@ def run(check, directory):
             get(url + '?format=Png', status=404)
     print('PASS: item image dimensions, conversion, long paths, validators, cookies and refresh')
     local_extractors(check, directory / 'extractors')
+    import check_episode_images
+    check_episode_images.run(check, directory / 'episodes')
 
 
 def local_extractors(check, directory):
-    """Only explicit library fetchers extract primary images. Changing them invalidates the cache."""
+    """Explicit library fetchers override defaults. Changing them invalidates the cache."""
     import subprocess
     import time
     from check_chapter_images import pixel
@@ -143,6 +145,9 @@ def local_extractors(check, directory):
 
         assert not get('/Items/' + ids['Movie'])['ImageTags']
         assert not get('/Items/' + ids['Audio'])['ImageTags']
+        image('Episode', (160, 90))
+        save('Episode', [])
+        assert not get('/Items/' + ids['Episode'])['ImageTags']
         save('Movie', ['Embedded Image Extractor', 'Screen Grabber'])
         save('Audio', ['Image Extractor'])
         save('Episode', ['Screen Grabber'])

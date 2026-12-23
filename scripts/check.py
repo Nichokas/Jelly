@@ -367,7 +367,9 @@ def television(directory):
     poster = series / 'poster.png'
     make_poster(poster)
     image = poster.read_bytes()
-    (series / 'backdrop.PNG').write_bytes(image)
+    backdrop = series / 'backdrop.PNG'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=160x90',
+                    '-frames:v', '1', '-threads', '1', str(backdrop)], check=True)
     (season / 'poster.png').write_bytes(image)
     (season / (paths[2].stem + '-thumb.png')).write_bytes(image)
     password = secrets.token_urlsafe()
@@ -382,6 +384,9 @@ def television(directory):
         show, = get(f'/Items?parentId={tv}&fields=Path&fields=MediaSourceCount')['Items']
         show_id = show['Id']
         assert show['Type'] == 'Series'
+        assert abs(show['PrimaryImageAspectRatio'] - 2 / 3) < 0.001
+        assert get(f'/Items/{tv}/Images/Primary')[1] == backdrop.read_bytes()
+        assert next(v for v in views if v['Id'] == tv)['ImageTags']['Primary'] == show['BackdropImageTags'][0]
         assert get('/Items/' + show_id)['ChildCount'] == 2
         assert get('/Items/Counts')['EpisodeCount'] == 4
         assert get('/Items/Counts')['MovieCount'] == 2
@@ -422,7 +427,9 @@ def television(directory):
         request(address, f'/Items/{show_id}/Images?api_key={token}', status=401)
         headers, body = request(address, url + '?api_key=' + token)
         assert body == image and headers['Content-Type'] == 'image/png'
-        assert get(f'/Items/{show_id}/Images/Backdrop/0')[1] == image
+        assert get(f'/Items/{show_id}/Images/Backdrop/0')[1] == backdrop.read_bytes()
+        assert detail['ImageTags']['Thumb'] == detail['ImageTags']['Primary']
+        assert get(f'/Items/{pilot}/Images/Thumb')[1] == image
         assert request(address, f'/Items/{show_id}/Images/Backdrop/0', token, method='HEAD')[1] == b''
         assert request(address, url, token, method='HEAD')[1] == b''
         request(address, url, token, status=304, **{'If-None-Match': headers['ETag']})

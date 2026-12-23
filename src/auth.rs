@@ -845,7 +845,7 @@ fn public_media(request: &Request) -> bool {
     }
     let path: Vec<&str> = request.uri().path().split('/').skip(1).collect();
     match path.as_slice() {
-        ["UserImage"] => true,
+        ["UserImage"] | ["Users", _, "Images", "Primary"] => true,
         [
             "Items" | "Artists" | "Genres" | "MusicGenres" | "Persons" | "Studios",
             _,

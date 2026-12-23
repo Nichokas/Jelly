@@ -407,7 +407,7 @@ As in Jellyfin 12.4, each library's `TypeOptions` choose providers for an item t
 | Option | Default | Effect |
 | --- | --- | --- |
 | `MetadataFetchers`, `MetadataFetcherOrder` for `MusicArtist` and `MusicAlbum` | MusicBrainz, then TheAudioDB, except TheAudioDB for albums | Which providers add artist and album details. An earlier provider's values win and later ones fill gaps. |
-| `ImageFetchers` and `ImageFetcherOrder` for videos and songs | Local extraction starts only after saving provider choices | `Embedded Image Extractor` reads video cover art, `Screen Grabber` takes a frame at 10% of the duration and `Image Extractor` reads attached audio covers. The worker fills missing primary images in the background. |
+| `ImageFetchers` and `ImageFetcherOrder` for videos and songs | Episodes use `Screen Grabber` by default. Other types require explicit selection. | `Screen Grabber` takes a frame at 20% to 35% of each episode or 10% of other videos. It fills missing images and replaces downloaded portraits or repeated covers within a series. `Embedded Image Extractor` reads video cover art. `Image Extractor` reads attached audio covers. |
 | `ImageFetchers` and `ImageOptions` for `MusicArtist` and `MusicAlbum` | TheAudioDB, without artist banners, album discs and album backdrops | Which images the worker downloads. `{"Type":"Disc","Limit":1}` adds album discs. |
 | `SimilarItemProviders`, `SimilarItemProviderOrder` for `Movie` and `Series` | `Local Genre/Tag` | Add `TheMovieDb` to rank TMDb recommendations with local matches. |
 | `SimilarItemProviders`, `SimilarItemProviderOrder` for `MusicArtist` | `Local Genre/Tag` | Add `ListenBrainz` to rank ListenBrainz similar artists with local matches. |
