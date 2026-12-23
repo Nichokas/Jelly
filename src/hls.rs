@@ -46,7 +46,7 @@ async fn prepare(
     query: Vec<(String, String)>,
 ) -> ApiResult<Prepared> {
     let encodings = app.encoder.clone().ok_or(ApiError(StatusCode::FORBIDDEN))?;
-    if !user.video_transcoding || !user.can_play() {
+    if !user.can_play() || !(user.video_transcoding || user.can_remux()) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     let params = Params(query);
@@ -61,6 +61,11 @@ async fn prepare(
     }
     let length = length.clamp(1.0, 30.0);
     let (boundaries, mux_length) = encodings.boundaries(app, &media, &mut plan, length).await?;
+    // Sparse keyframes can turn a remux into a video encode.
+    if !user.video_transcoding && (!plan.video.copy || plan.audio.as_ref().is_some_and(|a| !a.copy))
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     // Apply the level after keyframe analysis, which may turn a copy into an encode.
     if !plan.video.copy
         && let Some(level) = params.get("h264-level").and_then(|v| v.parse().ok())
@@ -75,6 +80,19 @@ async fn prepare(
         mux_length,
         params,
     })
+}
+
+pub(crate) async fn can_prepare(
+    app: &App,
+    user: &User,
+    id: &str,
+    query: Vec<(String, String)>,
+) -> ApiResult<bool> {
+    match prepare(app, user, id, query).await {
+        Ok(_) => Ok(true),
+        Err(ApiError(StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn playlist(body: String) -> ApiResult<Response> {

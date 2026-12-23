@@ -53,6 +53,8 @@ struct Options {
     user_id: Option<String>,
     #[serde(alias = "enableDirectPlay")]
     enable_direct_play: Option<bool>,
+    #[serde(alias = "enableDirectStream")]
+    enable_direct_stream: Option<bool>,
     #[serde(alias = "enableTranscoding")]
     enable_transcoding: Option<bool>,
     #[serde(alias = "startTimeTicks")]
@@ -443,11 +445,10 @@ async fn negotiate(
             .find(|profile| profile.producible())
             .map(Some),
     };
-    let can_convert =
-        app.encoder.is_some() && user.video_transcoding && item.media_type() == "Video";
-    let may_convert =
-        can_convert && query.enable_transcoding.or(options.enable_transcoding) != Some(false);
-    let convert = may_convert && limit.is_none_or(|max| max >= 192_000) && target.is_some();
+    let encoder = app.encoder.is_some() && item.media_type() == "Video";
+    let can_convert = encoder && user.video_transcoding;
+    let enabled = query.enable_transcoding.or(options.enable_transcoding) != Some(false);
+    let may_convert = can_convert && enabled;
     if !valid {
         return Ok(None);
     }
@@ -486,6 +487,16 @@ async fn negotiate(
     });
     let playable = selected.is_some();
     let direct = fits && allowed && playable && !needs_conversion;
+    let remux_only = !direct
+        && !user.video_transcoding
+        && user.can_remux()
+        && encoder
+        && enabled
+        && fits
+        && hls
+        && query.enable_direct_stream.or(options.enable_direct_stream) != Some(false);
+    let convert =
+        (may_convert || remux_only) && limit.is_none_or(|max| max >= 192_000) && target.is_some();
     if !direct && !convert {
         return Ok(None);
     }
@@ -660,6 +671,19 @@ async fn negotiate(
             .iter()
             .map(|(key, value)| (key.as_str(), value.clone())),
     );
+    if remux_only
+        && !crate::hls::can_prepare(
+            app,
+            user,
+            &item.id,
+            url.iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+        .await?
+    {
+        return Ok(None);
+    }
     let resource = if hls {
         "master.m3u8".to_owned()
     } else {

@@ -416,14 +416,33 @@ def run(check, directory):
         _, _, _, second = playlist_segments(address, url)
         fetch(address, second[0], status=429)
 
-        # The video conversion permission covers HLS.
+        # A remux-only viewer can play the original tracks but cannot force an encode.
         user = check.request(address, '/Users/Me', token)['Id']
-        check.request(address, f'/Users/{user}/Policy', token, data={'EnableVideoPlaybackTranscoding': False},
-                      status=204)
+
+        def policy(video, remux):
+            check.request(address, f'/Users/{user}/Policy', token, status=204, data={
+                'EnableVideoPlaybackTranscoding': video, 'EnableAudioPlaybackTranscoding': video,
+                'EnablePlaybackRemuxing': remux})
+
+        policy(False, True)
         fetch(address, urls[2], status=403)
-        assert check.request(address, info, token, data=cases(movie)['transcode'])['ErrorCode'] == 'NoCompatibleStream'
-        check.request(address, f'/Users/{user}/Policy', token, data={'EnableVideoPlaybackTranscoding': True},
-                      status=204)
+        assert check.request(address, info, token, data=cases(movie)['size'])['ErrorCode'] == 'NoCompatibleStream'
+        for option in (dict(EnableDirectStream=False), dict(MaxStreamingBitrate=192000)):
+            denied = check.request(address, info, token, data=dict(cases(movie)['fmp4'], **option))
+            assert denied['ErrorCode'] == 'NoCompatibleStream'
+        _, source = play('fmp4')
+        master = source['TranscodingUrl']
+        _, _, init, segments = playlist_segments(address, master)
+        for option in ('AllowVideoStreamCopy=false', 'AllowAudioStreamCopy=false'):
+            fetch(address, segments[0] + '&' + option, status=403)
+        times = cached_keyframes(directory, 'Movie')[2]
+        set_keyframes(directory, 'Movie', [0.0])
+        fetch(address, master, status=403)
+        set_keyframes(directory, 'Movie', times)
+        policy(False, False)
+        fetch(address, init[0], status=403)
+        assert check.request(address, info, token, data=cases(movie)['fmp4'])['ErrorCode'] == 'NoCompatibleStream'
+        policy(True, True)
     assert children(pid) == []
     sidecar_profiles(check, directory, password)
     print('PASS: Keyframe Extractor cache, HLS and progressive conversion, remux, seeking, caps, tracks, burn-in and encoder lifecycle')

@@ -1132,6 +1132,10 @@ impl User {
         self.grants.playback
     }
 
+    pub fn can_remux(&self) -> bool {
+        self.grants.remuxing
+    }
+
     pub fn manages_collections(&self, app: &App) -> bool {
         self.grants.collection_management || self.is_admin(app)
     }

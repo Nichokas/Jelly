@@ -79,7 +79,8 @@ Artists, albums and genres appear only through songs the account can see. Unlike
 - `SyncPlayAccess` defaults to `CreateAndJoinGroups`. `JoinGroups` refuses `POST /SyncPlay/New`, and `None` refuses every SyncPlay route. Administrators are not limited.
 - `EnableRemoteAccess: false` refuses sign-in and requests from peers outside loopback, private and link-local networks. Behind a reverse proxy, every peer is the proxy.
 - `LoginAttemptsBeforeLockout` disables the account after that many wrong passwords in a row. `0` stores the default of 3, or 5 for an administrator, and `-1` never locks. `InvalidLoginAttemptCount` reports the count, and a correct password resets it. Set `IsDisabled: false` to unlock the account. The `JFRS_USER` account is never locked.
-- `EnableContentDeletion`, `EnableContentDeletionFromFolders` and `EnablePlaybackRemuxing` are stored and reported. Jelly never deletes media files or remuxes, so they change nothing.
+- `EnableContentDeletion` and `EnableContentDeletionFromFolders` are stored and reported. Jelly never deletes media files.
+- With video conversion disabled, `EnablePlaybackRemuxing` lets Jelly copy compatible video and audio tracks into HLS segments. This requires `JFRS_TRANSCODE=1`. If either track needs encoding, Jelly declines playback.
 
 ## Use Jellyfin Web
 
@@ -119,7 +120,7 @@ When a device profile rules out direct play, playback info returns a `Transcodin
 
 Conversion needs Linux procfs and FFmpeg with `libx264`. It runs in software. The account policy `EnableVideoPlaybackTranscoding` must allow it.
 
-- **Remux.** When the original video and audio codecs are in the request's codec lists and fit its limits, Jelly copies them into the new container instead of encoding. Remuxed HLS segments start at source keyframes, with a target duration of six seconds. Video with a gap of more than 12 seconds between keyframes is encoded instead.
+- **Remux.** When the original video and audio codecs are in the request's codec lists and fit its limits, Jelly copies them into the new container instead of encoding. Remuxed HLS segments start at source keyframes, with a target duration of six seconds. If keyframes are more than 12 seconds apart, Jelly needs permission to encode the video.
 - **Encode.** Encoded HLS segments use `SegmentLength` when specified. The default is six seconds for bitrate-only changes and three seconds for resizing, changing codecs or burning in captions. `VideoBitrate` sets the encoder's maximum rate. `MaxStreamingBitrate` without it leaves 128 kbit/s for audio up to 640 kbit/s in total and 192 kbit/s above. `MaxWidth`, `MaxHeight`, `Width`, `Height` and `MaxFramerate` limit the picture, which never exceeds 1920 pixels wide.
 - **Audio.** `AudioStreamIndex` selects the track. `TranscodingMaxAudioChannels`, `MaxAudioChannels` and `AudioChannels` cap channels, and `AudioBitrate` caps the encoded rate.
 - **Subtitles.** A selected subtitle is drawn into the picture when the device lists no way to show its format separately. Text tracks can be drawn from embedded, external or uploaded files. Image tracks must be embedded. An embedded subtitle does not prevent direct play, as in Jellyfin.
