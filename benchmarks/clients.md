@@ -6,21 +6,21 @@ Download the HTML and open it locally. The report is self-contained. The control
 
 ## Latency
 
-![P95 latency in milliseconds at 1, 4 and 8 clients. Jelly stays between 0.35 and 2.26 ms. Jellyfin ranges from 6.74 to 40.20 ms. At eight clients: search 1.86 and 40.20, details 2.26 and 32.58, playback info 1.78 and 23.56, first 64 KiB 1.96 and 15.96.](latency.png)
+![P95 latency in milliseconds at 1, 4, and 8 clients. Jelly stays between 0.359 and 2.035 ms. Jellyfin ranges from 6.756 to 36.223 ms. At eight clients: search 1.724 and 36.223, details 2.035 and 30.144, playback info 1.620 and 24.443, first 64 KiB 1.489 and 10.220.](latency.png)
 
 **Figure 1.** P95 latency by operation at 1, 4 and 8 concurrent clients. Bars show the pooled 95th percentile, the time by which at least 95% of the 144 requests finished. Whiskers span the P95 of each of the three 48-request rounds. All panels share a logarithmic vertical scale. The last group measures a byte-range read and excludes video decoding.
 
 ## Throughput
 
-![Requests per second at 1, 4 and 8 clients. Jelly rises from 1,867–3,622 at one client to 5,381–6,484 at eight and flattens between four and eight. Jellyfin rises from 71–190 to 249–690 and continues to gain most on playback info and byte-range reads.](throughput.png)
+![Requests per second at 1, 4, and 8 clients. Jelly rises from 1,828–3,489 at one client to 5,170–8,098 at eight and mostly flattens between four and eight. Jellyfin rises from 70–185 to 296–950 and keeps climbing on playback info and byte-range reads.](throughput.png)
 
 **Figure 2.** Successful requests per second at 1, 4 and 8 concurrent clients. Bars show the pooled rate over three rounds. Whiskers mark the lowest and highest round rates. All panels share a logarithmic vertical scale, so equal vertical distances represent equal ratios.
 
-From four to eight clients, Jelly’s title search rose from 4,974 to 5,381 requests per second while its first 64 KiB reads fell from 6,348 to 6,088. The benchmark includes the client’s work and cannot isolate the cause of the plateau.
+From four to eight clients, Jelly's title search stayed flat from 5,559 to 5,556 requests per second. Item details rose slightly from 5,065 to 5,170, playback info rose from 5,503 to 6,391, and first 64 KiB reads rose from 7,837 to 8,098. Across the same step, P95 latency roughly doubled on all four operations. The benchmark includes the client's work and cannot isolate the cause of the plateau.
 
 ## What was measured
 
-The two processes ran on the same Linux host with eight logical CPUs available, without explicit CPU or memory limits. The Rust release build corresponds to 41fa321 (the build preceded a formatting-only change). Jellyfin was 12.4.0. The archive SHA-256 matched the [reference archive](summary.json).
+The two processes ran on the same Linux host with eight logical CPUs available, without explicit CPU or memory limits. The Rust release build is commit `4895ca1`, titled "fix(api): match Jellyfin on poster shapes and empty values, and compare in CI". Jellyfin was 12.4.0. The archive SHA-256 matched the [reference archive](summary.json).
 
 Both servers indexed 24 distinct titles backed by hard links to the same six-second 320×180 H.264/AAC video. The client used loopback HTTP and one authenticated viewer. Each worker kept one connection open, waited for the previous response, then immediately sent its next request. Separate batches tested 1, 4 and 8 clients. Server order reversed after each round.
 

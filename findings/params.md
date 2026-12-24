@@ -29,9 +29,17 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | December 22 equal configuration, details and names | 2,234 | 89.32% | 267 | 0 |
 | December 24 with 1,043 more cases, most of them empty values | 3,175 | 89.59% | 369 | 0 |
 
-![Matches rose from 30.11% to 89.32%. Differences outside the allowlist fell from 1,488 to 0.](parity.png)
+![Matches rose from 30.11% to 89.59%. Differences outside the allowlist fell from 1,488 to 0.](parity.png)
 
-*Figure 1. Each point and bar corresponds to one row above, in order. The left panel counts all 2,501 comparisons. The right panel uses a logarithmic scale and excludes accepted differences. Rebuild with `uv run scripts/parity_figure.py`.*
+*Figure 1. Each point and bar corresponds to one row above, in order. The left panel shows the matching share across 2,501 comparisons in runs 1 through 19 and 3,544 comparisons in run 20. The right panel uses a logarithmic scale and excludes accepted differences. Rebuild with `uv run scripts/parity_figure.py`.*
+
+## December 24 comparison
+
+The release matched 3,175 of 3,544 cases, or 89.59%, with **zero differences outside the allowlist**. The corpus grew by 1,043 cases from December 22, mostly sending a parameter with an empty value. Of the 369 differences, Jellyfin answered 355 with HTTP 500, and the other 14 are in the allowlist. `scripts/diff_params_allowlist.json` now holds 23 entries, adding `GetChannelMappingOptions:empty:providerId` for a deterministic Jellyfin 500 response.
+
+An initial December 24 run surfaced 158 unexplained differences. Of those, 139 came from unexpected `PrimaryImageAspectRatio` values in movie and series lists, a regression from PR #5. Another 3 were error messages for empty parameter values. Commit `4895ca1` fixed both bugs, reclassified 16 cases where Jellyfin returns HTTP 500, and added the full parameter comparison to CI.
+
+Across all 3,544 cases, the OpenAPI [response audit](../scripts/response_contract.py) recorded 3,027 conforming responses. Both servers shared the same first validation problem on 509 cases. The remaining 8 violated the schema only on Jelly, where Jellyfin returned HTTP 500.
 
 ## December 22 comparison
 

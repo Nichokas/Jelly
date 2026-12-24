@@ -1,17 +1,22 @@
 # Contribute to Jelly Alpha
 
-Choose one operation marked `no` in the [operation inventory](docs/operations.tsv), or one missing behavior in an existing operation. Check the [port status](PORTING.md) first. For a client bug, include the client version, the request without credentials, and the expected and actual responses. Never attach tokens, media, or a production database.
+All 364 operations in the [operation inventory](docs/operations.tsv) now run in the suite. Choose a task from [Work remaining](PORTING.md#work-remaining) or one missing behavior in an existing operation. Check the [port status](PORTING.md) first. For a client bug, include the client version, the request without credentials, and the expected and actual responses. Never attach tokens, media, or a production database.
 
-Add a failing HTTP example to [scripts/check.py](scripts/check.py). Use a temporary fixture and assert the visible result. Compare with an isolated Jellyfin instance if the specification leaves a behavior unclear. A route returning success without doing the work does not count.
+Add a failing HTTP example to [scripts/check.py](scripts/check.py) or the matching `scripts/check_*.py` suite. Use a temporary fixture and assert the visible result. Compare with an isolated Jellyfin instance if the specification leaves a behavior unclear. A route returning success without doing the work does not count.
 
 ## Verify a build
 
 ```bash
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+python3 scripts/spec_drift_test.py
+python3 scripts/check_jellyup.py
 cargo build --release --locked
 python3 scripts/check.py
 ```
+
+`scripts/check.py` discovers every `scripts/check_*.py` suite automatically except standalone comparisons and tooling tests, and runs them in parallel processes. Pass suite names such as `python3 scripts/check.py editor hls` to run selected suites, or `--list` to print suite names. Set worker concurrency with `--jobs` or `JFRS_JOBS`, which defaults to `os.cpu_count()` or `2`.
 
 For the official TypeScript SDK check, install Node.js and run:
 
@@ -19,6 +24,10 @@ For the official TypeScript SDK check, install Node.js and run:
 npm install --no-save --no-package-lock --ignore-scripts @jellyfin/sdk@1.0.2
 JFRS_SDK_CHECK=1 python3 scripts/check.py
 ```
+
+On every pull request and push to `main`, [the CI workflow](.github/workflows/ci.yml) runs `cargo fmt --check`, `cargo clippy`, `cargo test --locked`, `scripts/spec_drift_test.py`, and `scripts/check_jellyup.py`. It builds with `--config .cargo/ci.toml`, which leaves Jelly unoptimized with debug assertions while keeping dependencies optimized.
+
+Subsequent jobs download the Jellyfin 12.4.0 archive, run `scripts/check_coverage_test.py` and `scripts/response_contract_test.py`, and verify `docs/operations.tsv`. They run `scripts/check.py` with `JFRS_SDK_CHECK=1`, followed by `scripts/check_import.py`, `scripts/check_jellyup_live.py`, `scripts/diff_params.py --skip-build`, `scripts/web_smoke.py`, and `scripts/web_e2e.py --targets jelly`.
 
 The Python check starts temporary loopback servers and generates MP4, FLAC, PNG, and NFO files. It checks playback, conversion, state after restarts, TV navigation, image access, metadata edits, filters, and similar titles. It compares paginated search results to a scan of the fixture titles. We wrote these tests for Jelly.
 
@@ -88,6 +97,6 @@ JFRS_WEB=/path/to/jellyfin-web python scripts/web_smoke.py
 
 The browser test signs in, searches for an episode by substring, loads a poster, checks the NFO title, plot and actor, and plays a movie and a selected episode. It checks that the video has dimensions, the playback clock advances, and a subtitle cue appears. It also opens a private playlist and a shared collection and checks the movie in each. Optional requests can still return 404. The test does not establish compatibility with other devices or codecs.
 
-To compare the same browser scenarios on Jelly and Jellyfin 12.4, point `JFRS_UPSTREAM` at the Jellyfin server binary and run `scripts/web_e2e.py` the same way. It runs in a new network namespace with only loopback, so Linux must allow unprivileged user namespaces. It writes a report per server and a diff to `$JF_SCRATCH/web-e2e`. The [findings](findings/web_e2e.md) list the remaining differences.
+To compare all 45 browser scenarios on Jelly and Jellyfin 12.4, set `JFRS_UPSTREAM` to the Jellyfin binary and run `scripts/web_e2e.py`. Pass `--targets jelly` to run Jelly alone. It runs in a new network namespace with only loopback, so Linux must allow unprivileged user namespaces. It writes reports to `$JF_SCRATCH/web-e2e`, or `$JF_E2E_OUT` when set, and exits non-zero when any scenario fails. See the [web end-to-end findings](findings/web_e2e.md) for past runs and field differences.
 
 For performance changes, include the hardware limits, library size, sample count, and spread. See the [benchmark procedure](benchmarks/README.md#reproduce).

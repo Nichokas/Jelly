@@ -120,7 +120,7 @@ The next `jellyup trial` with the same `--state` also restores the original befo
 
 - Without `--import-from`, Jelly has none of Jellyfin's users, watch history or settings. Clients must sign in again with the `JFRS_USER` account.
 - Jelly does not watch folders. New files appear after a library scan, every 12 hours by default. Change it under Dashboard → Scheduled Tasks.
-- New titles get artwork and descriptions only with a [TMDb token](guide.md#identify-movies-and-series-with-tmdb).
+- Without `JFRS_TMDB_TOKEN` and `JFRS_TMDB_AUTO=1`, new titles get artwork and descriptions only from local NFO and image files. See [Identify movies and series with TMDb](guide.md#identify-movies-and-series-with-tmdb).
 - `--bind` must be a loopback address. A Docker Jellyfin that publishes `0.0.0.0:8096` is reachable from other machines. During the trial, only this machine can reach Jelly.
 - `jellyup` cannot trial a Jellyfin that runs outside systemd and Docker, such as one started from a shell.
 - A restore can fail. The marker stays in place for a retry. Correct the service problem and run `jellyup restore` with the same state directory.
