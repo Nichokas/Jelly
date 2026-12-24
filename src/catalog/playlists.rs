@@ -770,15 +770,18 @@ async fn tracks(
         }
         items.push(dto);
     }
-    for chunk in items.chunks_mut(500) {
-        artwork::attach(app, chunk).await?;
-    }
-    let enable_images = if query.image_type_limit == Some(0) {
-        Some(false)
-    } else {
-        query.enable_images
+    let types = query.image_types.join(",");
+    let images = artwork::ImageOptions {
+        enabled: query.enable_images != Some(false),
+        types: &types,
+        limit: query.image_type_limit.map_or(usize::MAX, |n| n as usize),
     };
-    artwork::apply_image_options(&mut items, enable_images, &query.image_types.join(","));
+    for chunk in items.chunks_mut(500) {
+        artwork::attach_selected(app, chunk, images).await?;
+    }
+    for item in &mut items {
+        super::dto::project(item, &query.fields);
+    }
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start,"TotalRecordCount":total}),
     ))

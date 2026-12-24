@@ -1,6 +1,7 @@
 pub(crate) mod channels;
 mod collections;
 mod discovery;
+pub(crate) mod dto;
 mod extras;
 mod facets;
 pub(crate) mod files;
@@ -232,6 +233,9 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
             .into_iter()
             .filter(|view| view["Id"].as_str().is_some_and(|id| user.sees_folder(id))),
     );
+    for item in &mut items {
+        dto::project(item, "*");
+    }
     let config = user.configuration(app).await?;
     let order = configured_ids(&config, "OrderedViews");
     items.sort_by_cached_key(|item| item["Name"].as_str().unwrap_or_default().to_lowercase());
@@ -402,6 +406,7 @@ async fn root_item(app: &App, user: &User) -> ApiResult<Json<Value>> {
         fields.remove("CollectionType");
         fields.remove("DateLastMediaAdded");
     }
+    dto::project(&mut root, "*");
     Ok(Json(root))
 }
 
@@ -672,6 +677,8 @@ pub struct Item {
     added: Option<i64>,
     mtime_ns: Option<i64>,
     series_studio: Option<String>,
+    own_ids: Option<String>,
+    series_ids: Option<String>,
     #[sqlx(skip)]
     music: Option<Value>,
     metadata: Option<String>,
@@ -697,6 +704,9 @@ pub struct Item {
     rating: Option<f64>,
     has_subtitles: bool,
     has_lyrics: bool,
+    /// Known only by the tags that name it, so it has no directory.
+    #[sqlx(skip)]
+    by_name: bool,
     #[sqlx(skip)]
     episode_counts: Option<(i64, i64)>,
     #[sqlx(default)]
@@ -744,8 +754,31 @@ impl Item {
         }
     }
 
+    fn user_data_key(&self) -> String {
+        let ids = |stored: &Option<String>| {
+            stored
+                .as_deref()
+                .and_then(|ids| serde_json::from_str(ids).ok())
+                .unwrap_or_default()
+        };
+        dto::KeySource {
+            id: &self.id,
+            kind: &self.kind,
+            name: &self.name,
+            ids: ids(&self.own_ids),
+            series_id: self.series_id.as_deref(),
+            series_ids: ids(&self.series_ids),
+            season: self.season_number,
+            episode: self.episode_number,
+            music: self.music.as_ref(),
+            extra: self.extra_kind.as_deref(),
+            ticks: self.duration_ticks,
+        }
+        .key()
+    }
+
     pub fn user_data(&self) -> Value {
-        let mut data = json!({"ItemId":self.id, "Key":self.id,
+        let mut data = json!({"ItemId":self.id, "Key":self.user_data_key(),
             "PlaybackPositionTicks":self.position, "Played":self.played,
             "IsFavorite":self.favorite, "PlayCount":self.play_count});
         if let Some(rating) = self.rating {
@@ -933,6 +966,14 @@ impl Item {
             })
     }
 
+    fn date_created(&self) -> Value {
+        json!(
+            self.added
+                .and_then(chrono::DateTime::from_timestamp_secs)
+                .map_or_else(|| "0001-01-01T00:00:00Z".to_owned(), dto::date)
+        )
+    }
+
     /// `Fields` values Jellyfin answers for every item, with an empty list or object when the
     /// item has no such metadata. Kodi reads `Path` and `Etag` with `dict[...]`.
     fn requested_fields(&self, app: &App, fields: &str, dto: &mut Value) {
@@ -941,12 +982,7 @@ impl Item {
             dto["Path"] = json!(self.absolute_path(app).unwrap_or_default());
         }
         if wants("DateCreated") {
-            let created = self
-                .added
-                .and_then(chrono::DateTime::from_timestamp_secs)
-                .map(|date| date.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
-                .unwrap_or_else(|| "0001-01-01T00:00:00Z".to_owned());
-            dto["DateCreated"] = json!(created);
+            dto["DateCreated"] = self.date_created();
         }
         if wants("SortName") {
             dto["SortName"] = json!(self.numbered_sort_name());
@@ -963,10 +999,6 @@ impl Item {
         }
         if wants("Etag") {
             dto["Etag"] = json!(self.etag());
-        }
-        if wants("CanDelete") && fields != "*" {
-            // Jelly deletes collections and playlists, never library files.
-            dto["CanDelete"] = json!(false);
         }
         let mut lists = vec![
             ("Genres", json!([])),
@@ -1006,15 +1038,22 @@ impl Item {
         if detailed || contains(fields, "ParentId") {
             dto["ParentId"] = json!(self.parent_id);
         }
-        if detailed {
-            dto["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
-            dto["CanDelete"] = json!(user.is_admin(app));
-            dto["CanDownload"] = json!(self.child_count.is_none() && user.can_download(app));
-
-            dto["EnableMediaSourceDisplay"] = json!(true);
-            dto["LockData"] = json!(false);
-            dto["LockedFields"] = json!([]);
+        // `dto::project` keeps these only for the requests that ask for them.
+        dto["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
+        // Lists load a title's own provider IDs only on request, and its key falls back to the ID.
+        if matches!(self.kind.as_str(), "Movie" | "Series" | "Trailer" | "Video")
+            && !detailed
+            && !contains(fields, "ProviderIds")
+        {
+            dto["UserData"]["Key"] = json!(dto::dashed(&self.id));
         }
+        let library = match self.kind.as_str() {
+            "Movie" | "Trailer" | "Video" => MOVIES,
+            "Audio" | "MusicAlbum" | "MusicArtist" => MUSIC,
+            _ => TV,
+        };
+        dto["CanDelete"] = json!(!self.by_name && user.can_delete(app, library));
+        dto["CanDownload"] = json!(self.child_count.is_none() && user.can_download(app));
         if detailed || contains(fields, "Chapters") {
             dto["Chapters"] = if self.media_type() == "Video" {
                 app.runtime.chapters(self.duration_ticks)
@@ -1042,6 +1081,11 @@ impl Item {
         }
         if self.kind == "Audio" {
             dto["HasLyrics"] = json!(self.has_lyrics);
+        }
+        if matches!(self.kind.as_str(), "Audio" | "MusicAlbum") {
+            for key in ["AlbumArtists", "ArtistItems", "Artists"] {
+                dto[key] = json!([]);
+            }
         }
         if let Some(metadata) = &self.metadata {
             let values: serde_json::Map<String, Value> = serde_json::from_str(metadata)
@@ -1082,21 +1126,43 @@ impl Item {
                 dto[key] = value.clone();
             }
         }
-        if detailed
-            && self.media_type() == "Video"
+        if self.media_type() == "Video"
             && let (Some(width), Some(height)) = (self.width, self.height)
         {
             dto["Width"] = json!(width);
             dto["Height"] = json!(height);
+            if height >= 720 {
+                dto["IsHD"] = json!(true);
+            }
         }
         if dto.get("ProductionYear").is_none_or(Value::is_null)
             && let Some(year) = self.year
         {
             dto["ProductionYear"] = json!(year);
         }
+        // Jellyfin reads the year from the premiere, and stores an undated song as year one.
+        match dto["PremiereDate"].as_str().map(|date| date.get(..4)) {
+            Some(year) if dto["ProductionYear"].is_null() => {
+                if let Some(year) = year.and_then(|year| year.parse::<i64>().ok()) {
+                    dto["ProductionYear"] = json!(year);
+                }
+            }
+            None if self.kind == "Audio" && self.extra_kind.is_none() => {
+                dto["PremiereDate"] = json!("0001-01-01T00:00:00Z");
+            }
+            _ => {}
+        }
+        for key in ["PremiereDate", "ProductionYear"] {
+            if dto[key].is_null()
+                && let Some(fields) = dto.as_object_mut()
+            {
+                fields.remove(key);
+            }
+        }
         self.requested_fields(app, fields, &mut dto);
-        if detailed && let Some(studio) = &self.series_studio {
-            dto["SeriesStudio"] = json!(studio);
+        if matches!(self.kind.as_str(), "Season" | "Episode") && self.series_id.is_some() {
+            // The stored studios of a series without any are one empty name in Jellyfin.
+            dto["SeriesStudio"] = json!(self.series_studio.as_deref().unwrap_or_default());
         }
         if let Some(season) = self.season_number {
             dto["SeriesId"] = json!(self.series_id);
@@ -1133,11 +1199,9 @@ impl Item {
         }
         if matches!(self.kind.as_str(), "Episode" | "Season") && self.path.is_none() {
             dto["LocationType"] = json!("Virtual");
-            if detailed {
-                dto["CanDownload"] = json!(false);
-                dto["CanDelete"] = json!(false);
-                dto["PlayAccess"] = json!("None");
-            }
+            dto["CanDownload"] = json!(false);
+            dto["CanDelete"] = json!(false);
+            dto["PlayAccess"] = json!("None");
             if self.kind == "Episode" {
                 if detailed || contains(fields, "MediaSources") {
                     dto["MediaSources"] = json!([]);
@@ -1175,12 +1239,15 @@ impl Item {
             } else if let Some(episodes) = self.latest_count {
                 dto["ChildCount"] = json!(episodes);
             }
-            if detailed {
-                dto["DateLastMediaAdded"] = dto["DateCreated"].clone();
+            if detailed || contains(fields, "DateLastMediaAdded") {
+                dto["DateLastMediaAdded"] = self.date_created();
             }
             if detailed || contains(fields, "RecursiveItemCount") {
                 dto["RecursiveItemCount"] = json!(self.episode_counts.map_or(
-                    if matches!(self.kind.as_str(), "MusicAlbum" | "MusicArtist") {
+                    if matches!(
+                        self.kind.as_str(),
+                        "MusicAlbum" | "MusicArtist" | "Playlist"
+                    ) {
                         count
                     } else {
                         0
@@ -1188,12 +1255,31 @@ impl Item {
                     |(total, _)| total
                 ));
             }
+            if matches!(
+                self.kind.as_str(),
+                "MusicAlbum" | "MusicArtist" | "Playlist"
+            ) {
+                dto["CumulativeRunTimeTicks"] = json!(self.duration_ticks);
+            }
+            if self.by_name
+                && let Some(fields) = dto.as_object_mut()
+            {
+                fields.insert("ParentId".into(), Value::Null);
+                for key in [
+                    "CumulativeRunTimeTicks",
+                    "DateLastMediaAdded",
+                    "IsFolder",
+                    "RecursiveItemCount",
+                ] {
+                    fields.remove(key);
+                }
+            }
             return Ok(dto);
         }
         dto["Container"] = json!(self.container_names());
         if self.media_type() == "Video" {
             dto["VideoType"] = json!("VideoFile");
-            if detailed {
+            if detailed || contains(fields, "Trickplay") {
                 dto["Trickplay"] = json!({});
             }
         }
@@ -1224,7 +1310,7 @@ impl Item {
 }
 
 pub(super) fn blank_user_data(id: &str) -> Value {
-    json!({"ItemId":id,"Key":id,"PlaybackPositionTicks":0,
+    json!({"ItemId":id,"Key":dto::dashed(id),"PlaybackPositionTicks":0,
         "Played":false,"IsFavorite":false,"PlayCount":0})
 }
 
@@ -1497,6 +1583,14 @@ struct Browse {
 }
 
 impl Browse {
+    fn images(&self) -> artwork::ImageOptions<'_> {
+        artwork::ImageOptions {
+            enabled: self.enable_images != Some(false),
+            types: &self.enable_image_types,
+            limit: self.image_type_limit.map_or(usize::MAX, |n| n as usize),
+        }
+    }
+
     /// The played state asked for, from `isPlayed` or `filters`.
     fn played(&self) -> Option<bool> {
         self.is_played
@@ -1790,6 +1884,8 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
     WHEN entry.kind IN ('Playlist','ManualPlaylistsFolder','UserView','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
     items.mtime_ns,
     (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
+    (SELECT json_extract(own.details,'$.ProviderIds') FROM metadata own WHERE own.owner=entry.id) own_ids,
+    (SELECT json_extract(show.details,'$.ProviderIds') FROM metadata show WHERE show.owner=entry.series_id) series_ids,
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played,
     coalesce(play_count,0) play_count,last_played,rating,
@@ -2705,19 +2801,21 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     if contains(&query.fields, "MediaSources") || contains(&query.fields, "MediaStreams") {
         crate::playback::catalog_tracks(app, user, &mut items).await?;
     }
-    if contains(&query.fields, "LocalTrailerCount") {
-        for item in &mut items {
-            extras::counts(app, item).await?;
-        }
-    }
-    artwork::attach(app, &mut items).await?;
-    artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
+    // The number of parts is always sent, so this is not limited to the count fields.
+    extras::counts(app, &mut items).await?;
+    artwork::attach_selected(app, &mut items, query.images()).await?;
     if query.enable_user_data == Some(false) {
         for item in &mut items {
             if let Some(fields) = item.as_object_mut() {
                 fields.remove("UserData");
             }
         }
+    }
+    if query.fields == "*" || contains(&query.fields, "ParentId") {
+        hierarchy::physical_parents(app, &mut items).await?;
+    }
+    for item in &mut items {
+        dto::project(item, &query.fields);
     }
     if matches!(page, Page::Hints) {
         for item in &mut items {
@@ -3276,7 +3374,14 @@ async fn detail(
     item_detail(app, user, id).await
 }
 
+/// One item with every field, whatever part of the catalog it belongs to.
 async fn item_detail(app: App, user: User, id: String) -> ApiResult<Json<Value>> {
+    let Json(mut item) = stored_detail(app, user, id).await?;
+    dto::project(&mut item, "*");
+    Ok(Json(item))
+}
+
+async fn stored_detail(app: App, user: User, id: String) -> ApiResult<Json<Value>> {
     if id.replace('-', "").eq_ignore_ascii_case(&AGGREGATE) {
         let mut root = aggregate_root(&app, &user).await?;
         let media = Browse {
@@ -3356,16 +3461,9 @@ async fn item_detail(app: App, user: User, id: String) -> ApiResult<Json<Value>>
     };
     crate::versions::attach(&app, &user, std::slice::from_mut(&mut item)).await?;
     crate::playback::catalog_tracks(&app, &user, std::slice::from_mut(&mut item)).await?;
-    extras::counts(&app, &mut item).await?;
+    extras::counts(&app, std::slice::from_mut(&mut item)).await?;
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
-    let image_tag = item["ImageTags"]["Primary"]
-        .as_str()
-        .or_else(|| item["SeriesPrimaryImageTag"].as_str());
-    if item["PrimaryImageAspectRatio"].is_null()
-        && let Some(ratio) = image_tag.and_then(artwork::cached_aspect)
-    {
-        item["PrimaryImageAspectRatio"] = json!(ratio);
-    }
+    hierarchy::physical_parents(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 

@@ -222,7 +222,7 @@ impl Summary {
             "ParentId":FOLDER,"ChildCount":self.child_count,"DisplayPreferencesId":self.id,"LockData":self.is_locked,
             "CanDelete":user.is_admin(app),"CanDownload":false,"PlayAccess":"Full",
             "ImageTags":{},"BackdropImageTags":[],
-            "UserData":{"Key":self.id,"ItemId":self.id,"PlaybackPositionTicks":0,"PlayCount":0,
+            "UserData":{"Key":super::dto::dashed(&self.id),"ItemId":self.id,"PlaybackPositionTicks":0,"PlayCount":0,
                 "IsFavorite":self.favorite,"Played":false}})
     }
 }
@@ -259,11 +259,6 @@ impl Membership {
     fn dto(&self, app: &App, user: &User, fields: &str) -> Value {
         let wants = |field| fields == "*" || contains(fields, field);
         let mut data = super::blank_user_data(&self.id);
-        data["Key"] = json!(
-            Uuid::parse_str(&self.id)
-                .map(|id| id.to_string())
-                .unwrap_or_else(|_| self.id.clone())
-        );
         data["IsFavorite"] = json!(self.favorite);
         data["Played"] = json!(self.played == self.total);
         data["PlayedPercentage"] = json!(100.0 * self.played as f64 / self.total as f64);

@@ -327,12 +327,7 @@ async fn render(
         .map(|item| item.dto(app, user, &request.fields))
         .collect::<ApiResult<_>>()?;
     crate::versions::attach(app, user, &mut items).await?;
-    artwork::attach(app, &mut items).await?;
-    artwork::apply_image_options(
-        &mut items,
-        request.enable_images,
-        &request.enable_image_types,
-    );
+    artwork::attach_selected(app, &mut items, request.images()).await?;
     for item in &mut items {
         let Some(fields) = item.as_object_mut() else {
             continue;
@@ -340,6 +335,9 @@ async fn render(
         if request.enable_user_data == Some(false) {
             fields.remove("UserData");
         }
+    }
+    for item in &mut items {
+        super::dto::project(item, &request.fields);
     }
     Ok(items)
 }

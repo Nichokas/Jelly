@@ -221,7 +221,7 @@ pub(super) async fn prepare(app: &App, user: &User, query: &mut Browse) -> ApiRe
 
 fn user_data(kind: &str, name: &str, id: &str, favorite: bool) -> Value {
     let mut data = super::blank_user_data(id);
-    data["Key"] = json!(format!("{kind}-{name}"));
+    data["Key"] = json!(format!("{kind}-{}", super::dto::unaccented(name)));
     data["IsFavorite"] = json!(favorite);
     data
 }
@@ -560,7 +560,7 @@ pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) ->
     item["Taglines"] = json!([]);
     item["Tags"] = json!([]);
     if let Some(user_data) = item.get_mut("UserData") {
-        user_data["Key"] = json!(format!("{kind}-{name}"));
+        user_data["Key"] = json!(format!("{kind}-{}", super::dto::unaccented(&name)));
     }
     Ok(())
 }
@@ -674,7 +674,8 @@ async fn with_images(
     inherit_genre_images(app, user, &mut item, true).await?;
     complete_detail(app, user, &mut item[0]).await?;
     crate::providers::attach(app, &mut item).await?;
-    let [item] = item;
+    let [mut item] = item;
+    super::dto::project(&mut item, "*");
     Ok(Json(item))
 }
 

@@ -103,18 +103,26 @@ pub(super) fn describe(dto: &mut Value, kind: &str) {
     }
 }
 
-pub(super) async fn counts(app: &App, dto: &mut Value) -> ApiResult<()> {
+/// Adds the trailers, special features and further parts of every item, in one query.
+pub(super) async fn counts(app: &App, items: &mut [Value]) -> ApiResult<()> {
+    let ids: Vec<&Value> = items.iter().map(|item| &item["Id"]).collect();
     let sql = format!(
-        "SELECT count(*) FILTER (WHERE kind='Trailer'), count(*) FILTER (WHERE {FEATURE}), count(*) FILTER (WHERE kind='Part') FROM extras WHERE owner=?"
+        "SELECT owner,count(*) FILTER (WHERE kind='Trailer'),count(*) FILTER (WHERE {FEATURE}),
+            count(*) FILTER (WHERE kind='Part')
+         FROM extras WHERE owner IN (SELECT value FROM json_each(?)) GROUP BY owner"
     );
-    let (trailers, features, parts): (i64, i64, i64) = sqlx::query_as(&sql)
-        .bind(dto["Id"].as_str())
-        .fetch_one(&app.db)
+    let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(&sql)
+        .bind(json!(ids).to_string())
+        .fetch_all(&app.db)
         .await?;
-    dto["LocalTrailerCount"] = json!(trailers);
-    dto["SpecialFeatureCount"] = json!(features);
-    if parts > 0 {
-        dto["PartCount"] = json!(parts + 1);
+    for item in items {
+        let found = rows.iter().find(|(owner, ..)| item["Id"] == *owner);
+        let (trailers, features, parts) = found.map_or((0, 0, 0), |(_, t, f, p)| (*t, *f, *p));
+        item["LocalTrailerCount"] = json!(trailers);
+        item["SpecialFeatureCount"] = json!(features);
+        if parts > 0 {
+            item["PartCount"] = json!(parts + 1);
+        }
     }
     Ok(())
 }
@@ -207,6 +215,9 @@ async fn related(
         .map(|item| item.dto(&app, &user, "*"))
         .collect::<ApiResult<Vec<_>>>()?;
     artwork::attach(&app, &mut items).await?;
+    for item in &mut items {
+        super::dto::project(item, "*");
+    }
     if anonymous {
         for item in &mut items {
             super::strip_user_fields(item);

@@ -8,6 +8,7 @@ import secrets
 import sqlite3
 import subprocess
 import tempfile
+import uuid
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
@@ -363,6 +364,40 @@ def metadata(directory):
     print('PASS: movie and TV metadata, title index refresh, watch history and invalid sidecars')
 
 
+def item_fields(address, token, show, season, episodes):
+    """An item carries the optional fields a request names and no others, in Jellyfin 12.4's forms."""
+    def item(row, query=''):
+        found, = request(address, f"/Items?ids={row['Id']}{query}", token)['Items']
+        return found
+
+    headers = {}
+    request(address, '/Items/Counts', token, response_headers=headers)
+    assert {key.lower(): value for key, value in headers.items()}['content-type'] == 'application/json; charset=utf-8'
+    optional = ('CanDelete', 'CanDownload', 'EnableMediaSourceDisplay', 'LocalTrailerCount', 'PlayAccess',
+                'SpecialFeatureCount', 'Tags', 'Taglines', 'People', 'Studios')
+    detail = request(address, f"/Items/{episodes[0]['Id']}", token)
+    pilot = item(episodes[0])
+    assert not {*optional, 'ParentId', 'Etag', 'Width', 'LockData', 'LockedFields', 'DateCreated'} & pilot.keys()
+    for name in optional:
+        asked = item(episodes[0], '&fields=' + name)
+        assert asked[name] == detail[name] and asked.keys() - pilot.keys() == {name}, (name, asked.keys() - pilot.keys())
+    settings = item(episodes[0], '&fields=Settings')
+    assert settings['LockData'] is False and settings['LockedFields'] == []
+    assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z', item(show, '&fields=DateCreated')['DateCreated'])
+    # The keys of a season and an episode are the series' key and their numbers.
+    series_key = str(uuid.UUID(show['Id']))
+    assert item(show)['UserData']['Key'] == series_key
+    assert item(season)['UserData']['Key'] == series_key + '001'
+    assert [row['UserData']['Key'] for row in episodes] == [f"{series_key}001{row['IndexNumber']:03}" for row in episodes]
+    # Artwork comes from the season and the series, as far as the request wants images.
+    second = item(episodes[1])
+    assert second['ParentBackdropItemId'] == show['Id'] and second['ParentPrimaryImageItemId'] == season['Id']
+    assert second['ParentBackdropImageTags'] == show['BackdropImageTags']
+    assert second['ImageBlurHashes']['Backdrop'].keys() == set(show['BackdropImageTags'])
+    for query in ('&enableImageTypes=Primary', '&imageTypeLimit=0', '&enableImages=false'):
+        assert not {'ParentBackdropItemId', 'BackdropImageTags'} & item(episodes[1], query).keys()
+
+
 def television(directory):
     media = directory / 'media'
     movie, _ = fixture(media)
@@ -396,7 +431,7 @@ def television(directory):
 
         views = get('/UserViews')['Items']
         tv = next(view['Id'] for view in views if view['CollectionType'] == 'tvshows')
-        show, = get(f'/Items?parentId={tv}&fields=Path&fields=MediaSourceCount')['Items']
+        show, = get(f'/Items?parentId={tv}&fields=Path&fields=PrimaryImageAspectRatio')['Items']
         show_id = show['Id']
         assert show['Type'] == 'Series'
         assert abs(show['PrimaryImageAspectRatio'] - 2 / 3) < 0.001
@@ -416,6 +451,7 @@ def television(directory):
         episodes = get(f'/Shows/{show_id}/Episodes?seasonId={season_id}')['Items']
         assert [item['IndexNumber'] for item in episodes] == [1, 2, 10]
         assert get(f'/Shows/{show_id}/Episodes?season=1&limit=1&startIndex=1')['Items'] == episodes[1:2]
+        item_fields(address, token, show, seasons[1], episodes)
         pilot = episodes[0]['Id']
         detail = get(f'/Items/{pilot}')
         # Jellyfin 12.4 ends every library ancestor chain at the user's root folder.

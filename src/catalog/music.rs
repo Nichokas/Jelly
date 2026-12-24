@@ -576,7 +576,13 @@ struct Tags {
     ticks: Option<i64>,
     track_ids: String,
     group_ids: String,
+    /// Whether a directory above the album folders carries the artist's name.
+    directory: bool,
 }
+
+/// The directory that holds the album folder of the track at `i.path`, as `/music/Artist/`.
+const ABOVE_ALBUM: &str = "(SELECT '/'||lower(rtrim(album,replace(album,'/',''))) FROM
+    (SELECT rtrim(rtrim(i.path,replace(i.path,'/','')),'/') album))";
 
 pub(super) async fn attach<'a>(
     db: &mut SqliteConnection,
@@ -606,8 +612,14 @@ pub(super) async fn attach<'a>(
                 max(iif(m.album_artist_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))),
             'MusicBrainzAlbum',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbum',NULL)),
             'MusicBrainzReleaseGroup',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzReleaseGroup',NULL)),
-            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids
-        FROM ");
+            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids,");
+    if groups {
+        sql.push("max(member.kind='MusicArtist' AND instr(")
+            .push(ABOVE_ALBUM)
+            .push(",'/'||lower(member.name)||'/')>0) directory FROM ");
+    } else {
+        sql.push("0 directory FROM ");
+    }
     if groups {
         sql.push("members member");
     } else {
@@ -645,8 +657,10 @@ pub(super) async fn attach<'a>(
             }
         } else {
             item.child_count = Some(t.songs);
-            // Jellyfin adds up an album's tracks, but never an artist's.
-            item.duration_ticks = if item.kind == ARTIST {
+            item.by_name = item.kind == GENRE || item.kind == ARTIST && !t.directory;
+            // Jellyfin adds up the tracks of an album and of an artist that only tags name, but
+            // never those of an artist's directory.
+            item.duration_ticks = if item.kind == ARTIST && t.directory {
                 Some(0)
             } else {
                 t.ticks
@@ -802,6 +816,7 @@ pub(super) async fn detail(
     let mut item = page["Items"].as_array_mut().and_then(Vec::pop);
     if detailed && let Some(item) = &mut item {
         complete_detail(item);
+        super::dto::project(item, "*");
     }
     Ok(item.map(Json))
 }
@@ -850,10 +865,6 @@ fn complete_detail(item: &mut Value) {
             fields.remove("SongCount");
         }
         _ => {}
-    }
-    if kind != GENRE {
-        let ticks = fields.get("RunTimeTicks").cloned().unwrap_or(json!(0));
-        fields.insert("CumulativeRunTimeTicks".into(), ticks);
     }
 }
 
