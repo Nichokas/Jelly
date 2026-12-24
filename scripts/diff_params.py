@@ -1172,11 +1172,12 @@ def safe_post_cases() -> list[Case]:
         ('/DisplayPreferences/{displayPreferencesId}', 'UpdateDisplayPreferences', 'valid', {
             'CustomPrefs': {'diff': '1'}, 'SortBy': 'SortName', 'SortOrder': 'Ascending',
         }, (('client', 'emby'),)),
+        # Before playback. Jellyfin can answer these before it has saved the date of a play.
+        ('/UserFavoriteItems/{itemId}', 'MarkFavoriteItem', 'valid', NO_BODY, ()),
+        ('/UserItems/{itemId}/Rating', 'UpdateUserItemRating', 'like', NO_BODY, (('likes', 'true'),)),
         ('/Sessions/Playing', 'ReportPlaybackStart', 'valid', {'ItemId': '@movie', 'PositionTicks': 0}, ()),
         ('/Sessions/Playing/Progress', 'ReportPlaybackProgress', 'valid', {'ItemId': '@movie', 'PositionTicks': 20_000_000}, ()),
         ('/Sessions/Playing/Stopped', 'ReportPlaybackStopped', 'valid', {'ItemId': '@movie', 'PositionTicks': 20_000_000}, ()),
-        ('/UserFavoriteItems/{itemId}', 'MarkFavoriteItem', 'valid', NO_BODY, ()),
-        ('/UserItems/{itemId}/Rating', 'UpdateUserItemRating', 'like', NO_BODY, (('likes', 'true'),)),
         ('/UserPlayedItems/{itemId}', 'MarkPlayedItem', 'valid', NO_BODY, ()),
         ('/UserItems/{itemId}/UserData', 'UpdateItemUserData', 'reset', {
             'Played': False, 'PlaybackPositionTicks': 0, 'PlayCount': 0, 'IsFavorite': False,
@@ -1288,7 +1289,9 @@ def compare(result: dict[str, Any]) -> tuple[bool, str, list[str]]:
             if len(left) == len(right) and left_types == right_types:
                 continue
         if sorted(left) == sorted(right):
-            unordered_path = path.endswith('.PlayableMediaTypes') or path.endswith('.SupportedCommands')
+            # Jellyfin lists storage libraries in the order its file system returns their folders.
+            unordered_path = (path.endswith('.PlayableMediaTypes') or path.endswith('.SupportedCommands')
+                              or (case.operation == 'GetSystemStorage' and path == '$.Libraries'))
             if unordered or unordered_path:
                 continue
             return False, 'item-order', [f'{path} order upstream={left[:8]} jelly={right[:8]}']
