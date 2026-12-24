@@ -1179,7 +1179,9 @@ def metadata_editor(ctx):
     ctx.see('save_status', saved.value.status)
     assert saved.value.ok, saved.value.status
     ctx.see('toast', ctx.toast())
-    page.keyboard.press('Escape')
+    # Saving closes the dialog and refreshes the page behind it. A reload during that navigation aborts.
+    dialog.wait_for(state='hidden')
+    page.wait_for_load_state('networkidle')
     play_movie_details(ctx)
     ctx.text('Edited by the differential run.')
 
@@ -1999,6 +2001,7 @@ def main():
         from playwright.sync_api import sync_playwright
         template = make_fixture(OUT)
         fake = start_fake(template)
+        failed = []
         only = {name for name in args.only.split(',') if name}
         try:
             with sync_playwright() as playwright:
@@ -2007,9 +2010,12 @@ def main():
                         raise SystemExit(f'Set JFRS_UPSTREAM to the Jellyfin 12.4.0 server binary, not {UPSTREAM}')
                     report = run_target(target, playwright, template, only)
                     passed = sum(1 for s in report['scenarios'] if s['ok'])
+                    failed += [f'{target}/{s["name"]}' for s in report['scenarios'] if not s['ok']]
                     print(f'{target}: {passed}/{len(report["scenarios"])} scenarios passed', flush=True)
         finally:
             fake.shutdown()
+    else:
+        failed = []
     reports = {}
     for target in ('jelly', 'jellyfin'):
         path = OUT / f'{target}.json'
@@ -2018,6 +2024,8 @@ def main():
     if len(reports) == 2:
         (OUT / 'diff.md').write_text(diff_reports(reports['jelly'], reports['jellyfin']))
         print(f'Diff: {OUT / "diff.md"}')
+    if failed:
+        raise SystemExit(f'Failed: {", ".join(failed)}')
 
 
 if __name__ == '__main__':
