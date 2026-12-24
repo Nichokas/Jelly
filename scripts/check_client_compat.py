@@ -284,4 +284,16 @@ def run(check, directory):
 
         # C4: Jellyfin reports the count even when the client turns it off.
         assert get('/Items?recursive=true&includeItemTypes=Movie&enableTotalRecordCount=false')['TotalRecordCount'] == 2
+
+        # Tsukimi leaves the value empty when no version or subtitle is chosen. Jellyfin binds an
+        # empty query value as an absent one, but still requires the parameters it cannot default.
+        source, = get(f'/Items/{film["Id"]}/PlaybackInfo?StartTimeTicks=0&UserId={user}&AutoOpenLiveStream=true'
+                      '&IsPlayback=false&MediaSourceId=&SubtitleStreamIndex=',
+                      data={'DeviceProfile': {'DirectPlayProfiles': [{'Type': 'Video'}]}})['MediaSources']
+        assert source['Id'] == film['Id'] and source['SupportsDirectPlay'], source
+        everything = get('/Items?recursive=true')
+        assert get('/Items?recursive=true&userId=&limit=&isPlayed=&minPremiereDate=&fields=')['TotalRecordCount'] \
+            == everything['TotalRecordCount'] > 0
+        assert raw(address, 'GET', '/DisplayPreferences/usersettings?client=', token)[0] == 400
+        assert raw(address, 'GET', '/Items?enableTotalRecordCount=', token)[0] == 400
     print('PASS: client compatibility')
