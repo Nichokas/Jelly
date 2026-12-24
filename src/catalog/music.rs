@@ -578,6 +578,23 @@ struct Tags {
     group_ids: String,
     /// Whether a directory above the album folders carries the artist's name.
     directory: bool,
+    /// The performer of every track of an album, in track order.
+    performers: String,
+}
+
+/// The performers of an album, those with the most tracks first.
+fn performers(tracks: &str) -> Vec<Value> {
+    let tracks: Vec<Value> = serde_json::from_str(tracks).unwrap_or_default();
+    let mut found: Vec<(String, Value, usize)> = Vec::new();
+    for track in tracks {
+        let name = track["Name"].as_str().unwrap_or_default().to_lowercase();
+        match found.iter_mut().find(|(known, ..)| *known == name) {
+            Some((.., count)) => *count += 1,
+            None => found.push((name, track, 1)),
+        }
+    }
+    found.sort_by_key(|(.., count)| std::cmp::Reverse(*count));
+    found.into_iter().map(|(_, artist, _)| artist).collect()
 }
 
 /// The directory that holds the album folder of the track at `i.path`, as `/music/Artist/`.
@@ -616,9 +633,13 @@ pub(super) async fn attach<'a>(
     if groups {
         sql.push("max(member.kind='MusicArtist' AND instr(")
             .push(ABOVE_ALBUM)
-            .push(",'/'||lower(member.name)||'/')>0) directory FROM ");
+            .push(
+                ",'/'||lower(member.name)||'/')>0) directory,
+                json_group_array(json_object('Name',m.artist,'Id',m.artist_id) ORDER BY m.disc,m.track,m.rowid)
+                    FILTER (WHERE member.kind='MusicAlbum' AND m.artist_id IS NOT NULL) performers FROM ",
+            );
     } else {
-        sql.push("0 directory FROM ");
+        sql.push("0 directory,'[]' performers FROM ");
     }
     if groups {
         sql.push("members member");
@@ -674,14 +695,16 @@ pub(super) async fn attach<'a>(
                 data["ProductionYear"] = json!(year);
                 data["PremiereDate"] = json!(format!("{year:04}-01-01T00:00:00Z"));
             }
-            let (name, id) = if item.kind == ALBUM {
-                (&t.album_artist, &t.album_artist_id)
-            } else {
-                (&t.artist, &t.artist_id)
-            };
-            if let Some(name) = name {
+            if item.kind == ALBUM {
+                let artists = performers(&t.performers);
+                data["Artists"] = artists
+                    .iter()
+                    .map(|artist| artist["Name"].clone())
+                    .collect();
+                data["ArtistItems"] = Value::Array(artists);
+            } else if let Some(name) = &t.artist {
                 data["Artists"] = json!([name]);
-                data["ArtistItems"] = json!([{"Name":name,"Id":id}]);
+                data["ArtistItems"] = json!([{"Name":name,"Id":t.artist_id}]);
             }
             if let Some(name) = &t.album_artist {
                 data["AlbumArtist"] = json!(name);

@@ -103,6 +103,12 @@ def run(check, directory):
         assert song['AlbumArtists'][0]['Id'] == artists['Blue Sky']
         assert song['IndexNumber'] == 2 and song['ParentIndexNumber'] == 1
         assert song['ProductionYear'] == 2021 and song['Genres'] == ['Dream Pop']
+        assert song['UserData']['Key'] == 'Blue Sky-Light-0001-0002Noon'
+        # An album credits everyone who performs on it, and an undated song is of the year one.
+        light_album = get('/Items/' + album)
+        assert light_album['Artists'] == ['Blue Sky', 'Guest'] and light_album['AlbumArtist'] == 'Blue Sky'
+        assert [row['Id'] for row in light_album['ArtistItems']] == [artists['Blue Sky'], artists['Guest']]
+        assert light_album['UserData']['Key'] == 'Blue Sky-Light'
         genre = get('/MusicGenres/Dream%20Pop')
         assert genre['Type'] == 'MusicGenre' and genre['Name'] == 'Dream Pop'
 
