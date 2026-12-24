@@ -28,6 +28,7 @@ use tokio::{
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
+pub(crate) mod cards;
 pub(crate) mod chapters;
 mod edits;
 mod entities;
@@ -316,13 +317,17 @@ pub(crate) async fn analyze_download(app: &App, owner: &str, tag: &str) -> ApiRe
         .map(|_| ())
 }
 
-async fn view_image(
-    app: &App,
-    user: &User,
-    view: &str,
-) -> ApiResult<Option<(String, &'static str)>> {
+/// The picture a view shows. A library has a card with its name on it.
+struct ViewImage {
+    owner: String,
+    kind: &'static str,
+    name: Option<&'static str>,
+}
+
+async fn view_image(app: &App, user: &User, view: &str) -> ApiResult<Option<ViewImage>> {
+    let name = crate::catalog::library_name(view);
     let libraries: &[&str] = match view {
-        library::MOVIES | library::MUSIC | library::TV => &[view],
+        _ if name.is_some() => &[view],
         // The root folder's collage draws on every library.
         id if id == crate::catalog::ROOT || id == *crate::catalog::AGGREGATE => {
             &[library::MOVIES, library::TV, library::MUSIC]
@@ -332,18 +337,19 @@ async fn view_image(
     for library in libraries {
         let sql = format!(
             "SELECT entries.id, image_type FROM entries JOIN item_images ON item_images.owner=entries.id
-             WHERE entries.parent_id=?1 AND image_type IN ('Thumb','Backdrop','Primary')
+             WHERE entries.parent_id=?1 AND image_type IN ('Backdrop','Thumb','Primary')
              AND image_index=0 {}
-             ORDER BY CASE image_type WHEN 'Thumb' THEN 0 WHEN 'Backdrop' THEN 1 ELSE 2 END, entries.id LIMIT 1",
+             ORDER BY CASE image_type WHEN 'Backdrop' THEN 0 WHEN 'Thumb' THEN 1 ELSE 2 END, entries.id LIMIT 1",
             user.visible("entries.id", "?2")
         );
-        if let Some((id, kind)) = sqlx::query_as::<_, (String, String)>(&sql)
+        if let Some((owner, kind)) = sqlx::query_as::<_, (String, String)>(&sql)
             .bind(library)
             .bind(user.visibility())
             .fetch_optional(&app.db)
             .await?
         {
-            return Ok(Some((id, image_type(&kind)?)));
+            let kind = image_type(&kind)?;
+            return Ok(Some(ViewImage { owner, kind, name }));
         }
     }
     Ok(None)
@@ -354,7 +360,7 @@ pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) ->
         let Some(owner) = view["Id"].as_str() else {
             continue;
         };
-        let Some((owner, kind)) = view_image(app, user, owner).await? else {
+        let Some(ViewImage { owner, kind, name }) = view_image(app, user, owner).await? else {
             continue;
         };
         let mut source = [json!({"Id":owner})];
@@ -366,9 +372,25 @@ pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) ->
             &source["ImageTags"][kind]
         };
         if let Some(tag) = tag.as_str() {
+            let mut tag = tag.to_owned();
+            if let Some(name) = name {
+                let card = cards::tag(&tag, name);
+                // The placeholder of the picture is close enough for its darker card.
+                if cached_analysis(&card).is_none()
+                    && let Some(picture) = cached_analysis(&tag)
+                {
+                    let analysis = ImageAnalysis {
+                        width: cards::WIDTH,
+                        height: cards::HEIGHT,
+                        ..picture
+                    };
+                    remember_analysis(app, &card, analysis).await;
+                }
+                tag = card;
+            }
             view["ImageTags"]["Primary"] = json!(tag);
             refresh_blur_hashes(view, None);
-            if let Some(ratio) = cached_aspect(tag) {
+            if let Some(ratio) = cached_aspect(&tag) {
                 view["PrimaryImageAspectRatio"] = json!(ratio);
             }
         }
@@ -680,16 +702,23 @@ async fn image(
             });
         };
         let origin = Origin::Chapter { owner, index };
-        let picture = Picture { origin, tag, size };
+        let picture = Picture {
+            origin,
+            tag,
+            size,
+            name: None,
+        };
         return Ok(serve(&app, cache, picture, query, &method, &headers).await?);
     }
     let mut owner = owner_id(request.id);
+    let mut name = None;
     if kind == "Primary"
         && index == 0
-        && let Some((child, image)) = view_image(&app, &user, &owner).await?
+        && let Some(image) = view_image(&app, &user, &owner).await?
     {
-        owner = child;
-        kind = image;
+        owner = image.owner;
+        kind = image.kind;
+        name = image.name;
     }
     let mut result = stored(&app, owner.clone(), kind, index).await;
     if matches!(result, Err(ApiError(StatusCode::NOT_FOUND)))
@@ -716,6 +745,7 @@ async fn image(
                     origin: Origin::Local(file.path),
                     tag: file.tag,
                     size: file.size as u64,
+                    name: None,
                 };
                 return Ok(serve(&app, cache, picture, query, &method, &headers).await?);
             }
@@ -724,7 +754,7 @@ async fn image(
                 None => ApiError(StatusCode::NOT_FOUND).into(),
             });
         }
-        picture => picture?,
+        picture => Picture { name, ..picture? },
     };
     Ok(serve(&app, cache, picture, query, &method, &headers).await?)
 }
@@ -781,7 +811,12 @@ async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> Api
         3 => Origin::Entity { owner, kind, path },
         _ => Origin::Uploaded(path),
     };
-    Ok(Picture { origin, tag, size })
+    Ok(Picture {
+        origin,
+        tag,
+        size,
+        name: None,
+    })
 }
 
 fn image_type(name: &str) -> ApiResult<&'static str> {
@@ -819,6 +854,8 @@ struct Picture {
     origin: Origin,
     tag: String,
     size: u64,
+    /// The library whose card this picture is for.
+    name: Option<&'static str>,
 }
 
 async fn serve(
@@ -833,6 +870,7 @@ async fn serve(
         origin,
         tag,
         size: length,
+        name,
     } = picture;
     let (source, local) = match &origin {
         Origin::Downloaded { path, .. } | Origin::Entity { path, .. } | Origin::Uploaded(path) => (
@@ -857,7 +895,7 @@ async fn serve(
             (source, Some(reader))
         }
     };
-    let variant = variants::Variant::new(&tag, source, query);
+    let variant = variants::Variant::new(&tag, source, query, name);
     let etag = variant
         .as_ref()
         .map_or_else(|| format!("\"{tag}\""), variants::Variant::etag);

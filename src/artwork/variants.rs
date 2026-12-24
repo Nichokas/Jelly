@@ -1,5 +1,5 @@
 use super::ImageQuery;
-use crate::{ApiError, ApiResult};
+use crate::{ApiError, ApiResult, artwork::cards};
 use axum::{body::Bytes, http::StatusCode};
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder,
@@ -22,10 +22,17 @@ pub(super) struct Variant {
     height: u32,
     max_width: u32,
     max_height: u32,
+    /// The name to draw when this is a library card.
+    name: Option<&'static str>,
 }
 
 impl Variant {
-    pub fn new(tag: &str, source: ImageFormat, query: ImageQuery) -> Option<Self> {
+    pub fn new(
+        tag: &str,
+        source: ImageFormat,
+        query: ImageQuery,
+        name: Option<&'static str>,
+    ) -> Option<Self> {
         let format = match query
             .format
             .as_deref()
@@ -36,21 +43,23 @@ impl Variant {
             "jpg" | "jpeg" | "bmp" | "gif" => ImageFormat::Jpeg,
             "png" => ImageFormat::Png,
             "webp" => ImageFormat::WebP,
+            _ if name.is_some() => ImageFormat::Jpeg,
             _ => source,
         };
         let [width, height, max_width, max_height] =
             [query.width, query.height, query.max_width, query.max_height]
                 .map(|n| n.unwrap_or_default().max(0) as u32);
-        if format == source && [width, height, max_width, max_height] == [0; 4] {
+        if name.is_none() && format == source && [width, height, max_width, max_height] == [0; 4] {
             return None;
         }
         Some(Self {
-            tag: tag.to_owned(),
+            tag: name.map_or_else(|| tag.to_owned(), |name| cards::tag(tag, name)),
             format,
             width,
             height,
             max_width,
             max_height,
+            name,
         })
     }
 
@@ -96,11 +105,15 @@ impl Variant {
         if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
-        let (width, height) = self.dimensions((w, h));
         let mut image = DynamicImage::from_decoder(decoder).map_err(invalid)?;
+        if let Some(name) = self.name {
+            image = cards::draw(&image, name);
+        }
+        let (w, h) = (image.width(), image.height());
+        let (width, height) = self.dimensions((w, h));
         if (width, height) != (w, h) {
             image = image.resize_exact(width, height, FilterType::Triangle);
-        } else if self.format == source {
+        } else if self.format == source && self.name.is_none() {
             return Ok(input.into());
         }
         let mut output = Vec::new();
@@ -182,6 +195,7 @@ mod tests {
             height: 0,
             max_width: 0,
             max_height: 0,
+            name: None,
         }
     }
 

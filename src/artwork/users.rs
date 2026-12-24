@@ -68,6 +68,7 @@ pub(super) async fn image(
     .await?
     .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let picture = Picture {
+        name: None,
         origin: Origin::Uploaded(path),
         tag,
         size: u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,

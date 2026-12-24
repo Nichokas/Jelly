@@ -89,6 +89,21 @@ def fixture(media):
     return movie, audio
 
 
+def library_card(data):
+    """A library's picture is a red backdrop, darkened, with the library's name in the middle."""
+    width, height = 960, 540
+    raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
+                                   'pipe:1'], input=data)
+    assert len(raw) == width * height * 3
+    red, green, blue = raw[:3]
+    assert 120 < red < 150 and green < 20 and blue < 20, raw[:3]
+    white = [(i % width, i // width) for i in range(width * height) if min(raw[i * 3:i * 3 + 3]) > 230]
+    left, right = min(x for x, _ in white), max(x for x, _ in white)
+    top, bottom = min(y for _, y in white), max(y for _, y in white)
+    assert abs(left + right - width) < 20 and right - left > 400, (left, right)
+    assert abs(top + bottom - height) < 60 and 60 < bottom - top < 130, (top, bottom)
+
+
 def make_poster(path):
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=64x96',
                     '-frames:v', '1', '-threads', '1', str(path)], check=True)
@@ -385,8 +400,11 @@ def television(directory):
         show_id = show['Id']
         assert show['Type'] == 'Series'
         assert abs(show['PrimaryImageAspectRatio'] - 2 / 3) < 0.001
-        assert get(f'/Items/{tv}/Images/Primary')[1] == backdrop.read_bytes()
-        assert next(v for v in views if v['Id'] == tv)['ImageTags']['Primary'] == show['BackdropImageTags'][0]
+        view = next(v for v in views if v['Id'] == tv)
+        assert view['ImageTags']['Primary'] not in show['BackdropImageTags']
+        assert abs(view['PrimaryImageAspectRatio'] - 16 / 9) < 0.001
+        library_card(get(f'/Items/{tv}/Images/Primary')[1])
+        assert get(f'/Items/{tv}/Images/Primary?maxWidth=480&format=Webp')[1][8:12] == b'WEBP'
         assert get('/Items/' + show_id)['ChildCount'] == 2
         assert get('/Items/Counts')['EpisodeCount'] == 4
         assert get('/Items/Counts')['MovieCount'] == 2
