@@ -223,11 +223,11 @@ def check_container():
 
     def original(media=None, network='proxy', ports=None, mounts=('/data/movies', '/data/shows'), kind='bind'):
         ports = {'8096/tcp': [{'HostIp': '', 'HostPort': '9000'}]} if ports is None else ports
-        info = {'Image': 'sha256:1', 'HostConfig': {'NetworkMode': network, 'PortBindings': ports},
+        info = {'Id': 'abc123def456', 'Image': 'sha256:1', 'HostConfig': {'NetworkMode': network, 'PortBindings': ports},
                 'Config': {'Env': ['JELLYFIN_DATA_DIR=/config', 'JELLYFIN_CONFIG_DIR=/config/config',
                                    'JELLYFIN_WEB_DIR=/jellyfin/jellyfin-web', 'TZ=Europe/Madrid', 'SECRET=x']},
                 'Mounts': [{'Type': kind, 'Destination': path} for path in ('/config', '/cache', *mounts)],
-                'NetworkSettings': {'Networks': {network: {}}}}
+                'NetworkSettings': {'Networks': {network: {'Aliases': ['web', 'abc123']}}}}
         jellyup.docker = lambda *argv: subprocess.CompletedProcess(argv, 0, json.dumps([info]), '')
         return jellyup.Original('jf', media)
 
@@ -243,7 +243,7 @@ def check_container():
     assert (found.media, found.address) == ('/data', ('127.0.0.1', 9000))
     argv = found.command(Path('/opt/jelly'), Path('/state'), {'JFRS_TMDB_TOKEN': 'hidden', 'HOME': '/x'})
     text = ' '.join(argv)
-    assert '--volumes-from jf:ro' in text and '--network name=proxy,alias=jf' in text, text
+    assert '--volumes-from jf:ro' in text and '--network name=proxy,alias=jf,alias=web ' in text, text
     assert '--publish 9000:8096/tcp' in text and '--env JFRS_MEDIA=/data' in text, text
     assert '--env JFRS_TMDB_TOKEN' in text and 'hidden' not in text and 'SECRET' not in text, text
     copy = found.command(Path('/opt/jelly'), Path('/state'), {}, 'import', '/config', '/config/config')
@@ -255,6 +255,13 @@ def check_container():
     assert 'alias' not in ' '.join(original(network='bridge').network)
     local = original(ports={'8096/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8096'}]})
     assert '127.0.0.1:8096:8096/tcp' in local.network
+    # Only a container with this trial's label may be removed.
+    calls = []
+    jellyup.docker = lambda *argv: calls.append(argv) or subprocess.CompletedProcess(
+        argv, 0, 'mine\n' if argv[0] == 'ps' else '', '')
+    jellyup.remove_container(Path('/state'))
+    assert calls[0][-1] == 'label=jellyup.state=/state' and calls[1:] == [('rm', '--force', 'mine')], calls
+    assert '--label jellyup.state=/state' in text, text
     refused('single folder', mounts=['/movies', '/shows'])
     refused('single folder', mounts=[])
     refused('does not publish', ports={})

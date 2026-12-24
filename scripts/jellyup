@@ -175,7 +175,7 @@ def restore(state):
     if kind not in ('systemd', 'docker') or not SAFE_ID.fullmatch(name):
         sys.exit('jellyup: invalid recovery marker')
     if marker.get('container'):
-        remove_container()
+        remove_container(state)
     elif marker.get('jelly'):
         stop_orphans(marker['jelly'], state)
     if marker.get('hold'):
@@ -226,6 +226,7 @@ def record_failure(state, instance, error, restored, reports):
 # client, with the original's volumes read-only, so every path in Jellyfin's database still holds.
 
 CONTAINER = 'jelly'
+LABEL = 'jellyup.state'
 HTTP_PORT = '8096/tcp'
 
 
@@ -233,8 +234,15 @@ def docker(*argv):
     return run(control('docker', False) + list(argv))
 
 
-def remove_container():
-    docker('rm', '--force', CONTAINER)
+def remove_container(state):
+    """Remove the container this state directory started. Never touches another one with its name."""
+    found = docker('ps', '--all', '--quiet', '--no-trunc', '--filter', f'label={LABEL}={state}')
+    for container in found.stdout.split():
+        docker('rm', '--force', container)
+
+
+def name_taken():
+    return docker('inspect', '--type', 'container', CONTAINER).returncode == 0
 
 
 class Original:
@@ -264,10 +272,11 @@ class Original:
         if not published or not published[0]['HostPort']:
             sys.exit(f'jellyup: {name} does not publish port 8096 on a fixed host port, so jellyup cannot check Jelly')
         self.network = []
-        for network in info['NetworkSettings']['Networks']:
-            # Reverse proxies find the original by name. The default bridge has no names.
-            alias = '' if network == 'bridge' else f',alias={name}'
-            self.network += ['--network', f'name={network}{alias}']
+        for network, settings in info['NetworkSettings']['Networks'].items():
+            # Reverse proxies find the original by its name or alias. The default bridge has neither.
+            aliases = {name, *(settings.get('Aliases') or [])} if network != 'bridge' else set()
+            aliases = sorted(alias for alias in aliases if not info['Id'].startswith(alias))
+            self.network += ['--network', ','.join([f'name={network}', *(f'alias={alias}' for alias in aliases)])]
         for port in published:
             host = port['HostIp']
             host = f'[{host}]:' if ':' in host else f'{host}:' if host else ''
@@ -289,7 +298,7 @@ class Original:
 
     def command(self, jelly, state, env, *argv):
         """The docker command that runs Jelly, or `jelly import` without a network."""
-        options = ['run', '--rm', '--init', '--name', CONTAINER, '--volumes-from', f'{self.name}:ro',
+        options = ['run', '--rm', '--init', '--name', CONTAINER, '--label', f'{LABEL}={state}', '--volumes-from', f'{self.name}:ro',
                    '--volume', f'{state}:{state}', '--volume', f'{jelly}:/usr/local/bin/jelly:ro',
                    '--workdir', str(state), '--entrypoint', '/usr/local/bin/jelly', '--user', '0:0',
                    # Root without its powers, except to read files that belong to other accounts.
@@ -418,7 +427,9 @@ def trial(args):
         return original.command(jelly, state, env, *argv) if original else [str(jelly), *argv]
 
     if original:
-        remove_container()
+        remove_container(state)
+        if name_taken():
+            sys.exit(f'jellyup: a container named {CONTAINER} already exists. Rename it first')
     # The first copy reads every title, so it runs while the original still serves.
     if args.import_from and not import_original(command, args.import_from, state, env):
         sys.exit('jellyup: the import failed. The original keeps running.')
@@ -546,12 +557,12 @@ def install(args):
 def install_docker(args, root, source, unit):
     """Run Jelly in the image of a Jellyfin container, with its volumes, networks and port."""
     name = args.container
-    if not SAFE_ID.fullmatch(name) or not is_running('docker', name, False):
-        sys.exit(f'jellyup: {name} is not a running container. `jellyup detect` lists them')
+    if (f'docker:{name}', True) not in [(i['id'], i['running']) for i in docker_instances()[0]]:
+        sys.exit(f'jellyup: {name} is not a running Jellyfin container. `jellyup detect` lists them')
     original = Original(name, args.media)
     if not re.fullmatch(r'/[A-Za-z0-9_./-]+', original.media):
         sys.exit('jellyup: the media folder cannot have spaces or special characters')
-    if docker('inspect', '--type', 'container', CONTAINER).returncode == 0:
+    if name_taken():
         sys.exit(f'jellyup: a container named {CONTAINER} already exists')
     jelly = args.jelly.resolve()
     if not jelly.is_file():
