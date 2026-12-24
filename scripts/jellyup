@@ -5,6 +5,7 @@ detect   lists local Jellyfin instances without changing anything.
 trial    stops one systemd or Docker instance, runs Jelly with its own state,
          and restarts the original when the trial ends for any reason.
 restore  restarts an original left stopped by a trial that was killed.
+install  keeps Jelly running as a service in place of a packaged Jellyfin.
 """
 import argparse
 import fcntl
@@ -395,6 +396,51 @@ def trial(args):
     return 0
 
 
+def install(args):
+    """Install the service from scripts/systemd. Checks everything before it changes anything."""
+    root, source = args.root, Path(__file__).resolve().parent
+    jelly = args.jelly.resolve()
+    if root == Path('/') and os.geteuid() != 0:
+        sys.exit('jellyup: run install as root, for example with sudo')
+    if not jelly.is_file() or not os.access(jelly, os.X_OK):
+        sys.exit(f'jellyup: {jelly} is missing. Build it first: cargo build --release --locked')
+    # The path goes into a systemd unit, where spaces, quotes and % have a meaning.
+    if not re.fullmatch(r'/[A-Za-z0-9_./-]+', args.media) or not Path(args.media).is_dir():
+        sys.exit('jellyup: --media must be an existing absolute folder without spaces or special characters')
+    unit = root / 'etc/systemd/system/jelly.service'
+    if unit.exists():
+        sys.exit(f'jellyup: {unit} exists. To update, replace /opt/jelly/jelly and restart jelly')
+    if ('systemd:jellyfin.service', True) not in [(i['id'], i['running']) for i in systemd_instances()[0]]:
+        sys.exit('jellyup: install needs a running jellyfin.service. For Docker, use `jellyup trial`')
+    for needed in ('var/lib/jellyfin/data/jellyfin.db', 'etc/jellyfin/system.xml'):
+        if not (root / needed).is_file():
+            sys.exit(f'jellyup: /{needed} not found. Install needs the packaged Jellyfin layout')
+
+    def step(*argv):
+        result = run([str(arg) for arg in argv])
+        if result.returncode:
+            sys.exit(f'jellyup: {argv[0]} failed: {result.stderr.strip()}')
+
+    if run(['id', 'jelly']).returncode:
+        step('useradd', '--system', '--home-dir', '/var/lib/jelly', '--shell', '/usr/sbin/nologin',
+             '--user-group', 'jelly')
+    if run(['runuser', '-u', 'jelly', '--', 'test', '-r', args.media, '-a', '-x', args.media]).returncode:
+        sys.exit(f'jellyup: the jelly account cannot read {args.media}. Jellyfin is untouched')
+    step('install', '-D', '-m', '755', jelly, root / 'opt/jelly/jelly')
+    step('install', '-D', '-m', '755', source / 'jellyup', root / 'opt/jelly/jellyup')
+    step('install', '-D', '-m', '644', source / 'systemd/49-jelly.rules', root / 'etc/polkit-1/rules.d/49-jelly.rules')
+    step('install', '-D', '-m', '644', source / 'systemd/jellyfin-hold.conf',
+         root / 'etc/systemd/system/jellyfin.service.d/90-jelly.conf')
+    text = (source / 'systemd/jelly.service').read_text().replace('/srv/media', args.media)
+    unit.write_text(text)
+    unit.chmod(0o644)
+    step('systemctl', 'daemon-reload')
+    step('systemctl', 'enable', '--now', 'jelly')
+    print('Jelly is taking over from Jellyfin. Follow it with: journalctl -fu jelly')
+    print('Go back to Jellyfin with: systemctl disable --now jelly')
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -417,7 +463,16 @@ def main():
     try_command.add_argument('--sudo', action='store_true', help='run systemctl or docker through sudo -n')
     restore_command = commands.add_parser('restore', help='restart an original left stopped by a killed trial')
     restore_command.add_argument('--state', required=True)
+    install_command = commands.add_parser('install', help='keep Jelly running in place of a packaged Jellyfin')
+    install_command.add_argument('--media', required=True, help='folder that holds the Jellyfin libraries')
+    install_command.add_argument('--jelly', type=Path, help='path to the Jelly executable',
+                                 default=Path(__file__).resolve().parent.parent / 'target/release/jelly')
+    install_command.add_argument('--yes-replace-jellyfin', action='store_true', required=True,
+                                 help='confirm that Jelly may take over from Jellyfin')
+    install_command.add_argument('--root', type=Path, default=Path('/'), help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.command == 'install':
+        return install(args)
     if args.command == 'detect':
         instances, notes = detect(args.sudo)
         if args.json:

@@ -150,6 +150,62 @@ def expect_failure(rig, reason, mode, *extra, **env):
     return data
 
 
+def check_install(rig):
+    """Install into a fake root. Every refusal must leave it empty."""
+    root, bin_dir = rig.root / 'host', rig.root / 'bin'
+    calls = rig.root / 'calls'
+    for tool in ('id', 'useradd', 'runuser'):
+        (bin_dir / tool).write_text(f'#!/bin/sh\necho {tool} "$@" >> {calls}\n[ "$FAKE_FAILS" != {tool} ]\n')
+        (bin_dir / tool).chmod(0o755)
+    systemctl = (bin_dir / 'systemctl').read_text()
+    (bin_dir / 'systemctl').write_text(systemctl.replace(
+        "elif args[0] in ('start', 'stop'):",
+        "elif args[0] in ('daemon-reload', 'enable'):\n"
+        "    state['log'].append(' '.join(args))\n    json.dump(state, open(path, 'w'))\n"
+        "elif args[0] in ('start', 'stop'):"))
+    media = str(rig.root / 'media')
+
+    def install(media=media, jelly=rig.jelly, **env):
+        proc = subprocess.run([sys.executable, str(JELLYUP), 'install', '--media', media, '--jelly', str(jelly),
+                               '--root', str(root), '--yes-replace-jellyfin'],
+                              env=dict(rig.env, **env), capture_output=True, text=True)
+        return proc.returncode, proc.stderr
+
+    def refused(message, **options):
+        code, err = install(**options)
+        assert code != 0 and message in err, err
+        assert rig.services()['log'] == [] and not (root / 'opt').exists(), err
+        assert not (root / 'etc/systemd').exists(), err
+
+    rig.reset()
+    refused('packaged Jellyfin layout')
+    for name in ('var/lib/jellyfin/data/jellyfin.db', 'etc/jellyfin/system.xml'):
+        (root / name).parent.mkdir(parents=True)
+        (root / name).touch()
+    refused('Build it first', jelly=rig.root / 'missing')
+    refused('--media must be', media=media + '/%h')
+    refused('--media must be', media='media')
+    refused('cannot read', FAKE_FAILS='runuser')
+    rig.reset(systemd='inactive')
+    refused('running jellyfin.service')
+    rig.reset()
+    code, err = install(FAKE_FAILS='id')
+    assert code == 0, err
+    assert 'useradd --system' in calls.read_text()
+    assert rig.services()['log'] == ['daemon-reload', 'enable --now jelly']
+    unit = root / 'etc/systemd/system/jelly.service'
+    assert f'JFRS_MEDIA={media}\n' in unit.read_text() and f'RequiresMountsFor={media}\n' in unit.read_text()
+    assert '/srv/media' not in unit.read_text()
+    assert (root / 'opt/jelly/jelly').read_text() == FAKE_JELLY
+    for name in ('opt/jelly/jellyup', 'etc/polkit-1/rules.d/49-jelly.rules',
+                 'etc/systemd/system/jellyfin.service.d/90-jelly.conf'):
+        assert (root / name).is_file(), name
+    # A second run must not overwrite a unit that its owner edited.
+    unit.write_text('edited')
+    code, err = install()
+    assert code != 0 and 'exists' in err and unit.read_text() == 'edited', err
+
+
 def main():
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
@@ -296,7 +352,8 @@ def main():
         state = rig.reset(systemd='inactive')
         code, err = rig.trial(state, '--yes-stop-original')
         assert code != 0 and 'not running' in err and rig.services()['log'] == [], err
-    print('PASS: jellyup detect, timed trial, docker, import, six failure kinds, stop failure, Ctrl-C, killed trial, refusals')
+        check_install(rig)
+    print('PASS: jellyup detect, timed trial, docker, import, six failure kinds, stop failure, Ctrl-C, killed trial, refusals, install')
 
 
 if __name__ == '__main__':
