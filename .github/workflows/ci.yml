@@ -1,0 +1,198 @@
+# Every pull request and every push to main. The nightly upstream comparison is in spec-drift.yml.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  rust:
+    name: Format, lint and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --check
+      - name: Offline script tests
+        run: |
+          python3 scripts/spec_drift_test.py
+          python3 scripts/check_jellyup.py
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked --config .cargo/ci.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jelly
+          path: target/release/jelly
+          if-no-files-found: error
+          retention-days: 1
+
+  contract:
+    name: API contract
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jelly
+          path: target/release
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q openapi-schema-validator==0.9.0
+          npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund @jellyfin/sdk@1.0.2
+          chmod +x target/release/jelly
+          curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o target/openapi.json
+          echo "$(jq -r .sha256 spec/lock.json)  target/openapi.json" | sha256sum -c -
+      - name: Coverage accounting tests
+        env:
+          JFRS_CONTRACT: target/openapi.json
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" scripts/check_coverage_test.py
+          "$RUNNER_TEMP/venv/bin/python" scripts/response_contract_test.py
+      - name: Contract suites
+        env:
+          JFRS_CONTRACT: target/openapi.json
+          JFRS_COVERAGE: target/operations.tsv
+          JFRS_SDK_CHECK: 1
+          JFRS_JOBS: 8
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" scripts/check.py
+          diff -u docs/operations.tsv target/operations.tsv
+
+  jellyfin:
+    name: Import and comparison with Jellyfin
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # The SHA-256 that findings/web_e2e.md records for the reference server.
+      JELLYFIN_URL: https://repo.jellyfin.org/files/server/linux/stable/v12.4/amd64/jellyfin_12.4-amd64.tar.gz
+      JELLYFIN_SHA256: e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jelly
+          path: target/release
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/jellyfin.tar.gz
+          key: jellyfin-${{ env.JELLYFIN_SHA256 }}
+      - name: Install tools
+        run: |
+          test -f ~/jellyfin.tar.gz || curl -fsSL --retry 3 "$JELLYFIN_URL" -o ~/jellyfin.tar.gz
+          echo "$JELLYFIN_SHA256  $HOME/jellyfin.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/upstream"
+          tar -xzf ~/jellyfin.tar.gz -C "$RUNNER_TEMP/upstream"
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
+          chmod +x target/release/jelly
+      - name: Import a Jellyfin server and roll back
+        run: |
+          python3 scripts/check_import.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
+          python3 scripts/check_jellyup_live.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
+      - name: Compare parameters and errors with Jellyfin 12.4
+        run: |
+          mkdir -p "$RUNNER_TEMP/diff/target/release" "$RUNNER_TEMP/diff/jellyfin"
+          cp ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin/jellyfin_12.4-amd64.tar.gz"
+          cp target/release/jelly "$RUNNER_TEMP/diff/target/release/"
+          python3 scripts/diff_params.py --skip-build \
+            --scratch "$RUNNER_TEMP/diff" --report "$RUNNER_TEMP/params.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: comparison
+          path: ${{ runner.temp }}/params.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  web:
+    name: Jellyfin Web in Chromium
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # The SHA-256 that findings/web_e2e.md records for the reference server.
+      JELLYFIN_URL: https://repo.jellyfin.org/files/server/linux/stable/v12.4/amd64/jellyfin_12.4-amd64.tar.gz
+      JELLYFIN_SHA256: e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jelly
+          path: target/release
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/jellyfin.tar.gz
+          key: jellyfin-${{ env.JELLYFIN_SHA256 }}
+      - name: Install tools
+        run: |
+          test -f ~/jellyfin.tar.gz || curl -fsSL --retry 3 "$JELLYFIN_URL" -o ~/jellyfin.tar.gz
+          echo "$JELLYFIN_SHA256  $HOME/jellyfin.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/upstream"
+          tar -xzf ~/jellyfin.tar.gz -C "$RUNNER_TEMP/upstream"
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q playwright==1.66.1
+          "$RUNNER_TEMP/venv/bin/playwright" install --with-deps chromium
+          chmod +x target/release/jelly
+          # web_e2e.py isolates itself in a user and network namespace.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Drive Jellyfin Web in Chromium
+        env:
+          JFRS_WEB: ${{ runner.temp }}/upstream/jellyfin/jellyfin-web
+          JF_SCRATCH: ${{ runner.temp }}
+          JF_E2E_OUT: ${{ runner.temp }}/web-e2e
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" scripts/web_smoke.py
+          "$RUNNER_TEMP/venv/bin/python" scripts/web_e2e.py --targets jelly
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: web-e2e
+          path: |
+            ${{ runner.temp }}/web-e2e/jelly.json
+            ${{ runner.temp }}/web-e2e/jelly/*.png
+            ${{ runner.temp }}/web-e2e/jelly/*.txt
+          if-no-files-found: ignore
+          retention-days: 7

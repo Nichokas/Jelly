@@ -1,39 +1,103 @@
-# Jelly · ALPHA
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/banner-dark.svg">
+  <img alt="Jelly" src="assets/logo/banner-light.svg" width="360">
+</picture>
+
+# A Rust media server for Jellyfin clients
+
+Jelly is a single-binary Rust media server backed by SQLite that targets the [Jellyfin 12.4 OpenAPI contract](https://api.jellyfin.org/openapi/stable/jellyfin-openapi-12.4.json) for existing apps and browsers.
+
+## Speed compared with Jellyfin 12.4.0
+
+<a href="benchmarks/clients.md">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="benchmarks/showcase-dark.png">
+    <img alt="Four bar charts with Jelly in solid orange and Jellyfin 12.4.0 in hatched bars. Jelly is 14x faster on title search, 162x faster to restart, 6.6x lower in idle memory, and 14x lower in API CPU time." src="benchmarks/showcase-light.png" width="100%">
+  </picture>
+</a>
+
+**Figure 1.** Solid orange bars show Jelly, hatched bars show Jellyfin 12.4.0, and each label gives the ratio. Panel (a) shows eight-client P95 title search on 24 titles. Panels (b) through (d) show restart time, idle anonymous memory, and API CPU time across 44 movies under 1 GB RAM and a quarter core. Rebuild with `uv run scripts/showcase_figure.py`.
+
+| Measure | Jelly | Jellyfin | Ratio |
+| --- | --- | --- | --- |
+| Title search, P95, 8 clients | 2.86 ms | 39.6 ms | 14x |
+| Item details, P95, 8 clients | 1.94 ms | 34.5 ms | 18x |
+| Playback info, P95, 8 clients | 2.40 ms | 20.5 ms | 8.5x |
+| First 64 KiB of a video, P95, 8 clients | 1.40 ms | 12.9 ms | 9.2x |
+| Restart until ready, 1 GB and a quarter core | 0.098 s | 15.9 s | 162x |
+| Idle anonymous memory, 1 GB and a quarter core | 28 MiB | 182 MiB | 6.6x |
+| CPU time for the same API requests, 1 GB and a quarter core | 0.14 s | 1.93 s | 14x |
+| First scan of 44 movies from a fresh start, same limits | 9.3 s | 46.5 s | 5.0x |
+
+Measured on 2026-12-24 against Jellyfin 12.4.0 on one eight-CPU Linux host with local clients and 24-title and 44-title libraries. The servers can return different metadata. Decoding dominates warm starts, so the first decoded frame took 33 ms on Jelly and 39 ms on Jellyfin. Encoders differ, so these numbers make no transcoding claim. See the [concurrent client report](benchmarks/clients.md) and [single-instance benchmarks](benchmarks/README.md).
 
 > [!WARNING]
-> **Jelly is in Alpha.** Use a separate test library on localhost. Do not replace a Jellyfin installation, open Jelly to the internet, or reuse a Jellyfin database.
+> **Jelly is in Alpha.** Run it on localhost with a test library and a separate database. Never expose it to the public internet or point it at Jellyfin's database. On Linux, use [`scripts/jellyup`](docs/jellyup.md) for a reversible trial in place of Jellyfin, or run Jelly on another port beside it.
 
-Jelly is an independent Rust media server for Jellyfin clients. It targets the [Jellyfin API](https://api.jellyfin.org/openapi/stable/jellyfin-openapi-12.4.json) and exercises all 364 operations in the [12.4.0 inventory](docs/operations.tsv). See the [compatibility limits](PORTING.md#work-remaining) before testing a client.
+## Install
 
-- Direct play streams the original file without an encoder. Software conversion is opt-in.
-- Incremental scans skip unchanged media. SQLite indexes titles for substring search.
-- Serve the original Jellyfin Web client from the same port, or run the API alone.
+`scripts/jellyup install` brings accounts, sign-ins, history, and settings to Jelly, which then takes over Jellyfin's port. Clients stay signed in, and Jellyfin comes back by itself if Jelly fails.
 
-To replace a Jellyfin 12.4 server on Linux, use [`scripts/jellyup`](docs/jellyup.md). It copies accounts, sign-ins, watch history, metadata and settings into Jelly, takes over the port, and brings Jellyfin back if Jelly fails. It never writes to Jellyfin's files. Plugins, playlists and collections do not transfer.
+Packaged Jellyfin needs stable Rust, a C compiler, `/var/lib/jellyfin`, and `/etc/jellyfin`:
+
+```bash
+git clone https://github.com/Nichokas/Jelly && cd Jelly && cargo build --release --locked && sudo scripts/jellyup install --media /path/to/media --yes-replace-jellyfin
+```
+
+Docker Jellyfin needs git, Python 3.9 or later, Docker, and systemd, and compiles in a container:
+
+```bash
+git clone https://github.com/Nichokas/Jelly && sudo Jelly/scripts/jellyup install --container jellyfin --yes-replace-jellyfin
+```
+
+Run `sudo systemctl disable --now jelly` to restore Jellyfin. In Docker, Jelly is reachable from the same places as the container it replaces, so review the Alpha warning first.
+
+To run by hand on Linux instead, install stable Rust, a C compiler, and FFmpeg with `ffprobe`. Start Jelly on loopback:
+
+```bash
+cargo build --release --locked
+read -rsp 'Password: ' JFRS_PASSWORD; echo
+JFRS_MEDIA=/path/to/media JFRS_DB="$HOME/jelly.db" JFRS_BIND=127.0.0.1:8097 JFRS_PASSWORD="$JFRS_PASSWORD" ./target/release/jelly
+```
+
+See the [setup guide](docs/guide.md) for variables and [the jellyup guide](docs/jellyup.md) for trials.
+
+## What works and what does not
+
+- **Streams.** Direct play serves original video and audio with byte ranges, track choices, SRT, WebVTT, ASS, PGS, and fallback fonts. Set `JFRS_TRANSCODE=1` on Linux for software H.264 HLS and audio conversion.
+- **Catalog.** Incremental `ffprobe` scans index movies, shows, music, books, photos, NFO metadata, artwork, collections, and playlists for SQLite search.
+- **Extras.** Quick Connect, SyncPlay, trickplay, XMLTV and M3U Live TV, and Intro Skipper are built in. Optional flags enable TMDb, OMDb, MusicBrainz, TheAudioDB, ListenBrainz, and LRCLIB.
+
+Read [Work remaining](PORTING.md#work-remaining) before switching:
+
+- **Transcoding limits.** Hardware acceleration, HDR tone mapping, multi-bitrate HLS, and Live TV transcoding are missing.
+- **Unsupported rules.** Jelly cannot load .NET plugin DLLs. It rejects device limits, channel limits, access schedules, and user password resets.
+- **Hardware and migration.** Auto-discovery, HDHomeRun recording, and post-processors are missing, and recordings live outside libraries. Imports skip playlists, collections, plugins, plugin data, activity logs, extra backdrops, and music artwork.
+- **Native devices.** Android, Android TV, Swiftfin, Kodi, and Infuse were tested only as HTTP replays.
 
 ## Progress toward Jellyfin 12.4
 
-[![Done and remaining. OpenAPI operations 364/364, Jellyfin Web 12.4 scenarios 45/45, client replays with no blocking step 5/5, and parameter and error cases matching Jellyfin 12.4 2,234/2,501 (89.32%, 267 left). The match rate rose from 30.11% to 89.32% over nineteen integration runs.](findings/progress.png)](findings/params.md)
+[![Completed shares show API operations 364/364, Web scenarios 45/45, Client replays 5/5, and Matching answers 3,175/3,544. Matching answers rise across 20 runs to 89.59%.](findings/progress.png)](findings/params.md)
 
-**Figure 1.** (a) Done and remaining per measure. (b) Share of the 2,501 fixed-seed parameter, error and ID cases that get the same answer from Jelly and Jellyfin 12.4.0, per integration run.
+**Figure 2.** Orange bars show completed shares and the hatched white bar shows remaining cases in panel (a). Panel (b) plots matching answers against Jellyfin 12.4.0 across 20 runs and reaches 89.59% on 3,544 cases. Rebuild with `uv run scripts/progress_figure.py`.
 
 | Measure | Done | Left |
-| --- | ---: | ---: |
-| [OpenAPI 12.4.0 operations](docs/operations.tsv) | 364/364 (100%) | 0 |
-| [Jellyfin Web 12.4.0 scenarios in Chromium](findings/web_e2e.md) | 45/45 (100%) | 0 |
-| [Client replays with no blocking step](findings/clients.md): Android, Android TV, Swiftfin, Kodi, Infuse | 5/5 | 0 blocking, 6 degraded differences across 3 steps |
-| [Parameter and error cases matching 12.4](findings/params.md) | 2,234/2,501 (89.32%) | 267 (10.68%), of which Jellyfin fails 253 with HTTP 500 and 14 are deliberate |
+| --- | --- | --- |
+| [OpenAPI 12.4.0 operations](docs/operations.tsv) | 364 of 364 (100%) | 0 |
+| [Jellyfin Web 12.4.0 scenarios in Chromium](findings/web_e2e.md) | 45 of 45 (100%) | 0 |
+| [Client replays for Android, Android TV, Swiftfin, Kodi, and Infuse](findings/clients.md) | 5 of 5 without a blocking step | 0 blocking, 6 degraded differences across 3 steps |
+| [Parameter and error cases matching 12.4](findings/params.md) | 3,175 of 3,544 (89.59%) | 369 (10.41%), with 355 Jellyfin HTTP 500s and 14 allowlisted |
 
-The suite exercised every OpenAPI operation at least once. Jellyfin Web ran in Chromium. The other five tests replayed requests. All 19 playback paths and final watched states passed [the outcome checks](findings/clients.md#december-19-client-replays). No [unexplained difference](findings/params.md#december-22-comparison) remains in the sampled cases. The [response audit](findings/params.md#response-audit) found 392 shared violations of the OpenAPI contract and eight distinct violations on Jelly. Beside a [real library](findings/params.md#a-real-library) of 202 videos, Jelly identified every file as the official server did. Accounts, settings and history still do not transfer. The [paired checks](findings/clients.md#december-21-playback-and-favorites) also compare ten playback profiles and ten types of favorites. Regenerate the figure with `uv run scripts/progress_figure.py`.
+Client replays passed 19 playback paths on December 22. In the December 24 [parameter run](findings/params.md#december-24-comparison), 3,027 of 3,544 responses passed the OpenAPI audit and 509 shared a validation error with Jellyfin. Eight failed only on Jelly where Jellyfin returned HTTP 500. On 202 real videos tested December 22, Jelly matched type, season, and episode numbers except on 10 unnumbered Jellyfin episodes.
 
-## HTTP benchmarks
+## Documentation
 
-[![P95 latency at 1, 4 and 8 local clients. Jelly measured 0.35–2.26 ms and Jellyfin 12.4 measured 6.74–40.20 ms across four operations. With eight clients, Jelly measured 1.78–2.26 ms and Jellyfin 15.96–40.20 ms.](benchmarks/latency.png)](benchmarks/clients.md)
+- [Setup guide](docs/guide.md) covers configuration, accounts, providers, conversion, Live TV, and backups.
+- [jellyup guide](docs/jellyup.md) covers detection, cutover, systemd, Docker, and recovery.
+- [Port status](PORTING.md) lists working paths, client test limits, and open work.
+- [Contributing guide](CONTRIBUTING.md) explains suites, contract audits, parity checks, and CI.
+- [Concurrent benchmarks](benchmarks/clients.md) and [single-instance benchmarks](benchmarks/README.md) document methods and results.
 
-**Figure 2.** P95 latency in milliseconds on a shared log scale. Each bar summarizes 144 warm requests on one host with a 24-title library. Whiskers span the P95 of each of the three rounds. Timing ends when the client has read the response body. The servers can return different amounts of metadata.
+## Credits
 
-[Throughput at 1, 4 and 8 clients](benchmarks/clients.md#throughput) · [Methods and interactive report](benchmarks/clients.md) · [Raw samples](benchmarks/clients.json)
-
-An [early build](benchmarks/README.md) played 1080p video under a 1 GB, quarter-core limit. With 44 movies, idle anonymous memory was 21 MiB for Jelly and 151 MiB for Jellyfin 12.4. That was one local measurement per server, not a production sizing guarantee.
-
-[Run Jelly](docs/guide.md) · [Port status and clients](PORTING.md) · [Benchmarks](benchmarks/README.md) · [Contribute](CONTRIBUTING.md)
+The Jelly logo is adapted from the [Jellyfin logo](https://github.com/jellyfin/jellyfin-ux) by the Jellyfin contributors under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Jelly is independent and is not affiliated with Jellyfin or the Rust project.

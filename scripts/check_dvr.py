@@ -348,7 +348,8 @@ def run(check, directory):
         marathon = schedule('Marathon')
         epilogue = schedule('Epilogue')
         wait_for(lambda: (timer(marathon) or {}).get('Status') == 'InProgress', 15, 'the marathon')
-        time.sleep(2)
+        wait_for(lambda: any(file.stat().st_size for file in (recordings / 'Marathon').glob('*.ts')), 15,
+                 'recorded bytes')
     marathon_file, = (recordings / 'Marathon').glob('*.ts')
     size = marathon_file.stat().st_size
     time.sleep(2)

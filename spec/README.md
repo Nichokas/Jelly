@@ -11,7 +11,7 @@ Jellyfin publishes its specs at `repo.jellyfin.org/files/openapi/`. `api.jellyfi
 
 ## Automatic check
 
-`.github/workflows/spec-drift.yml` runs daily at 06:17 UTC, on manual dispatch, and on pull requests that change the server, contract checks, workflow, or pin. It builds the release binary and runs `scripts/spec_drift.py check`:
+`.github/workflows/spec-drift.yml` runs daily at 06:17 UTC, on manual dispatch, and on pull requests only when `spec/**`, `scripts/spec_drift*.py`, or `.github/workflows/spec-drift.yml` change. `.github/workflows/ci.yml` runs the pinned contract check on every pull request. The drift job builds the release binary and runs `scripts/spec_drift.py check`:
 
 1. Downloads the pinned spec and verifies its SHA-256. Downloads the latest stable spec.
 2. Runs `scripts/check.py` with `JFRS_CONTRACT` set to the pinned spec, then to the latest spec. If the latest spec fails, it reruns once to rule out flakiness.

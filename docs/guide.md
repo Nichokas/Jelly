@@ -20,7 +20,7 @@ The server prints its listening address after scanning. `JFRS_BIND` defaults to 
 
 Existing installations can keep their `JFRS_*` settings. Without `JFRS_DB`, Jelly reuses `jellyfin-rs.db` in the working directory if present. Otherwise it creates `jelly.db`. Back up the database before upgrading.
 
-Each start provisions the `JFRS_USER` account. Changing its password revokes its sessions. Changing the username adds another account and leaves existing accounts active. A disabled account is enabled again when it becomes `JFRS_USER`. All users can trigger a refresh, and each account reads the media its [library limits](#limit-library-access) allow. To add more accounts, see [Manage accounts](#manage-accounts). Each user has separate favorites and playback history. Sessions expire after 30 days. Prefer the `Authorization` header over streaming URL tokens because proxies can log URLs.
+Each start provisions the `JFRS_USER` account. Changing its password revokes its sessions. Changing the username adds another account and leaves existing accounts active. A disabled account is enabled again when it becomes `JFRS_USER`. Only administrators and the `JFRS_USER` operator can trigger a refresh, and each account reads the media its [library limits](#limit-library-access) allow. To add more accounts, see [Manage accounts](#manage-accounts). Each user has separate favorites and playback history. Sessions expire after 30 days. Prefer the `Authorization` header over streaming URL tokens because proxies can log URLs.
 
 ## Host a web client on another origin
 
@@ -152,7 +152,7 @@ For chapter-like markers, place `Film.segments.json` beside `Film.mp4`. Use a JS
 
 **`EnableContentDownloading` is not an access control.** Direct playback through `/Videos/{id}/stream` and `/Audio/{id}/stream` needs no download permission and returns the same bytes. The flag controls only the two download routes.
 
-SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a single catalog update. The scanner still keeps a path inventory in memory. It runs at most two probes at once. Corrupt media can appear with no streams. Fix or replace the file and refresh. Do not refresh while the library is unmounted.
+SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a single catalog update. The scanner still keeps a path inventory in memory. It runs one probe per logical CPU core. Corrupt media can appear with no streams. Fix or replace the file and refresh. Do not refresh while the library is unmounted.
 
 ## Seek previews and attachments
 
