@@ -334,14 +334,28 @@ async fn view_image(app: &App, user: &User, view: &str) -> ApiResult<Option<View
         }
         _ => return Ok(None),
     };
+    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM image_edits)")
+        .fetch_one(&app.db)
+        .await?;
     for library in libraries {
-        let sql = format!(
-            "SELECT entries.id, image_type FROM entries JOIN item_images ON item_images.owner=entries.id
-             WHERE entries.parent_id=?1 AND image_type IN ('Backdrop','Thumb','Primary')
-             AND image_index=0 {}
-             ORDER BY CASE image_type WHEN 'Backdrop' THEN 0 WHEN 'Thumb' THEN 1 ELSE 2 END, entries.id LIMIT 1",
-            user.visible("entries.id", "?2")
-        );
+        // When `image_edits` is empty, query `catalog_images` directly so SQLite avoids
+        // materializing the window-function branch of `item_images`.
+        let sql = if has_edits {
+            format!(
+                "SELECT entries.id, image_type FROM entries JOIN item_images ON item_images.owner=entries.id
+                 WHERE entries.parent_id=?1 AND image_type IN ('Backdrop','Thumb','Primary')
+                 AND image_index=0 {}
+                 ORDER BY CASE image_type WHEN 'Backdrop' THEN 0 WHEN 'Thumb' THEN 1 ELSE 2 END, entries.id LIMIT 1",
+                user.visible("entries.id", "?2")
+            )
+        } else {
+            format!(
+                "SELECT entries.id, c.image_type FROM catalog_images c JOIN entries ON entries.id=c.owner
+                 WHERE entries.parent_id=?1 AND c.image_type IN ('Backdrop','Thumb','Primary') {}
+                 ORDER BY CASE c.image_type WHEN 'Backdrop' THEN 0 WHEN 'Thumb' THEN 1 ELSE 2 END, entries.id LIMIT 1",
+                user.visible("entries.id", "?2")
+            )
+        };
         if let Some((owner, kind)) = sqlx::query_as::<_, (String, String)>(&sql)
             .bind(library)
             .bind(user.visibility())
@@ -419,7 +433,10 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
         return Ok(());
     }
 
-    let rows = {
+    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM image_edits)")
+        .fetch_one(&app.db)
+        .await?;
+    let rows = if has_edits {
         let mut query = QueryBuilder::new(
             "SELECT owner, image_type, tag, path, origin FROM item_images WHERE owner IN (",
         );
@@ -429,6 +446,21 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
         }
         query
             .push(") ORDER BY owner, image_type, image_index")
+            .build_query_as::<(String, String, String, String, i64)>()
+            .fetch_all(&app.db)
+            .await?
+    } else {
+        // Without `image_edits`, `catalog_images` lets SQLite push `owner IN (...)` down into
+        // each indexed artwork table instead of materializing every artwork row in the database.
+        let mut query = QueryBuilder::new(
+            "SELECT owner, image_type, tag, path, downloaded FROM catalog_images WHERE owner IN (",
+        );
+        let mut params = query.separated(",");
+        for owner in owners {
+            params.push_bind(owner);
+        }
+        query
+            .push(") ORDER BY owner, image_type")
             .build_query_as::<(String, String, String, String, i64)>()
             .fetch_all(&app.db)
             .await?
@@ -793,16 +825,38 @@ pub(crate) async fn owner_name(app: &App, owner: &str) -> ApiResult<Option<Strin
 
 /// The catalog, downloaded or uploaded image an owner holds at a type and index.
 async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> ApiResult<Picture> {
-    let (path, tag, size, origin): (String, String, i64, i64) = sqlx::query_as(
-        "SELECT path, tag, size, origin FROM item_images
-         WHERE owner = ? AND image_type = ? AND image_index = ?",
+    let edited: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM image_edits WHERE owner = ? AND image_type = ?)",
     )
     .bind(&owner)
     .bind(kind)
-    .bind(index)
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    .fetch_one(&app.db)
+    .await?;
+    let (path, tag, size, origin): (String, String, i64, i64) = if edited {
+        sqlx::query_as(
+            "SELECT path, tag, size, origin FROM item_images
+             WHERE owner = ? AND image_type = ? AND image_index = ?",
+        )
+        .bind(&owner)
+        .bind(kind)
+        .bind(index)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?
+    } else {
+        if index != 0 {
+            return Err(ApiError(StatusCode::NOT_FOUND));
+        }
+        sqlx::query_as(
+            "SELECT path, tag, size, downloaded FROM catalog_images
+             WHERE owner = ? AND image_type = ?",
+        )
+        .bind(&owner)
+        .bind(kind)
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(ApiError(StatusCode::NOT_FOUND))?
+    };
     let size = u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let origin = match origin {
         0 => Origin::Local(path),

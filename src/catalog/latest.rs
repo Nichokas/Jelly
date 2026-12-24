@@ -12,6 +12,10 @@ pub(super) const ORDER: &str = "added DESC, items.mtime_ns DESC,
     CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)
         || entry.sort_name ELSE entry.sort_name END DESC";
 
+const FAST_ORDER: &str = "items.added DESC, items.mtime_ns DESC,
+    CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)
+        || entry.sort_name ELSE entry.sort_name END DESC";
+
 /// A series shows what arrived within a day of its newest episode.
 const RECENT_SECONDS: i64 = 24 * 60 * 60;
 
@@ -50,12 +54,49 @@ pub(super) async fn load(
             .bind(&scope)
             .fetch_one(&mut *db)
             .await?;
-    let mut sql = filtered(query, &Page::Latest, user, Projection::Latest);
-    sql.push(" ORDER BY ").push(ORDER);
+    let fast = query.is_missing != Some(true)
+        && !super::music::groups(query, &Page::Latest)
+        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM tmdb_virtual_episodes)")
+            .fetch_one(&mut *db)
+            .await?;
+    let window =
+        (!show && scope != MUSIC).then_some(if scope.is_empty() { 2 * limit } else { limit });
+    // Walk `items_latest(added DESC, mtime_ns DESC, id)` to bound the tie-breaking sort to only
+    // items at or newer than the `window`-th newest matching row.
+    let cutoff: Option<(i64, i64)> = if fast
+        && let Some(window) = window
+        && window > 0
+    {
+        let mut cut = filtered(query, &Page::Latest, user, Projection::LatestCutoff);
+        cut.push(" ORDER BY items.added DESC, items.mtime_ns DESC LIMIT 1 OFFSET ")
+            .push_bind((window - 1) as i64);
+        cut.build_query_as().fetch_optional(&mut *db).await?
+    } else {
+        None
+    };
+    let mut sql = filtered(
+        query,
+        &Page::Latest,
+        user,
+        if fast {
+            Projection::LatestFast
+        } else {
+            Projection::Latest
+        },
+    );
+    if let Some((added, mtime_ns)) = cutoff {
+        sql.push(" AND (items.added, items.mtime_ns) >= (")
+            .push_bind(added)
+            .push(",")
+            .push_bind(mtime_ns)
+            .push(")");
+    }
+    sql.push(" ORDER BY ")
+        .push(if fast { FAST_ORDER } else { ORDER })
+        .push(",entry.rowid");
     // Jellyfin reads a fixed number of items before grouping them, so a burst of episodes can
     // fill the page on its own. Show and album rows are grouped first and have no such window.
-    if !show && scope != MUSIC {
-        let window = if scope.is_empty() { 2 * limit } else { limit };
+    if let Some(window) = window {
         sql.push(" LIMIT ").push_bind(window as i64);
     }
     let mut leaves = sql.build_query_as::<Leaf>().fetch(&mut *db);
@@ -121,7 +162,7 @@ async fn show_cards(db: &mut SqliteConnection, shows: Vec<Vec<Leaf>>) -> ApiResu
         .collect();
     // Episodes per season and seasons per series.
     let sizes: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
-        "SELECT parent_id,count(*) FROM entries WHERE kind='Episode'
+        "SELECT parent_id,count(*) FROM entries WHERE +kind='Episode'
             AND parent_id IN (SELECT value FROM json_each(?1))
             AND id NOT IN (SELECT child FROM extras) AND id NOT IN (SELECT alternate FROM video_versions)
             GROUP BY parent_id

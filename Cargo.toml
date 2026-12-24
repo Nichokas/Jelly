@@ -39,3 +39,7 @@ hyper-util = { version = "0.1.22", features = ["tokio", "server", "service", "ht
 tower-service = "0.3"
 blurhash = "0.2.3"
 ab_glyph = "0.2.33"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

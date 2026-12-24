@@ -9,11 +9,17 @@ CREATE TABLE IF NOT EXISTS items(
     mtime_ns INTEGER NOT NULL,
     duration_ticks INTEGER,
     streams TEXT NOT NULL,
-    added INTEGER NOT NULL DEFAULT (unixepoch())
+    added INTEGER NOT NULL DEFAULT (unixepoch()),
+    has_embedded_subtitles INTEGER NOT NULL DEFAULT 0,
+    video_streams INTEGER NOT NULL DEFAULT 0,
+    -- The first video stream, which clients play.
+    video_width INTEGER,
+    video_height INTEGER
 );
 CREATE INDEX IF NOT EXISTS by_name ON items(name, id);
 CREATE INDEX IF NOT EXISTS by_kind ON items(kind, name, id);
 CREATE INDEX IF NOT EXISTS by_added ON items(added DESC, id);
+CREATE INDEX IF NOT EXISTS items_latest ON items(added DESC, mtime_ns DESC, id);
 CREATE TABLE IF NOT EXISTS video_versions(
     alternate TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     main TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -67,6 +73,13 @@ CREATE INDEX IF NOT EXISTS music_artist ON music_tracks(artist_id);
 CREATE INDEX IF NOT EXISTS music_album_artist ON music_tracks(album_artist_id);
 CREATE INDEX IF NOT EXISTS music_album ON music_tracks(album_id);
 CREATE INDEX IF NOT EXISTS music_genre ON music_tracks(genre_id);
+CREATE INDEX IF NOT EXISTS music_genre_present ON music_tracks(genre_id, genre, item_id) WHERE genre_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS music_year_present ON music_tracks(year, item_id) WHERE year IS NOT NULL;
+CREATE INDEX IF NOT EXISTS music_album_present ON music_tracks(album_id, album, item_id) WHERE album_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS music_artist_present ON music_tracks(artist_id, artist, item_id) WHERE artist_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS music_album_artist_present ON music_tracks(album_artist_id, album_artist, artist_id, item_id) WHERE album_artist_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS music_tagged_artists ON music_tracks(album_artist_id, artist_id, item_id) WHERE album_artist_id IS NOT NULL OR artist_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS music_disc_track ON music_tracks(item_id, disc, track) WHERE disc IS NOT NULL OR track IS NOT NULL;
 -- ReplayGain values in dB from scanned tags. Replacing music_tracks rows removes old tags.
 CREATE TABLE IF NOT EXISTS replay_gain(
     item_id TEXT PRIMARY KEY REFERENCES music_tracks(item_id) ON DELETE CASCADE,
@@ -86,9 +99,16 @@ CREATE TABLE IF NOT EXISTS subtitle_uploads(
     content TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS subtitle_uploads_owner ON subtitle_uploads(owner);
-CREATE VIEW IF NOT EXISTS track_languages AS
-    SELECT items.id AS owner, value->>'Type' AS kind, value->>'Language' AS language
-        FROM items, json_each(items.streams)
+CREATE TABLE IF NOT EXISTS item_languages(
+    owner TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+    PRIMARY KEY(owner, kind, language)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS item_languages_kind_lang ON item_languages(kind, language, owner);
+DROP VIEW IF EXISTS track_languages;
+CREATE VIEW track_languages AS
+    SELECT owner, kind, nullif(language, '') AS language FROM item_languages
     UNION ALL
     SELECT owner, 'Subtitle', stream->>'Language' FROM subtitles;
 CREATE TABLE IF NOT EXISTS progress(
@@ -113,6 +133,7 @@ CREATE TABLE IF NOT EXISTS entity_preferences(
 CREATE VIEW IF NOT EXISTS entity_favorites AS
     SELECT user_id,entity_id FROM entity_preferences WHERE favorite;
 CREATE INDEX IF NOT EXISTS by_resume ON progress(user_id, last_played DESC) WHERE position > 0;
+CREATE INDEX IF NOT EXISTS progress_user_played ON progress(user_id, item_id) WHERE played;
 
 CREATE TABLE IF NOT EXISTS track_selections(
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -149,6 +170,17 @@ CREATE TABLE IF NOT EXISTS tmdb_virtual_episodes(
 CREATE INDEX IF NOT EXISTS entry_name ON entries(sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_parent ON entries(parent_id,sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_series ON entries(series_id,kind,season_number,episode_number);
+CREATE INDEX IF NOT EXISTS entry_kind_sort ON entries(kind,sort_name,name,id);
+CREATE INDEX IF NOT EXISTS entry_episode_sort ON entries(
+    kind,
+    printf('%03d - %04d - ', coalesce(season_number,0), coalesce(episode_number,0)) || sort_name,
+    name,
+    id
+) WHERE kind='Episode';
+CREATE TABLE IF NOT EXISTS library_roots(
+    kind TEXT PRIMARY KEY,
+    name TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS extras(
     child TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
     owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,

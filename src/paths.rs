@@ -7,6 +7,7 @@
 //! rewritten to the current route with the account in `userId`, so the current handler applies
 //! its own access check. Official routes come from the operation inventory.
 use axum::{extract::Request, http::Uri};
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 type Template = Vec<&'static str>;
@@ -46,7 +47,49 @@ fn split(path: &'static str) -> Template {
     path.split('/').skip(1).collect()
 }
 
-static OFFICIAL: LazyLock<Vec<Template>> = LazyLock::new(|| {
+/// Templates by segment count and first literal, so a request is compared to a few of them.
+struct TemplateIndex<V> {
+    by_head: HashMap<(usize, String), Vec<(Template, V)>>,
+    wildcards: HashMap<usize, Vec<(Template, V)>>,
+}
+
+impl<V> TemplateIndex<V> {
+    fn build(entries: impl IntoIterator<Item = (Template, V)>) -> Self {
+        let mut by_head: HashMap<(usize, String), Vec<(Template, V)>> = HashMap::new();
+        let mut wildcards: HashMap<usize, Vec<(Template, V)>> = HashMap::new();
+        for (template, value) in entries {
+            let len = template.len();
+            if let Some(first) = template.first()
+                && parameter_prefix(first).is_none()
+            {
+                by_head
+                    .entry((len, first.to_ascii_lowercase()))
+                    .or_default()
+                    .push((template, value));
+            } else {
+                wildcards.entry(len).or_default().push((template, value));
+            }
+        }
+        Self { by_head, wildcards }
+    }
+
+    /// The template with the most literal segments, as ASP.NET prefers `/Items/Latest` to
+    /// `/Items/{itemId}`.
+    fn best(&self, parts: &[&str]) -> Option<(&Template, &V)> {
+        let head = parts.first()?.to_ascii_lowercase();
+        let by_head = self.by_head.get(&(parts.len(), head));
+        let wildcards = self.wildcards.get(&parts.len());
+        by_head
+            .into_iter()
+            .chain(wildcards)
+            .flatten()
+            .filter_map(|(template, value)| Some((literals(template, parts)?, template, value)))
+            .max_by_key(|(count, ..)| *count)
+            .map(|(_, template, value)| (template, value))
+    }
+}
+
+static OFFICIAL: LazyLock<TemplateIndex<()>> = LazyLock::new(|| {
     let mut paths: Vec<_> = include_str!("../docs/operations.tsv")
         .lines()
         .skip(1)
@@ -66,14 +109,11 @@ static OFFICIAL: LazyLock<Vec<Template>> = LazyLock::new(|| {
     ]);
     paths.sort_unstable();
     paths.dedup();
-    paths.into_iter().map(split).collect()
+    TemplateIndex::build(paths.into_iter().map(|p| (split(p), ())))
 });
 
-static OBSOLETE: LazyLock<Vec<(Template, Template)>> = LazyLock::new(|| {
-    LEGACY
-        .iter()
-        .map(|(from, to)| (split(from), split(to)))
-        .collect()
+static OBSOLETE: LazyLock<TemplateIndex<Template>> = LazyLock::new(|| {
+    TemplateIndex::build(LEGACY.iter().map(|(from, to)| (split(from), split(to))))
 });
 
 /// A parameter can occupy a whole segment or follow a prefix such as
@@ -105,16 +145,16 @@ fn literals(template: &[&str], parts: &[&str]) -> Option<usize> {
     Some(count)
 }
 
-/// The template with the most literal segments, as ASP.NET prefers `/Items/Latest` to
-/// `/Items/{itemId}`.
-fn best<'a, T>(
-    candidates: impl Iterator<Item = (&'a Template, T)>,
-    parts: &[&str],
-) -> Option<(&'a Template, T)> {
-    candidates
-        .filter_map(|(template, value)| Some((literals(template, parts)?, template, value)))
-        .max_by_key(|(count, ..)| *count)
-        .map(|(_, template, value)| (template, value))
+/// Whether `parts` already matches every literal and parameter prefix of `template` byte-for-byte.
+fn matches_exact(template: &[&str], parts: &[&str]) -> bool {
+    template.len() == parts.len()
+        && template.iter().zip(parts).all(|(expected, actual)| {
+            if let Some(prefix) = parameter_prefix(expected) {
+                actual.starts_with(prefix)
+            } else {
+                expected == actual
+            }
+        })
 }
 
 fn fill(template: &[&str], source: &[&str], parts: &[&str]) -> String {
@@ -152,6 +192,28 @@ replaceAllImages replaceAllMetadata requireAvc requireNonAnamorphic static suppo
 supportsMediaControl supportsMediaDeletion supportsPersistentIdentifier validateListings
 validateLogin";
 
+static BOOLEAN_KEY_SET: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    BOOLEAN_KEYS
+        .split_ascii_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect()
+});
+
+fn is_boolean_key(key: &str) -> bool {
+    BOOLEAN_KEY_SET.contains(&key.to_ascii_lowercase())
+}
+
+/// Whether `normalized` may change `query`. Most requests skip that copy.
+fn needs_normalization(query: &str) -> bool {
+    query.split('&').any(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        value.is_empty()
+            || !matches!(value, "true" | "false")
+                && (value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false"))
+                && is_boolean_key(key)
+    })
+}
+
 fn normalize_booleans(query: &mut str) {
     let mut rest = query;
     while !rest.is_empty() {
@@ -167,9 +229,7 @@ fn normalize_booleans(query: &mut str) {
             let value = &mut rest[1..];
             if !matches!(&*value, "true" | "false")
                 && (value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false"))
-                && BOOLEAN_KEYS
-                    .split_ascii_whitespace()
-                    .any(|name| name.eq_ignore_ascii_case(key))
+                && is_boolean_key(key)
             {
                 value.make_ascii_lowercase();
             }
@@ -205,19 +265,20 @@ fn without_empty(query: &str) -> Option<String> {
     (!kept.is_empty()).then(|| kept.join("&"))
 }
 
+fn normalized(query: &str) -> Option<String> {
+    let mut query = without_empty(query)?;
+    normalize_booleans(&mut query);
+    Some(query)
+}
+
 /// The request target Jelly routes, when it differs from `uri`.
 fn rewrite(uri: &Uri) -> Option<Uri> {
     let path = uri.path();
     let trimmed = path.strip_suffix('/').filter(|rest| !rest.is_empty());
     let parts: Vec<&str> = trimmed.unwrap_or(path).split('/').skip(1).collect();
-    let mut query = uri.query().and_then(without_empty);
-    if let Some(query) = &mut query {
-        normalize_booleans(query);
-    }
-    let target = if let Some((source, target)) = best(
-        OBSOLETE.iter().map(|(source, target)| (source, target)),
-        &parts,
-    ) {
+    let raw_query = uri.query();
+    let (target, query) = if let Some((source, target)) = OBSOLETE.best(&parts) {
+        let query = raw_query.and_then(normalized);
         let user = fill(&["{userId}"], source, &parts);
         let mut pairs: Vec<&str> = query
             .as_deref()
@@ -233,15 +294,21 @@ fn rewrite(uri: &Uri) -> Option<Uri> {
             .collect();
         let user = format!("userId={}", &user[1..]);
         pairs.push(&user);
-        query = Some(pairs.join("&"));
-        fill(target, source, &parts)
+        (fill(target, source, &parts), Some(pairs.join("&")))
     } else {
-        let (template, ()) = best(OFFICIAL.iter().map(|t| (t, ())), &parts)?;
-        let canonical = fill(template, template, &parts);
-        if canonical == path && query.as_deref() == uri.query() {
+        let (template, ()) = OFFICIAL.best(&parts)?;
+        if trimmed.is_none()
+            && matches_exact(template, &parts)
+            && !raw_query.is_some_and(needs_normalization)
+        {
             return None;
         }
-        canonical
+        let canonical = fill(template, template, &parts);
+        let query = raw_query.and_then(normalized);
+        if canonical == path && query.as_deref() == raw_query {
+            return None;
+        }
+        (canonical, query)
     };
     let target = match query {
         Some(query) => format!("{target}?{query}"),

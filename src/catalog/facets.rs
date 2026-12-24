@@ -131,7 +131,16 @@ pub(super) async fn options(
     query: &Browse,
     legacy: bool,
 ) -> ApiResult<Value> {
-    let mut sql = filtered(query, &Page::Library, user, Projection::FilterOptions);
+    let mut sql = filtered(
+        query,
+        &Page::Library,
+        user,
+        if legacy {
+            Projection::FilterOptions
+        } else {
+            Projection::FilterOptionsV2
+        },
+    );
     sql.push(if legacy {
         " AND facet.kind IN ('Genre','Tag','Year','OfficialRating')"
     } else {

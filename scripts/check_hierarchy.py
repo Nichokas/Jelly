@@ -1,5 +1,6 @@
 """Verify recursive browsing against the Jellyfin 12.4 differential fixture."""
 import secrets
+import sqlite3
 import subprocess
 import tempfile
 from pathlib import Path
@@ -57,6 +58,10 @@ def run(check, directory):
             assert result['TotalRecordCount'] == len(expected), result['TotalRecordCount']
             names = [row['Name'] for row in result['Items']]
             assert names == expected[offset:offset + 4], (offset, names)
+        # The collections folder counts as played, also when the search leaves out the collections.
+        for played, names in [('true', ['collections']), ('false', [])]:
+            found = page('searchTerm=collections&isPlayed=' + played)
+            assert [row['Name'] for row in found['Items']] == names, (played, found)
         assert {row['Name'] for row in page('hasSubtitles=true')['Items']} == {
             'Alpha River', 'collections', 'Diff Collection', 'movies'}
         assert page('hasSubtitles=false')['TotalRecordCount'] == 18
@@ -154,6 +159,16 @@ def run(check, directory):
             'Alpha River', 'Beta Crossing', 'Feature', 'Gamma Lake', 'movies'}
         assert page('recursive=true&parentId=' + ids['tv'])['TotalRecordCount'] == 0
         get('/Items/' + ids['tv'], status=404)
+    # An older index took every episode for a movie, so it found no movie or show folder. The scan
+    # that applies the current naming rules must find both, although no file changed.
+    with sqlite3.connect(directory / 'test.db') as db:
+        db.execute("UPDATE settings SET value='legacy' WHERE key='artwork'")
+        db.execute("""UPDATE entries SET kind='Movie', series_id=NULL, season_number=NULL, episode_number=NULL,
+            parent_id=? WHERE kind='Episode'""", (views['Movies'],))
+        db.execute("DELETE FROM library_roots WHERE kind IN ('Movie', 'Episode')")
+    with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        token = check.login(address, password)
+        assert {'movies', 'music', 'tv'} <= {row['Name'] for row in page('recursive=true')['Items']}
     print('PASS: recursive library folders, filters, pagination and latest albums')
 
     # One frame per class keeps this probe cheap, including the UHD file.
@@ -164,11 +179,17 @@ def run(check, directory):
             subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
                             f'color=size={width}x{width * 9 // 16}', '-frames:v', '1', '-c:v', 'libx264',
                             '-preset', 'ultrafast', str(library / f'Test{width}.mp4')], check=True)
+        # The filters look at every video stream of a file.
+        subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-i', str(library / 'Test320.mp4'),
+                        '-i', str(library / 'Test3840.mp4'), '-map', '0', '-map', '1', '-c', 'copy',
+                        str(library / 'TestBoth.mp4')], check=True)
         with check.server(Path(root), password) as (address, _):
             token = check.login(address, password)
-            for query, names in [('is4K=true', {'movies', 'Test3840'}), ('is4K=false', set()),
-                                 ('isHd=true', {'movies', 'Test1920'}), ('isHd=false', {'movies', 'Test320'}),
-                                 ('videoTypes=VideoFile', {'movies', 'Test320', 'Test1920', 'Test3840'}),
+            for query, names in [('is4K=true', {'movies', 'Test3840', 'TestBoth'}), ('is4K=false', set()),
+                                 ('isHd=true', {'movies', 'Test1920'}), ('isHd=false', {'movies', 'Test320', 'TestBoth'}),
+                                 ('minWidth=3800', {'Test3840', 'TestBoth'}),
+                                 ('includeItemTypes=Movie&maxWidth=1920', {'Test320', 'Test1920'}),
+                                 ('videoTypes=VideoFile', {'movies', 'Test320', 'Test1920', 'Test3840', 'TestBoth'}),
                                  ('videoTypes=Iso', set())]:
                 result = check.request(address, '/Items?recursive=true&' + query, token)
                 assert {item['Name'] for item in result['Items']} == names, (query, result)

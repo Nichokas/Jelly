@@ -227,7 +227,7 @@ pub(super) fn append_facets(sql: &mut QueryBuilder<'static, Sqlite>, q: &Browse,
         sql.push(" UNION ALL SELECT NULL,min(id),min(name),lower(name),NULL,lower(name),")
             .push_bind(kind)
             .push(
-                ", '',NULL,NULL,NULL FROM (
+                ", '',NULL,NULL,NULL,NULL,NULL FROM (
                 SELECT entity_id id,name FROM facets WHERE owner IN visible_entries AND kind=",
             )
             .push_bind(kind);

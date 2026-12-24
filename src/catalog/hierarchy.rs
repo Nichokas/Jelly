@@ -20,25 +20,34 @@ fn folder(name: &str, parent: &str) -> Value {
     json!({"id":id.simple().to_string(),"name":name,"kind":"Folder","parent":parent})
 }
 
-pub(super) async fn roots(app: &App, user: Option<&User>) -> ApiResult<Vec<Value>> {
-    // A mixed root with loose files has no separate library directories.
-    // Infer a directory only when the entire library has the same first
-    // component. A movie folder or a single show's directory is not a library.
-    let rows: Vec<(String, String)> = sqlx::query_as(
+/// Recomputes and stores the library root folders in `library_roots`.
+pub(crate) async fn refresh_roots(db: &mut sqlx::SqliteConnection) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM library_roots")
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
         "WITH files AS (SELECT e.kind, substr(i.path,1,instr(i.path,'/')-1) dir,
             length(i.path)-length(replace(i.path,'/','')) depth, e.series_id
             FROM items i JOIN entries e ON e.id=i.id
             WHERE i.id NOT IN (SELECT child FROM extras)
             AND i.id NOT IN (SELECT alternate FROM video_versions)
-        ) SELECT kind,min(dir) FROM files
+        ) INSERT INTO library_roots(kind, name)
+        SELECT kind, min(dir) FROM files
         WHERE NOT EXISTS (SELECT 1 FROM files WHERE dir='')
         GROUP BY kind HAVING min(dir)=max(dir)
         AND (kind='Movie' AND (count(*)>1 OR min(depth)=1)
             OR kind='Audio' AND min(depth)>=2
             OR kind='Episode' AND (count(DISTINCT series_id)>1 OR max(depth)>=3))",
     )
-    .fetch_all(&app.db)
+    .execute(&mut *db)
     .await?;
+    Ok(())
+}
+
+pub(super) async fn roots(app: &App, user: Option<&User>) -> ApiResult<Vec<Value>> {
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT kind, name FROM library_roots")
+        .fetch_all(&app.db)
+        .await?;
     let mut roots = Vec::new();
     for (kind, name) in rows {
         let parent = match kind.as_str() {
@@ -262,38 +271,87 @@ pub(super) async fn hydrate(
     user: &User,
     rows: &mut [super::Item],
 ) -> ApiResult<()> {
-    let page: Vec<_> = rows
+    let mut counts = std::collections::HashMap::<String, (i64, i64)>::new();
+    let mut other = Vec::new();
+    for r in rows
         .iter()
         .filter(|r| matches!(r.kind.as_str(), "Folder" | "Playlist"))
-        .map(|r| json!({"id":r.id,"kind":r.kind,"parent":r.parent_id}))
-        .collect();
-    if page.is_empty() {
+    {
+        let leaf_kind = if r.kind == "Folder" {
+            match r.parent_id.as_str() {
+                MOVIES => Some("Movie"),
+                MUSIC => Some("Audio"),
+                TV => Some("Episode"),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(kind) = leaf_kind {
+            // Count directly from covering indexes instead of building a deduplicated leaves CTE
+            // and probing `progress` for every item in the library.
+            let mut total_sql = sqlx::QueryBuilder::new("SELECT count(*) FROM entries WHERE kind=");
+            total_sql.push_bind(kind).push(
+                " AND id NOT IN (SELECT child FROM extras)
+                  AND id NOT IN (SELECT alternate FROM video_versions)",
+            );
+            crate::access::restrict(&mut total_sql, user.hidden(), "id");
+            let total: i64 = total_sql.build_query_scalar().fetch_one(&mut *db).await?;
+            let mut played_sql = sqlx::QueryBuilder::new(
+                "SELECT count(*) FROM progress pr JOIN entries e ON e.id=pr.item_id
+                 WHERE pr.user_id=",
+            );
+            played_sql
+                .push_bind(&user.id)
+                .push(" AND pr.played AND e.kind=")
+                .push_bind(kind)
+                .push(
+                    " AND e.id NOT IN (SELECT child FROM extras)
+                      AND e.id NOT IN (SELECT alternate FROM video_versions)",
+                );
+            crate::access::restrict(&mut played_sql, user.hidden(), "e.id");
+            let played: i64 = played_sql.build_query_scalar().fetch_one(&mut *db).await?;
+            counts.insert(r.id.clone(), (total, played));
+        } else {
+            other.push(json!({"id":r.id,"kind":r.kind,"parent":r.parent_id}));
+        }
+    }
+    if !other.is_empty() {
+        let mut sql = sqlx::QueryBuilder::new(
+            "WITH page AS (
+            SELECT value->>'id' id,value->>'kind' kind,value->>'parent' parent FROM json_each(",
+        );
+        sql.push_bind(json!(other).to_string())
+            .push(
+                ")), leaves(id,item) AS (
+            SELECT DISTINCT p.id,c.entry_id FROM page p JOIN collection_items c
+                ON p.parent=",
+            )
+            .push_bind(collections::FOLDER)
+            .push(
+                " WHERE p.kind='Folder'
+            UNION ALL SELECT p.id,pe.item_id FROM page p JOIN playlist_entries pe ON p.id=pe.playlist_id)
+            SELECT l.id,count(*),count(*) FILTER (WHERE pr.played)
+            FROM leaves l LEFT JOIN progress pr ON pr.item_id=l.item AND pr.user_id=",
+            )
+            .push_bind(&user.id)
+            .push(
+                " WHERE l.item NOT IN (SELECT child FROM extras)
+                AND l.item NOT IN (SELECT alternate FROM video_versions)",
+            );
+        crate::access::restrict(&mut sql, user.hidden(), "l.item");
+        sql.push(" GROUP BY l.id");
+        for (id, n, played) in sql
+            .build_query_as::<(String, i64, i64)>()
+            .fetch_all(&mut *db)
+            .await?
+        {
+            counts.insert(id, (n, played));
+        }
+    }
+    if counts.is_empty() {
         return Ok(());
     }
-    let mut sql = sqlx::QueryBuilder::new(
-        "WITH page AS (
-        SELECT value->>'id' id,value->>'kind' kind,value->>'parent' parent FROM json_each(",
-    );
-    sql.push_bind(json!(page).to_string()).push(")), leaves(id,item) AS (
-        SELECT p.id,e.id FROM page p JOIN entries e ON e.kind=CASE p.parent WHEN ")
-        .push_bind(MOVIES).push(" THEN 'Movie' WHEN ").push_bind(MUSIC).push(" THEN 'Audio' WHEN ")
-        .push_bind(TV).push(" THEN 'Episode' END WHERE p.kind='Folder'
-        UNION SELECT p.id,c.entry_id FROM page p JOIN collection_items c
-            ON p.parent=").push_bind(collections::FOLDER).push("
-        UNION ALL SELECT p.id,pe.item_id FROM page p JOIN playlist_entries pe ON p.id=pe.playlist_id)
-        SELECT l.id,count(*),count(*) FILTER (WHERE pr.played)
-        FROM leaves l LEFT JOIN progress pr ON pr.item_id=l.item AND pr.user_id=")
-        .push_bind(&user.id).push(" WHERE l.item NOT IN (SELECT child FROM extras)
-            AND l.item NOT IN (SELECT alternate FROM video_versions)");
-    crate::access::restrict(&mut sql, user.hidden(), "l.item");
-    sql.push(" GROUP BY l.id");
-    let counts: std::collections::HashMap<_, _> = sql
-        .build_query_as::<(String, i64, i64)>()
-        .fetch_all(db)
-        .await?
-        .into_iter()
-        .map(|(id, n, played)| (id, (n, played)))
-        .collect();
     for row in rows {
         if let Some(&(n, played)) = counts.get(&row.id) {
             row.child_count = Some(n);

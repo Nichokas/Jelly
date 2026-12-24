@@ -51,6 +51,7 @@ async fn create(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.auth_cache.invalidate();
     Ok((
         StatusCode::NO_CONTENT,
         [
@@ -90,6 +91,7 @@ async fn revoke(
     .fetch_optional(&app.db)
     .await?
     .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    app.auth_cache.invalidate();
     app.sessions.revoke(&session);
     crate::syncplay::session_ended(&app, &session).await;
     Ok(StatusCode::NO_CONTENT)
