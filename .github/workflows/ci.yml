@@ -95,10 +95,59 @@ jobs:
           diff -u docs/operations.tsv target/operations.tsv
 
   jellyfin:
-    name: Jellyfin Web and import
+    name: Import and comparison with Jellyfin
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
+    env:
+      # The SHA-256 that findings/web_e2e.md records for the reference server.
+      JELLYFIN_URL: https://repo.jellyfin.org/files/server/linux/stable/v12.4/amd64/jellyfin_12.4-amd64.tar.gz
+      JELLYFIN_SHA256: e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jelly
+          path: target/release
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/jellyfin.tar.gz
+          key: jellyfin-${{ env.JELLYFIN_SHA256 }}
+      - name: Install tools
+        run: |
+          test -f ~/jellyfin.tar.gz || curl -fsSL --retry 3 "$JELLYFIN_URL" -o ~/jellyfin.tar.gz
+          echo "$JELLYFIN_SHA256  $HOME/jellyfin.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/upstream"
+          tar -xzf ~/jellyfin.tar.gz -C "$RUNNER_TEMP/upstream"
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
+          chmod +x target/release/jelly
+      - name: Import a Jellyfin server and roll back
+        run: |
+          python3 scripts/check_import.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
+          python3 scripts/check_jellyup_live.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
+      - name: Compare parameters and errors with Jellyfin 12.4
+        run: |
+          mkdir -p "$RUNNER_TEMP/diff/target/release" "$RUNNER_TEMP/diff/jellyfin"
+          cp ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin/jellyfin_12.4-amd64.tar.gz"
+          cp target/release/jelly "$RUNNER_TEMP/diff/target/release/"
+          python3 scripts/diff_params.py --skip-build \
+            --scratch "$RUNNER_TEMP/diff" --report "$RUNNER_TEMP/params.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: comparison
+          path: ${{ runner.temp }}/params.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+  web:
+    name: Jellyfin Web in Chromium
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       # The SHA-256 that findings/web_e2e.md records for the reference server.
       JELLYFIN_URL: https://repo.jellyfin.org/files/server/linux/stable/v12.4/amd64/jellyfin_12.4-amd64.tar.gz
@@ -129,17 +178,6 @@ jobs:
           chmod +x target/release/jelly
           # web_e2e.py isolates itself in a user and network namespace.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Import a Jellyfin server and roll back
-        run: |
-          python3 scripts/check_import.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
-          python3 scripts/check_jellyup_live.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
-      - name: Compare parameters and errors with Jellyfin 12.4
-        run: |
-          mkdir -p "$RUNNER_TEMP/diff/target/release" "$RUNNER_TEMP/diff/jellyfin" "$RUNNER_TEMP/web-e2e"
-          cp ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin/jellyfin_12.4-amd64.tar.gz"
-          cp target/release/jelly "$RUNNER_TEMP/diff/target/release/"
-          "$RUNNER_TEMP/venv/bin/python" scripts/diff_params.py --skip-build \
-            --scratch "$RUNNER_TEMP/diff" --report "$RUNNER_TEMP/web-e2e/params.json"
       - name: Drive Jellyfin Web in Chromium
         env:
           JFRS_WEB: ${{ runner.temp }}/upstream/jellyfin/jellyfin-web
@@ -153,7 +191,6 @@ jobs:
         with:
           name: web-e2e
           path: |
-            ${{ runner.temp }}/web-e2e/params.json
             ${{ runner.temp }}/web-e2e/jelly.json
             ${{ runner.temp }}/web-e2e/jelly/*.png
             ${{ runner.temp }}/web-e2e/jelly/*.txt
