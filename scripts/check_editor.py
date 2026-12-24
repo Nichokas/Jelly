@@ -65,7 +65,8 @@ def run(check, directory):
             for mode in ('not-a-string', '4', ''):
                 problem = check.request(address, route + f'/Refresh?{field}={mode}&replaceAllMetadata=true',
                                         token, method='POST', status=400)
-                assert problem['errors'] == {field: [f"The value '{mode}' is not valid."]}
+                wording = 'not valid' if mode else 'invalid'
+                assert problem['errors'] == {field: [f"The value '{mode}' is {wording}."]}
         assert check.request(address, route, token) == detail
         check.request(address, route + '/Refresh?replaceAllMetadata=true&metadataRefreshMode=fullrefresh&imageRefreshMode=2',
                       token, method='POST', status=204)

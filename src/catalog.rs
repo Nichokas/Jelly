@@ -1262,6 +1262,20 @@ fn complete_stream(stream: &mut Value) {
     }
 }
 
+/// Lists send the poster shape of a movie or series only on request, as Jellyfin does.
+fn hide_unrequested_ratio(items: &mut [Value], fields: &str) {
+    if fields == "*" || contains(fields, "PrimaryImageAspectRatio") {
+        return;
+    }
+    for item in items {
+        if matches!(item["Type"].as_str(), Some("Movie" | "Series"))
+            && let Some(item) = item.as_object_mut()
+        {
+            item.remove("PrimaryImageAspectRatio");
+        }
+    }
+}
+
 fn contains(values: &str, value: &str) -> bool {
     values
         .split(',')
@@ -2432,6 +2446,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         }
     }
     artwork::attach(app, &mut items).await?;
+    hide_unrequested_ratio(&mut items, &query.fields);
     artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
     if query.enable_user_data == Some(false) {
         for item in &mut items {

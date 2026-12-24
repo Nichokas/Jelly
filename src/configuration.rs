@@ -589,13 +589,7 @@ async fn library_options(
         None => false,
         Some(value) if value.trim().eq_ignore_ascii_case("true") => true,
         Some(value) if value.trim().eq_ignore_ascii_case("false") => false,
-        Some(value) if value.trim().is_empty() => {
-            return Err(crate::validation_problem(
-                "isNewLibrary",
-                "The value '' is invalid.".into(),
-            ));
-        }
-        Some(value) => return Err(crate::validation_error("isNewLibrary", value)),
+        Some(value) => return Err(crate::validation_error("isNewLibrary", value.trim())),
     };
     let collection = first("libraryContentType")
         .map(|value| value.trim().to_ascii_lowercase())

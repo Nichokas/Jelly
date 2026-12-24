@@ -65,6 +65,11 @@
     "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
   },
   {
+    "case": "GetChannelMappingOptions:empty:providerId",
+    "bucket": "endpoint-status",
+    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+  },
+  {
     "case": "GetChannelMappingOptions:single:providerId=-unknown_guid",
     "bucket": "endpoint-status",
     "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."

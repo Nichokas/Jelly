@@ -402,6 +402,8 @@ def television(directory):
         views = get('/UserViews')['Items']
         tv = next(view['Id'] for view in views if view['CollectionType'] == 'tvshows')
         show, = get(f'/Items?parentId={tv}&fields=Path&fields=MediaSourceCount')['Items']
+        assert 'PrimaryImageAspectRatio' not in show, 'Jellyfin sends it only on request'
+        show, = get(f'/Items?parentId={tv}&fields=PrimaryImageAspectRatio')['Items']
         show_id = show['Id']
         assert show['Type'] == 'Series'
         assert abs(show['PrimaryImageAspectRatio'] - 2 / 3) < 0.001

@@ -124,7 +124,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q playwright==1.66.1
+          "$RUNNER_TEMP/venv/bin/pip" install -q playwright==1.66.1 openapi-schema-validator==0.9.0
           "$RUNNER_TEMP/venv/bin/playwright" install --with-deps chromium
           chmod +x target/release/jelly
           # web_e2e.py isolates itself in a user and network namespace.
@@ -133,6 +133,13 @@ jobs:
         run: |
           python3 scripts/check_import.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
           python3 scripts/check_jellyup_live.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
+      - name: Compare parameters and errors with Jellyfin 12.4
+        run: |
+          mkdir -p "$RUNNER_TEMP/diff/target/release" "$RUNNER_TEMP/web-e2e"
+          cp ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin_12.4-amd64.tar.gz"
+          cp target/release/jelly "$RUNNER_TEMP/diff/target/release/"
+          "$RUNNER_TEMP/venv/bin/python" scripts/diff_params.py --skip-build --check-contract \
+            --scratch "$RUNNER_TEMP/diff" --report "$RUNNER_TEMP/web-e2e/params.json"
       - name: Drive Jellyfin Web in Chromium
         env:
           JFRS_WEB: ${{ runner.temp }}/upstream/jellyfin/jellyfin-web
@@ -146,6 +153,7 @@ jobs:
         with:
           name: web-e2e
           path: |
+            ${{ runner.temp }}/web-e2e/params.json
             ${{ runner.temp }}/web-e2e/jelly.json
             ${{ runner.temp }}/web-e2e/jelly/*.png
             ${{ runner.temp }}/web-e2e/jelly/*.txt

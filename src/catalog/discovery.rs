@@ -276,6 +276,7 @@ async fn render(app: &App, user: &User, rows: &[Item], query: &Browse) -> ApiRes
         .collect::<ApiResult<_>>()?;
     if query.enable_images != Some(false) {
         artwork::attach(app, &mut items).await?;
+        super::hide_unrequested_ratio(&mut items, &query.fields);
     }
     for item in &mut items {
         let Some(fields) = item.as_object_mut() else {

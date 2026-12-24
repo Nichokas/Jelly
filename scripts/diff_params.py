@@ -1312,7 +1312,7 @@ def classify(case: Case, dimension: str, upstream_status: int, jelly_status: int
         return 'media-source-shape'
     if case.operation == 'GetTrailers' and upstream_status == 500:
         return 'upstream-trailers-controller-error'
-    if case.operation == 'GetUniversalAudioStream' and case.family in ('baseline', 'single'):
+    if case.operation == 'GetUniversalAudioStream' and case.family in ('baseline', 'single', 'empty'):
         mp4_transcode = any(key.lower() == 'transcodingcontainer' and value.lower() == 'mp4' for key, value in case.query)
         if not mp4_transcode:
             return 'upstream-universal-audio-transcode-error'

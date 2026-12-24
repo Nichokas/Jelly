@@ -146,7 +146,13 @@ fn validation_problem(field: &str, message: String) -> Response {
 
 /// A parameter whose value could not be bound.
 pub fn validation_error(field: &str, value: &str) -> Response {
-    validation_problem(field, format!("The value '{value}' is not valid."))
+    // ASP.NET words an empty value differently.
+    let problem = if value.is_empty() {
+        "invalid"
+    } else {
+        "not valid"
+    };
+    validation_problem(field, format!("The value '{value}' is {problem}."))
 }
 
 /// A required parameter the request left out.
