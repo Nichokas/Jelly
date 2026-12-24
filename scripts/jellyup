@@ -291,8 +291,9 @@ class Original:
 
     def find_media(self, mounts):
         own = [Path(self.data), Path(self.config), Path('/cache'), Path('/config')]
+        # Single files, such as a mounted certificate, hold no library.
         folders = [m['Destination'] for m in mounts if m['Type'] == 'bind'
-                   and Path(m['Destination']).suffix == '' and not m['Destination'].startswith(('/etc', '/dev', '/run'))
+                   and not os.path.isfile(m['Source']) and not m['Destination'].startswith(('/etc', '/dev', '/run'))
                    and not any(Path(m['Destination']).is_relative_to(folder) for folder in own)]
         root = os.path.commonpath(folders) if folders else '/'
         if root == '/':

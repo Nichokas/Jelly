@@ -221,12 +221,12 @@ def check_container():
     sys.dont_write_bytecode = True
     loader.exec_module(jellyup)
 
-    def original(media=None, network='proxy', ports=None, mounts=('/data/movies', '/data/shows'), kind='bind'):
+    def original(media=None, network='proxy', ports=None, mounts=('/data/movies', '/data/shows'), kind='bind', files={}):
         ports = {'8096/tcp': [{'HostIp': '', 'HostPort': '9000'}]} if ports is None else ports
         info = {'Id': 'abc123def456', 'Image': 'sha256:1', 'HostConfig': {'NetworkMode': network, 'PortBindings': ports},
                 'Config': {'Env': ['JELLYFIN_DATA_DIR=/config', 'JELLYFIN_CONFIG_DIR=/config/config',
                                    'JELLYFIN_WEB_DIR=/jellyfin/jellyfin-web', 'TZ=Europe/Madrid', 'SECRET=x']},
-                'Mounts': [{'Type': kind, 'Destination': path} for path in ('/config', '/cache', *mounts)],
+                'Mounts': [{'Type': kind, 'Source': files.get(path, '/nowhere'), 'Destination': path} for path in ('/config', '/cache', *mounts)],
                 'NetworkSettings': {'Networks': {network: {'Aliases': ['web', 'abc123']}}}}
         jellyup.docker = lambda *argv: subprocess.CompletedProcess(argv, 0, json.dumps([info]), '')
         return jellyup.Original('jf', media)
@@ -250,6 +250,8 @@ def check_container():
     assert copy[-4:] == ['sha256:1', 'import', '/config', '/config/config'] and '--publish' not in copy, copy
     assert copy[copy.index('--network') + 1] == 'none', copy
     assert original(mounts=['/media']).media == '/media'
+    assert original(mounts=['/data/movies', '/data/tv.hd']).media == '/data'
+    assert original(mounts=['/media', '/ca'], files={'/ca': __file__}).media == '/media'
     assert original(mounts=['/movies', '/shows'], media='/movies').media == '/movies'
     assert original(network='host').address == ('127.0.0.1', 8096)
     assert 'alias' not in ' '.join(original(network='bridge').network)
