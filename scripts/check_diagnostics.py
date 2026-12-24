@@ -133,7 +133,8 @@ def run(check, directory):
         assert visits[0]['Name'] == 'Visitor has disconnected from Loopback'
         assert all(secret not in str(visits) for secret in [visitor_password, signed['AccessToken']])
         check.request(address, download, admin, status=400)
-        for name in ['', 'test.db', 'unknown.log', '../startup.log', '..\\startup.log',
+        check.request(address, download + '?name=', admin, status=400)
+        for name in ['test.db', 'unknown.log', '../startup.log', '..\\startup.log',
                      str(directory / 'test.db'), 'startup.log\0']:
             check.request(address, download + '?' + urlencode(dict(name=name)), admin, status=404)
 

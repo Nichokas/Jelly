@@ -294,5 +294,6 @@ def run(check, directory):
         everything = get('/Items?recursive=true')
         assert get('/Items?recursive=true&userId=&limit=&isPlayed=&minPremiereDate=&fields=')['TotalRecordCount'] \
             == everything['TotalRecordCount'] > 0
-        assert raw(address, 'GET', '/Environment/ParentPath?path=', token)[0] == 400
+        assert raw(address, 'GET', '/DisplayPreferences/usersettings?client=', token)[0] == 400
+        assert raw(address, 'GET', '/Items?enableTotalRecordCount=', token)[0] == 400
     print('PASS: client compatibility')

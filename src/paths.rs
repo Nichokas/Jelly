@@ -177,12 +177,40 @@ fn normalize_booleans(query: &mut str) {
     }
 }
 
+// Jellyfin 12.4 rejects an empty value for these flags, numbers and enums, which cannot be null.
+// The lists have their own rules for one. Handlers must see the empty value in both cases.
+const KEEP_EMPTY: &str =
+    "addCurrentProgram addVttTimeMap categoryLimit enableAudioVbrEncoding enableFavoriteSorting
+enableRedirection enableResumable enableRewatching enableTotalRecordCount excludeActiveSessions
+groupItems ids imageRefreshMode includeAllLanguages includeArtists includeDirectories
+includeFiles includeGenres includeHidden includeMedia includePeople includeSegmentTypes
+includeStudios inheritFromParent isNewLibrary itemIds itemLimit itemType metadataRefreshMode
+newDevicesOnly newIndex playCommand refreshLibrary regenerateTrickplay replaceAllImages
+replaceAllMetadata size sortBy sortOrder supportsMediaControl supportsPersistentIdentifier
+validateListings validateLogin";
+
+/// Drops the other parameters without a value. ASP.NET binds `limit=` like an absent `limit`,
+/// and clients such as Tsukimi send parameters they have no value for.
+fn without_empty(query: &str) -> Option<String> {
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            !value.is_empty()
+                || KEEP_EMPTY
+                    .split_ascii_whitespace()
+                    .any(|name| name.eq_ignore_ascii_case(key))
+        })
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("&"))
+}
+
 /// The request target Jelly routes, when it differs from `uri`.
 fn rewrite(uri: &Uri) -> Option<Uri> {
     let path = uri.path();
     let trimmed = path.strip_suffix('/').filter(|rest| !rest.is_empty());
     let parts: Vec<&str> = trimmed.unwrap_or(path).split('/').skip(1).collect();
-    let mut query = uri.query().map(str::to_owned);
+    let mut query = uri.query().and_then(without_empty);
     if let Some(query) = &mut query {
         normalize_booleans(query);
     }
@@ -280,6 +308,21 @@ mod tests {
             target("/users/u/items?Recursive=True").as_deref(),
             Some("/Users/u/Items?Recursive=true")
         );
+    }
+
+    #[test]
+    fn parameters_without_a_value_are_absent() {
+        assert_eq!(
+            target("/Items/a/PlaybackInfo?UserId=u&MediaSourceId=&SubtitleStreamIndex=").as_deref(),
+            Some("/Items/a/PlaybackInfo?UserId=u")
+        );
+        assert_eq!(target("/Items?limit=").as_deref(), Some("/Items"));
+        assert_eq!(
+            target("/Users/u1/Items/Resume?limit=&fields=Path").as_deref(),
+            Some("/UserItems/Resume?fields=Path&userId=u1")
+        );
+        assert_eq!(target("/Items?limit=0&searchTerm=a%3D"), None);
+        assert_eq!(target("/Items?EnableTotalRecordCount="), None);
     }
 
     #[test]

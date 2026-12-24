@@ -1036,7 +1036,9 @@ def make_cases(spec: dict[str, Any], operations: list[dict[str, str]]) -> list[C
                 values = ['true', 'false']
             for variant in dict.fromkeys(values):
                 add('GET', route, operation, 'single', f'{name}={variant}', required_others + [(name, variant)])
-            add('GET', route, operation, 'empty', name, required_others + [(name, '')])
+            # Jellyfin binds an empty value as an absent one, except where the type cannot be null.
+            if not parameter.get('required') and 'default' not in parameter.get('schema', {}):
+                add('GET', route, operation, 'empty', name, required_others + [(name, '')])
             fmt = parameter.get('schema', {}).get('format')
             if fmt == 'uuid':
                 add('GET', route, operation, 'unknown-query-guid', name, required_others + [(name, UNKNOWN_GUID)])
