@@ -111,14 +111,28 @@ pub(crate) async fn libraries(app: &App) -> ApiResult<Vec<Library>> {
     .bind(TV)
     .fetch_one(&app.db)
     .await?;
-    let mut views = vec![(MOVIES, "Movies", "movies")];
-    if music {
-        views.push((MUSIC, "Music", "music"));
-    }
-    if tv {
-        views.push((TV, "TV Shows", "tvshows"));
-    }
-    Ok(views)
+    Ok(LIBRARIES
+        .into_iter()
+        .filter(|(id, ..)| match *id {
+            MUSIC => music,
+            TV => tv,
+            _ => true,
+        })
+        .collect())
+}
+
+const LIBRARIES: [Library; 3] = [
+    (MOVIES, "Movies", "movies"),
+    (MUSIC, "Music", "music"),
+    (TV, "TV Shows", "tvshows"),
+];
+
+/// The name of a library that holds media.
+pub(crate) fn library_name(id: &str) -> Option<&'static str> {
+    LIBRARIES
+        .iter()
+        .find(|(library, ..)| *library == id)
+        .map(|(_, name, _)| *name)
 }
 
 /// Built-in libraries shown in the administration dashboard. Collections live

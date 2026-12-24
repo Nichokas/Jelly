@@ -197,7 +197,7 @@ async fn upload(
         return Err(BAD_REQUEST);
     }
     let tag = format!("{:x}", Sha256::digest(&input));
-    let variant = variants::Variant::new(&tag, source, query).ok_or(BAD_REQUEST)?;
+    let variant = variants::Variant::new(&tag, source, query, None).ok_or(BAD_REQUEST)?;
     let length = input.len() as u64;
     let bytes = cache
         .render(variant, source, async { Ok(input) }, length)
@@ -254,18 +254,19 @@ async fn splashscreen(
     } else {
         "no-cache"
     };
-    let (format, etag, bytes) = if let Some(variant) = variants::Variant::new(&tag, source, query) {
-        let length = input.len() as u64;
-        (
-            variant.format,
-            variant.etag(),
-            cache
-                .render(variant, source, async { Ok(input) }, length)
-                .await?,
-        )
-    } else {
-        (source, format!("\"{tag}\""), Bytes::from(input))
-    };
+    let (format, etag, bytes) =
+        if let Some(variant) = variants::Variant::new(&tag, source, query, None) {
+            let length = input.len() as u64;
+            (
+                variant.format,
+                variant.etag(),
+                cache
+                    .render(variant, source, async { Ok(input) }, length)
+                    .await?,
+            )
+        } else {
+            (source, format!("\"{tag}\""), Bytes::from(input))
+        };
     Ok((
         [
             (header::CONTENT_TYPE, format.to_mime_type()),

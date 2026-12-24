@@ -195,6 +195,8 @@ Next Up uses each account’s watch history. If you skip episode 2 and finish ep
 
 For movies, use `Movie Name-poster.jpg` next to `Movie Name.mp4`. A folder can supply `poster`, `backdrop`, `banner`, `logo`, and `thumb` images. Refresh the library after replacing images. Like Jellyfin 12.4, Jelly serves artwork, profile pictures, original video and audio streams, attachments and subtitles without credentials, because native clients pass these URLs to players that send no token. Anyone who knows an item ID can read them, including titles that parental controls hide. Listings, downloads and conversion still need a session.
 
+The Movies, Music and TV Shows libraries show a card like the ones Jellyfin 12.4 generates. It is the backdrop of one title, darkened, with the library's name on it. Jelly uses a thumbnail or a poster when no title has a backdrop.
+
 ### Edit artwork and avatars
 
 Administrators can upload, reorder, or hide images for movies, episodes, series, and seasons. Jelly stores edits in SQLite and leaves the original files untouched. A regular library refresh keeps your edits. To discard edits and downloaded images for one item, send `POST /Items/{id}/Refresh?replaceAllImages=true`. Jelly then shows the local artwork again.

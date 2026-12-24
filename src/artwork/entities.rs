@@ -138,6 +138,7 @@ async fn image(
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     let picture = match found {
         Some(found) => Picture {
+            name: None,
             origin: Origin::Local(found.path),
             tag: found.tag,
             size: found.size,
