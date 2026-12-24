@@ -22,9 +22,88 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, LazyLock, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
+
+type CacheKey = (bool, [u8; 32]);
+
+/// Sessions already checked against the database. Any change to `sessions` or `users` must call
+/// `invalidate` once it commits.
+#[derive(Clone, Default)]
+pub struct SessionCache(Arc<RwLock<CachedSessions>>);
+
+#[derive(Default)]
+struct CachedSessions {
+    /// Counts invalidations, so a row read before one is never cached after it.
+    generation: u64,
+    entries: HashMap<CacheKey, CachedSession>,
+}
+
+#[derive(Clone)]
+struct CachedSession {
+    user: User,
+    expires_at: i64,
+    last_activity: i64,
+}
+
+impl SessionCache {
+    fn get(&self, is_asset: bool, digest: [u8; 32], now: i64) -> Option<(User, bool)> {
+        let guard = self.0.read().ok()?;
+        let entry = guard.entries.get(&(is_asset, digest))?;
+        if entry.expires_at <= now {
+            return None;
+        }
+        Some((entry.user.clone(), entry.last_activity < now - 60))
+    }
+
+    /// Read this before the session row and pass it to `insert`.
+    fn generation(&self) -> Option<u64> {
+        Some(self.0.read().ok()?.generation)
+    }
+
+    fn insert(
+        &self,
+        generation: Option<u64>,
+        is_asset: bool,
+        digest: [u8; 32],
+        entry: CachedSession,
+    ) {
+        if let Ok(mut guard) = self.0.write()
+            && generation == Some(guard.generation)
+        {
+            if guard.entries.len() >= 1024 {
+                guard.entries.clear();
+            }
+            guard.entries.insert((is_asset, digest), entry);
+        }
+    }
+
+    fn touch(&self, is_asset: bool, digest: [u8; 32], now: i64) {
+        if let Ok(mut guard) = self.0.write()
+            && let Some(entry) = guard.entries.get_mut(&(is_asset, digest))
+        {
+            entry.last_activity = now;
+        }
+    }
+
+    pub fn invalidate(&self) {
+        if let Ok(mut guard) = self.0.write() {
+            guard.generation += 1;
+            guard.entries.clear();
+        }
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
 
 #[derive(Clone, sqlx::FromRow)]
 pub struct User {
@@ -678,6 +757,7 @@ async fn login(
     };
     if !matched {
         users::failed_login(&app.db, &id).await?;
+        app.auth_cache.invalidate();
         return Ok(crate::exception(StatusCode::UNAUTHORIZED));
     }
     if !remote_access && !crate::in_network(peer.ip().to_canonical()) {
@@ -693,6 +773,7 @@ async fn login(
         .await?;
     let response = authentication(&app, grant, peer, &mut tx).await?;
     tx.commit().await?;
+    app.auth_cache.invalidate();
     Ok(response)
 }
 
@@ -769,7 +850,7 @@ fn stream_key(request: &Request, legacy: bool) -> Option<Credential> {
 }
 
 /// The `Limits` and `Grants` columns of `users`, qualified for the session query.
-static USER_COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+static USER_COLUMNS: LazyLock<String> = LazyLock::new(|| {
     crate::access::COLUMNS
         .iter()
         .chain(&users::COLUMNS)
@@ -777,6 +858,41 @@ static USER_COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         .collect::<Vec<_>>()
         .join(", ")
 });
+
+static SESSION_QUERY: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT users.id, users.name, sessions.id AS session_id,
+            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
+            sessions.expires_at, COALESCE(sessions.last_activity, 0) AS last_activity,
+            users.is_admin AS admin, users.environment AS operator, users.allow_downloads AS downloads,
+            users.audio_transcoding, users.video_transcoding, {}
+         FROM sessions JOIN users ON users.id = sessions.user_id
+         WHERE token_hash = ? AND expires_at > unixepoch() AND NOT users.is_disabled",
+        *USER_COLUMNS
+    )
+});
+
+static ASSET_QUERY: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT users.id, users.name, sessions.id AS session_id,
+            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
+            sessions.expires_at, COALESCE(sessions.last_activity, 0) AS last_activity,
+            users.is_admin AS admin, users.environment AS operator, users.allow_downloads AS downloads,
+            users.audio_transcoding, users.video_transcoding, {}
+         FROM image_access JOIN sessions ON sessions.id = image_access.session_id
+         JOIN users ON users.id = sessions.user_id
+         WHERE key_hash = ? AND expires_at > unixepoch() AND NOT users.is_disabled",
+        *USER_COLUMNS
+    )
+});
+
+#[derive(sqlx::FromRow)]
+struct SessionRow {
+    #[sqlx(flatten)]
+    user: User,
+    expires_at: i64,
+    last_activity: i64,
+}
 
 /// Only the first-run handlers accept requests without a signed-in administrator.
 #[derive(Clone)]
@@ -921,40 +1037,56 @@ pub async fn require(
         Credential::Token(key) => Some(AccessToken(key.clone())),
         Credential::Asset(_) => None,
     };
-    let (query, key) = match credential {
-        Credential::Token(key) => (
-            "FROM sessions JOIN users ON users.id = sessions.user_id
-            WHERE token_hash = ?",
-            key,
-        ),
-        Credential::Asset(key) => (
-            "FROM image_access JOIN sessions ON sessions.id = image_access.session_id
-            JOIN users ON users.id = sessions.user_id WHERE key_hash = ?",
-            key,
-        ),
+    let (is_asset, key) = match credential {
+        Credential::Token(key) => (false, key),
+        Credential::Asset(key) => (true, key),
     };
-    let user = sqlx::query_as::<_, User>(&format!(
-        "SELECT users.id, users.name, sessions.id AS session_id,
-            COALESCE(sessions.last_activity, 0) < unixepoch() - 60 AS stale,
-            users.is_admin AS admin, users.environment AS operator, users.allow_downloads AS downloads,
-            users.audio_transcoding, users.video_transcoding, {}
-         {query} AND expires_at > unixepoch() AND NOT users.is_disabled",
-        *USER_COLUMNS
-    ))
-    .bind(Sha256::digest(key).to_vec())
-    .fetch_optional(&app.db)
-    .await?;
-    let Some(mut user) = user else {
-        // Jellyfin ignores a bad token on these routes, such as one from an ended session.
-        if public_media(&request) {
-            return as_guest(request, next).await;
+    let digest: [u8; 32] = Sha256::digest(&key).into();
+    let now = unix_now();
+    let (user, stale) = if let Some(hit) = app.auth_cache.get(is_asset, digest, now) {
+        hit
+    } else {
+        let generation = app.auth_cache.generation();
+        let query = if is_asset {
+            ASSET_QUERY.as_str()
+        } else {
+            SESSION_QUERY.as_str()
+        };
+        let row = sqlx::query_as::<_, SessionRow>(query)
+            .bind(digest.as_slice())
+            .fetch_optional(&app.db)
+            .await?;
+        let Some(SessionRow {
+            mut user,
+            expires_at,
+            last_activity,
+        }) = row
+        else {
+            // Jellyfin ignores a bad token on these routes, such as one from an ended session.
+            if public_media(&request) {
+                return as_guest(request, next).await;
+            }
+            return Err(ApiError(StatusCode::UNAUTHORIZED));
+        };
+        user.hidden = user.limits.document(&app.db).await?;
+        let stale = user.stale;
+        if user.hidden.is_none() {
+            app.auth_cache.insert(
+                generation,
+                is_asset,
+                digest,
+                CachedSession {
+                    user: user.clone(),
+                    expires_at,
+                    last_activity,
+                },
+            );
         }
-        return Err(ApiError(StatusCode::UNAUTHORIZED));
+        (user, stale)
     };
     if !user.grants.remote_access && !crate::in_network(peer.ip().to_canonical()) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
-    user.hidden = user.limits.document(&app.db).await?;
     let path = request.uri().path();
     if url_credential
         && let Some(id) = path
@@ -977,11 +1109,12 @@ pub async fn require(
     {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
-    if user.stale {
+    if stale {
         sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
             .bind(&user.session_id)
             .execute(&app.db)
             .await?;
+        app.auth_cache.touch(is_asset, digest, now);
     }
     // ASP.NET authorizes before model binding, so the download policy outranks a bad ID.
     let download_denied = !user.can_download(&app)
@@ -1202,6 +1335,7 @@ async fn logout(State(app): State<App>, Extension(user): Extension<User>) -> Api
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     end_session(&mut tx, &user.session_id).await?;
     tx.commit().await?;
+    app.auth_cache.invalidate();
     app.sessions.revoke(&user.session_id);
     crate::syncplay::session_ended(&app, &user.session_id).await;
     Ok(StatusCode::NO_CONTENT)
@@ -1252,7 +1386,26 @@ impl Permission for LyricManagement {
 
 #[cfg(test)]
 mod tests {
-    use super::password_matches;
+    use super::{CachedSession, SessionCache, User, password_matches};
+
+    #[test]
+    fn a_session_read_before_a_revocation_is_not_cached_after_it() {
+        let cache = SessionCache::default();
+        let session = || CachedSession {
+            user: User::guest(),
+            expires_at: 100,
+            last_activity: 0,
+        };
+        let before = cache.generation();
+        cache.invalidate();
+        cache.insert(before, false, [1; 32], session());
+        assert!(cache.get(false, [1; 32], 1).is_none());
+        cache.insert(cache.generation(), false, [1; 32], session());
+        assert!(cache.get(false, [1; 32], 1).is_some());
+        assert!(cache.get(false, [1; 32], 100).is_none());
+        cache.invalidate();
+        assert!(cache.get(false, [1; 32], 1).is_none());
+    }
 
     #[test]
     fn jellyfin_password_hashes_verify() {

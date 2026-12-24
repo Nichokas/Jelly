@@ -68,6 +68,7 @@ async fn merge(
             .execute(&mut *tx)
             .await?;
     }
+    catalog::refresh_library_roots(&mut tx).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -83,6 +84,7 @@ async fn split(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiR
         .bind(main)
         .execute(&mut *tx)
         .await?;
+    catalog::refresh_library_roots(&mut tx).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -119,7 +121,11 @@ pub async fn attach(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()
         .filter(|i| i["Type"] == "Movie")
         .filter_map(|i| i["Id"].as_str())
         .collect();
-    if ids.is_empty() {
+    if ids.is_empty()
+        || !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM video_versions)")
+            .fetch_one(&app.db)
+            .await?
+    {
         return Ok(());
     }
     let rows: Vec<(String, String)> = sqlx::query_as(

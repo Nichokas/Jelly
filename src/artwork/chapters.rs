@@ -537,7 +537,11 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
         .filter(|item| item.get("Chapters").is_some())
         .filter_map(|item| item["Id"].as_str())
         .collect();
-    if ids.is_empty() {
+    if ids.is_empty()
+        || !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chapter_images)")
+            .fetch_one(&app.db)
+            .await?
+    {
         return Ok(());
     }
     type Row = (String, i64, String, Option<String>, Option<String>);

@@ -4,6 +4,8 @@ use axum::{
     http::{StatusCode, header},
     response::Response,
 };
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 const UUID_PATHS: &[&str] = &[
@@ -123,6 +125,33 @@ const UUID_QUERY_PARAMETERS: &[(&str, &str)] = &[
     ("userid", "userId"),
 ];
 
+struct CompiledPath {
+    parts: Vec<&'static str>,
+    uuid_params: Vec<(usize, &'static str)>,
+}
+
+static UUID_PATH_INDEX: LazyLock<HashMap<(usize, String), Vec<CompiledPath>>> =
+    LazyLock::new(|| {
+        let mut index: HashMap<(usize, String), Vec<CompiledPath>> = HashMap::new();
+        for template in UUID_PATHS {
+            let parts: Vec<&'static str> = template.trim_matches('/').split('/').collect();
+            let uuid_params: Vec<(usize, &'static str)> = parts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, part)| {
+                    let name = template_parameter(part)?;
+                    UUID_PATH_PARAMETERS.contains(&name).then_some((i, name))
+                })
+                .collect();
+            let key = (parts.len(), parts[0].to_ascii_lowercase());
+            index
+                .entry(key)
+                .or_default()
+                .push(CompiledPath { parts, uuid_params });
+        }
+        index
+    });
+
 fn template_segment_matches(template: &str, value: &str) -> bool {
     if template.starts_with('{') && template.ends_with('}') {
         return true;
@@ -139,7 +168,7 @@ fn template_segment_matches(template: &str, value: &str) -> bool {
     template.eq_ignore_ascii_case(value)
 }
 
-fn template_parameter(template: &str) -> Option<&str> {
+fn template_parameter(template: &'static str) -> Option<&'static str> {
     template
         .strip_prefix('{')
         .and_then(|inner| inner.strip_suffix('}'))
@@ -196,45 +225,60 @@ fn validate_path(path: &str) -> Option<Response> {
     if static_item_or_user_path(&segments) {
         return None;
     }
-    for template in UUID_PATHS {
-        let parts: Vec<&str> = template.trim_matches('/').split('/').collect();
-        if parts.len() != segments.len()
-            || !parts
-                .iter()
-                .zip(&segments)
-                .all(|(part, segment)| template_segment_matches(part, segment))
+    let first = *segments.first()?;
+    let candidates = UUID_PATH_INDEX.get(&(segments.len(), first.to_ascii_lowercase()))?;
+    for compiled in candidates {
+        if !compiled
+            .parts
+            .iter()
+            .zip(&segments)
+            .all(|(part, segment)| template_segment_matches(part, segment))
         {
             continue;
         }
-        for (part, segment) in parts.iter().zip(&segments) {
-            let Some(name) = template_parameter(part) else {
-                continue;
-            };
-            if UUID_PATH_PARAMETERS.contains(&name) && !valid_uuid(segment) {
-                return Some(crate::validation_error(name, segment));
+        for &(index, name) in &compiled.uuid_params {
+            if !valid_uuid(segments[index]) {
+                return Some(crate::validation_error(name, segments[index]));
             }
         }
     }
     None
 }
 
+fn decode_component(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains(['%', '+']) {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let spaced = raw.replace('+', " ");
+    std::borrow::Cow::Owned(
+        percent_encoding::percent_decode_str(&spaced)
+            .decode_utf8_lossy()
+            .into_owned(),
+    )
+}
+
 fn validate_query(path: &str, query: Option<&str>) -> Option<Response> {
     let query = query?;
-    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query).ok()?;
-    for (key, value) in pairs {
-        let lower = key.to_ascii_lowercase();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        if raw_value.is_empty() {
+            continue;
+        }
+        let key = decode_component(raw_key);
         let canonical = UUID_QUERY_PARAMETERS
             .iter()
-            .find_map(|(name, canonical)| (*name == lower).then_some(*canonical))
-            .or(
-                (lower == "id" && path.eq_ignore_ascii_case("/MusicGenres/InstantMix"))
-                    .then_some("id"),
-            );
-        if let Some(name) = canonical
-            && !value.is_empty()
-            && !valid_uuid(&value)
-        {
-            return Some(crate::validation_error(name, &value));
+            .find_map(|(name, canonical)| key.eq_ignore_ascii_case(name).then_some(*canonical))
+            .or((key.eq_ignore_ascii_case("id")
+                && path.eq_ignore_ascii_case("/MusicGenres/InstantMix"))
+            .then_some("id"));
+        if let Some(name) = canonical {
+            let value = decode_component(raw_value);
+            if !value.is_empty() && !valid_uuid(&value) {
+                return Some(crate::validation_error(name, &value));
+            }
         }
     }
     None
@@ -273,11 +317,17 @@ pub fn checked_parent(request: &Request) -> Option<String> {
 
 /// A query parameter's value, matching the name without regard to case.
 pub fn query_value(request: &Request, name: &str) -> Option<String> {
-    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(request.uri().query()?).ok()?;
-    pairs
-        .into_iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value)
+    let query = request.uri().query()?;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        if decode_component(raw_key).eq_ignore_ascii_case(name) {
+            return Some(decode_component(raw_value).into_owned());
+        }
+    }
+    None
 }
 
 pub fn validate_identifiers(request: &Request) -> Option<Response> {

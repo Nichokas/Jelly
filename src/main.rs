@@ -61,7 +61,7 @@ use axum::{
 use serde_json::{Value, json};
 use sqlx::{
     SqlitePool,
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
 use uuid::Uuid;
@@ -85,6 +85,7 @@ pub struct App {
     pub sessions: sessions::Hub,
     pub syncplay: syncplay::Hub,
     pub tasks: tasks::Scheduler,
+    pub auth_cache: auth::SessionCache,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -416,10 +417,15 @@ async fn main() -> anyhow::Result<()> {
         .filename(&file)
         .create_if_missing(true)
         .foreign_keys(true)
-        .pragma("temp_store", "FILE")
-        .journal_mode(SqliteJournalMode::Wal);
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .pragma("temp_store", "MEMORY")
+        .pragma("mmap_size", "268435456")
+        .pragma("cache_size", "-4000");
+    let readers =
+        std::thread::available_parallelism().map_or(8, |cores| cores.get().clamp(8, 32) as u32);
     let db = SqlitePoolOptions::new()
-        .max_connections(4)
+        .max_connections(readers)
         .connect_with(options)
         .await?;
     let mut schema = db.begin_with("BEGIN IMMEDIATE").await?;
@@ -467,6 +473,72 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     if !has_end {
         sqlx::query("ALTER TABLE entries ADD COLUMN episode_end INTEGER")
+            .execute(&mut *schema)
+            .await?;
+    }
+    for (column, definition) in [
+        ("has_embedded_subtitles", "INTEGER NOT NULL DEFAULT 0"),
+        ("video_streams", "INTEGER NOT NULL DEFAULT 0"),
+        ("video_width", "INTEGER"),
+        ("video_height", "INTEGER"),
+    ] {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name=?)",
+        )
+        .bind(column)
+        .fetch_one(&mut *schema)
+        .await?;
+        if !present {
+            sqlx::query(&format!(
+                "ALTER TABLE items ADD COLUMN {column} {definition}"
+            ))
+            .execute(&mut *schema)
+            .await?;
+        }
+    }
+    sqlx::raw_sql(
+        "CREATE INDEX IF NOT EXISTS items_video ON items(video_width, video_height, id) WHERE video_streams>0;
+         CREATE INDEX IF NOT EXISTS items_multi_video ON items(id) WHERE video_streams>1;",
+    )
+    .execute(&mut *schema)
+    .await?;
+    let stream_meta_ready: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key='items_stream_meta_v1')",
+    )
+    .fetch_one(&mut *schema)
+    .await?;
+    if !stream_meta_ready {
+        sqlx::query(
+            "UPDATE items SET
+                has_embedded_subtitles = EXISTS(SELECT 1 FROM json_each(streams) WHERE value->>'Type'='Subtitle'),
+                video_streams = (SELECT count(*) FROM json_each(streams) WHERE value->>'Type'='Video'),
+                video_width = (SELECT CAST(value->>'Width' AS INTEGER) FROM json_each(streams) WHERE value->>'Type'='Video' LIMIT 1),
+                video_height = (SELECT CAST(value->>'Height' AS INTEGER) FROM json_each(streams) WHERE value->>'Type'='Video' LIMIT 1)",
+        )
+        .execute(&mut *schema)
+        .await?;
+        sqlx::query("DELETE FROM item_languages")
+            .execute(&mut *schema)
+            .await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO item_languages(owner, kind, language)
+             SELECT items.id, value->>'Type', coalesce(value->>'Language', '')
+             FROM items, json_each(items.streams)
+             WHERE value->>'Type' IS NOT NULL",
+        )
+        .execute(&mut *schema)
+        .await?;
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('items_stream_meta_v1', '1')")
+            .execute(&mut *schema)
+            .await?;
+    }
+    let roots_ready: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key='library_roots_v1')")
+            .fetch_one(&mut *schema)
+            .await?;
+    if !roots_ready {
+        catalog::refresh_library_roots(&mut schema).await?;
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('library_roots_v1', '1')")
             .execute(&mut *schema)
             .await?;
     }
@@ -522,6 +594,7 @@ async fn main() -> anyhow::Result<()> {
         sessions: sessions::Hub::default(),
         syncplay: syncplay::Hub::default(),
         tasks: tasks::Scheduler::default(),
+        auth_cache: auth::SessionCache::default(),
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         encoder: transcode_settings(&file)?,
     };
