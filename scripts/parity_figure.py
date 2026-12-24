@@ -15,14 +15,15 @@ def observations():
     for line in table.splitlines()[2:]:
         _, _, matched, percent, different, outside, _ = line.replace(',', '').split('|')
         total = int(matched) + int(different)
-        assert total == 2501 and 0 <= int(outside) <= int(different)
+        # The corpus grew from 2,501 to 3,544 cases on December 24.
+        assert total in (2501, 3544) and 0 <= int(outside) <= int(different)
         rate = 100 * int(matched) / total
         assert percent.strip() == f'{rate:.2f}%'
-        yield rate, int(outside)
+        yield rate, int(outside), int(matched), total
 
 
 def render():
-    rates, outside = zip(*observations())
+    rates, outside, *_ = zip(*observations())
     x = range(1, len(rates) + 1)
     fig = Figure(figsize=(6.4, 2.15))
     left, right = fig.subplots(1, 2)

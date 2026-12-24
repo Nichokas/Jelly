@@ -19,9 +19,10 @@ MEASURES = [
 
 
 def render():
-    rates = [rate for rate, _ in observations()]
-    matched = round(rates[-1] * 2501 / 100)
-    measures = MEASURES + [('Parameter and error cases\nmatching 12.4 (diff_params)', matched, 2501)]
+    runs = list(observations())
+    rates = [run[0] for run in runs]
+    matched, total = runs[-1][2:]
+    measures = MEASURES + [('Parameter and error cases\nmatching 12.4 (diff_params)', matched, total)]
     fig = Figure(figsize=(7.2, 2.5))
     left, right = fig.subplots(1, 2, width_ratios=[1.35, 1])
     fig.subplots_adjust(left=.24, right=.99, top=.86, bottom=.19, wspace=.62)

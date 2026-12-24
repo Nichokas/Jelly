@@ -27,6 +27,7 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | December 20 provider and playback checks | 2,200 | 87.96% | 301 | 38 |
 | December 21 playback history and favorites | 2,199 | 87.92% | 302 | 38 |
 | December 22 equal configuration, details and names | 2,234 | 89.32% | 267 | 0 |
+| December 24 with 1,043 more cases, most of them empty values | 3,175 | 89.59% | 369 | 0 |
 
 ![Matches rose from 30.11% to 89.32%. Differences outside the allowlist fell from 1,488 to 0.](parity.png)
 
