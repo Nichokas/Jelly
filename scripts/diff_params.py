@@ -1144,8 +1144,13 @@ def provision_shared_state(upstream_server: Server, jelly: Server) -> dict[str, 
     collection = upstream_server.tokens.get('collection')
     if collection:
         expected = {upstream_server.tokens[key] for key in ('movie', 'feature')}
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 60
+        again = time.monotonic() + 10
         while True:
+            if time.monotonic() > again:
+                # Jellyfin can lose the links of a new collection. Adding a member twice changes nothing.
+                upstream_server.request('POST', f'/Collections/{collection}/Items', [('ids', ','.join(sorted(expected)))])
+                again += 10
             response = upstream_server.request('GET', '/Items', [('parentId', collection)])
             if response.status == 200 and isinstance(response.json, dict):
                 found = {item['Id'] for item in response.json.get('Items', [])}
