@@ -967,9 +967,8 @@ pub async fn scan_with_reset(
                 .await?;
         }
     }
-    if membership_changed || stats.updated > 0 {
-        crate::catalog::refresh_library_roots(&mut tx).await?;
-    }
+    // `library::sync` can also move entries when only the naming rules or NFO files changed.
+    crate::catalog::refresh_library_roots(&mut tx).await?;
     if let Some(sources) = sources {
         sources.apply(&mut tx, &app.media_dir, reset).await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")

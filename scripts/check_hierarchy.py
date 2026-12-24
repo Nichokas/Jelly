@@ -1,5 +1,6 @@
 """Verify recursive browsing against the Jellyfin 12.4 differential fixture."""
 import secrets
+import sqlite3
 import subprocess
 import tempfile
 from pathlib import Path
@@ -154,6 +155,16 @@ def run(check, directory):
             'Alpha River', 'Beta Crossing', 'Feature', 'Gamma Lake', 'movies'}
         assert page('recursive=true&parentId=' + ids['tv'])['TotalRecordCount'] == 0
         get('/Items/' + ids['tv'], status=404)
+    # An older index took every episode for a movie, so it found no movie or show folder. The scan
+    # that applies the current naming rules must find both, although no file changed.
+    with sqlite3.connect(directory / 'test.db') as db:
+        db.execute("UPDATE settings SET value='legacy' WHERE key='artwork'")
+        db.execute("""UPDATE entries SET kind='Movie', series_id=NULL, season_number=NULL, episode_number=NULL,
+            parent_id=? WHERE kind='Episode'""", (views['Movies'],))
+        db.execute("DELETE FROM library_roots WHERE kind IN ('Movie', 'Episode')")
+    with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
+        token = check.login(address, password)
+        assert {'movies', 'music', 'tv'} <= {row['Name'] for row in page('recursive=true')['Items']}
     print('PASS: recursive library folders, filters, pagination and latest albums')
 
     # One frame per class keeps this probe cheap, including the UHD file.
