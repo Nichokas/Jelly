@@ -6,15 +6,15 @@ Download the HTML and open it locally. The report is self-contained. The control
 
 ## Latency
 
-![P95 latency in milliseconds at 1, 4, and 8 clients. Jelly stays between 0.359 and 2.035 ms. Jellyfin ranges from 6.756 to 36.223 ms. At eight clients: search 1.724 and 36.223, details 2.035 and 30.144, playback info 1.620 and 24.443, first 64 KiB 1.489 and 10.220.](latency.png)
+![P95 latency at 1, 4, and 8 clients with Jelly in orange and Jellyfin in hatched white, with no printed bar values. Jelly stays between 0.359 and 2.035 ms, and Jellyfin ranges from 6.756 to 36.223 ms. At eight clients, search is 1.724 and 36.223 ms, details 2.035 and 30.144 ms, playback info 1.620 and 24.443 ms, and first 64 KiB 1.489 and 10.220 ms.](latency.png)
 
-**Figure 1.** P95 latency by operation at 1, 4 and 8 concurrent clients. Bars show the pooled 95th percentile, the time by which at least 95% of the 144 requests finished. Whiskers span the P95 of each of the three 48-request rounds. All panels share a logarithmic vertical scale. The last group measures a byte-range read and excludes video decoding.
+**Figure 1.** P95 latency by operation at 1, 4, and 8 concurrent clients. Solid orange bars show Jelly, hatched white bars show Jellyfin, and bars have no printed values. Bars mark the pooled 95th percentile across 144 requests. Whiskers span the P95 of each of the three 48-request rounds. All panels share a logarithmic vertical scale. The last group measures a byte-range read and excludes video decoding.
 
 ## Throughput
 
-![Requests per second at 1, 4, and 8 clients. Jelly rises from 1,828–3,489 at one client to 5,170–8,098 at eight and mostly flattens between four and eight. Jellyfin rises from 70–185 to 296–950 and keeps climbing on playback info and byte-range reads.](throughput.png)
+![Requests per second at 1, 4, and 8 clients with Jelly in orange and Jellyfin in hatched white, with no printed bar values. Jelly rises from between 1,828 and 3,489 at one client to between 5,170 and 8,098 at eight and mostly flattens after four. Jellyfin rises from between 70 and 185 to between 296 and 950.](throughput.png)
 
-**Figure 2.** Successful requests per second at 1, 4 and 8 concurrent clients. Bars show the pooled rate over three rounds. Whiskers mark the lowest and highest round rates. All panels share a logarithmic vertical scale, so equal vertical distances represent equal ratios.
+**Figure 2.** Successful requests per second at 1, 4, and 8 concurrent clients. Solid orange bars show Jelly, hatched white bars show Jellyfin, and bars have no printed values. Bars show the pooled rate over three rounds. Whiskers mark the lowest and highest round rates. All panels share a logarithmic vertical scale, so equal vertical distances represent equal ratios.
 
 From four to eight clients, Jelly's title search stayed flat from 5,559 to 5,556 requests per second. Item details rose slightly from 5,065 to 5,170, playback info rose from 5,503 to 6,391, and first 64 KiB reads rose from 7,837 to 8,098. Across the same step, P95 latency roughly doubled on all four operations. The benchmark includes the client's work and cannot isolate the cause of the plateau.
 
@@ -43,4 +43,4 @@ The benchmark creates temporary libraries and starts its own servers. It require
 
 ### Regenerate the figures
 
-Run `uv run scripts/paper_figures.py` from the repository root. It reads the saved samples, shares the interactive report’s aggregation code and writes [Figure 1](latency.png) and [Figure 2](throughput.png) without starting either server.
+Run `uv run scripts/paper_figures.py` from the repository root. It reads the saved samples, shares the interactive report's aggregation code, and writes [Figure 1](latency.png) and [Figure 2](throughput.png) without starting either server. Run `uv run scripts/showcase_figure.py` to rebuild [showcase-light.png](showcase-light.png) and [showcase-dark.png](showcase-dark.png) from [clients.json](clients.json) and [the 2026-12-24 summary](2026-12-24/summary.json).

@@ -29,9 +29,9 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | December 22 equal configuration, details and names | 2,234 | 89.32% | 267 | 0 |
 | December 24 with 1,043 more cases, most of them empty values | 3,175 | 89.59% | 369 | 0 |
 
-![Matches rose from 30.11% to 89.59%. Differences outside the allowlist fell from 1,488 to 0.](parity.png)
+![Matching share in panel (a) rises in an orange line from 30.11% in run 1 to 89.59% in run 20. Unexplained differences in panel (b) fall in hatched white bars from 1,488 to 0.](parity.png)
 
-*Figure 1. Each point and bar corresponds to one row above, in order. The left panel shows the matching share across 2,501 comparisons in runs 1 through 19 and 3,544 comparisons in run 20. The right panel uses a logarithmic scale and excludes accepted differences. Rebuild with `uv run scripts/parity_figure.py`.*
+*Figure 1. Each point and bar corresponds to one row above, in order. Panel (a) plots the matching share across 2,501 comparisons in runs 1 through 19 and 3,544 comparisons in run 20 as an orange line. Panel (b) plots unexplained differences as hatched white bars on a logarithmic scale and excludes accepted differences. Bars carry no printed counts, with 0 marked at the baseline for runs 19 and 20. Rebuild with `uv run scripts/parity_figure.py`.*
 
 ## December 24 comparison
 

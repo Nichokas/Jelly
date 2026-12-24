@@ -1,12 +1,41 @@
 # Jelly Alpha and Jellyfin 12.4 on two simulated instances
 
-For recent HTTP measurements at 1, 4 and 8 concurrent clients, see the [latency and throughput figures](clients.md).
+For recent HTTP measurements at 1, 4, and 8 concurrent clients, see the [latency and throughput figures](clients.md).
 
-This measures an early Jelly build, [ea115f2](https://github.com/Nichokas/Jelly/commit/ea115f28394d7d287b885ddf25408ed84cc75ac5), **not the current release**. The build predates TV, indexed search, artwork, subtitles, and web hosting. Both servers used the same media, client, and resource caps.
+## Rerun on 2026-12-24 on the current build
+
+The [benchmark script](../scripts/benchmark.py) ran again on December 24, 2026 against `Jellyfin.Server 12.4.0.0` on clean current sources. The tested binary had SHA-256 `2463419c456b600e66b12cd7bf5ca4cb15ea6bb1a3049217cc618ad83ca73a3d`. It used the same host, 44-movie library, and cgroup caps described below. Small sets 1 GB RAM and 25% CPU, and big sets 8 GiB RAM and 400% CPU. See the [generated summary](2026-12-24/summary.md), [summary JSON](2026-12-24/summary.json), and [raw samples](2026-12-24/samples.jsonl).
+
+Each cell is the median from [summary.json](2026-12-24/summary.json).
+
+| Metric | Small Jelly | Small Jellyfin | Big Jelly | Big Jellyfin |
+| --- | ---: | ---: | ---: | ---: |
+| Restart to `/health` (n=5), s | 0.120 | 16.35 | 0.064 | 4.24 |
+| Fresh start with 44-movie scan (n=1), s | 6.96 | 45.7 | 0.504 | 10.5 |
+| Unchanged rescan (n=5), ms | 3.45 | 487 | 3.59 | 122 |
+| Idle anonymous memory (n=1), MiB | 27.1 | 151.7 | 27.7 | 139.2 |
+| Warm API sequence CPU time (n=1), s | 0.178 | 2.07 | 0.225 | 2.50 |
+| Warm item detail (n=7), ms | 0.70 | 90.7 | 0.93 | 10.4 |
+| Warm search (n=7), ms | 0.86 | 86.2 | 0.98 | 12.5 |
+| Warm `PlaybackInfo` (n=7), ms | 0.72 | 10.8 | 0.82 | 9.61 |
+| Direct-play TTFF warm (n=7, local 34.3 and 33.7), ms | 34.8 | 40.3 | 34.3 | 41.3 |
+| Direct-play TTFF cold (n=5), ms | 39.5 | 253 | 36.4 | 79.4 |
+| First byte direct play warm (n=7), ms | 1.07 | 6.46 | 1.14 | 6.65 |
+| First byte direct play cold (n=5), ms | 1.55 | 150 | 1.49 | 44.2 |
+| 8-stream aggregate throughput (n=5), MB/s | 451 | 236 | 2,807 | 2,627 |
+| Server CPU per GB, 8 streams (n=5), s/GB | 0.57 | 1.04 | 0.55 | 0.68 |
+
+Warm API calls on Jelly are slower than on early build `ea115f2` because endpoints now enforce full catalog, policy, and DTO rules. Warm item detail on the big profile rose from 0.35 ms on `ea115f2` to 0.93 ms now. Full warm API CPU time rose from 0.126 s to 0.225 s on big.
+
+Sixteen of the 1,884 samples failed on `user_data_read_s` for Jelly. Those failures are one warmup sample and seven warm samples on each profile. A stale check in `scripts/benchmark.py` expected Jelly to keep a resume position on the 60-second fixture video. Jelly now enforces the 300-second `MinResumeDurationSeconds` floor and marks shorter videos as played, like Jellyfin. That check is now fixed in `scripts/benchmark.py`.
+
+## Historical benchmark on early build ea115f2
+
+The remainder of this document is the historical report for early Jelly build [ea115f2](https://github.com/Nichokas/Jelly/commit/ea115f28394d7d287b885ddf25408ed84cc75ac5), **not the current release**. That early build predated TV, indexed search, artwork, subtitles, and web hosting. Both servers used the same media, client, and resource caps.
 
 Both servers played the 1080p fixture within the 1 GB limit. Warm playback took about 40 ms on Jelly and 48 ms on Jellyfin. Most of that was client decoding. The largest direct-play difference was the first stream after a restart. The APIs do different amounts of work, and the encoders have different settings.
 
-## Setup
+### Setup
 
 | | |
 |---|---|

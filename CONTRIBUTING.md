@@ -25,9 +25,13 @@ npm install --no-save --no-package-lock --ignore-scripts @jellyfin/sdk@1.0.2
 JFRS_SDK_CHECK=1 python3 scripts/check.py
 ```
 
-On every pull request and push to `main`, [the CI workflow](.github/workflows/ci.yml) runs `cargo fmt --check`, `cargo clippy`, `cargo test --locked`, `scripts/spec_drift_test.py`, and `scripts/check_jellyup.py`. It builds with `--config .cargo/ci.toml`, which leaves Jelly unoptimized with debug assertions while keeping dependencies optimized.
+On every pull request and push to `main`, [the CI workflow](.github/workflows/ci.yml) runs five jobs:
 
-Subsequent jobs download the Jellyfin 12.4.0 archive, run `scripts/check_coverage_test.py` and `scripts/response_contract_test.py`, and verify `docs/operations.tsv`. They run `scripts/check.py` with `JFRS_SDK_CHECK=1`, followed by `scripts/check_import.py`, `scripts/check_jellyup_live.py`, `scripts/diff_params.py --skip-build`, `scripts/web_smoke.py`, and `scripts/web_e2e.py --targets jelly`.
+- `rust` runs `cargo fmt --check`, `scripts/spec_drift_test.py`, `scripts/check_jellyup.py`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked`.
+- `build` builds Jelly with `--config .cargo/ci.toml` and uploads the binary for the downstream jobs. That profile leaves Jelly unoptimized with debug assertions while keeping dependencies optimized.
+- `contract` downloads the pinned Jellyfin 12.4.0 OpenAPI schema and installs FFmpeg, fonts, `openapi-schema-validator==0.9.0`, and `@jellyfin/sdk@1.0.2`. It runs `scripts/check_coverage_test.py`, `scripts/response_contract_test.py`, and `scripts/check.py` with `JFRS_CONTRACT`, `JFRS_COVERAGE`, and `JFRS_SDK_CHECK=1`, then checks `diff -u docs/operations.tsv target/operations.tsv`.
+- `jellyfin` downloads the Jellyfin 12.4.0 archive and runs `scripts/check_import.py`, `scripts/check_jellyup_live.py`, and `scripts/diff_params.py --skip-build`.
+- `web` runs in parallel beside `jellyfin` using the same archive for `jellyfin-web`. It installs Playwright `1.66.1` with Chromium, enables unprivileged user namespaces on the runner, and runs `scripts/web_smoke.py` and `scripts/web_e2e.py --targets jelly`.
 
 The Python check starts temporary loopback servers and generates MP4, FLAC, PNG, and NFO files. It checks playback, conversion, state after restarts, TV navigation, image access, metadata edits, filters, and similar titles. It compares paginated search results to a scan of the fixture titles. We wrote these tests for Jelly.
 
@@ -53,7 +57,7 @@ uv run --no-project --with openapi-schema-validator==0.9.0 python scripts/respon
 uv run --no-project --with openapi-schema-validator==0.9.0 python scripts/diff_params.py --check-contract
 ```
 
-The report records the first problem for each response. A shared problem requires the same HTTP status and diagnostic on both servers. The audit checks documented statuses, empty 204 responses, media types and JSON or text schemas. It does not decode binary media. Inspect `contract.jelly_only_by_reference` to distinguish failures against a conforming reference from requests that also failed on Jellyfin. The command exits with status 1 for a distinct Jelly violation or a comparison outside the allowlist.
+The report records the first problem for each response. A shared problem requires the same HTTP status and diagnostic on both servers. The audit checks documented statuses, empty 204 responses, media types, and JSON or text schemas. It does not decode binary media. Inspect `contract.jelly_only_by_reference` to distinguish failures against a conforming reference from requests that also failed on Jellyfin. `scripts/diff_params.py` also accepts any case where Jellyfin returns an HTTP 5xx error and Jelly returns a status below 500. Static allowlists cannot name every timing-dependent upstream server error. The command exits with status 1 for a distinct Jelly violation or an unallowlisted difference.
 
 After the parameter run, use the same scratch directory and release binary for the [paired checks](scripts/check_parameter_outcomes.py). Run these separately because both scripts use ports 18131 and 18132.
 
