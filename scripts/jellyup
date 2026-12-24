@@ -175,7 +175,11 @@ def restore(state):
     if kind not in ('systemd', 'docker') or not SAFE_ID.fullmatch(name):
         sys.exit('jellyup: invalid recovery marker')
     if marker.get('container'):
-        remove_container(state)
+        try:
+            remove_container(state)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            # The original matters more. If Jelly still holds the port, the start below fails and can be retried.
+            print(f'jellyup: could not remove the Jelly container ({type(error).__name__})', file=sys.stderr)
     elif marker.get('jelly'):
         stop_orphans(marker['jelly'], state)
     if marker.get('hold'):

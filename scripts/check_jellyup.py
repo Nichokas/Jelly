@@ -262,6 +262,19 @@ def check_container():
     jellyup.remove_container(Path('/state'))
     assert calls[0][-1] == 'label=jellyup.state=/state' and calls[1:] == [('rm', '--force', 'mine')], calls
     assert '--label jellyup.state=/state' in text, text
+    # Docker hanging on the cleanup must not leave the original stopped.
+    def hangs(*argv):
+        raise subprocess.TimeoutExpired(argv, 150)
+
+    calls, running = [], []
+    jellyup.docker = hangs
+    jellyup.is_running = lambda *_: bool(running)
+    jellyup.run = lambda argv: calls.append(argv[-2:]) or running.append(1) or subprocess.CompletedProcess(argv, 0, '', '')
+    with tempfile.TemporaryDirectory() as folder:
+        jellyup.write_json(jellyup.marker_path(Path(folder)),
+                           {'kind': 'docker', 'name': 'jf', 'container': 'jelly'})
+        assert jellyup.restore(Path(folder)) and calls == [['start', 'jf']], calls
+        assert not jellyup.marker_path(Path(folder)).exists()
     refused('single folder', mounts=['/movies', '/shows'])
     refused('single folder', mounts=[])
     refused('does not publish', ports={})
