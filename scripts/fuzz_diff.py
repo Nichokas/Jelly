@@ -29,6 +29,7 @@ import random
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -57,6 +58,8 @@ KINDS = ['Movie', 'Series', 'Season', 'Episode', 'Video', 'Trailer', 'BoxSet', '
          'MusicGenre', 'Genre', 'Studio', 'Person', 'Photo', 'PhotoAlbum', 'Book', 'Playlist', 'CollectionFolder', 'Folder']
 
 HEX = re.compile(r'(?i)(?<![0-9a-f])(?:[0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})(?![0-9a-f])')
+# The user data key of an episode or season: its series' ID with the numbers right behind it.
+NUMBERED = re.compile(r'(?i)^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})((?:\d{3}){1,2})$')
 DATE = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:?\d\d)?$')
 NAME = re.compile(r'@\{([^}]+)\}')
 # Values that legitimately differ between two installations. Their presence and form still count.
@@ -204,11 +207,37 @@ def stop(pid: int) -> None:
             return
 
 
+def running(pid: int) -> bool:
+    """Whether the process still works. One that ended stays a zombie until its parent looks."""
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+    except FileNotFoundError:
+        return False
+
+
+def wait_port(address: str, timeout: float = 15) -> None:
+    """Wait until a server that just stopped has released its port."""
+    host, port = address.rsplit(':', 1)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind((host, int(port)))
+                return
+        except OSError as error:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f'{address} is still in use') from error
+            time.sleep(0.1)
+
+
 def healthy(side: Side, timeout: float = 90) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if side.send('GET', '/health', account=None, timeout=2).body == b'Healthy':
             return
+        if side.pid and not running(side.pid):
+            raise RuntimeError(f'{side.name} exited during startup, see its log')
         time.sleep(0.2)
     raise TimeoutError(f'{side.name} did not become healthy')
 
@@ -270,6 +299,7 @@ def start_jelly(lab: Lab, binary: Path, web: Path) -> None:
                JFRS_MIN_RESUME_SECONDS='300', JFRS_NFO_SAVER='1', JFRS_WEB=str(web), JFRS_TUNER_URLS='1',
                JFRS_TRANSCODE_DIR=str(home / 'transcodes'))
     (home / 'transcodes').mkdir(exist_ok=True)
+    wait_port(side.address)
     side.pid = detach([str(binary.resolve())], lab.directory / 'jelly.log', env)
     healthy(side)
     login(side, 'viewer')
@@ -438,6 +468,8 @@ def plain(value: Any, side: Side, path: str = '') -> Any:
     if DATE.match(value) and VOLATILE.search(path):
         # Trailing zeros are dropped, so the number of digits varies. Only their presence is a form.
         return f"<date{'.' if DATE.match(value).group(1) else ''} {DATE.match(value).group(2)}>"
+    if path.endswith('.Key') and (numbered := NUMBERED.match(value)):
+        return f'{plain(numbered.group(1), side)}+{numbered.group(2)}'
     if OPAQUE.search(path) and value:
         return '<opaque>'
     if TAGS.search(path) and value:
