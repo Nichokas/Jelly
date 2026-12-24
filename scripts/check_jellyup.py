@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 JELLYUP = Path(__file__).with_name('jellyup').resolve()
@@ -194,7 +196,7 @@ def check_install(rig):
     code, err = install(FAKE_FAILS='id')
     assert code == 0, err
     assert 'useradd --system' in calls.read_text()
-    assert rig.services()['log'] == ['daemon-reload', 'enable --now jelly']
+    assert rig.services()['log'] == ['daemon-reload', 'enable --now --no-block jelly']
     unit = root / 'etc/systemd/system/jelly.service'
     assert f'JFRS_MEDIA={media}\n' in unit.read_text() and f'RequiresMountsFor={media}\n' in unit.read_text()
     assert '/srv/media' not in unit.read_text()
@@ -212,7 +214,55 @@ def check_install(rig):
     assert code != 0 and 'exists' in err and unit.read_text() == 'edited', err
 
 
+def check_container():
+    """What jellyup reads from `docker inspect`, and the command it builds from that."""
+    loader = SourceFileLoader('jellyup', str(JELLYUP))
+    jellyup = module_from_spec(spec_from_loader('jellyup', loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(jellyup)
+
+    def original(media=None, network='proxy', ports=None, mounts=('/data/movies', '/data/shows'), kind='bind'):
+        ports = {'8096/tcp': [{'HostIp': '', 'HostPort': '9000'}]} if ports is None else ports
+        info = {'Image': 'sha256:1', 'HostConfig': {'NetworkMode': network, 'PortBindings': ports},
+                'Config': {'Env': ['JELLYFIN_DATA_DIR=/config', 'JELLYFIN_CONFIG_DIR=/config/config',
+                                   'JELLYFIN_WEB_DIR=/jellyfin/jellyfin-web', 'TZ=Europe/Madrid', 'SECRET=x']},
+                'Mounts': [{'Type': kind, 'Destination': path} for path in ('/config', '/cache', *mounts)],
+                'NetworkSettings': {'Networks': {network: {}}}}
+        jellyup.docker = lambda *argv: subprocess.CompletedProcess(argv, 0, json.dumps([info]), '')
+        return jellyup.Original('jf', media)
+
+    def refused(message, **options):
+        try:
+            original(**options)
+        except SystemExit as error:
+            assert message in str(error), error
+        else:
+            raise AssertionError(message)
+
+    found = original()
+    assert (found.media, found.address) == ('/data', ('127.0.0.1', 9000))
+    argv = found.command(Path('/opt/jelly'), Path('/state'), {'JFRS_TMDB_TOKEN': 'hidden', 'HOME': '/x'})
+    text = ' '.join(argv)
+    assert '--volumes-from jf:ro' in text and '--network name=proxy,alias=jf' in text, text
+    assert '--publish 9000:8096/tcp' in text and '--env JFRS_MEDIA=/data' in text, text
+    assert '--env JFRS_TMDB_TOKEN' in text and 'hidden' not in text and 'SECRET' not in text, text
+    copy = found.command(Path('/opt/jelly'), Path('/state'), {}, 'import', '/config', '/config/config')
+    assert copy[-4:] == ['sha256:1', 'import', '/config', '/config/config'] and '--publish' not in copy, copy
+    assert copy[copy.index('--network') + 1] == 'none', copy
+    assert original(mounts=['/media']).media == '/media'
+    assert original(mounts=['/movies', '/shows'], media='/movies').media == '/movies'
+    assert original(network='host').address == ('127.0.0.1', 8096)
+    assert 'alias' not in ' '.join(original(network='bridge').network)
+    local = original(ports={'8096/tcp': [{'HostIp': '127.0.0.1', 'HostPort': '8096'}]})
+    assert '127.0.0.1:8096:8096/tcp' in local.network
+    refused('single folder', mounts=['/movies', '/shows'])
+    refused('single folder', mounts=[])
+    refused('does not publish', ports={})
+    refused('network mode', network='container:vpn')
+
+
 def main():
+    check_container()
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         rig = Rig(root)
