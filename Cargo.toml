@@ -2,7 +2,7 @@
 name = "jelly"
 version = "0.1.0-alpha.1"
 edition = "2024"
-license = "MIT"
+license = "MIT AND GPL-2.0-only"
 publish = false
 
 [dependencies]
