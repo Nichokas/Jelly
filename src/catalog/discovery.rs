@@ -1,5 +1,5 @@
 //! Movie recommendations and upcoming episodes, built from the caller's own history.
-use super::{Browse, Item, Page, Projection, check_legacy_user, filtered};
+use super::{Browse, Item, Page, Projection, filtered};
 use crate::{ApiResult, App, artwork};
 use axum::{
     Extension, Json, Router,
@@ -65,9 +65,6 @@ async fn recommendations(
     Query(limits): Query<Limits>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
-    }
     let category_limit = limits.category_limit.unwrap_or(5).min(20) as usize;
     let item_limit = limits.item_limit.unwrap_or(8).min(100);
     let mut tx = app.db.begin().await?;
@@ -223,10 +220,8 @@ async fn upcoming(
     Extension(user): Extension<User>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if super::anonymous(&app, &user, &query).await? {
+    if user.unknown {
         query.enable_user_data = Some(false);
-    } else if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
     }
     query.recursive = true;
     // Jellyfin counts anything that aired since the start of yesterday (UTC) as upcoming.

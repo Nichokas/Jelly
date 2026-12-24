@@ -4,7 +4,7 @@ mod quick_connect;
 mod users;
 
 use crate::diagnostics::activity;
-use crate::{ApiError, ApiResult, App};
+use crate::{ApiError, ApiResult, App, routes::Route};
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{Error, SaltString},
@@ -124,6 +124,10 @@ pub struct User {
     /// The library visibility document for `access`, `None` when the account sees everything.
     #[sqlx(skip)]
     hidden: Option<std::sync::Arc<str>>,
+    /// The request names an account that does not exist. Jellyfin 12.4 answers as if no user had
+    /// asked, so nothing of this account may show, though its rights still apply.
+    #[sqlx(skip)]
+    pub unknown: bool,
 }
 
 /// Client identity from the `MediaBrowser` authorization header, capped for storage.
@@ -988,6 +992,46 @@ async fn as_guest(mut request: Request, next: Next) -> ApiResult<Response> {
     Ok(next.run(request).await)
 }
 
+/// The account `userId` names, on the routes that act for it. Each route has its own answer
+/// for one that does not exist.
+async fn acting_account(
+    app: &App,
+    user: User,
+    route: &Route,
+    id: Option<String>,
+) -> crate::Reply<User> {
+    let user = user.acting_for(app, id.as_deref()).await?;
+    if !user.unknown {
+        return Ok(user);
+    }
+    match route.path {
+        "/Items/{itemId}"
+        | "/Items/{itemId}/Intros"
+        | "/Items/{itemId}/LocalTrailers"
+        | "/Items/{itemId}/SpecialFeatures"
+        | "/Items/Latest"
+        | "/Items/Root"
+        | "/Shows/NextUp"
+        | "/UserFavoriteItems/{itemId}"
+        | "/UserItems/Resume"
+        | "/UserItems/{itemId}/Rating"
+        | "/UserItems/{itemId}/UserData"
+        | "/UserPlayedItems/{itemId}"
+        | "/UserViews/GroupingOptions" => Err(ApiError(StatusCode::NOT_FOUND).into()),
+        "/Items/{itemId}/Collections" => Err(ApiError(StatusCode::UNAUTHORIZED).into()),
+        "/Movies/Recommendations" | "/Years" => Err(crate::exception(StatusCode::BAD_REQUEST)),
+        // Jellyfin fails with 500 on the last four.
+        "/Audio/{itemId}/universal"
+        | "/Items"
+        | "/UserViews"
+        | "/DisplayPreferences/{displayPreferencesId}"
+        | "/LiveTv/Recordings/Folders"
+        | "/Playlists"
+        | "/Playlists/{playlistId}/Items" => Err(crate::exception(StatusCode::NOT_FOUND)),
+        _ => Ok(user),
+    }
+}
+
 pub async fn require(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1098,9 +1142,6 @@ pub async fn require(
     {
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     }
-    if let Some(item) = crate::access::path_item(path) {
-        crate::access::check(&app.db, user.hidden(), &item).await?;
-    }
     // `EnableLiveTvAccess` covers every Live TV route, as in Jellyfin.
     if path
         .get(..8)
@@ -1123,29 +1164,24 @@ pub async fn require(
     if !download_denied && let Some(response) = crate::validation::validate_identifiers(&request) {
         return Ok(response);
     }
+    let route = request.extensions().get::<&'static Route>().copied();
+    let user = match route.filter(|route| route.account) {
+        Some(route) => {
+            let id = crate::validation::query_value(&request, "userId");
+            match acting_account(&app, user, route, id).await {
+                Ok(user) => user,
+                Err(response) => return Ok(response),
+            }
+        }
+        None => user,
+    };
+    if let Some(item) = crate::access::path_item(path) {
+        crate::access::check(&app.db, user.hidden(), &item).await?;
+    }
     if let Some(parent) = crate::validation::checked_parent(&request)
         && !crate::catalog::known_parent(&app, &parent).await?
     {
         return Ok(crate::exception(StatusCode::BAD_REQUEST));
-    }
-    // These controllers throw before producing a DTO for a missing account.
-    // Other endpoints can return a public projection without user data.
-    if request.method() == axum::http::Method::GET
-        && let Some(id) = crate::validation::query_value(&request, "userId")
-    {
-        let status = match path.to_ascii_lowercase().as_str() {
-            "/items" | "/devices" | "/userviews" => Some(StatusCode::NOT_FOUND),
-            "/movies/recommendations" | "/years" => Some(StatusCode::BAD_REQUEST),
-            audio if audio.starts_with("/audio/") && audio.ends_with("/universal") => {
-                Some(StatusCode::NOT_FOUND)
-            }
-            _ => None,
-        };
-        if let Some(status) = status
-            && crate::catalog::unknown_user(&app, &user, &id).await?
-        {
-            return Ok(crate::exception(status));
-        }
     }
     request.extensions_mut().insert(user);
     if let Some(token) = token {
@@ -1170,18 +1206,23 @@ impl User {
             limits: crate::access::Limits::default(),
             grants: users::Grants::playback_only(),
             hidden: None,
+            unknown: false,
         }
     }
 
-    /// Resolve an optional counts target without borrowing the administrator's
-    /// visibility or session. A missing target stays scoped to the caller.
-    pub(crate) async fn counts_user(self, app: &App, id: Uuid) -> ApiResult<Self> {
-        let id = id.simple().to_string();
-        if id == self.id {
+    /// The account a request acts for, as `RequestHelpers.GetUserId` picks it in Jellyfin 12.4:
+    /// the caller, or whom an administrator names. It brings its own limits into this session.
+    pub async fn acting_for(self, app: &App, id: Option<&str>) -> crate::Reply<Self> {
+        let named = id
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+            .filter(|id| !id.is_nil())
+            .map(|id| id.simple().to_string())
+            .filter(|id| *id != self.id);
+        let Some(id) = named else {
             return Ok(self);
-        }
+        };
         if !self.is_admin(app) {
-            return Err(ApiError(StatusCode::FORBIDDEN));
+            return Err(crate::exception(StatusCode::FORBIDDEN));
         }
         let target = sqlx::query_as::<_, Self>(&format!(
             "SELECT id, name, '' AS session_id, 0 AS stale,
@@ -1192,11 +1233,20 @@ impl User {
         ))
         .bind(id)
         .fetch_optional(&app.db)
-        .await?;
+        .await
+        .map_err(ApiError::from)?;
         let Some(mut user) = target else {
-            return Ok(self);
+            return Ok(Self {
+                unknown: true,
+                ..self
+            });
         };
-        user.hidden = user.limits.document(&app.db).await?;
+        user.hidden = user
+            .limits
+            .document(&app.db)
+            .await
+            .map_err(ApiError::from)?;
+        user.session_id = self.session_id;
         Ok(user)
     }
 

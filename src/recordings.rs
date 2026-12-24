@@ -54,8 +54,6 @@ fn folder_id(key: &str) -> String {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct Filter {
-    #[serde(alias = "UserId")]
-    user_id: Option<String>,
     #[serde(alias = "StartIndex")]
     start_index: u32,
     #[serde(alias = "Limit")]
@@ -89,15 +87,6 @@ fn same_id(a: &str, b: &str) -> bool {
 }
 
 impl Filter {
-    fn check_user(&self, user: &User) -> ApiResult<()> {
-        if let Some(id) = &self.user_id
-            && !same_id(id, &user.id)
-        {
-            return Err(MISSING);
-        }
-        Ok(())
-    }
-
     fn matches_dvr(&self, r: &Dvr) -> bool {
         let in_progress = r.status == "InProgress";
         self.status
@@ -420,7 +409,7 @@ async fn list(
     Extension(user): Extension<User>,
     Query(q): Query<Filter>,
 ) -> ApiResult<Json<Value>> {
-    let viewer = crate::livetv::viewer(&app, &user, q.user_id.as_deref()).await?;
+    let viewer = (!user.unknown).then_some(&user);
     let mut items: Vec<Value> = dvr_recordings(&app)
         .await?
         .iter()
@@ -445,23 +434,12 @@ async fn list(
     ))
 }
 
-async fn empty(
-    Extension(user): Extension<User>,
-    Query(q): Query<Filter>,
-) -> ApiResult<Json<Value>> {
-    q.check_user(&user)?;
-    Ok(Json(
-        json!({"Items":[],"TotalRecordCount":0,"StartIndex":0}),
-    ))
+async fn empty() -> Json<Value> {
+    Json(json!({"Items":[],"TotalRecordCount":0,"StartIndex":0}))
 }
 
 /// The recording folders that exist, sorted by name as Jellyfin sorts them.
-async fn folders(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Query(q): Query<Filter>,
-) -> ApiResult<Json<Value>> {
-    q.check_user(&user)?;
+async fn folders(State(app): State<App>) -> ApiResult<Json<Value>> {
     let options = Options::load(&app).await?;
     let candidates = [
         (
@@ -509,9 +487,7 @@ async fn detail(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-    Query(q): Query<Filter>,
 ) -> ApiResult<Json<Value>> {
-    q.check_user(&user)?;
     if let Some(recording) = dvr_recording(&app, &id).await? {
         return Ok(Json(recording.dto(&app, Some(&user))));
     }

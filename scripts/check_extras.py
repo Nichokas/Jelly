@@ -62,7 +62,7 @@ def run(check, directory):
         assert detail['LocalTrailerCount'] == 2 and detail['SpecialFeatureCount'] == 3
         check.request(address, item + '/ThemeMedia', status=401)
         get('/Items/' + uuid4().hex + '/ThemeSongs', status=404)
-        get(item + '/ThemeMedia?userId=' + uuid4().hex, status=404)
+        get(item + '/ThemeMedia?userId=' + uuid4().hex, status=403)
         themes = get(item + '/ThemeMedia')
         songs = get(item + '/ThemeSongs')
         videos = get(item + '/ThemeVideos')

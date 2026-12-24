@@ -172,6 +172,10 @@ async fn info(
     body: Option<Json<Options>>,
 ) -> crate::Reply<Json<Value>> {
     let options = body.unwrap_or_default().0;
+    let user = match query.user_id {
+        Some(_) => user,
+        None => user.acting_for(&app, options.user_id.as_deref()).await?,
+    };
     let client = Client {
         session: Uuid::new_v4().simple().to_string(),
         device: crate::auth::parameter(&headers, "DeviceId").map(std::borrow::Cow::into_owned),
@@ -238,9 +242,7 @@ async fn info(
     }
     // A nonexistent requested account has no preferred tracks. Authorization
     // and playback rights still come from the authenticated caller.
-    if let Some(target) = query.user_id.as_ref().or(options.user_id.as_ref())
-        && catalog::unknown_user(&app, &user, target).await?
-    {
+    if user.unknown {
         sources.iter_mut().for_each(forget_preferences);
     }
     Ok(playback_response(sources, client.session))
@@ -822,8 +824,6 @@ enum Flag {
 struct MarkOptions {
     #[serde(rename = "datePlayed", alias = "DatePlayed")]
     date_played: Option<String>,
-    #[serde(rename = "userId", alias = "UserId")]
-    user_id: Option<String>,
 }
 
 async fn mark(
@@ -834,12 +834,6 @@ async fn mark(
     Query(options): Query<MarkOptions>,
     method: axum::http::Method,
 ) -> ApiResult<Json<Value>> {
-    if options
-        .user_id
-        .is_some_and(|id| !Uuid::parse_str(&id).is_ok_and(|i| i.simple().to_string() == user.id))
-    {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
     let set = method == axum::http::Method::POST;
     let statement = match flag {
         Flag::Favorite => "INSERT INTO progress(user_id,item_id,favorite) SELECT ?,id,? FROM items WHERE id=?

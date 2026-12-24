@@ -650,7 +650,9 @@ def check(directory):
         updated = request(address, data, token, data={'Rating': 6.5, 'PlaybackPositionTicks': 1000})
         assert updated['Likes'] and updated['IsFavorite'] and updated['PlaybackPositionTicks'] == 1000
         request(address, data, token, data={'PlayCount': -1}, status=400)
-        request(address, data + '?userId=' + '0' * 32, token, data={'Played': True}, status=403)
+        # The empty GUID means the caller, and another account needs an administrator.
+        assert request(address, data + '?userId=' + '0' * 32, token) == updated
+        request(address, data + '?userId=' + 'f' * 32, token, data={'Played': True}, status=403)
         assert request(address, data, token) == updated
         track = request(address, '/Items?includeItemTypes=Audio', token)['Items'][0]['Id']
         assert request(address, f'/Audio/{track}/stream', token)[1] == audio.read_bytes()

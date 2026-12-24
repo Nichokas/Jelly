@@ -40,7 +40,7 @@ def run(check, directory):
             assert get(path + '?' + query)['Items'] == []
         detail = path + '/' + str(UUID(one['Id']))
         assert get(detail) == one
-        get(detail + '?userId=' + uuid4().hex, status=404)
+        get(detail + '?userId=' + uuid4().hex, status=403)
         get(detail, method='DELETE', status=403)
         source, = one['MediaSources']
         assert source['Size'] == len(raw) and source['Container'] == 'mp4'

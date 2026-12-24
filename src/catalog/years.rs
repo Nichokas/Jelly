@@ -1,4 +1,4 @@
-use super::{Browse, Page, Projection, check_legacy_user, contains, filtered};
+use super::{Browse, Page, Projection, contains, filtered};
 use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
     Extension, Json, Router,
@@ -128,9 +128,6 @@ async fn list(
     Query(options): Query<Options>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
-    }
     query.recursive = options.recursive.unwrap_or(true);
     if !query.recursive && query.parent_id.is_empty() {
         return Ok(Json(
@@ -214,15 +211,10 @@ async fn detail(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(year): Path<i32>,
-    query: Browse,
 ) -> ApiResult<Json<Value>> {
-    let anonymous = super::anonymous(&app, &user, &query).await?;
-    if !anonymous && let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
-    }
     let found = lookup(&app, &user, |known| known == year).await?;
     let mut item = complete(&app, &user, found.ok_or(ApiError(StatusCode::NOT_FOUND))?).await?;
-    if anonymous {
+    if user.unknown {
         super::strip_user_fields(&mut item);
     }
     Ok(Json(item))
