@@ -228,7 +228,7 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
     }
     artwork::attach_views(app, user, &mut items).await?;
     items.extend(
-        crate::environment::views(app)
+        crate::environment::views(app, user)
             .await?
             .into_iter()
             .filter(|view| view["Id"].as_str().is_some_and(|id| user.sees_folder(id))),
@@ -283,22 +283,68 @@ async fn view_dto(app: &App, user: &User, (id, name, collection): Library) -> Ap
     Ok(view)
 }
 
-/// The fields of a view that `/Items` lists under the root folder.
-const ROOT_LIST_FIELDS: [&str; 13] = [
-    "BackdropImageTags",
-    "ChannelId",
-    "CollectionType",
-    "Id",
-    "ImageBlurHashes",
-    "ImageTags",
-    "IsFolder",
-    "LocationType",
-    "MediaType",
-    "Name",
-    "ServerId",
-    "Type",
-    "UserData",
-];
+/// Shapes the user's views as `/Items` lists them under the root folder.
+fn root_rows(views: &mut [Value], query: &Browse) {
+    for view in views.iter_mut() {
+        as_folder(view);
+        dto::project(view, &query.fields);
+        let Some(fields) = view.as_object_mut() else {
+            continue;
+        };
+        if !contains(&query.fields, "ChildCount") {
+            fields.remove("ChildCount");
+        }
+        if query.enable_user_data == Some(false) {
+            fields.remove("UserData");
+        }
+    }
+    artwork::apply_image_options(views, query.enable_images, &query.enable_image_types);
+}
+
+/// Lists the views that `ids` names together with the other items it names.
+async fn list_with_views(app: &App, user: &User, query: &Browse) -> ApiResult<Option<Json<Value>>> {
+    if query.ids.is_empty() || query.start_index > 0 {
+        return Ok(None);
+    }
+    let ids: Vec<String> = query
+        .ids
+        .split(',')
+        .map(|id| id.trim().replace('-', "").to_ascii_lowercase())
+        .collect();
+    let mut found = root_folders(app, user).await?;
+    for view in &mut found {
+        as_folder(view);
+    }
+    found.retain(|view| {
+        ids.iter().any(|id| view["Id"] == *id)
+            && query.allows_type(view["Type"].as_str().unwrap_or_default())
+    });
+    if found.is_empty() {
+        return Ok(None);
+    }
+    root_rows(&mut found, query);
+    let rest: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| !found.iter().any(|view| view["Id"] == **id))
+        .collect();
+    if !rest.is_empty() {
+        let mut others = query.clone();
+        others.ids = rest.join(",");
+        let Json(mut page) = browse(app, user, others, Page::Library).await?;
+        if let Some(items) = page["Items"].as_array_mut() {
+            found.append(items);
+        }
+    }
+    if query.sort_by.is_empty() {
+        found.sort_by_key(|item| ids.iter().position(|id| item["Id"] == *id));
+    }
+    let total = found.len();
+    found.truncate(query.limit.map_or(usize::MAX, |limit| limit as usize));
+    Ok(Some(Json(
+        json!({"Items":found,"TotalRecordCount":total,"StartIndex":0}),
+    )))
+}
 
 /// The user-specific fields `/Library/MediaFolders` leaves out of a view.
 const USER_VIEW_FIELDS: [&str; 4] = ["ChildCount", "DateLastMediaAdded", "PlayAccess", "UserData"];
@@ -318,7 +364,7 @@ pub(crate) static AGGREGATE: std::sync::LazyLock<String> =
 static MANUAL_PLAYLISTS: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| crate::metadata::facet_id("ManualPlaylistsFolder", "Playlists"));
 
-fn folder_dto(app: &App, id: &str, name: &str) -> Value {
+pub(crate) fn folder_dto(app: &App, id: &str, name: &str) -> Value {
     json!({
         "Name":name, "Id":id, "ServerId":app.server_id,
         "IsFolder":true, "MediaType":"Unknown",
@@ -1232,8 +1278,8 @@ impl Item {
             if self.kind == "Playlist"
                 || detailed
                 || contains(fields, "ChildCount")
-                || (self.kind == "Season"
-                    && (contains(fields, "RecursiveItemCount") || contains(fields, "ItemCounts")))
+                || (matches!(self.kind.as_str(), "MusicAlbum" | "Season")
+                    && contains(fields, "RecursiveItemCount"))
             {
                 dto["ChildCount"] = json!(count);
             } else if let Some(episodes) = self.latest_count {
@@ -1254,6 +1300,16 @@ impl Item {
                     },
                     |(total, _)| total
                 ));
+            }
+            if matches!(self.kind.as_str(), "MusicArtist" | "MusicGenre")
+                && (detailed || contains(fields, "ItemCounts"))
+                && let Some(music) = &self.music
+            {
+                let count = |key: &str| music[key].as_i64().unwrap_or(0);
+                for key in dto::ITEM_COUNTS {
+                    dto[key] = json!(count(key));
+                }
+                dto["ChildCount"] = json!(count("SongCount") + count("AlbumCount"));
             }
             if matches!(
                 self.kind.as_str(),
@@ -1309,7 +1365,7 @@ impl Item {
     }
 }
 
-pub(super) fn blank_user_data(id: &str) -> Value {
+pub(crate) fn blank_user_data(id: &str) -> Value {
     json!({"ItemId":id,"Key":dto::dashed(id),"PlaybackPositionTicks":0,
         "Played":false,"IsFavorite":false,"PlayCount":0})
 }
@@ -2984,20 +3040,7 @@ async fn list(
             check_legacy_user(&user, id)?;
         }
         let mut views = root_folders(&app, &user).await?;
-        for view in &mut views {
-            as_folder(view);
-            if let Some(fields) = view.as_object_mut() {
-                fields.retain(|key, _| ROOT_LIST_FIELDS.contains(&key.as_str()));
-                if query.enable_user_data == Some(false) {
-                    fields.remove("UserData");
-                }
-            }
-            if contains(&query.fields, "Genres") {
-                view["Genres"] = json!([]);
-                view["GenreItems"] = json!([]);
-            }
-        }
-        artwork::apply_image_options(&mut views, query.enable_images, &query.enable_image_types);
+        root_rows(&mut views, &query);
         // Jellyfin sorts the playlist folder after the libraries.
         views.sort_by_key(|view| view["Type"] == "ManualPlaylistsFolder");
         return Ok(Json(
@@ -3011,9 +3054,7 @@ async fn list(
         }
         if !query.recursive {
             let mut items = root_folders(&app, &user).await?;
-            for item in &mut items {
-                as_folder(item);
-            }
+            root_rows(&mut items, &query);
             let total = items.len();
             let page: Vec<_> = items
                 .into_iter()
@@ -3043,6 +3084,9 @@ async fn list(
         || query.parent_id.replace('-', "") == collections::FOLDER
     {
         return collections::list(&app, &user, &query).await;
+    }
+    if let Some(found) = list_with_views(&app, &user, &query).await? {
+        return Ok(found);
     }
     browse(&app, &user, query, Page::Library).await
 }
@@ -3281,7 +3325,7 @@ async fn ancestors(
             ancestors.push(folder.dto(&app));
             file = folder;
         }
-        if let Some(view) = crate::environment::detail(&app, &file.library).await? {
+        if let Some(view) = crate::environment::detail(&app, &user, &file.library).await? {
             ancestors.push(view);
         }
         ancestors.push(root_item(&app, &user).await?.0);
@@ -3435,7 +3479,7 @@ async fn stored_detail(app: App, user: User, id: String) -> ApiResult<Json<Value
             if let Some(file) = files::get(&app, &user, &id).await? {
                 return Ok(Json(file.dto(&app)));
             }
-            if let Some(folder) = crate::environment::detail(&app, &id).await?
+            if let Some(folder) = crate::environment::detail(&app, &user, &id).await?
                 && folder["Id"].as_str().is_some_and(|id| user.sees_folder(id))
             {
                 return Ok(Json(folder));

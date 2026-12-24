@@ -660,10 +660,10 @@ pub(super) async fn attach<'a>(
             item.by_name = item.kind == GENRE || item.kind == ARTIST && !t.directory;
             // Jellyfin adds up the tracks of an album and of an artist that only tags name, but
             // never those of an artist's directory.
-            item.duration_ticks = if item.kind == ARTIST && t.directory {
-                Some(0)
-            } else {
-                t.ticks
+            item.duration_ticks = match item.kind.as_str() {
+                GENRE => None,
+                ARTIST if t.directory => Some(0),
+                _ => t.ticks,
             };
             data["SongCount"] = json!(t.songs);
             data["AlbumCount"] = json!(t.albums);
@@ -826,21 +826,6 @@ fn complete_detail(item: &mut Value) {
     let kind = item["Type"].as_str().unwrap_or_default().to_owned();
     item["LocalTrailerCount"] = json!(0);
     item["SpecialFeatureCount"] = json!(0);
-    if kind != ALBUM {
-        let count = |field: &str| item[field].as_i64().unwrap_or(0);
-        item["ChildCount"] = json!(count("SongCount") + count("AlbumCount"));
-        for (field, value) in [
-            ("TrailerCount", 0),
-            ("MovieCount", 0),
-            ("SeriesCount", 0),
-            ("ProgramCount", 0),
-            ("EpisodeCount", 0),
-            ("ArtistCount", 0),
-            ("MusicVideoCount", 0),
-        ] {
-            item[field] = json!(value);
-        }
-    }
     if kind == ALBUM {
         attach_people(item);
     }

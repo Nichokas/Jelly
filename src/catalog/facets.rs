@@ -589,7 +589,26 @@ async fn count_tracks(
         .bind(user.visibility())
         .fetch_one(&app.db)
         .await?;
-    for (field, count) in [("SongCount", songs), ("AlbumCount", albums)] {
+    // The year of an episode is that of its premiere, which has no facet either.
+    let episodes: i64 = if kind == "Year" {
+        let sql = format!(
+            "SELECT count(*) FROM entries e JOIN metadata m ON m.owner=e.id
+             WHERE e.kind='Episode' AND substr(m.summary->>'PremiereDate',1,4)=?1{}",
+            user.visible("e.id", "?2")
+        );
+        sqlx::query_scalar(&sql)
+            .bind(name)
+            .bind(user.visibility())
+            .fetch_one(&app.db)
+            .await?
+    } else {
+        0
+    };
+    for (field, count) in [
+        ("SongCount", songs),
+        ("AlbumCount", albums),
+        ("EpisodeCount", episodes),
+    ] {
         item[field] = json!(item[field].as_i64().unwrap_or(0).max(count));
     }
     let children: i64 = item

@@ -664,7 +664,8 @@ def check(directory):
         assert request(address, '/Items/' + root['Id'], token) == root
         # The root also holds the playlists folder, which views list only once it has a playlist.
         children = request(address, '/Items?parentId=' + root['Id'], token)['Items']
-        assert [item for item in children if item['Type'] != 'ManualPlaylistsFolder'] == views
+        listed = [item for item in children if item['Type'] != 'ManualPlaylistsFolder']
+        assert listed == [{key: view[key] for key in row} for view, row in zip(views, listed, strict=True)]
         suggested = request(address, '/Items/Suggestions?type=Movie&type=Audio&mediaType=Video&enableTotalRecordCount=true', token)
         assert suggested['TotalRecordCount'] == 1 and suggested['Items'][0]['Type'] == 'Movie'
         assert not request(address, '/Items/Suggestions?type=Movie&startIndex=1', token)['Items']

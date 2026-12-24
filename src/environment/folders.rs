@@ -1,7 +1,10 @@
 //! Extra libraries select files from the existing media index. Only their
 //! relative directory names are persisted, never a second copy of the media.
 use super::{Admin, ApiError, ApiResult, App, MISSING, relative};
-use crate::catalog::managed_libraries;
+use crate::{
+    auth::User,
+    catalog::{self, managed_libraries},
+};
 use axum::{
     Extension, Json, Router,
     extract::{Query, State},
@@ -267,15 +270,21 @@ async fn builtin_options(
 }
 
 impl Folder {
-    fn view(&self, app: &App) -> Value {
-        let mut view = json!({"Name":self.name,"Id":self.id,"ServerId":app.server_id,
-            "Type":"CollectionFolder","IsFolder":true,
-            "MediaType":"Unknown","DisplayPreferencesId":self.id,"ImageTags":{},"BackdropImageTags":[]});
+    async fn view(&self, app: &App, user: &User) -> ApiResult<Value> {
+        let mut view = catalog::folder_dto(app, &self.id, &self.name);
+        view["Type"] = json!("CollectionFolder");
+        view["ParentId"] = json!(catalog::ROOT);
+        view["PlayAccess"] = json!(if user.can_play() { "Full" } else { "None" });
+        view["DateLastMediaAdded"] = json!("0001-01-01T00:00:00Z");
+        view["UserData"] = catalog::blank_user_data(&self.id);
         // Jellyfin's mixed library view has no collection type.
         if self.kind != "unknown" {
             view["CollectionType"] = json!(self.kind);
         }
-        view
+        if matches!(self.kind.as_str(), "books" | "homevideos") {
+            view["ChildCount"] = json!(catalog::files::children(app, user, &self.id).await?);
+        }
+        Ok(view)
     }
 
     fn locations(&self, app: &App) -> Vec<PathBuf> {
@@ -298,22 +307,26 @@ async fn all(app: &App) -> ApiResult<Vec<Folder>> {
     )
 }
 
-pub(crate) async fn views(app: &App) -> ApiResult<Vec<Value>> {
-    Ok(all(app)
-        .await?
-        .iter()
-        .filter(|folder| Options::enabled(&folder.options))
-        .map(|folder| folder.view(app))
-        .collect())
+pub(crate) async fn views(app: &App, user: &User) -> ApiResult<Vec<Value>> {
+    let mut views = Vec::new();
+    for folder in all(app).await? {
+        if Options::enabled(&folder.options) {
+            views.push(folder.view(app, user).await?);
+        }
+    }
+    Ok(views)
 }
 
-pub(crate) async fn detail(app: &App, id: &str) -> ApiResult<Option<Value>> {
+pub(crate) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> {
     let folder: Option<Folder> =
         sqlx::query_as("SELECT * FROM virtual_folders WHERE id=? AND options->>'Enabled'=1")
             .bind(id.replace('-', ""))
             .fetch_optional(&app.db)
             .await?;
-    Ok(folder.map(|f| f.view(app)))
+    match folder {
+        Some(folder) => folder.view(app, user).await.map(Some),
+        None => Ok(None),
+    }
 }
 
 /// Tracks in the enabled music or mixed library `parent`, as a subquery of item IDs.

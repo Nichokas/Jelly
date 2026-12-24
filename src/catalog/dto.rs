@@ -50,6 +50,19 @@ const GATES: [(&str, &str); 44] = [
     ("Width", "Width"),
 ];
 
+/// How many items of each kind carry a name, sent for by-name items with `ItemCounts`.
+pub(crate) const ITEM_COUNTS: [&str; 9] = [
+    "AlbumCount",
+    "ArtistCount",
+    "EpisodeCount",
+    "MovieCount",
+    "MusicVideoCount",
+    "ProgramCount",
+    "SeriesCount",
+    "SongCount",
+    "TrailerCount",
+];
+
 /// What Jellyfin sends for a requested field when the item has nothing stored for it.
 fn unset(key: &str) -> Option<Value> {
     Some(match key {
