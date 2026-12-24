@@ -12,7 +12,7 @@ Jelly is a single-binary Rust media server backed by SQLite that targets the [Je
 <a href="benchmarks/clients.md">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="benchmarks/showcase-dark.png">
-    <img alt="Four bar charts with Jelly in solid orange and Jellyfin 12.4.0 in hatched bars. Jelly is 21x faster on title search, 136x faster to restart, 5.6x lower in idle memory, and 12x lower in API CPU time." src="benchmarks/showcase-light.png" width="100%">
+    <img alt="Four bar charts with Jelly in solid orange and Jellyfin 12.4.0 in hatched bars. Jelly is 14x faster on title search, 162x faster to restart, 6.6x lower in idle memory, and 14x lower in API CPU time." src="benchmarks/showcase-light.png" width="100%">
   </picture>
 </a>
 
@@ -20,16 +20,16 @@ Jelly is a single-binary Rust media server backed by SQLite that targets the [Je
 
 | Measure | Jelly | Jellyfin | Ratio |
 | --- | --- | --- | --- |
-| Title search, P95, 8 clients | 1.72 ms | 36.2 ms | 21x |
-| Item details, P95, 8 clients | 2.04 ms | 30.1 ms | 15x |
-| Playback info, P95, 8 clients | 1.62 ms | 24.4 ms | 15x |
-| First 64 KiB of a video, P95, 8 clients | 1.49 ms | 10.2 ms | 6.9x |
-| Restart until ready, 1 GB and a quarter core | 0.12 s | 16.3 s | 136x |
-| Idle anonymous memory, 1 GB and a quarter core | 27 MiB | 152 MiB | 5.6x |
-| CPU time for the same API requests, 1 GB and a quarter core | 0.18 s | 2.07 s | 12x |
-| First scan of 44 movies from a fresh start, same limits | 7.0 s | 45.7 s | 6.6x |
+| Title search, P95, 8 clients | 2.86 ms | 39.6 ms | 14x |
+| Item details, P95, 8 clients | 1.94 ms | 34.5 ms | 18x |
+| Playback info, P95, 8 clients | 2.40 ms | 20.5 ms | 8.5x |
+| First 64 KiB of a video, P95, 8 clients | 1.40 ms | 12.9 ms | 9.2x |
+| Restart until ready, 1 GB and a quarter core | 0.098 s | 15.9 s | 162x |
+| Idle anonymous memory, 1 GB and a quarter core | 28 MiB | 182 MiB | 6.6x |
+| CPU time for the same API requests, 1 GB and a quarter core | 0.14 s | 1.93 s | 14x |
+| First scan of 44 movies from a fresh start, same limits | 9.3 s | 46.5 s | 5.0x |
 
-Measured on 2026-12-24 against Jellyfin 12.4.0 on one eight-CPU Linux host with local clients and 24-title and 44-title libraries. The servers can return different metadata. Decoding dominates warm starts, so the first decoded frame took 35 ms on Jelly and 40 ms on Jellyfin. Encoders differ, so these numbers make no transcoding claim. See the [concurrent client report](benchmarks/clients.md) and [single-instance benchmarks](benchmarks/README.md).
+Measured on 2026-12-24 against Jellyfin 12.4.0 on one eight-CPU Linux host with local clients and 24-title and 44-title libraries. The servers can return different metadata. Decoding dominates warm starts, so the first decoded frame took 33 ms on Jelly and 39 ms on Jellyfin. Encoders differ, so these numbers make no transcoding claim. See the [concurrent client report](benchmarks/clients.md) and [single-instance benchmarks](benchmarks/README.md).
 
 > [!WARNING]
 > **Jelly is in Alpha.** Run it on localhost with a test library and a separate database. Never expose it to the public internet or point it at Jellyfin's database. On Linux, use [`scripts/jellyup`](docs/jellyup.md) for a reversible trial in place of Jellyfin, or run Jelly on another port beside it.

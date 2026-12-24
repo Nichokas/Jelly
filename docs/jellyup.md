@@ -117,7 +117,7 @@ Ctrl-C, `SIGTERM`, and `SIGHUP` end the trial normally and restore the original.
 }
 ```
 
-`jelly_reports` lists the names of new Jelly report files. Read those files in `<state>/reports` for the details.
+`jelly_reports` lists the names of new Jelly report files. Read those files in `<state>/reports` for the details. In a container trial (`--in-container` or `install --container`), Jelly runs as root inside the container, so those report files belong to root with mode `0600` and need `sudo` to read.
 
 ## Recover after a killed trial
 
