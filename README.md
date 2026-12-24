@@ -101,3 +101,7 @@ Client replays passed 19 playback paths on December 22. In the December 24 [para
 ## Credits
 
 The Jelly logo is adapted from the [Jellyfin logo](https://github.com/jellyfin/jellyfin-ux) by the Jellyfin contributors under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Jelly is independent and is not affiliated with Jellyfin or the Rust project.
+
+## License
+
+Jelly's code is under the [MIT License](LICENSE). Two sets of data files come from Jellyfin 12.4.0 and stay under the [GNU GPL version 2](LICENSE-GPL-2.0): the catalogs in `src/localization/` and the parental rating table `src/access/ratings.json`. Jelly compiles them into its binary, so anyone who redistributes the binary must also meet the GPL for them. They will be replaced with data under a permissive license. The logo keeps its CC BY-SA 4.0 license, as Credits says.
