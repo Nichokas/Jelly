@@ -1497,6 +1497,13 @@ struct Browse {
 }
 
 impl Browse {
+    /// The played state asked for, from `isPlayed` or `filters`.
+    fn played(&self) -> Option<bool> {
+        self.is_played
+            .or(contains(&self.filters, "IsPlayed").then_some(true))
+            .or(contains(&self.filters, "IsUnplayed").then_some(false))
+    }
+
     fn sort_join_needs(&self, page: &Page) -> (bool, bool, bool) {
         match page {
             Page::Latest => (true, false, false),
@@ -1959,10 +1966,7 @@ fn filtered(
     let favorite = query
         .is_favorite
         .or(contains(&query.filters, "IsFavorite").then_some(true));
-    let played = query
-        .is_played
-        .or(contains(&query.filters, "IsPlayed").then_some(true))
-        .or(contains(&query.filters, "IsUnplayed").then_some(false));
+    let played = query.played();
     if matches!(
         projection,
         Projection::LatestFast | Projection::LatestCutoff

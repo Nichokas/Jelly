@@ -136,9 +136,12 @@ pub(super) fn pushed_search(q: &Browse) -> bool {
         && !q.search_term.is_empty()
 }
 
+/// Whether a filter of `filtered` reads other rows of `catalog`: `family_end` and the played state
+/// of the collections folder. Those need the rows a pushed filter would drop.
 fn uses_catalog_self_ref(q: &Browse) -> bool {
     !q.hierarchy.nodes.is_empty()
-        && (q.has_subtitles.is_some()
+        && (q.played().is_some()
+            || q.has_subtitles.is_some()
             || !q.subtitle_languages.is_empty()
             || !q.audio_languages.is_empty()
             || !q.official_ratings.is_empty()

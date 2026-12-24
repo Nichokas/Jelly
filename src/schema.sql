@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS items(
     streams TEXT NOT NULL,
     added INTEGER NOT NULL DEFAULT (unixepoch()),
     has_embedded_subtitles INTEGER NOT NULL DEFAULT 0,
-    has_video INTEGER NOT NULL DEFAULT 0,
+    video_streams INTEGER NOT NULL DEFAULT 0,
+    -- The first video stream, which clients play.
     video_width INTEGER,
     video_height INTEGER
 );

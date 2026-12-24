@@ -354,7 +354,7 @@ struct Probe {
     duration_ticks: Option<i64>,
     streams: String,
     has_embedded_subtitles: bool,
-    has_video: bool,
+    video_streams: i64,
     video_width: Option<i64>,
     video_height: Option<i64>,
     languages: Vec<(&'static str, String)>,
@@ -362,7 +362,7 @@ struct Probe {
 
 struct StreamSummary {
     has_embedded_subtitles: bool,
-    has_video: bool,
+    video_streams: i64,
     video_width: Option<i64>,
     video_height: Option<i64>,
     languages: Vec<(&'static str, String)>,
@@ -371,7 +371,7 @@ struct StreamSummary {
 fn summarize_streams(streams: &[Value]) -> StreamSummary {
     let mut summary = StreamSummary {
         has_embedded_subtitles: false,
-        has_video: false,
+        video_streams: 0,
         video_width: None,
         video_height: None,
         languages: Vec::new(),
@@ -391,10 +391,12 @@ fn summarize_streams(streams: &[Value]) -> StreamSummary {
                     s["Language"].as_str().unwrap_or_default().to_owned(),
                 ));
             }
-            Some("Video") if !summary.has_video => {
-                summary.has_video = true;
-                summary.video_width = s["Width"].as_i64();
-                summary.video_height = s["Height"].as_i64();
+            Some("Video") => {
+                if summary.video_streams == 0 {
+                    summary.video_width = s["Width"].as_i64();
+                    summary.video_height = s["Height"].as_i64();
+                }
+                summary.video_streams += 1;
             }
             _ => {}
         }
@@ -403,7 +405,7 @@ fn summarize_streams(streams: &[Value]) -> StreamSummary {
 }
 
 /// Fast-path pure-Rust FLAC metadata parser matching `ffprobe`'s output for standard FLAC files.
-/// Returns `None` on embedded pictures, unknown layouts, duplicate tag keys, or malformed streams
+/// Returns `None` on embedded pictures, explicit or unknown layouts, repeated tags, or malformed streams
 /// so the caller falls back to `ffprobe`.
 fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe> {
     use std::io::SeekFrom;
@@ -445,39 +447,34 @@ fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe>
             }
             // VORBIS_COMMENT
             4 => {
-                if !(8..=1_048_576).contains(&length) {
+                if length > 1_048_576 {
                     return None;
                 }
                 let mut buf = vec![0u8; length];
                 reader.read_exact(&mut buf).ok()?;
-                let vendor_len = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-                let mut pos = 4usize.checked_add(vendor_len)?;
-                if pos + 4 > buf.len() {
-                    return None;
-                }
-                let count = u32::from_le_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]])
-                    as usize;
-                pos += 4;
+                let mut rest = buf.as_slice();
+                // Every field is a little-endian length and that many bytes.
+                let size = |rest: &mut &[u8]| -> Option<usize> {
+                    usize::try_from(u32::from_le_bytes(*rest.split_off(..4)?.first_chunk()?)).ok()
+                };
+                let vendor = size(&mut rest)?;
+                rest.split_off(..vendor)?;
+                let count = size(&mut rest)?;
                 if count > 4096 {
                     return None;
                 }
                 for _ in 0..count {
-                    if pos + 4 > buf.len() {
-                        return None;
-                    }
-                    let item_len =
-                        u32::from_le_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]])
-                            as usize;
-                    pos += 4;
-                    let end = pos.checked_add(item_len)?;
-                    if end > buf.len() {
-                        return None;
-                    }
-                    let entry = std::str::from_utf8(&buf[pos..end]).ok()?;
-                    pos = end;
+                    let length = size(&mut rest)?;
+                    let entry = std::str::from_utf8(rest.split_off(..length)?).ok()?;
                     if let Some((key, value)) = entry.split_once('=') {
-                        // Fall back to ffprobe on duplicate keys to match AVDictionary semantics.
-                        if !seen_keys.insert(key.to_ascii_lowercase()) {
+                        let name = key.to_ascii_lowercase();
+                        // ffprobe turns the first into a picture stream and the second into a
+                        // channel layout, and joins the values of a repeated key.
+                        if matches!(
+                            name.as_str(),
+                            "metadata_block_picture" | "waveformatextensible_channel_mask"
+                        ) || !seen_keys.insert(name)
+                        {
                             return None;
                         }
                         tags.insert(key.to_owned(), Value::String(value.to_owned()));
@@ -549,7 +546,7 @@ fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe>
         duration_ticks,
         streams: serde_json::to_string(&[stream]).ok()?,
         has_embedded_subtitles: false,
-        has_video: false,
+        video_streams: 0,
         video_width: None,
         video_height: None,
         languages: vec![("Audio", String::new())],
@@ -601,7 +598,7 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
         duration_ticks,
         streams: serde_json::to_string(&streams).ok()?,
         has_embedded_subtitles: summary.has_embedded_subtitles,
-        has_video: summary.has_video,
+        video_streams: summary.video_streams,
         video_width: summary.video_width,
         video_height: summary.video_height,
         languages: summary.languages,
@@ -773,7 +770,7 @@ pub async fn scan_with_reset(
     sqlx::query("DROP TABLE IF EXISTS temp.scanned")
         .execute(&mut *connection)
         .await?;
-    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,has_video,video_width,video_height FROM items LIMIT 0")
+    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height FROM items LIMIT 0")
         .execute(&mut *connection).await?;
     sqlx::query("DROP TABLE IF EXISTS temp.scanned_languages")
         .execute(&mut *connection)
@@ -805,7 +802,7 @@ pub async fn scan_with_reset(
                         .as_ref()
                         .is_some_and(|probe| probe.has_embedded_subtitles),
                 )
-                .push_bind(result.as_ref().is_some_and(|probe| probe.has_video))
+                .push_bind(result.as_ref().map_or(0, |probe| probe.video_streams))
                 .push_bind(result.as_ref().and_then(|probe| probe.video_width))
                 .push_bind(result.as_ref().and_then(|probe| probe.video_height));
         });
@@ -891,10 +888,10 @@ pub async fn scan_with_reset(
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,has_video,video_width,video_height)
+    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height)
         SELECT * FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
         size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams,
-        has_embedded_subtitles=excluded.has_embedded_subtitles,has_video=excluded.has_video,
+        has_embedded_subtitles=excluded.has_embedded_subtitles,video_streams=excluded.video_streams,
         video_width=excluded.video_width,video_height=excluded.video_height")
         .execute(&mut *tx).await?;
     sqlx::query("DELETE FROM item_languages WHERE owner IN (SELECT id FROM scanned)")
@@ -997,51 +994,36 @@ mod tests {
     use super::probe_flac;
     use std::io::Cursor;
 
+    /// One second of 44.1 kHz, 16-bit stereo with these vendor and comment lengths and bytes.
+    fn flac(vendor: u32, count: u32, comments: &[&str]) -> Cursor<Vec<u8>> {
+        let mut info = [0u8; 34];
+        info[10..14].copy_from_slice(&[0x0a, 0xc4, 0x42, 0xf0]);
+        info[14..18].copy_from_slice(&44100u32.to_be_bytes());
+        let mut block = vendor.to_le_bytes().to_vec();
+        block.extend_from_slice(b"test");
+        block.extend_from_slice(&count.to_le_bytes());
+        for comment in comments {
+            block.extend_from_slice(&(comment.len() as u32).to_le_bytes());
+            block.extend_from_slice(comment.as_bytes());
+        }
+        let mut bytes = b"fLaC\0\0\0\x22".to_vec();
+        bytes.extend_from_slice(&info);
+        bytes.push(0x84);
+        bytes.extend_from_slice(&(block.len() as u32).to_be_bytes()[1..]);
+        bytes.extend_from_slice(&block);
+        bytes.extend_from_slice(&[0xff, 0xf8]);
+        Cursor::new(bytes)
+    }
+
     #[test]
     fn native_flac_probe_parses_streaminfo_and_vorbis_comments() {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"fLaC");
-        // STREAMINFO (not last, type 0, len 34): 44100 Hz, 2 ch, 16-bit, 44100 samples (1.0s)
-        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 34]);
-        let mut info = [0u8; 34];
-        let sr: u32 = 44100;
-        let ch: u32 = 1; // channels - 1 => 2 channels
-        let bps: u32 = 15; // bits_per_sample - 1 => 16 bits
-        let total: u64 = 44100;
-        info[10] = (sr >> 12) as u8;
-        info[11] = (sr >> 4) as u8;
-        info[12] = (((sr & 0x0f) as u8) << 4) | ((ch as u8) << 1) | ((bps >> 4) as u8);
-        info[13] = (((bps & 0x0f) as u8) << 4) | (((total >> 32) & 0x0f) as u8);
-        info[14..18].copy_from_slice(&(total as u32).to_be_bytes());
-        bytes.extend_from_slice(&info);
-
-        // VORBIS_COMMENT (last, type 4)
-        let mut vc = Vec::new();
-        vc.extend_from_slice(&4u32.to_le_bytes());
-        vc.extend_from_slice(b"test");
         let comments = ["TITLE=Track One", "ARTIST=Some Artist", "DATE=2024"];
-        vc.extend_from_slice(&(comments.len() as u32).to_le_bytes());
-        for c in comments {
-            vc.extend_from_slice(&(c.len() as u32).to_le_bytes());
-            vc.extend_from_slice(c.as_bytes());
-        }
-        let len = vc.len();
-        bytes.extend_from_slice(&[
-            0x84,
-            ((len >> 16) & 0xff) as u8,
-            ((len >> 8) & 0xff) as u8,
-            (len & 0xff) as u8,
-        ]);
-        bytes.extend_from_slice(&vc);
-        // Frame sync bytes
-        bytes.extend_from_slice(&[0xff, 0xf8]);
-
-        let parsed = probe_flac(&mut Cursor::new(&bytes)).expect("valid FLAC parses");
+        let parsed = probe_flac(&mut flac(4, 3, &comments)).expect("valid FLAC parses");
         assert_eq!(parsed.duration_ticks, Some(10_000_000));
         assert_eq!(parsed.music.title.as_deref(), Some("Track One"));
         assert_eq!(parsed.music.artist.as_deref(), Some("Some Artist"));
         assert_eq!(parsed.music.year, Some(2024));
-        assert!(!parsed.has_video);
+        assert_eq!(parsed.video_streams, 0);
         assert!(!parsed.has_embedded_subtitles);
         let streams: serde_json::Value = serde_json::from_str(&parsed.streams).unwrap();
         assert_eq!(streams[0]["Codec"], "flac");
@@ -1050,6 +1032,24 @@ mod tests {
         assert_eq!(streams[0]["ChannelLayout"], "stereo");
         assert_eq!(streams[0]["BitDepth"], 16);
         assert_eq!(streams[0]["TimeBase"], "1/44100");
+    }
+
+    #[test]
+    fn native_flac_probe_leaves_other_comments_to_ffprobe() {
+        for (vendor, count, comments) in [
+            (4, 1, &["metadata_block_picture=AAAA"][..]),
+            (4, 1, &["WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0xC"]),
+            (4, 2, &["ARTIST=A", "artist=B"]),
+            (4, 2, &["ARTIST=A"]),
+            (4, u32::MAX, &[]),
+            (0xffff_fff8, 0, &[]),
+            (u32::MAX, 0, &[]),
+        ] {
+            assert!(
+                probe_flac(&mut flac(vendor, count, comments)).is_none(),
+                "{vendor} {count} {comments:?}"
+            );
+        }
     }
 
     #[test]

@@ -472,7 +472,7 @@ async fn main() -> anyhow::Result<()> {
     }
     for (column, definition) in [
         ("has_embedded_subtitles", "INTEGER NOT NULL DEFAULT 0"),
-        ("has_video", "INTEGER NOT NULL DEFAULT 0"),
+        ("video_streams", "INTEGER NOT NULL DEFAULT 0"),
         ("video_width", "INTEGER"),
         ("video_height", "INTEGER"),
     ] {
@@ -490,8 +490,9 @@ async fn main() -> anyhow::Result<()> {
             .await?;
         }
     }
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS items_video ON items(video_width, video_height, id) WHERE has_video",
+    sqlx::raw_sql(
+        "CREATE INDEX IF NOT EXISTS items_video ON items(video_width, video_height, id) WHERE video_streams>0;
+         CREATE INDEX IF NOT EXISTS items_multi_video ON items(id) WHERE video_streams>1;",
     )
     .execute(&mut *schema)
     .await?;
@@ -504,7 +505,7 @@ async fn main() -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE items SET
                 has_embedded_subtitles = EXISTS(SELECT 1 FROM json_each(streams) WHERE value->>'Type'='Subtitle'),
-                has_video = EXISTS(SELECT 1 FROM json_each(streams) WHERE value->>'Type'='Video'),
+                video_streams = (SELECT count(*) FROM json_each(streams) WHERE value->>'Type'='Video'),
                 video_width = (SELECT CAST(value->>'Width' AS INTEGER) FROM json_each(streams) WHERE value->>'Type'='Video' LIMIT 1),
                 video_height = (SELECT CAST(value->>'Height' AS INTEGER) FROM json_each(streams) WHERE value->>'Type'='Video' LIMIT 1)",
         )
