@@ -368,6 +368,7 @@ async fn redeem(
     let grant = grant(&mut tx, &user_id, &info, None).await?;
     let response = authentication(&app, grant, peer, &mut tx).await?;
     tx.commit().await?;
+    app.auth_cache.invalidate();
     Ok(response)
 }
 

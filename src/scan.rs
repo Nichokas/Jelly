@@ -353,6 +353,207 @@ struct Probe {
     music: MusicTags,
     duration_ticks: Option<i64>,
     streams: String,
+    has_embedded_subtitles: bool,
+    has_video: bool,
+    video_width: Option<i64>,
+    video_height: Option<i64>,
+    languages: Vec<(&'static str, String)>,
+}
+
+struct StreamSummary {
+    has_embedded_subtitles: bool,
+    has_video: bool,
+    video_width: Option<i64>,
+    video_height: Option<i64>,
+    languages: Vec<(&'static str, String)>,
+}
+
+fn summarize_streams(streams: &[Value]) -> StreamSummary {
+    let mut summary = StreamSummary {
+        has_embedded_subtitles: false,
+        has_video: false,
+        video_width: None,
+        video_height: None,
+        languages: Vec::new(),
+    };
+    for s in streams {
+        match s["Type"].as_str() {
+            Some("Subtitle") => {
+                summary.has_embedded_subtitles = true;
+                summary.languages.push((
+                    "Subtitle",
+                    s["Language"].as_str().unwrap_or_default().to_owned(),
+                ));
+            }
+            Some("Audio") => {
+                summary.languages.push((
+                    "Audio",
+                    s["Language"].as_str().unwrap_or_default().to_owned(),
+                ));
+            }
+            Some("Video") if !summary.has_video => {
+                summary.has_video = true;
+                summary.video_width = s["Width"].as_i64();
+                summary.video_height = s["Height"].as_i64();
+            }
+            _ => {}
+        }
+    }
+    summary
+}
+
+/// Fast-path pure-Rust FLAC metadata parser matching `ffprobe`'s output for standard FLAC files.
+/// Returns `None` on embedded pictures, unknown layouts, duplicate tag keys, or malformed streams
+/// so the caller falls back to `ffprobe`.
+fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe> {
+    use std::io::SeekFrom;
+    let mut magic = [0u8; 4];
+    reader.read_exact(&mut magic).ok()?;
+    if &magic != b"fLaC" {
+        return None;
+    }
+    let mut sample_rate = 0u32;
+    let mut channels = 0u32;
+    let mut bits_per_sample = 0i32;
+    let mut total_samples = 0u64;
+    let mut got_streaminfo = false;
+    let mut tags = serde_json::Map::new();
+    let mut seen_keys = std::collections::HashSet::new();
+
+    for _ in 0..128 {
+        let mut header = [0u8; 4];
+        reader.read_exact(&mut header).ok()?;
+        let is_last = (header[0] & 0x80) != 0;
+        let block_type = header[0] & 0x7f;
+        let length =
+            ((header[1] as usize) << 16) | ((header[2] as usize) << 8) | (header[3] as usize);
+        match block_type {
+            // STREAMINFO
+            0 => {
+                if length != 34 {
+                    return None;
+                }
+                let mut buf = [0u8; 34];
+                reader.read_exact(&mut buf).ok()?;
+                sample_rate =
+                    ((buf[10] as u32) << 12) | ((buf[11] as u32) << 4) | ((buf[12] as u32) >> 4);
+                channels = (((buf[12] >> 1) & 0x07) + 1) as u32;
+                bits_per_sample = ((((buf[12] & 0x01) << 4) | (buf[13] >> 4)) + 1) as i32;
+                total_samples = (((buf[13] & 0x0f) as u64) << 32)
+                    | u32::from_be_bytes([buf[14], buf[15], buf[16], buf[17]]) as u64;
+                got_streaminfo = true;
+            }
+            // VORBIS_COMMENT
+            4 => {
+                if !(8..=1_048_576).contains(&length) {
+                    return None;
+                }
+                let mut buf = vec![0u8; length];
+                reader.read_exact(&mut buf).ok()?;
+                let vendor_len = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+                let mut pos = 4usize.checked_add(vendor_len)?;
+                if pos + 4 > buf.len() {
+                    return None;
+                }
+                let count = u32::from_le_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]])
+                    as usize;
+                pos += 4;
+                if count > 4096 {
+                    return None;
+                }
+                for _ in 0..count {
+                    if pos + 4 > buf.len() {
+                        return None;
+                    }
+                    let item_len =
+                        u32::from_le_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]])
+                            as usize;
+                    pos += 4;
+                    let end = pos.checked_add(item_len)?;
+                    if end > buf.len() {
+                        return None;
+                    }
+                    let entry = std::str::from_utf8(&buf[pos..end]).ok()?;
+                    pos = end;
+                    if let Some((key, value)) = entry.split_once('=') {
+                        // Fall back to ffprobe on duplicate keys to match AVDictionary semantics.
+                        if !seen_keys.insert(key.to_ascii_lowercase()) {
+                            return None;
+                        }
+                        tags.insert(key.to_owned(), Value::String(value.to_owned()));
+                    }
+                }
+            }
+            // PICTURE (embedded cover art) or invalid block type -> fall back to ffprobe.
+            6 | 127 => return None,
+            // PADDING, APPLICATION, SEEKTABLE, CUESHEET, etc.
+            _ => {
+                reader.seek(SeekFrom::Current(length as i64)).ok()?;
+            }
+        }
+        if is_last {
+            break;
+        }
+    }
+
+    if !got_streaminfo || sample_rate == 0 || total_samples == 0 {
+        return None;
+    }
+    // Verify FLAC frame sync header immediately follows the metadata blocks.
+    let mut sync = [0u8; 2];
+    reader.read_exact(&mut sync).ok()?;
+    if sync[0] != 0xff || (sync[1] & 0xfc) != 0xf8 {
+        return None;
+    }
+    let layout = match channels {
+        1 => "mono",
+        2 => "stereo",
+        3 => "3.0",
+        4 => "quad",
+        5 => "5.0",
+        6 => "5.1",
+        7 => "6.1",
+        8 => "7.1",
+        _ => return None,
+    };
+    let stream = json!({
+        "Type": "Audio",
+        "Index": 0,
+        "Codec": "flac",
+        "Title": Value::Null,
+        "Language": Value::Null,
+        "IsDefault": false,
+        "IsForced": false,
+        "IsHearingImpaired": false,
+        "IsExternal": false,
+        "IsInterlaced": false,
+        "Width": Value::Null,
+        "Height": Value::Null,
+        "PixelFormat": Value::Null,
+        "Profile": Value::Null,
+        "BitRate": Value::Null,
+        "BitDepth": bits_per_sample,
+        "AverageFrameRate": Value::Null,
+        "RealFrameRate": Value::Null,
+        "Channels": channels,
+        "ChannelLayout": layout,
+        "SampleRate": i32::try_from(sample_rate).ok()?,
+        "TimeBase": format!("1/{sample_rate}"),
+    });
+    let seconds = total_samples as f64 / sample_rate as f64;
+    // Match ffprobe's microsecond-rounded duration formatting.
+    let duration_ticks = Some(((seconds * 1_000_000.0).round() as i64).checked_mul(10)?);
+    let music = MusicTags::parse(&Value::Object(tags));
+    Some(Probe {
+        music,
+        duration_ticks,
+        streams: serde_json::to_string(&[stream]).ok()?,
+        has_embedded_subtitles: false,
+        has_video: false,
+        video_width: None,
+        video_height: None,
+        languages: vec![("Audio", String::new())],
+    })
 }
 
 fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
@@ -394,10 +595,16 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
         let stream = MusicTags::parse(&audio["tags"]);
         music.track_gain = music.track_gain.or(stream.track_gain);
     }
+    let summary = summarize_streams(&streams);
     Some(Probe {
         music,
         duration_ticks,
         streams: serde_json::to_string(&streams).ok()?,
+        has_embedded_subtitles: summary.has_embedded_subtitles,
+        has_video: summary.has_video,
+        video_width: summary.video_width,
+        video_height: summary.video_height,
+        languages: summary.languages,
     })
 }
 
@@ -405,15 +612,44 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
     #[cfg(target_os = "linux")]
     let (file, input) = {
         let dir = app.media_dir.clone();
-        spawn_blocking(move || dir.open(&file.path).map(|input| (file, input))).await??
+        let (file, input, native) = spawn_blocking(move || -> Result<_> {
+            use std::io::{Seek, SeekFrom};
+            let mut input = dir.open(&file.path)?;
+            if file.container == "flac" {
+                if let Some(found) = probe_flac(&mut input) {
+                    return Ok((file, input, Some(found)));
+                }
+                let _ = input.seek(SeekFrom::Start(0));
+            }
+            Ok((file, input, None))
+        })
+        .await??;
+        if let Some(found) = native {
+            return Ok((file, Some(found)));
+        }
+        (file, input)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let path = {
+        let path = app.root.join(&file.path);
+        if file.container == "flac" {
+            let probe_path = path.clone();
+            if let Ok(Some(found)) = spawn_blocking(move || {
+                let mut input = std::fs::File::open(probe_path).ok()?;
+                probe_flac(&mut input)
+            })
+            .await
+            {
+                return Ok((file, Some(found)));
+            }
+        }
+        path
     };
     #[cfg(target_os = "linux")]
     let path = {
         use std::os::fd::AsRawFd;
         format!("/proc/{}/fd/{}", std::process::id(), input.as_raw_fd())
     };
-    #[cfg(not(target_os = "linux"))]
-    let path = app.root.join(&file.path);
 
     let mut command = Command::new("ffprobe");
     command.env_clear();
@@ -537,8 +773,14 @@ pub async fn scan_with_reset(
     sqlx::query("DROP TABLE IF EXISTS temp.scanned")
         .execute(&mut *connection)
         .await?;
-    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams FROM items LIMIT 0")
+    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,has_video,video_width,video_height FROM items LIMIT 0")
         .execute(&mut *connection).await?;
+    sqlx::query("DROP TABLE IF EXISTS temp.scanned_languages")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("CREATE TEMP TABLE scanned_languages(owner TEXT NOT NULL, kind TEXT NOT NULL, language TEXT NOT NULL)")
+        .execute(&mut *connection)
+        .await?;
     sqlx::query("DROP TABLE IF EXISTS temp.scanned_music")
         .execute(&mut *connection)
         .await?;
@@ -557,9 +799,37 @@ pub async fn scan_with_reset(
                 .push_bind(file.size)
                 .push_bind(file.mtime_ns)
                 .push_bind(result.as_ref().and_then(|probe| probe.duration_ticks))
-                .push_bind(result.as_ref().map_or("[]", |probe| probe.streams.as_str()));
+                .push_bind(result.as_ref().map_or("[]", |probe| probe.streams.as_str()))
+                .push_bind(
+                    result
+                        .as_ref()
+                        .is_some_and(|probe| probe.has_embedded_subtitles),
+                )
+                .push_bind(result.as_ref().is_some_and(|probe| probe.has_video))
+                .push_bind(result.as_ref().and_then(|probe| probe.video_width))
+                .push_bind(result.as_ref().and_then(|probe| probe.video_height));
         });
         query.build().execute(&mut *connection).await?;
+
+        let langs: Vec<(&str, &str, &str)> = batch
+            .iter()
+            .flat_map(|(file, result)| {
+                result.iter().flat_map(|probe| {
+                    probe
+                        .languages
+                        .iter()
+                        .map(|(kind, lang)| (file.id.as_str(), *kind, lang.as_str()))
+                })
+            })
+            .collect();
+        for chunk in langs.chunks(500) {
+            let mut lang_query =
+                QueryBuilder::new("INSERT INTO scanned_languages(owner, kind, language) ");
+            lang_query.push_values(chunk, |mut row, (owner, kind, lang)| {
+                row.push_bind(*owner).push_bind(*kind).push_bind(*lang);
+            });
+            lang_query.build().execute(&mut *connection).await?;
+        }
 
         let audio: Vec<_> = batch
             .iter()
@@ -621,10 +891,24 @@ pub async fn scan_with_reset(
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams)
+    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,has_video,video_width,video_height)
         SELECT * FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
-        size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams")
+        size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams,
+        has_embedded_subtitles=excluded.has_embedded_subtitles,has_video=excluded.has_video,
+        video_width=excluded.video_width,video_height=excluded.video_height")
         .execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM item_languages WHERE owner IN (SELECT id FROM scanned)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO item_languages(owner, kind, language)
+         SELECT owner, kind, language FROM scanned_languages",
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DROP TABLE temp.scanned_languages")
+        .execute(&mut *tx)
+        .await?;
     for batch in missing.chunks(900) {
         changes.removed.extend(sqlx::query_as::<_,(String,String)>("SELECT entries.id,parent_id FROM entries JOIN items ON items.id=entries.id WHERE path IN (SELECT value FROM json_each(?))")
             .bind(serde_json::json!(batch).to_string()).fetch_all(&mut *tx).await?);
@@ -683,6 +967,9 @@ pub async fn scan_with_reset(
                 .await?;
         }
     }
+    if membership_changed || stats.updated > 0 {
+        crate::catalog::refresh_library_roots(&mut tx).await?;
+    }
     if let Some(sources) = sources {
         sources.apply(&mut tx, &app.media_dir, reset).await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
@@ -704,4 +991,82 @@ pub async fn scan_with_reset(
     changes.publish(app);
     crate::providers::notify(app);
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::probe_flac;
+    use std::io::Cursor;
+
+    #[test]
+    fn native_flac_probe_parses_streaminfo_and_vorbis_comments() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"fLaC");
+        // STREAMINFO (not last, type 0, len 34): 44100 Hz, 2 ch, 16-bit, 44100 samples (1.0s)
+        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 34]);
+        let mut info = [0u8; 34];
+        let sr: u32 = 44100;
+        let ch: u32 = 1; // channels - 1 => 2 channels
+        let bps: u32 = 15; // bits_per_sample - 1 => 16 bits
+        let total: u64 = 44100;
+        info[10] = (sr >> 12) as u8;
+        info[11] = (sr >> 4) as u8;
+        info[12] = (((sr & 0x0f) as u8) << 4) | ((ch as u8) << 1) | ((bps >> 4) as u8);
+        info[13] = (((bps & 0x0f) as u8) << 4) | (((total >> 32) & 0x0f) as u8);
+        info[14..18].copy_from_slice(&(total as u32).to_be_bytes());
+        bytes.extend_from_slice(&info);
+
+        // VORBIS_COMMENT (last, type 4)
+        let mut vc = Vec::new();
+        vc.extend_from_slice(&4u32.to_le_bytes());
+        vc.extend_from_slice(b"test");
+        let comments = ["TITLE=Track One", "ARTIST=Some Artist", "DATE=2024"];
+        vc.extend_from_slice(&(comments.len() as u32).to_le_bytes());
+        for c in comments {
+            vc.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            vc.extend_from_slice(c.as_bytes());
+        }
+        let len = vc.len();
+        bytes.extend_from_slice(&[
+            0x84,
+            ((len >> 16) & 0xff) as u8,
+            ((len >> 8) & 0xff) as u8,
+            (len & 0xff) as u8,
+        ]);
+        bytes.extend_from_slice(&vc);
+        // Frame sync bytes
+        bytes.extend_from_slice(&[0xff, 0xf8]);
+
+        let parsed = probe_flac(&mut Cursor::new(&bytes)).expect("valid FLAC parses");
+        assert_eq!(parsed.duration_ticks, Some(10_000_000));
+        assert_eq!(parsed.music.title.as_deref(), Some("Track One"));
+        assert_eq!(parsed.music.artist.as_deref(), Some("Some Artist"));
+        assert_eq!(parsed.music.year, Some(2024));
+        assert!(!parsed.has_video);
+        assert!(!parsed.has_embedded_subtitles);
+        let streams: serde_json::Value = serde_json::from_str(&parsed.streams).unwrap();
+        assert_eq!(streams[0]["Codec"], "flac");
+        assert_eq!(streams[0]["SampleRate"], 44100);
+        assert_eq!(streams[0]["Channels"], 2);
+        assert_eq!(streams[0]["ChannelLayout"], "stereo");
+        assert_eq!(streams[0]["BitDepth"], 16);
+        assert_eq!(streams[0]["TimeBase"], "1/44100");
+    }
+
+    #[test]
+    fn native_flac_probe_falls_back_on_picture_block() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"fLaC");
+        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 34]);
+        let mut info = [0u8; 34];
+        info[10] = (8000u32 >> 12) as u8;
+        info[11] = (8000u32 >> 4) as u8;
+        info[12] = ((8000u32 & 0x0f) as u8) << 4;
+        info[13] = 0xf0;
+        info[17] = 1;
+        bytes.extend_from_slice(&info);
+        // PICTURE block (last, type 6, len 0)
+        bytes.extend_from_slice(&[0x86, 0x00, 0x00, 0x00, 0xff, 0xf8]);
+        assert!(probe_flac(&mut Cursor::new(&bytes)).is_none());
+    }
 }

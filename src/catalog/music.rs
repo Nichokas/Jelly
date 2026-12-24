@@ -42,29 +42,33 @@ fn members(sql: &mut Sql, user: &User) {
         "WITH songs AS (SELECT * FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras)",
     );
     crate::access::restrict(sql, user.hidden(), "item_id");
-    sql.push(MEMBERS);
+    sql.push("), members(item_id,id,name,kind) AS (SELECT item_id,item_id,title,'Audio' FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras)");
+    crate::access::restrict(sql, user.hidden(), "item_id");
+    sql.push(" UNION ALL SELECT item_id,album_id,album,'MusicAlbum' FROM music_tracks WHERE album_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)");
+    crate::access::restrict(sql, user.hidden(), "item_id");
+    sql.push(" UNION ALL SELECT item_id,artist_id,artist,'MusicArtist' FROM music_tracks WHERE artist_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)");
+    crate::access::restrict(sql, user.hidden(), "item_id");
+    sql.push(" UNION ALL SELECT item_id,album_artist_id,album_artist,'MusicArtist' FROM music_tracks WHERE album_artist_id IS NOT NULL AND album_artist_id IS NOT artist_id AND item_id NOT IN (SELECT child FROM extras)");
+    crate::access::restrict(sql, user.hidden(), "item_id");
+    sql.push(" UNION ALL SELECT item_id,genre_id,genre,'MusicGenre' FROM music_tracks WHERE genre_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)");
+    crate::access::restrict(sql, user.hidden(), "item_id");
+    sql.push(") ");
 }
-
-const MEMBERS: &str = "), members(item_id,id,name,kind) AS (
-    SELECT item_id,item_id,title,'Audio' FROM songs
-    UNION ALL SELECT item_id,album_id,album,'MusicAlbum' FROM songs WHERE album_id IS NOT NULL
-    UNION ALL SELECT item_id,artist_id,artist,'MusicArtist' FROM songs WHERE artist_id IS NOT NULL
-    UNION ALL SELECT item_id,album_artist_id,album_artist,'MusicArtist' FROM songs
-        WHERE album_artist_id IS NOT NULL AND album_artist_id IS NOT artist_id
-    UNION ALL SELECT item_id,genre_id,genre,'MusicGenre' FROM songs WHERE genre_id IS NOT NULL
-) ";
 
 pub(super) async fn counts(
     app: &App,
     user: &User,
     favorite: Option<bool>,
 ) -> ApiResult<(i64, i64)> {
-    let mut sql = QueryBuilder::new("");
-    members(&mut sql, user);
-    sql.push(
-        " SELECT count(DISTINCT id) FILTER(WHERE kind='MusicArtist'),
-         count(DISTINCT id) FILTER(WHERE kind='MusicAlbum') FROM members",
+    let mut sql = QueryBuilder::new(
+        "SELECT (SELECT count(*) FROM (SELECT artist_id id FROM music_tracks WHERE artist_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)",
     );
+    crate::access::restrict(&mut sql, user.hidden(), "item_id");
+    sql.push(
+        " UNION SELECT album_artist_id id FROM music_tracks WHERE album_artist_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)",
+    );
+    crate::access::restrict(&mut sql, user.hidden(), "item_id");
+    sql.push(")");
     if let Some(wanted) = favorite {
         sql.push(if wanted {
             " WHERE id IN ("
@@ -75,6 +79,21 @@ pub(super) async fn counts(
         .push_bind(user.id.clone())
         .push(")");
     }
+    sql.push(
+        "), (SELECT count(DISTINCT album_id) FROM music_tracks WHERE album_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)",
+    );
+    crate::access::restrict(&mut sql, user.hidden(), "item_id");
+    if let Some(wanted) = favorite {
+        sql.push(if wanted {
+            " AND album_id IN ("
+        } else {
+            " AND album_id NOT IN ("
+        })
+        .push("SELECT entity_id FROM entity_favorites WHERE user_id=")
+        .push_bind(user.id.clone())
+        .push(")");
+    }
+    sql.push(")");
     Ok(sql.build_query_as().fetch_one(&app.db).await?)
 }
 
@@ -93,7 +112,116 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
     !q.ids.is_empty() || !q.search_term.is_empty() || matches!(page, Page::Hints)
 }
 
-pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
+fn selected_group_kinds(q: &Browse) -> Vec<&'static str> {
+    [ARTIST, ALBUM, GENRE]
+        .into_iter()
+        .filter(|&kind| {
+            q.allows_type(kind)
+                && (!q.include_item_types.is_empty()
+                    || !q.ids.is_empty()
+                    || !q.search_term.is_empty()
+                    || q.hierarchy.global_suggestions
+                    || q.hierarchy.music && kind != GENRE)
+                && (q.media_types.is_empty() || super::contains(&q.media_types, "Unknown"))
+                && !(kind == ARTIST && q.include_artists == Some(false))
+                && !(kind == GENRE && q.include_genres == Some(false))
+        })
+        .collect()
+}
+
+pub(super) fn pushed_search(q: &Browse) -> bool {
+    q.grouped.is_none()
+        && !uses_catalog_self_ref(q)
+        && !q.hierarchy.suggestion_facets
+        && !q.search_term.is_empty()
+}
+
+fn uses_catalog_self_ref(q: &Browse) -> bool {
+    !q.hierarchy.nodes.is_empty()
+        && (q.has_subtitles.is_some()
+            || !q.subtitle_languages.is_empty()
+            || !q.audio_languages.is_empty()
+            || !q.official_ratings.is_empty()
+            || q.has_official_rating.is_some()
+            || q.is_hd.is_some()
+            || q.is_4k == Some(true)
+            || super::contains(&q.video_types, "VideoFile")
+            || q.has_trailer.is_some()
+            || q.has_theme_song.is_some()
+            || q.has_theme_video.is_some()
+            || q.has_special_feature.is_some())
+}
+
+fn append_group_union(
+    sql: &mut Sql,
+    user: &User,
+    kinds: &[&'static str],
+    id_filter_json: Option<&str>,
+    search_term: Option<&str>,
+) {
+    if kinds.is_empty() {
+        return;
+    }
+    sql.push(" UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,lower(min(name)),kind,")
+        .push_bind(MUSIC)
+        .push(",NULL,NULL,NULL,NULL,NULL FROM (");
+    let mut first = true;
+    let mut push_branch =
+        |sql: &mut Sql, id_col: &str, name_col: &str, kind: &'static str, extra_where: &str| {
+            if !first {
+                sql.push(" UNION ALL ");
+            }
+            first = false;
+            sql.push("SELECT ")
+                .push(id_col)
+                .push(" id,")
+                .push(name_col)
+                .push(" name,")
+                .push_bind(kind)
+                .push(" kind FROM music_tracks WHERE ")
+                .push(id_col)
+                .push(" IS NOT NULL");
+            if !extra_where.is_empty() {
+                sql.push(extra_where);
+            }
+            if let Some(ids_json) = id_filter_json {
+                sql.push(" AND ")
+                    .push(id_col)
+                    .push(" IN (SELECT value FROM json_each(")
+                    .push_bind(ids_json.to_owned())
+                    .push("))");
+            }
+            if let Some(term) = search_term {
+                sql.push(" AND instr(lower(")
+                    .push(name_col)
+                    .push("),")
+                    .push_bind(term.to_owned())
+                    .push(")>0");
+            }
+            sql.push(" AND item_id NOT IN (SELECT child FROM extras)");
+            crate::access::restrict(sql, user.hidden(), "item_id");
+        };
+    for &kind in kinds {
+        match kind {
+            ARTIST => {
+                push_branch(sql, "artist_id", "artist", ARTIST, "");
+                push_branch(
+                    sql,
+                    "album_artist_id",
+                    "album_artist",
+                    ARTIST,
+                    " AND album_artist_id IS NOT artist_id",
+                );
+            }
+            ALBUM => push_branch(sql, "album_id", "album", ALBUM, ""),
+            GENRE => push_branch(sql, "genre_id", "genre", GENRE, ""),
+            _ => {}
+        }
+    }
+    sql.push(") GROUP BY id");
+}
+
+pub(super) fn catalog(sql: &mut Sql, q: &Browse, page: &Page, user: &User) {
     members(sql, user);
     if q.hierarchy.suggestion_facets || !q.hierarchy.nodes.is_empty() {
         sql.push(", visible_entries(id) AS (SELECT id FROM entries WHERE id NOT IN (SELECT child FROM extras)");
@@ -114,38 +242,137 @@ pub(super) fn catalog(sql: &mut Sql, q: &Browse, user: &User) {
     } else {
         sql.push("kind");
     }
-    sql.push(
-        ",parent_id,series_id,season_number,episode_number FROM entries
-        UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,lower(min(name)),kind,",
-    )
-    .push_bind(MUSIC)
-    .push(",NULL,NULL,NULL FROM members WHERE kind IN (");
-    let mut types = sql.separated(",");
-    for kind in [ARTIST, ALBUM, GENRE] {
-        if q.allows_type(kind)
-            && (!q.include_item_types.is_empty()
-                || !q.ids.is_empty()
-                || !q.search_term.is_empty()
-                || q.hierarchy.global_suggestions
-                || q.hierarchy.music && kind != GENRE)
-            && (q.media_types.is_empty() || super::contains(&q.media_types, "Unknown"))
-            && !(kind == ARTIST && q.include_artists == Some(false))
-            && !(kind == GENRE && q.include_genres == Some(false))
-        {
-            types.push_bind(kind);
+    sql.push(",parent_id,series_id,season_number,episode_number,year,episode_end FROM entries");
+    let push_filters = q.grouped.is_none() && !uses_catalog_self_ref(q);
+    if push_filters {
+        sql.push(" WHERE 1");
+        let parent = q.parent_id.replace('-', "").to_ascii_lowercase();
+        let recursive = q.recursive || matches!(page, Page::Latest | Page::Resume | Page::Hints);
+        match parent.as_str() {
+            crate::library::TV if recursive => {
+                sql.push(" AND kind IN ('Series','Season','Episode')");
+            }
+            crate::library::MOVIES | MUSIC | crate::library::TV => {
+                sql.push(" AND parent_id=").push_bind(parent);
+            }
+            _ => {}
+        }
+        if !q.ids.is_empty() {
+            sql.push(" AND id IN (");
+            super::facets::in_list(sql, &q.ids, ',', true);
+        }
+        if !q.search_term.is_empty() {
+            if q.search_term.chars().nth(2).is_some() {
+                let phrase = format!("\"{}\"", q.search_term.replace('"', "\"\""));
+                sql.push(" AND rowid IN (SELECT rowid FROM titles WHERE titles MATCH ")
+                    .push_bind(phrase)
+                    .push(")");
+            } else {
+                sql.push(" AND (instr(search_name,")
+                    .push_bind(q.search_term.clone())
+                    .push(")>0 OR instr(joined_name,")
+                    .push_bind(q.search_term.clone())
+                    .push(")>0)");
+            }
+        }
+        if !q.hierarchy.global_suggestions && !q.requests_trailers() {
+            let allowed: Vec<&'static str> = [
+                ("Movie", "Video"),
+                ("Audio", "Audio"),
+                ("Series", "Unknown"),
+                ("Season", "Unknown"),
+                ("Episode", "Video"),
+            ]
+            .into_iter()
+            .filter(|&(kind, media)| {
+                let page_ok = match page {
+                    Page::Seasons => kind == "Season",
+                    Page::Episodes => kind == "Episode",
+                    Page::Hints if q.include_media == Some(false) => false,
+                    Page::Latest => !matches!(kind, "Series" | "Season"),
+                    _ => true,
+                };
+                page_ok
+                    && (q.media_types.is_empty() || super::contains(&q.media_types, media))
+                    && q.allows_type(kind)
+            })
+            .map(|(kind, _)| kind)
+            .collect();
+            if allowed.is_empty() {
+                sql.push(" AND 0");
+            } else if allowed.len() < 5 {
+                sql.push(" AND kind IN (");
+                let mut sep = sql.separated(",");
+                for kind in allowed {
+                    sep.push_bind(kind);
+                }
+                sql.push(")");
+            }
         }
     }
-    sql.push(") GROUP BY id");
+    let group_kinds = selected_group_kinds(q);
+    let group_search =
+        (push_filters && !q.search_term.is_empty()).then_some(q.search_term.as_str());
+    append_group_union(sql, user, &group_kinds, None, group_search);
     if q.hierarchy.suggestion_facets {
         super::suggestions::append_facets(sql, q, user);
     }
     if !q.hierarchy.nodes.is_empty() {
         sql.push(
             " UNION ALL SELECT NULL,value->>'id',value->>'name',lower(value->>'name'),NULL,
-            coalesce(value->>'sort',lower(value->>'name')),value->>'kind',value->>'parent',NULL,NULL,NULL FROM json_each(",
+            coalesce(value->>'sort',lower(value->>'name')),value->>'kind',value->>'parent',NULL,NULL,NULL,NULL,NULL FROM json_each(",
         )
         .push_bind(json!(q.hierarchy.nodes).to_string())
         .push(")");
+        if pushed_search(q) {
+            sql.push(" WHERE instr(lower(value->>'name'),")
+                .push_bind(q.search_term.clone())
+                .push(")>0");
+        }
+    }
+    sql.push(") ");
+}
+
+pub(super) fn hydrate_catalog(sql: &mut Sql, q: &Browse, user: &User, page_ids_json: &str) {
+    if q.hierarchy.suggestion_facets {
+        members(sql, user);
+        sql.push(", visible_entries(id) AS (SELECT id FROM entries WHERE id NOT IN (SELECT child FROM extras)");
+        crate::access::restrict(sql, user.hidden(), "id");
+        sql.push("), catalog AS (");
+    } else {
+        sql.push("WITH catalog AS (");
+    }
+    sql.push("SELECT rowid,id,name,search_name,joined_name,sort_name,");
+    if q.hierarchy.global_suggestions {
+        sql.push(
+            "CASE (SELECT kind FROM extras WHERE child=entries.id)
+            WHEN 'Trailer' THEN 'Trailer' WHEN 'ThemeSong' THEN 'Audio'
+            WHEN 'Soundtrack' THEN 'Audio' WHEN 'Part' THEN kind
+            ELSE CASE WHEN id IN (SELECT child FROM extras) THEN 'Video' ELSE kind END END AS kind",
+        );
+    } else {
+        sql.push("kind");
+    }
+    sql.push(
+        ",parent_id,series_id,season_number,episode_number,year,episode_end FROM entries
+        WHERE id IN (SELECT value FROM json_each(",
+    )
+    .push_bind(page_ids_json.to_owned())
+    .push("))");
+    let group_kinds = selected_group_kinds(q);
+    append_group_union(sql, user, &group_kinds, Some(page_ids_json), None);
+    if q.hierarchy.suggestion_facets {
+        super::suggestions::append_facets(sql, q, user);
+    }
+    if !q.hierarchy.nodes.is_empty() {
+        sql.push(
+            " UNION ALL SELECT NULL,value->>'id',value->>'name',lower(value->>'name'),NULL,
+            coalesce(value->>'sort',lower(value->>'name')),value->>'kind',value->>'parent',NULL,NULL,NULL,NULL,NULL FROM json_each(",
+        )
+        .push_bind(json!(q.hierarchy.nodes).to_string())
+        .push(") WHERE value->>'id' IN (SELECT value FROM json_each(")
+        .push_bind(page_ids_json.to_owned())
+        .push("))");
     }
     sql.push(") ");
 }
@@ -195,8 +422,14 @@ fn push_in(sql: &mut Sql, column: &str, values: &[String]) {
 pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     let parent = q.parent_id.replace('-', "").to_ascii_lowercase();
     // Artists, albums and genres under any parent but the music library must share a track
-    // with that parent. Tracks are scoped by the parent clause in `filtered`.
-    let scoped = groups && !parent.is_empty() && parent != MUSIC;
+    // with that parent. Movies and TV libraries never hold music items. Tracks are scoped by
+    // the parent clause in `filtered`.
+    let scoped = groups
+        && !parent.is_empty()
+        && !matches!(
+            parent.as_str(),
+            MUSIC | crate::library::MOVIES | crate::library::TV
+        );
     let contributors = guids(&q.contributing_artist_ids);
     let excluded = guids(&q.exclude_artist_ids);
     // Each filter is one track condition: any of its columns holds any of its values.
@@ -363,7 +596,7 @@ pub(super) async fn attach<'a>(
     }
     sql.push(" SELECT member.id,m.artist,m.artist_id,m.album_artist,m.album_artist_id,m.album,m.album_id,
         m.track,m.disc,min(m.year) year,count(*) songs,count(DISTINCT m.album_id) albums,sum(i.duration_ticks) ticks,
-        json_group_array(DISTINCT json_object('Name',m.genre,'Id',m.genre_id)) FILTER(WHERE m.genre_id IS NOT NULL) genres,
+        json_group_array(DISTINCT json_object('Name',m.genre,'Id',m.genre_id) ORDER BY m.rowid) FILTER(WHERE m.genre_id IS NOT NULL) genres,
         coalesce(max(m.provider_ids),'{}') track_ids,
         json_object('MusicBrainzArtist',coalesce(
                 max(iif(m.artist_id=member.id,m.provider_ids->>'MusicBrainzArtist',NULL)),

@@ -1075,6 +1075,7 @@ pub async fn report(app: &App, user: &User, kind: Report, info: PlaybackInfo) ->
 /// Closes the WebSockets and SyncPlay membership of every live session whose row is gone.
 /// Call after a change commits that deletes sessions, so revoked clients disconnect at once.
 pub async fn reconcile(app: &App) {
+    app.auth_cache.invalidate();
     let live = app.sessions.live();
     if live.is_empty() {
         return;

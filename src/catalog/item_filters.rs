@@ -7,9 +7,8 @@ use sqlx::{QueryBuilder, Sqlite};
 type Sql = QueryBuilder<'static, Sqlite>;
 
 /// Video streams of library files, as (item id, width, height).
-const VIDEO: &str = "SELECT items.id, CAST(value->>'Width' AS INTEGER) width,
-    CAST(value->>'Height' AS INTEGER) height
-    FROM items, json_each(items.streams) WHERE value->>'Type'='Video'";
+const VIDEO: &str =
+    "SELECT id, video_width AS width, video_height AS height FROM items WHERE has_video";
 
 // Resolve the distinct labels once so page and total use the same rating bounds.
 // Unrated items remain eligible in Jellyfin's minimum and maximum queries.

@@ -519,6 +519,7 @@ async fn update(
         save_configuration(&mut *tx, &id, &configuration).await?;
     }
     tx.commit().await?;
+    app.auth_cache.invalidate();
     Ok(StatusCode::NO_CONTENT)
 }
 

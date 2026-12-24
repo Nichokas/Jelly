@@ -5,6 +5,7 @@ mod extras;
 mod facets;
 pub(crate) mod files;
 mod hierarchy;
+pub(crate) use hierarchy::refresh_roots as refresh_library_roots;
 mod item_filters;
 mod latest;
 mod music;
@@ -168,10 +169,14 @@ async fn library_children(app: &App, user: &User, library: &str) -> ApiResult<i6
         return library_count(app, user, library, false).await;
     }
     // Tracks hang directly off the music library here. Jellyfin's first level is the artists.
+    // Untagged tracks each have a unique item_id, so only tagged tracks need DISTINCT.
+    let visible = user.visible("item_id", "?1");
     let sql = format!(
-        "SELECT count(DISTINCT coalesce(album_artist_id,artist_id,item_id)) FROM music_tracks
-         WHERE item_id NOT IN (SELECT child FROM extras){}",
-        user.visible("item_id", "?1")
+        "SELECT (SELECT count(*) FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras){visible})
+         - count(*) + count(DISTINCT coalesce(album_artist_id,artist_id))
+         FROM music_tracks
+         WHERE (album_artist_id IS NOT NULL OR artist_id IS NOT NULL)
+           AND item_id NOT IN (SELECT child FROM extras){visible}"
     );
     Ok(sqlx::query_scalar(&sql)
         .bind(user.visibility())
@@ -567,14 +572,30 @@ async fn catalog_counts(app: &App, user: &User, favorite: Option<bool>) -> ApiRe
     // Favorites are per item, never inherited from tracks or episodes.
     // Virtual episodes and virtual seasons are not
     // part of the physical library, even without an isFavorite filter.
+    let (has_extras, has_versions, has_virtual): (bool, bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM extras),
+                EXISTS(SELECT 1 FROM video_versions),
+                EXISTS(SELECT 1 FROM tmdb_virtual_episodes)",
+    )
+    .fetch_one(&app.db)
+    .await?;
     let mut sql = QueryBuilder::new(
         "SELECT count(*), count(*) FILTER (WHERE kind='Movie'), count(*) FILTER (WHERE kind='Audio'),
          count(*) FILTER (WHERE kind='Series'), count(*) FILTER (WHERE kind='Episode')
-         FROM entries WHERE id NOT IN (SELECT child FROM extras)
-         AND id NOT IN (SELECT alternate FROM video_versions)
-         AND id NOT IN (SELECT id FROM tmdb_virtual_episodes)
-         AND (kind!='Season' OR EXISTS (SELECT 1 FROM entries ep JOIN items i ON i.id=ep.id WHERE ep.parent_id=entries.id))",
+         FROM entries WHERE 1",
     );
+    if has_extras {
+        sql.push(" AND id NOT IN (SELECT child FROM extras)");
+    }
+    if has_versions {
+        sql.push(" AND id NOT IN (SELECT alternate FROM video_versions)");
+    }
+    if has_virtual {
+        sql.push(
+            " AND id NOT IN (SELECT id FROM tmdb_virtual_episodes)
+              AND (kind!='Season' OR EXISTS (SELECT 1 FROM entries ep JOIN items i ON i.id=ep.id WHERE ep.parent_id=entries.id))",
+        );
+    }
     crate::access::restrict(&mut sql, user.hidden(), "id");
     if let Some(wanted) = favorite {
         sql.push(if wanted {
@@ -1476,18 +1497,42 @@ struct Browse {
 }
 
 impl Browse {
-    fn sort_column(&self, key: &str) -> &'static str {
+    fn sort_join_needs(&self, page: &Page) -> (bool, bool, bool) {
+        match page {
+            Page::Latest => (true, false, false),
+            Page::Resume => (false, false, true),
+            Page::Library => {
+                let (mut items, mut metadata, mut progress) = (false, false, false);
+                for key in self.sort_by.split(',') {
+                    match key.trim().to_ascii_lowercase().as_str() {
+                        "datecreated" | "runtime" => items = true,
+                        "productionyear" | "communityrating" | "premieredate" => metadata = true,
+                        "dateplayed" | "playcount" | "isplayed" | "isunplayed" => progress = true,
+                        _ => {}
+                    }
+                }
+                (items, metadata, progress)
+            }
+            _ => (false, false, false),
+        }
+    }
+
+    fn sort_column(&self, key: &str, has_track_numbers: bool) -> &'static str {
         match key.trim().to_ascii_lowercase().as_str() {
-            "datecreated" => "added",
+            "datecreated" => ADDED_EXPR,
             "dateplayed" => "last_played",
             "random" => "random()",
             "runtime" => "duration_ticks",
             "productionyear" => {
-                "coalesce(metadata.summary->>'ProductionYear',(SELECT year FROM entries WHERE id=entry.id),(SELECT year FROM music_tracks WHERE item_id=entry.id),(SELECT min(year) FROM music_tracks WHERE album_id=entry.id),
-                    CASE WHEN entry.kind='BoxSet' THEN (SELECT CASE WHEN min(m.summary->>'PremiereDate') IS NOT NULL
-                        THEN CAST(substr(min(m.summary->>'PremiereDate'),1,4) AS INTEGER)
-                        WHEN count(coalesce(m.summary->>'ProductionYear',e.year))=count(*) THEN min(coalesce(m.summary->>'ProductionYear',e.year)) END
-                    FROM collection_items c JOIN entries e ON e.id=c.entry_id LEFT JOIN metadata m ON m.owner=e.id WHERE c.collection_id=entry.id) END)"
+                "coalesce(metadata.summary->>'ProductionYear',entry.year,
+                    CASE entry.kind
+                        WHEN 'Audio' THEN (SELECT year FROM music_tracks WHERE item_id=entry.id)
+                        WHEN 'MusicAlbum' THEN (SELECT min(year) FROM music_tracks WHERE album_id=entry.id)
+                        WHEN 'BoxSet' THEN (SELECT CASE WHEN min(m.summary->>'PremiereDate') IS NOT NULL
+                            THEN CAST(substr(min(m.summary->>'PremiereDate'),1,4) AS INTEGER)
+                            WHEN count(coalesce(m.summary->>'ProductionYear',e.year))=count(*) THEN min(coalesce(m.summary->>'ProductionYear',e.year)) END
+                        FROM collection_items c JOIN entries e ON e.id=c.entry_id LEFT JOIN metadata m ON m.owner=e.id WHERE c.collection_id=entry.id)
+                    END)"
             }
             "artist" => "(SELECT artist FROM music_tracks WHERE item_id=entry.id) COLLATE NOCASE",
             "albumartist" => {
@@ -1512,31 +1557,66 @@ impl Browse {
             "indexnumber" => {
                 "coalesce(entry.episode_number,entry.season_number,(SELECT track FROM music_tracks WHERE item_id=entry.id))"
             }
-            "sortname" | "" if self.include_item_types.eq_ignore_ascii_case("Audio")
-                || (!self.albums.is_empty() || !self.album_ids.is_empty())
-                    && self.include_item_types.is_empty() => {
-                "(SELECT CASE WHEN disc IS NULL THEN '' ELSE printf('%04d ',disc) END ||
+            "sortname" | ""
+                if self.include_item_types.eq_ignore_ascii_case("Audio")
+                    || (!self.albums.is_empty() || !self.album_ids.is_empty())
+                        && self.include_item_types.is_empty() =>
+            {
+                if !has_track_numbers {
+                    "entry.sort_name"
+                } else {
+                    "(SELECT CASE WHEN disc IS NULL AND track IS NULL THEN entry.sort_name ELSE
+                    CASE WHEN disc IS NULL THEN '' ELSE printf('%04d ',disc) END ||
                     CASE WHEN track IS NULL THEN '' ELSE printf('%04d ',track) END ||
-                    entry.sort_name FROM music_tracks WHERE item_id=entry.id)"
+                    entry.sort_name END FROM music_tracks WHERE item_id=entry.id)"
+                }
             }
             // Jellyfin sorts an episode as "season - episode - name", padded.
             "sortname" | "" if !self.hierarchy.nodes.is_empty() || self.hierarchy.music => {
-                "CASE entry.kind WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
-                WHEN 'Season' THEN printf('%04d',entry.season_number)
-                WHEN 'Audio' THEN coalesce((SELECT CASE WHEN disc IS NULL THEN '' ELSE printf('%04d - ',disc) END ||
-                CASE WHEN track IS NULL THEN '' ELSE printf('%04d - ',track) END FROM music_tracks WHERE item_id=entry.id),'')||entry.sort_name
-                ELSE entry.sort_name END"
+                if self.parent_id.replace('-', "").eq_ignore_ascii_case(MOVIES) {
+                    "entry.sort_name"
+                } else if !has_track_numbers {
+                    "CASE entry.kind WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
+                    WHEN 'Season' THEN printf('%04d',entry.season_number)
+                    ELSE entry.sort_name END"
+                } else {
+                    "CASE entry.kind WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
+                    WHEN 'Season' THEN printf('%04d',entry.season_number)
+                    WHEN 'Audio' THEN coalesce((SELECT CASE WHEN disc IS NULL THEN '' ELSE printf('%04d - ',disc) END ||
+                    CASE WHEN track IS NULL THEN '' ELSE printf('%04d - ',track) END FROM music_tracks WHERE item_id=entry.id),'')||entry.sort_name
+                    ELSE entry.sort_name END"
+                }
             }
             _ if self.sort_by.is_empty() => {
-                "CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',
+                if self.include_item_types.eq_ignore_ascii_case("Episode") {
+                    "printf('%03d - %04d - ', coalesce(entry.season_number,0), coalesce(entry.episode_number,0)) || entry.sort_name"
+                } else if !self.allows_type("Episode")
+                    || self.parent_id.replace('-', "").eq_ignore_ascii_case(MOVIES)
+                    || self.parent_id.replace('-', "").eq_ignore_ascii_case(MUSIC)
+                {
+                    "entry.sort_name"
+                } else {
+                    "CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',
                     coalesce(entry.season_number,0),coalesce(entry.episode_number,0)) || entry.sort_name
                     ELSE entry.sort_name END"
+                }
             }
             _ => "entry.sort_name",
         }
     }
 
-    fn ordering(&self) -> String {
+    fn needs_track_number_check(&self) -> bool {
+        self.sort_by
+            .split(',')
+            .any(|k| matches!(k.trim().to_ascii_lowercase().as_str(), "sortname" | ""))
+            && (self.include_item_types.eq_ignore_ascii_case("Audio")
+                || (!self.albums.is_empty() || !self.album_ids.is_empty())
+                    && self.include_item_types.is_empty()
+                || ((!self.hierarchy.nodes.is_empty() || self.hierarchy.music)
+                    && !self.parent_id.replace('-', "").eq_ignore_ascii_case(MOVIES)))
+    }
+
+    fn ordering(&self, has_track_numbers: bool) -> String {
         let mut directions = self.sort_order.split(',');
         // Jellyfin 12.4 ignores sortOrder unless sortBy names an order.
         let first = if self.sort_by.is_empty() {
@@ -1551,7 +1631,7 @@ impl Browse {
             } else {
                 directions.next().unwrap_or(first)
             };
-            let column = self.sort_column(key);
+            let column = self.sort_column(key, has_track_numbers);
             order.push(if direction.trim().eq_ignore_ascii_case("Descending") {
                 format!("{column} DESC")
             } else {
@@ -1559,8 +1639,10 @@ impl Browse {
             });
         }
         if self.sort_by.is_empty()
-            || self.sort_column(self.sort_by.split(',').next().unwrap_or_default())
-                == "entry.sort_name"
+            || self.sort_column(
+                self.sort_by.split(',').next().unwrap_or_default(),
+                has_track_numbers,
+            ) == "entry.sort_name"
         {
             order.push("entry.name".to_owned());
         }
@@ -1688,6 +1770,12 @@ fn favorite_value(sql: &mut QueryBuilder<'_, Sqlite>, user: &User) {
     .push(") ELSE coalesce(progress.favorite,0) END");
 }
 
+const ADDED_EXPR: &str = "CASE entry.kind
+        WHEN 'Season' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.parent_id=entry.id)
+        WHEN 'Series' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.series_id=entry.id)
+        WHEN 'BoxSet' THEN (SELECT created FROM collections WHERE id=entry.id)
+        ELSE items.added END";
+
 const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
@@ -1698,21 +1786,22 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
     coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played,
     coalesce(play_count,0) play_count,last_played,rating,
-    (EXISTS(SELECT 1 FROM json_each(items.streams) WHERE value->>'Type'='Subtitle')
+    (coalesce(items.has_embedded_subtitles,0)
         OR EXISTS(SELECT 1 FROM subtitles WHERE owner=entry.id)) has_subtitles,
     EXISTS(SELECT 1 FROM lyrics WHERE owner=entry.id) has_lyrics,
 
-    CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT i.path FROM items i JOIN entries e ON e.id=i.id
-        WHERE e.kind='Episode' AND (e.parent_id=entry.id OR e.series_id=entry.id) ORDER BY i.path LIMIT 1)
+    CASE entry.kind
+        WHEN 'Season' THEN (SELECT i.path FROM entries e JOIN items i ON i.id=e.id
+            WHERE e.parent_id=entry.id AND +e.kind='Episode' ORDER BY i.path LIMIT 1)
+        WHEN 'Series' THEN (SELECT i.path FROM entries e JOIN items i ON i.id=e.id
+            WHERE e.series_id=entry.id AND e.kind='Episode' ORDER BY i.path LIMIT 1)
         ELSE items.path END path,
-    (SELECT json_extract(value,'$.Width') FROM json_each(items.streams)
-        WHERE json_extract(value,'$.Type')='Video' LIMIT 1) width,
-    (SELECT json_extract(value,'$.Height') FROM json_each(items.streams)
-        WHERE json_extract(value,'$.Type')='Video' LIMIT 1) height,
-    entry.sort_name sort_name,(SELECT year FROM entries WHERE id=entry.id) year,(SELECT episode_end FROM entries WHERE id=entry.id) episode_end,CASE WHEN entry.kind IN ('Season','Series')
-        THEN (SELECT min(added) FROM items WHERE id IN
-            (SELECT id FROM entries WHERE series_id=entry.id OR parent_id=entry.id))
-        WHEN entry.kind='BoxSet' THEN (SELECT created FROM collections WHERE id=entry.id)
+    items.video_width width,
+    items.video_height height,
+    entry.sort_name sort_name,entry.year year,entry.episode_end episode_end,CASE entry.kind
+        WHEN 'Season' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.parent_id=entry.id)
+        WHEN 'Series' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.series_id=entry.id)
+        WHEN 'BoxSet' THEN (SELECT created FROM collections WHERE id=entry.id)
         ELSE items.added END added,";
 
 const STREAMS: &str =
@@ -1728,16 +1817,28 @@ const EXTRA_COLUMNS: &str = "(SELECT kind FROM extras WHERE child=entry.id) extr
 
 enum Projection {
     Items,
-    /// Bare entry ids, for scoping another query.
+    /// Bare entry ids, for scoping another query (before name filters).
     Ids,
+    /// Ordered page ids, joining only tables needed for sorting so SQLite can use index order
+    /// early-exit or a bounded top-K heap.
+    PageIds {
+        needs_items: bool,
+        needs_metadata: bool,
+        needs_progress: bool,
+    },
     /// What `latest` needs to group new items.
     Latest,
+    /// Index-driven `latest` starting from `items(added DESC, mtime_ns DESC, id)`.
+    LatestFast,
+    /// Cutoff `(added, mtime_ns)` for bounding `LatestFast` tie-breaking.
+    LatestCutoff,
     Count,
     YearCount,
     Languages,
     Facets,
     FacetCount,
     FilterOptions,
+    FilterOptionsV2,
 }
 
 fn item_columns(fields: &str) -> (&'static str, &'static str) {
@@ -1783,17 +1884,29 @@ fn episode_state(
     aggregate: &'static str,
     leaf: &'static str,
 ) {
-    sql.push(" AND (CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT ")
-        .push(aggregate)
-        .push(" FROM entries ep LEFT JOIN progress p ON p.item_id=ep.id AND p.user_id=")
-        .push_bind(user.id.clone())
-        .push(
-            " WHERE ep.kind='Episode' AND (ep.parent_id=entry.id OR ep.series_id=entry.id)
-              AND ep.id NOT IN (SELECT child FROM extras)
-              AND ep.id NOT IN (SELECT id FROM tmdb_virtual_episodes) AND ep.id NOT IN (SELECT alternate FROM video_versions)",
-        );
-    crate::access::restrict(sql, user.hidden(), "ep.id");
-    sql.push(") ELSE ").push(leaf).push(" END)");
+    sql.push(" AND (CASE entry.kind");
+    for (kind, col, ep_kind) in [
+        ("Season", "ep.parent_id", "+ep.kind"),
+        ("Series", "ep.series_id", "ep.kind"),
+    ] {
+        sql.push(" WHEN '")
+            .push(kind)
+            .push("' THEN (SELECT ")
+            .push(aggregate)
+            .push(" FROM entries ep LEFT JOIN progress p ON p.item_id=ep.id AND p.user_id=")
+            .push_bind(user.id.clone())
+            .push(" WHERE ")
+            .push(ep_kind)
+            .push("='Episode' AND ")
+            .push(col)
+            .push(
+                "=entry.id AND ep.id NOT IN (SELECT child FROM extras)
+                  AND ep.id NOT IN (SELECT id FROM tmdb_virtual_episodes) AND ep.id NOT IN (SELECT alternate FROM video_versions)",
+            );
+        crate::access::restrict(sql, user.hidden(), "ep.id");
+        sql.push(")");
+    }
+    sql.push(" ELSE ").push(leaf).push(" END)");
 }
 
 fn filtered(
@@ -1805,21 +1918,24 @@ fn filtered(
     let groups = music::groups(query, page);
     let mut sql = QueryBuilder::new("");
     if groups {
-        music::catalog(&mut sql, query, user);
+        music::catalog(&mut sql, query, page, user);
     }
     sql.push(match projection {
         Projection::Items => COLUMNS,
         Projection::Count => "SELECT count(*)",
         Projection::YearCount => "SELECT count(*) + coalesce(sum(links.extra),0)",
-        Projection::Ids => "SELECT entry.id",
-        Projection::Latest => {
+        Projection::Ids | Projection::PageIds { .. } => "SELECT entry.id",
+        Projection::Latest | Projection::LatestFast => {
             "SELECT entry.id,entry.series_id series,coalesce(items.added,0) added,
                 CASE entry.kind WHEN 'Episode' THEN entry.parent_id END season,
-                (SELECT album_id FROM music_tracks WHERE item_id=entry.id) album"
+                CASE WHEN entry.kind='Audio' THEN (SELECT album_id FROM music_tracks WHERE item_id=entry.id AND album_id IS NOT NULL) END album"
         }
+        Projection::LatestCutoff => "SELECT items.added, items.mtime_ns",
         Projection::Languages => "SELECT DISTINCT tracks.kind, tracks.language",
         Projection::Facets => "SELECT facet.kind,min(facet.entity_id),min(facet.name)",
-        Projection::FilterOptions => "SELECT DISTINCT facet.kind,facet.entity_id,facet.name",
+        Projection::FilterOptions | Projection::FilterOptionsV2 => {
+            "SELECT DISTINCT facet.kind,facet.entity_id,facet.name"
+        }
         Projection::FacetCount => "SELECT count(DISTINCT lower(facet.name))",
     });
     let items = matches!(projection, Projection::Items);
@@ -1847,15 +1963,37 @@ fn filtered(
         .is_played
         .or(contains(&query.filters, "IsPlayed").then_some(true))
         .or(contains(&query.filters, "IsUnplayed").then_some(false));
-    sql.push(if groups {
-        " FROM catalog entry"
+    if matches!(
+        projection,
+        Projection::LatestFast | Projection::LatestCutoff
+    ) {
+        sql.push(" FROM items JOIN entries entry ON entry.id=items.id");
     } else {
-        " FROM entries entry"
-    });
+        sql.push(if groups {
+            " FROM catalog entry"
+        } else {
+            " FROM entries entry"
+        });
+    }
     match projection {
-        Projection::Items | Projection::Ids | Projection::Latest => sql.push(
+        Projection::Items => sql.push(
             " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id",
         ),
+        Projection::Latest => sql.push(" LEFT JOIN items ON items.id=entry.id"),
+        Projection::LatestFast | Projection::LatestCutoff => &mut sql,
+        Projection::PageIds {
+            needs_items,
+            needs_metadata,
+            ..
+        } => {
+            if needs_items {
+                sql.push(" LEFT JOIN items ON items.id=entry.id");
+            }
+            if needs_metadata {
+                sql.push(" LEFT JOIN metadata ON metadata.owner=entry.id");
+            }
+            &mut sql
+        }
         Projection::Languages => sql.push(" JOIN track_languages tracks ON tracks.owner=entry.id"),
         // Jellyfin also files audio genres and artists as Genre and Person items.
         Projection::Facets | Projection::FacetCount => sql.push(
@@ -1869,20 +2007,30 @@ fn filtered(
                 FROM music_tracks WHERE album_artist_id IS NOT NULL
         ) facet ON facet.owner=entry.id",
         ),
-        Projection::FilterOptions=>sql.push(" JOIN (
+        Projection::FilterOptions => sql.push(
+            " JOIN (
             SELECT owner,kind,entity_id,name FROM facets
             UNION ALL SELECT item_id,'Genre',genre_id,genre FROM music_tracks WHERE genre_id IS NOT NULL
             UNION ALL SELECT item_id,'Year','',CAST(year AS TEXT) FROM music_tracks WHERE year IS NOT NULL
-        ) facet ON facet.owner=entry.id"),
-        Projection::Count => &mut sql,
+        ) facet ON facet.owner=entry.id",
+        ),
+        Projection::FilterOptionsV2 => sql.push(
+            " JOIN (
+            SELECT owner,kind,entity_id,name FROM facets
+            UNION ALL SELECT item_id,'Genre',genre_id,genre FROM music_tracks WHERE genre_id IS NOT NULL
+        ) facet ON facet.owner=entry.id",
+        ),
+        Projection::Ids | Projection::Count => &mut sql,
         Projection::YearCount => years::join_links(&mut sql, user),
     };
-    if items
-        || matches!(projection, Projection::Ids)
-        || resume
-        || favorite.is_some()
-        || played.is_some()
-    {
+    let page_needs_progress = matches!(
+        projection,
+        Projection::PageIds {
+            needs_progress: true,
+            ..
+        }
+    );
+    if items || page_needs_progress || resume || favorite.is_some() || played.is_some() {
         sql.push(" LEFT JOIN progress ON item_id=entry.id AND user_id=")
             .push_bind(user.id.clone());
     }
@@ -2043,32 +2191,66 @@ fn filtered(
         }
         _ => (),
     }
-    for (kind, media) in [
-        ("Movie", "Video"),
-        ("Trailer", "Video"),
-        ("Video", "Video"),
-        ("Audio", "Audio"),
-        ("Series", "Unknown"),
-        ("Season", "Unknown"),
-        ("Episode", "Video"),
-    ] {
-        let with_trailers =
-            kind == "Movie" && !query.hierarchy.global_suggestions && query.requests_trailers();
-        if (!query.media_types.is_empty() && !contains(&query.media_types, media))
-            || (!query.allows_type(kind) && !with_trailers)
-        {
-            sql.push(" AND entry.kind!=").push_bind(kind);
+    if !groups {
+        let allowed: Vec<&'static str> = [
+            ("Movie", "Video"),
+            ("Audio", "Audio"),
+            ("Series", "Unknown"),
+            ("Season", "Unknown"),
+            ("Episode", "Video"),
+        ]
+        .into_iter()
+        .filter(|&(kind, media)| {
+            let with_trailers =
+                kind == "Movie" && !query.hierarchy.global_suggestions && query.requests_trailers();
+            (query.media_types.is_empty() || contains(&query.media_types, media))
+                && (query.allows_type(kind) || with_trailers)
+        })
+        .map(|(kind, _)| kind)
+        .collect();
+        if allowed.is_empty() {
+            sql.push(" AND 0");
+        } else if allowed.len() == 1 {
+            sql.push(" AND entry.kind=").push_bind(allowed[0]);
+        } else if allowed.len() < 5 {
+            sql.push(" AND entry.kind IN (");
+            let mut sep = sql.separated(",");
+            for kind in allowed {
+                sep.push_bind(kind);
+            }
+            sql.push(")");
+        }
+    } else {
+        for (kind, media) in [
+            ("Movie", "Video"),
+            ("Trailer", "Video"),
+            ("Video", "Video"),
+            ("Audio", "Audio"),
+            ("Series", "Unknown"),
+            ("Season", "Unknown"),
+            ("Episode", "Video"),
+        ] {
+            let with_trailers =
+                kind == "Movie" && !query.hierarchy.global_suggestions && query.requests_trailers();
+            if (!query.media_types.is_empty() && !contains(&query.media_types, media))
+                || (!query.allows_type(kind) && !with_trailers)
+            {
+                sql.push(" AND entry.kind!=").push_bind(kind);
+            }
         }
     }
-    if matches!(projection, Projection::Items | Projection::Count) {
+    if matches!(
+        projection,
+        Projection::Items | Projection::Count | Projection::PageIds { .. }
+    ) {
         let range = if query.hierarchy.nodes.is_empty() {
             "entry.name"
         } else {
-            query.sort_column("sortname")
+            query.sort_column("sortname", true)
         };
         name_filters(&mut sql, query, range, "entry.name");
     }
-    if !query.search_term.is_empty() {
+    if !query.search_term.is_empty() && !(groups && music::pushed_search(query)) {
         if query.search_term.chars().nth(2).is_some() {
             let phrase = format!("\"{}\"", query.search_term.replace('"', "\"\""));
             sql.push(" AND (entry.rowid IN (SELECT rowid FROM titles WHERE titles MATCH ")
@@ -2135,36 +2317,50 @@ async fn episode_counts(
     user: &User,
     rows: &mut [Item],
 ) -> ApiResult<()> {
-    let ids: Vec<&str> = rows
-        .iter()
-        .filter(|row| matches!(row.kind.as_str(), "Series" | "Season"))
-        .map(|row| row.id.as_str())
-        .collect();
-    if ids.is_empty() {
+    let mut series_ids = Vec::new();
+    let mut season_ids = Vec::new();
+    for row in rows.iter() {
+        match row.kind.as_str() {
+            "Series" => series_ids.push(row.id.as_str()),
+            "Season" => season_ids.push(row.id.as_str()),
+            _ => {}
+        }
+    }
+    if series_ids.is_empty() && season_ids.is_empty() {
         return Ok(());
     }
-    let mut sql = QueryBuilder::new(
-        "SELECT entry.id,count(ep.id),count(*) FILTER (WHERE p.played) FROM entries entry
-         JOIN entries ep ON ep.kind='Episode' AND (
-            (entry.kind='Series' AND ep.series_id=entry.id)
-            OR (entry.kind='Season' AND ep.parent_id=entry.id))
-         LEFT JOIN progress p ON p.item_id=ep.id AND p.user_id=",
-    );
-    sql.push_bind(user.id.clone())
-        .push(" WHERE entry.id IN (SELECT value FROM json_each(");
-    sql.push_bind(json!(ids).to_string()).push(
-        ")) AND ep.id NOT IN (SELECT child FROM extras)
-         AND ep.id NOT IN (SELECT id FROM tmdb_virtual_episodes) AND ep.id NOT IN (SELECT alternate FROM video_versions)",
-    );
-    crate::access::restrict(&mut sql, user.hidden(), "ep.id");
-    sql.push(" GROUP BY entry.id");
-    let counts: std::collections::HashMap<_, _> = sql
-        .build_query_as::<(String, i64, i64)>()
-        .fetch_all(db)
-        .await?
-        .into_iter()
-        .map(|(id, total, played)| (id, (total, played)))
-        .collect();
+    let mut counts = std::collections::HashMap::<String, (i64, i64)>::new();
+    for (col, ep_kind, ids) in [
+        ("ep.series_id", "ep.kind", &series_ids),
+        ("ep.parent_id", "+ep.kind", &season_ids),
+    ] {
+        if ids.is_empty() {
+            continue;
+        }
+        let mut sql = QueryBuilder::new("SELECT ");
+        sql.push(col)
+            .push(",count(*),count(*) FILTER (WHERE p.played) FROM entries ep LEFT JOIN progress p ON p.item_id=ep.id AND p.user_id=")
+            .push_bind(user.id.clone())
+            .push(" WHERE ")
+            .push(ep_kind)
+            .push("='Episode' AND ")
+            .push(col)
+            .push(" IN (SELECT value FROM json_each(")
+            .push_bind(json!(ids).to_string())
+            .push(
+                ")) AND ep.id NOT IN (SELECT child FROM extras)
+                 AND ep.id NOT IN (SELECT id FROM tmdb_virtual_episodes) AND ep.id NOT IN (SELECT alternate FROM video_versions)",
+            );
+        crate::access::restrict(&mut sql, user.hidden(), "ep.id");
+        sql.push(" GROUP BY ").push(col);
+        for (id, total, played) in sql
+            .build_query_as::<(String, i64, i64)>()
+            .fetch_all(&mut *db)
+            .await?
+        {
+            counts.insert(id, (total, played));
+        }
+    }
     for row in rows {
         if let Some(&(total, played)) = counts.get(&row.id) {
             row.episode_counts = Some((total, played));
@@ -2252,6 +2448,58 @@ async fn ranked_similar(
     )))
 }
 
+async fn hydrate_ids(
+    db: &mut SqliteConnection,
+    query: &Browse,
+    page: &Page,
+    user: &User,
+    selected: &[String],
+) -> ApiResult<Vec<Item>> {
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let page_ids = serde_json::to_string(selected).expect("string ids serialize");
+    let groups = music::groups(query, page);
+    let mut sql = QueryBuilder::new("");
+    if groups {
+        music::hydrate_catalog(&mut sql, query, user, &page_ids);
+    }
+    sql.push(COLUMNS);
+    favorite_value(&mut sql, user);
+    sql.push(" AS favorite,");
+    let (metadata, streams) = item_columns(&query.fields);
+    sql.push(
+        if query.hierarchy.global_suggestions || !query.ids.is_empty() || query.requests_trailers()
+        {
+            EXTRA_COLUMNS
+        } else {
+            "NULL extra_kind,NULL extra_owner,"
+        },
+    );
+    sql.push(metadata).push(streams);
+    sql.push(if groups {
+        " FROM catalog entry"
+    } else {
+        " FROM entries entry"
+    });
+    sql.push(
+        " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id
+          LEFT JOIN progress ON item_id=entry.id AND user_id=",
+    )
+    .push_bind(user.id.clone())
+    .push(" WHERE entry.id IN (SELECT value FROM json_each(")
+    .push_bind(page_ids)
+    .push("))");
+    let mut by_id: std::collections::HashMap<String, Item> = sql
+        .build_query_as::<Item>()
+        .fetch_all(&mut *db)
+        .await?
+        .into_iter()
+        .map(|row| (row.id.clone(), row))
+        .collect();
+    Ok(selected.iter().filter_map(|id| by_id.remove(id)).collect())
+}
+
 async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiResult<Json<Value>> {
     if let Some(id) = &query.user_id {
         // Library lists answer an administrator's unknown userId without user data, as
@@ -2277,63 +2525,6 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     if matches!(page, Page::Library) {
         collections::group(&mut tx, user, &mut query, &page).await?;
     }
-    let adjacent = matches!(page, Page::Episodes | Page::Seasons | Page::Library)
-        .then_some(query.adjacent_to.as_str())
-        .filter(|s| !s.is_empty());
-    let start = matches!(page, Page::Episodes)
-        .then_some(query.start_item_id.as_str())
-        .filter(|s| !s.is_empty());
-    let anchored = adjacent.is_some() || start.is_some();
-    let projection = if anchored {
-        Projection::Ids
-    } else {
-        Projection::Items
-    };
-    let mut sql = filtered(&query, &page, user, projection);
-    let order;
-    let sort = match page {
-        Page::Similar { .. } => "related.score DESC,entry.sort_name",
-        // A first scan indexes every file in the same second; the file time breaks the tie.
-        Page::Latest => latest::ORDER,
-        Page::Resume => "last_played DESC",
-        Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
-        Page::Hints => "entry.sort_name",
-        Page::Library
-            if query.sort_by.is_empty()
-                && !query.parent_id.is_empty()
-                && query.parent_id.replace('-', "") != MUSIC
-                && query.include_item_types.eq_ignore_ascii_case("Audio") =>
-        {
-            "(SELECT disc FROM music_tracks WHERE item_id=entry.id),(SELECT track FROM music_tracks WHERE item_id=entry.id),entry.sort_name"
-        }
-        // Like Jellyfin, items requested by id come back in the order of the ids.
-        Page::Library if query.sort_by.is_empty() && !query.ids.is_empty() => {
-            let ids: String = query
-                .ids
-                .chars()
-                .filter(|c| c.is_ascii_hexdigit() || *c == ',')
-                .collect::<String>()
-                .to_ascii_lowercase();
-            order = format!("instr(',{ids},', ','||entry.id||','), entry.sort_name");
-            &order
-        }
-        Page::Library => {
-            order = query.ordering();
-            &order
-        }
-    };
-    sql.push(" ORDER BY ");
-    if matches!(page, Page::Library | Page::Hints) && !query.search_term.is_empty() {
-        sql.push("CASE WHEN instr(entry.search_name,")
-            .push_bind(query.search_term.clone())
-            .push(")=1 OR instr(entry.joined_name,")
-            .push_bind(query.search_term.clone())
-            .push(")=1 THEN 0 ELSE 1 END, ");
-    }
-    sql.push(sort);
-    if sort == "entry.sort_name" {
-        sql.push(", entry.name");
-    }
     let limit = query
         .limit
         .unwrap_or(match page {
@@ -2355,33 +2546,117 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     let page_limit = window.map_or(limit, |end| {
         limit.min(end.saturating_sub(query.start_index))
     });
-    sql.push(", entry.id");
-    let mut anchored_total = None;
-    if anchored {
-        // Resolve anchors on the ordered, filtered list before applying StartIndex.
-        // Load full metadata only for the requested page, in the same read transaction.
-        let ids: Vec<String> = sql.build_query_scalar().fetch_all(&mut *tx).await?;
-        let selected = anchored_slice(&ids, start, adjacent)?;
-        anchored_total = Some(selected.len() as i64);
-        let offset = (query.start_index as usize).min(selected.len());
-        let selected = &selected[offset..(offset + page_limit as usize).min(selected.len())];
-        let page_ids = serde_json::to_string(selected).expect("string ids serialize");
-        sql = filtered(&query, &page, user, Projection::Items);
-        sql.push(" AND entry.id IN (SELECT value FROM json_each(")
-            .push_bind(page_ids.clone())
-            .push(")) ORDER BY (SELECT key FROM json_each(")
-            .push_bind(page_ids)
-            .push(") WHERE value=entry.id)");
-    } else {
-        sql.push(" LIMIT ")
-            .push_bind(page_limit)
-            .push(" OFFSET ")
-            .push_bind(query.start_index);
-    }
+    let mut known_total = None;
     let mut rows = if matches!(page, Page::Latest) && query.group_items != Some(false) {
         latest::load(&mut tx, user, &query, limit as usize).await?
     } else {
-        sql.build_query_as::<Item>().fetch_all(&mut *tx).await?
+        let adjacent = matches!(page, Page::Episodes | Page::Seasons | Page::Library)
+            .then_some(query.adjacent_to.as_str())
+            .filter(|s| !s.is_empty());
+        let start = matches!(page, Page::Episodes)
+            .then_some(query.start_item_id.as_str())
+            .filter(|s| !s.is_empty());
+        let anchored = adjacent.is_some() || start.is_some();
+        let two_phase = !anchored
+            && matches!(page, Page::Library | Page::Hints)
+            && query.ids.is_empty()
+            && query.grouped.is_none()
+            && !query.hierarchy.suggestion_facets;
+        if two_phase && page_limit == 0 {
+            Vec::new()
+        } else {
+            let (needs_items, needs_metadata, needs_progress) = query.sort_join_needs(&page);
+            let has_track_numbers = if matches!(page, Page::Library)
+                && query.needs_track_number_check()
+            {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM music_tracks WHERE disc IS NOT NULL OR track IS NOT NULL)",
+                )
+                .fetch_one(&mut *tx)
+                .await?
+            } else {
+                true
+            };
+            let projection = if anchored || two_phase {
+                Projection::PageIds {
+                    needs_items,
+                    needs_metadata,
+                    needs_progress,
+                }
+            } else {
+                Projection::Items
+            };
+            let mut sql = filtered(&query, &page, user, projection);
+            let order;
+            let sort = match page {
+                Page::Similar { .. } => "related.score DESC,entry.sort_name",
+                // A first scan indexes every file in the same second; the file time breaks the tie.
+                Page::Latest => latest::ORDER,
+                Page::Resume => "last_played DESC",
+                Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
+                Page::Hints => "entry.sort_name",
+                Page::Library
+                    if query.sort_by.is_empty()
+                        && !query.parent_id.is_empty()
+                        && query.parent_id.replace('-', "") != MUSIC
+                        && query.include_item_types.eq_ignore_ascii_case("Audio") =>
+                {
+                    "(SELECT disc FROM music_tracks WHERE item_id=entry.id),(SELECT track FROM music_tracks WHERE item_id=entry.id),entry.sort_name"
+                }
+                // Like Jellyfin, items requested by id come back in the order of the ids.
+                Page::Library if query.sort_by.is_empty() && !query.ids.is_empty() => {
+                    let ids: String = query
+                        .ids
+                        .chars()
+                        .filter(|c| c.is_ascii_hexdigit() || *c == ',')
+                        .collect::<String>()
+                        .to_ascii_lowercase();
+                    order = format!("instr(',{ids},', ','||entry.id||','), entry.sort_name");
+                    &order
+                }
+                Page::Library => {
+                    order = query.ordering(has_track_numbers);
+                    &order
+                }
+            };
+            sql.push(" ORDER BY ");
+            if matches!(page, Page::Library | Page::Hints) && !query.search_term.is_empty() {
+                sql.push("CASE WHEN instr(entry.search_name,")
+                    .push_bind(query.search_term.clone())
+                    .push(")=1 OR instr(entry.joined_name,")
+                    .push_bind(query.search_term.clone())
+                    .push(")=1 THEN 0 ELSE 1 END, ");
+            }
+            sql.push(sort);
+            if sort == "entry.sort_name" {
+                sql.push(", entry.name");
+            }
+            sql.push(", entry.id");
+            if anchored {
+                // Resolve anchors on the ordered, filtered list before applying StartIndex.
+                // Load full metadata only for the requested page, in the same read transaction.
+                let ids: Vec<String> = sql.build_query_scalar().fetch_all(&mut *tx).await?;
+                let selected = anchored_slice(&ids, start, adjacent)?;
+                known_total = Some(selected.len() as i64);
+                let offset = (query.start_index as usize).min(selected.len());
+                let selected =
+                    &selected[offset..(offset + page_limit as usize).min(selected.len())];
+                hydrate_ids(&mut tx, &query, &page, user, selected).await?
+            } else if two_phase {
+                sql.push(" LIMIT ")
+                    .push_bind(page_limit)
+                    .push(" OFFSET ")
+                    .push_bind(query.start_index);
+                let ids: Vec<String> = sql.build_query_scalar().fetch_all(&mut *tx).await?;
+                hydrate_ids(&mut tx, &query, &page, user, &ids).await?
+            } else {
+                sql.push(" LIMIT ")
+                    .push_bind(page_limit)
+                    .push(" OFFSET ")
+                    .push_bind(query.start_index);
+                sql.build_query_as::<Item>().fetch_all(&mut *tx).await?
+            }
+        }
     };
     music::attach(&mut tx, user, rows.iter_mut()).await?;
     attach_gains(&mut tx, rows.iter_mut()).await?;
@@ -2391,7 +2666,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     }
     // Jellyfin reports the real count even when the client turns it off. A page that holds
     // every match tells it for free; only the extra count query is skipped.
-    let total: i64 = if let Some(total) = anchored_total {
+    let total: i64 = if let Some(total) = known_total {
         total
     } else if matches!(page, Page::Latest)
         || (query.start_index == 0 && rows.len() < limit as usize)
