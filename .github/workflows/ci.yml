@@ -135,8 +135,8 @@ jobs:
           python3 scripts/check_jellyup_live.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
       - name: Compare parameters and errors with Jellyfin 12.4
         run: |
-          mkdir -p "$RUNNER_TEMP/diff/target/release" "$RUNNER_TEMP/web-e2e"
-          cp ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin_12.4-amd64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/diff/target/release" "$RUNNER_TEMP/diff/jellyfin" "$RUNNER_TEMP/web-e2e"
+          cp ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin/jellyfin_12.4-amd64.tar.gz"
           cp target/release/jelly "$RUNNER_TEMP/diff/target/release/"
           "$RUNNER_TEMP/venv/bin/python" scripts/diff_params.py --skip-build \
             --scratch "$RUNNER_TEMP/diff" --report "$RUNNER_TEMP/web-e2e/params.json"

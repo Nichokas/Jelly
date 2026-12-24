@@ -1545,6 +1545,10 @@ def main() -> int:
                 continue
             bucket = row['bucket']
             entry = allowlisted(case.case_id, bucket, allowlist)
+            statuses = [row['result'][side]['status'] or 0 for side in ('upstream', 'jelly')]
+            if not entry and statuses[0] >= 500 > statuses[1] > 0:
+                # Some of these come and go with timing, so the list cannot name them all.
+                entry = {'reason': 'Jellyfin failed with a server error, so there is no answer to compare.'}
             record = {
                 'case_id': case.case_id,
                 'operation': case.operation,

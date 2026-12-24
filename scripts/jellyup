@@ -407,6 +407,10 @@ def install(args):
     # The path goes into a systemd unit, where spaces, quotes and % have a meaning.
     if not re.fullmatch(r'/[A-Za-z0-9_./-]+', args.media) or not Path(args.media).is_dir():
         sys.exit('jellyup: --media must be an existing absolute folder without spaces or special characters')
+    media = Path(args.media).resolve()
+    if Path('/var/lib/jelly').is_relative_to(media) or (
+            root == Path('/') and any(media.is_relative_to(tmp) for tmp in ('/tmp', '/var/tmp'))):
+        sys.exit(f'jellyup: the service cannot use {media}. Choose the folder that holds only your media')
     unit = root / 'etc/systemd/system/jelly.service'
     if unit.exists():
         sys.exit(f'jellyup: {unit} exists. To update, replace /opt/jelly/jelly and restart jelly')
@@ -432,6 +436,8 @@ def install(args):
     step('install', '-D', '-m', '644', source / 'systemd/jellyfin-hold.conf',
          root / 'etc/systemd/system/jellyfin.service.d/90-jelly.conf')
     text = (source / 'systemd/jelly.service').read_text().replace('/srv/media', args.media)
+    if any(media.is_relative_to(home) for home in ('/home', '/root', '/run/user')):
+        text = text.replace('ProtectHome=yes', 'ProtectHome=read-only')
     unit.write_text(text)
     unit.chmod(0o644)
     step('systemctl', 'daemon-reload')

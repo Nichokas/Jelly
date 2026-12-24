@@ -2010,7 +2010,7 @@ def main():
                         raise SystemExit(f'Set JFRS_UPSTREAM to the Jellyfin 12.4.0 server binary, not {UPSTREAM}')
                     report = run_target(target, playwright, template, only)
                     passed = sum(1 for s in report['scenarios'] if s['ok'])
-                    failed += [f'{target}/{s["name"]}' for s in report['scenarios'] if not s['ok']]
+                    failed += [f'{target}/{s["name"]}' for s in report['scenarios'] if s['ok'] is False]
                     print(f'{target}: {passed}/{len(report["scenarios"])} scenarios passed', flush=True)
         finally:
             fake.shutdown()

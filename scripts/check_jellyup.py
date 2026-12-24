@@ -185,6 +185,8 @@ def check_install(rig):
     refused('Build it first', jelly=rig.root / 'missing')
     refused('--media must be', media=media + '/%h')
     refused('--media must be', media='media')
+    refused('holds only your media', media='/var/lib')
+    refused('--media must be', media='/')
     refused('cannot read', FAKE_FAILS='runuser')
     rig.reset(systemd='inactive')
     refused('running jellyfin.service')
@@ -200,6 +202,10 @@ def check_install(rig):
     for name in ('opt/jelly/jellyup', 'etc/polkit-1/rules.d/49-jelly.rules',
                  'etc/systemd/system/jellyfin.service.d/90-jelly.conf'):
         assert (root / name).is_file(), name
+    assert 'ProtectHome=yes' in unit.read_text()
+    unit.unlink()
+    code, err = install(media='/home')
+    assert code == 0 and 'ProtectHome=read-only' in unit.read_text(), err
     # A second run must not overwrite a unit that its owner edited.
     unit.write_text('edited')
     code, err = install()
