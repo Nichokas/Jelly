@@ -12,7 +12,7 @@ use std::{
     fs, io,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 use tokio::{
@@ -63,8 +63,6 @@ const GRACE: Duration = Duration::from_secs(24 * 3600);
 #[derive(Clone)]
 pub struct ImageStore {
     root: Arc<PathBuf>,
-    /// Keeps `sweep` from deleting a file that a writer has just decided to reuse.
-    files: Arc<Mutex<()>>,
     /// Keeps `sweep` away while a copy of the database is made. The copy can name files that the
     /// database itself has dropped since.
     copies: Arc<RwLock<()>>,
@@ -76,7 +74,6 @@ impl ImageStore {
         root.push(".images");
         Self {
             root: Arc::new(root.into()),
-            files: Arc::default(),
             copies: Arc::default(),
         }
     }
@@ -84,6 +81,18 @@ impl ImageStore {
     /// Until this is dropped, no picture file is deleted.
     pub async fn hold(&self) -> OwnedRwLockReadGuard<()> {
         self.copies.clone().read_owned().await
+    }
+
+    /// A turn to add or delete files, so that `sweep` never deletes one that a writer has just
+    /// decided to reuse. It is a lock on a file because `jelly import` can run beside the server.
+    fn turn(&self) -> io::Result<fs::File> {
+        let mut options = fs::File::options();
+        let turn = options
+            .create(true)
+            .append(true)
+            .open(self.root.join("lock"))?;
+        turn.lock()?;
+        Ok(turn)
     }
 
     /// `None` for a tag that is not a plain file name. Jelly's own are 32 hexadecimal digits.
@@ -109,7 +118,11 @@ impl ImageStore {
     fn write(&self, tag: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.path(tag).ok_or(io::ErrorKind::InvalidInput)?;
         let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let _files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.recursive(true).create(folder)?;
+        let _turn = self.turn()?;
         if let Ok(file) = fs::File::options().append(true).open(&path)
             && file.metadata()?.len() == bytes.len() as u64
         {
@@ -131,10 +144,6 @@ impl ImageStore {
     }
 
     fn create(folder: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.recursive(true).create(folder)?;
         let partial = folder.join(format!("{}.partial", Uuid::new_v4().simple()));
         let written = (|| {
             let mut file = fs::File::create_new(&partial)?;
@@ -192,9 +201,10 @@ impl ImageStore {
                     if !self.keep(&tag, data).await.is_empty() {
                         continue;
                     }
+                    // The key can belong to a new row by now, which has another tag or no picture.
                     sqlx::query(&format!(
                         "UPDATE {name} SET data=x'',tag=?2
-                         WHERE ({key})=({values}) AND coalesce(tag,?2)=?2"
+                         WHERE ({key})=({values}) AND coalesce(tag,?2)=?2 AND length(data)>0"
                     ))
                     .bind(row)
                     .bind(tag)
@@ -279,7 +289,7 @@ impl ImageStore {
                     continue;
                 }
                 // The age comes last. A writer that reuses the file renews it before its row.
-                let _files = store.files.lock().unwrap_or_else(|e| e.into_inner());
+                let Ok(_turn) = store.turn() else { continue };
                 if is_old(&path) {
                     let _ = fs::remove_file(path);
                 }

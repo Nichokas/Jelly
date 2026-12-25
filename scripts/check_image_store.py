@@ -1,11 +1,12 @@
 """Pictures live in files beside the database, and older databases and backups still work."""
+import fcntl
 import os
 import secrets
 import shutil
 import sqlite3
 import subprocess
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 CLEAN_CACHE = '/ScheduledTasks/{}241d4fcb19a1d557ee62428e411da609'
@@ -40,9 +41,41 @@ def run(check, directory):
             db.execute('INSERT OR REPLACE INTO downloaded_images VALUES(?,?,?,?,?,?)', (movie, kind, 'remote.jpg', tag, len(data), data))
         return tag
 
+    @contextmanager
+    def locked():
+        """Holds the lock of the store as another process. `wait` returns once the server wants it."""
+        with (store / 'lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            inode = f':{os.fstat(lock.fileno()).st_ino} '
+            waits = lambda: any('->' in line and inode in line for line in Path('/proc/locks').read_text().splitlines())
+            yield lambda: until(waits), lock.close
+
     with check.server(directory, password, settings=settings) as (address, _):
         token = check.login(address, password)
         movie = check.request(address, '/Items?recursive=true&includeItemTypes=Movie', token)['Items'][0]['Id']
+
+    def sql(query, *values):
+        with closing(sqlite3.connect(database, timeout=15)) as db, db:
+            return db.execute(query, values).fetchall()
+
+    # The chapters of a video are found again while their old pictures move out. The new rows get the
+    # numbers of the old ones. The first has no picture yet, and must not get the old one.
+    def chapters(*pictures):
+        sql('DELETE FROM chapter_images')
+        for index, (tag, data) in enumerate(pictures):
+            sql("INSERT INTO chapter_images VALUES(?,?,0,'',0,0,?,NULL,?)", movie, index, tag, data)
+        return sql('SELECT rowid FROM chapter_images ORDER BY idx')
+
+    stale, other = ((secrets.token_hex(16), data) for data in (b'stale', b'other'))
+    store.mkdir(mode=0o700)
+    numbers = chapters(stale, other)
+    with locked() as (wait, release), check.server(directory, password, settings=settings):
+        wait()
+        assert chapters((None, None), other) == numbers
+        release()
+        until(lambda: sql('SELECT data FROM chapter_images WHERE idx=1') == [(b'',)])
+        assert sql('SELECT tag,data FROM chapter_images WHERE idx=0') == [(None, None)]
+    chapters()
 
     # A database from before the store holds the bytes. They move out, and clients see no change.
     poster, backdrop = draw('red'), draw('blue')
@@ -97,9 +130,22 @@ def run(check, directory):
             path.write_bytes(b'x')
         for path in (orphan, unfinished, file(tags['Primary'])):
             os.utime(path, (old, old))
-        done = check.request(address, CLEAN_CACHE.format(''), token).get('LastExecutionResult')
-        check.request(address, CLEAN_CACHE.format('Running/'), token, method='POST', status=204)
-        until(lambda: (check.request(address, CLEAN_CACHE.format(''), token).get('LastExecutionResult') or done) != done)
+
+        def clean():
+            before = check.request(address, CLEAN_CACHE.format(''), token).get('LastExecutionResult')
+            check.request(address, CLEAN_CACHE.format('Running/'), token, method='POST', status=204)
+            return lambda: until(lambda: (check.request(address, CLEAN_CACHE.format(''), token).get('LastExecutionResult') or before) != before)
+
+        # An import beside the server can decide to use an old file again.
+        with locked() as (wait, release):
+            finish = clean()
+            wait()
+            os.utime(orphan)
+            release()
+            finish()
+        assert orphan.exists() and not unfinished.exists()
+        os.utime(orphan, (old, old))
+        clean()()
         assert not orphan.exists() and not unfinished.exists() and recent.exists()
         served(address, token)
         check.request(address, '/Backup/Restore', token, data={'ArchiveFileName': backup.name}, status=204)
