@@ -1,0 +1,57 @@
+# Home Assistant, Jellyfin integration (jellyfin-apiclient-python 1.21.0)
+# Source: github.com/home-assistant/core, homeassistant/components/jellyfin; github.com/jellyfin/jellyfin-apiclient-python a8f8874, api.py
+headers={'Accept': 'application/json', 'Content-type': 'application/json', 'X-Application': 'Home Assistant/1.0', 'Accept-Charset': 'UTF-8,*', 'User-Agent': 'Home-Assistant/1.0', 'Authorization': 'MediaBrowser Client="Home%20Assistant", Device="homeassistant", DeviceId="ha-0001", Version="1.0"'}
+GET /System/Info/Public  headers={'Content-type': 'application/x-www-form-urlencoded; charset=UTF-8'}
+POST /Users/AuthenticateByName  body={"username": "viewer", "Pw": "diff-password"}  save={"token": "AccessToken"}
+headers={'Accept': 'application/json', 'Content-type': 'application/json', 'X-Application': 'Home Assistant/1.0', 'Accept-Charset': 'UTF-8,*', 'User-Agent': 'Home-Assistant/1.0', 'Authorization': 'MediaBrowser Client="Home%20Assistant", Device="homeassistant", DeviceId="ha-0001", Version="1.0", Token="@{saved|token}"'}
+GET /DisplayPreferences/usersettings?userId=@{User|viewer}&client=emby
+GET /Sessions?ControllableByUserId=@{User|viewer}
+GET /Sessions
+GET /Users/@{User|viewer}/Items
+
+# Media browser: browse_media.py:84-257, media_source.py:149-551
+GET /Users/@{User|viewer}/Items/@{CollectionFolder|Movies}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items?parentId=@{CollectionFolder|Movies}&fields=childCount
+GET /Users/@{User|viewer}/Items/@{CollectionFolder|TV Shows}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items?parentId=@{CollectionFolder|TV Shows}&fields=childCount
+GET /Users/@{User|viewer}/Items/@{Series|The Pilots}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items?parentId=@{Series|The Pilots}&fields=childCount
+GET /Users/@{User|viewer}/Items/@{Season|Season 1|The Pilots}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items?parentId=@{Season|Season 1|The Pilots}&fields=childCount
+GET /Users/@{User|viewer}/Items/@{CollectionFolder|Music}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items?parentId=@{CollectionFolder|Music}&fields=childCount
+GET /Users/@{User|viewer}/Items/@{MusicAlbum|Example Album}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items?parentId=@{MusicAlbum|Example Album}&fields=childCount
+GET /Users/@{User|viewer}/Items/@{BoxSet|River Box}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items?parentId=@{BoxSet|River Box}&fields=childCount
+GET /Users/@{User|viewer}/Items/@{Movie|Alpha River}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items/@{Episode|Pilot}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items/@{Audio|First Song}?Fields=Path%2CGenres%2CSortName%2CStudios%2CWriter%2CTaglines%2CLocalTrailerCount%2COfficialRating%2CCumulativeRunTimeTicks%2CItemCounts%2CMetascore%2CAirTime%2CDateCreated%2CPeople%2COverview%2CCriticRating%2CCriticRatingSummary%2CEtag%2CShortOverview%2CProductionLocations%2CTags%2CProviderIds%2CParentId%2CRemoteTrailers%2CSpecialEpisodeNumbers%2CMediaSources%2CVoteCount%2CRecursiveItemCount%2CPrimaryImageAspectRatio
+GET /Users/@{User|viewer}/Items?Recursive=true&ParentId=@{CollectionFolder|Movies}&IncludeItemTypes=Movie&Fields=MediaSources
+GET /Users/@{User|viewer}/Items?Recursive=true&ParentId=@{CollectionFolder|TV Shows}&IncludeItemTypes=Series
+GET /Users/@{User|viewer}/Items?Recursive=true&ParentId=@{Series|The Pilots}&IncludeItemTypes=Season
+GET /Users/@{User|viewer}/Items?Recursive=true&ParentId=@{Season|Season 1|The Pilots}&IncludeItemTypes=Episode&Fields=MediaSources
+GET /Users/@{User|viewer}/Items?Recursive=true&ParentId=@{CollectionFolder|Music}&IncludeItemTypes=MusicAlbum
+GET /Users/@{User|viewer}/Items?Recursive=true&AlbumArtistIds=@{MusicArtist|Example Artist}&IncludeItemTypes=MusicAlbum
+GET /Users/@{User|viewer}/Items?Recursive=true&ParentId=@{MusicAlbum|Example Album}&IncludeItemTypes=Audio&Fields=MediaSources
+GET /Artists/AlbumArtists?UserId=@{User|viewer}&ParentId=@{CollectionFolder|Music}
+GET /Users/@{User|viewer}/Items?searchTerm=river&Recursive=True&IncludeItemTypes=Movie&Limit=20
+GET /Users/@{User|viewer}/Items?searchTerm=pilot&Recursive=True&IncludeItemTypes=Series&Limit=20
+GET /Users/@{User|viewer}/Items?searchTerm=song&Recursive=True&Limit=20
+GET /Users/@{User|viewer}/Items?searchTerm=song&Recursive=True&IncludeItemTypes=Audio&Limit=20&ArtistIds=@{MusicArtist|Example Artist}
+GET /Items/@{Movie|Alpha River}/Images/Primary?MaxWidth=500&format=jpg&ApiKey=@{saved|token}  headers={'Authorization': None, 'Accept': '*/*', 'Content-type': None}
+GET /items/@{Movie|Alpha River}/images/Backdrop/0?MaxWidth=500&format=jpg&ApiKey=@{saved|token}  headers={'Authorization': None, 'Accept': '*/*', 'Content-type': None}
+GET /Audio/@{Audio|First Song}/universal?UserId=@{User|viewer}&DeviceId=ha-0001&MaxStreamingBitrate=140000000&ApiKey=@{saved|token}  headers={'Authorization': None, 'Accept': '*/*', 'Content-type': None}
+GET /Videos/@{Movie|The Delta Tracks}/stream?static=true&DeviceId=ha-0001&ApiKey=@{saved|token}  headers={'Authorization': None, 'Accept': '*/*', 'Content-type': None}
+
+# Remote control: media_player.py:223-288, remote.py:75
+# Not sent by the client: finds the session that the next requests control
+GET /Sessions?deviceId=fuzz-viewer  headers={'Authorization': 'MediaBrowser Client="Fuzz", Device="Loopback", DeviceId="fuzz-viewer", Version="1.0", Token="{token}"'}  save={"sess": "0.Id"}
+POST /Sessions/@{saved|sess}/Playing/Pause
+POST /Sessions/@{saved|sess}/Playing/Unpause
+POST /Sessions/@{saved|sess}/Playing/PlayPause
+POST /Sessions/@{saved|sess}/Playing/Stop
+POST /Sessions/@{saved|sess}/Playing/Seek?seekPositionTicks=10000000  body={}
+POST /Sessions/@{saved|sess}/Playing?playCommand=PlayNow&itemIds=@{Movie|Alpha River}  body={}
+POST /Sessions/@{saved|sess}/Command  body={"Name": "SetVolume", "Arguments": {"Volume": 50}}
+POST /Sessions/@{saved|sess}/Command  body={"Name": "Mute", "Arguments": null}
