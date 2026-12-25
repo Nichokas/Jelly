@@ -100,7 +100,11 @@ pub(super) fn groups(q: &Browse, page: &Page) -> bool {
     if !matches!(page, Page::Library | Page::Hints | Page::Latest) {
         return false;
     }
-    if q.hierarchy.suggestion_facets || !q.hierarchy.nodes.is_empty() || q.hierarchy.music {
+    if q.hierarchy.suggestion_facets
+        || !q.hierarchy.nodes.is_empty()
+        || q.hierarchy.music
+        || q.hierarchy.files.is_some()
+    {
         return true;
     }
     if !q.include_item_types.is_empty() {
@@ -280,6 +284,7 @@ pub(super) fn catalog(sql: &mut Sql, q: &Browse, page: &Page, user: &User) {
         if !q.hierarchy.global_suggestions && !q.requests_trailers() {
             let allowed: Vec<&'static str> = [
                 ("Movie", "Video"),
+                ("Video", "Video"),
                 ("Audio", "Audio"),
                 ("Series", "Unknown"),
                 ("Season", "Unknown"),
@@ -302,7 +307,7 @@ pub(super) fn catalog(sql: &mut Sql, q: &Browse, page: &Page, user: &User) {
             .collect();
             if allowed.is_empty() {
                 sql.push(" AND 0");
-            } else if allowed.len() < 5 {
+            } else if allowed.len() < 6 {
                 sql.push(" AND kind IN (");
                 let mut sep = sql.separated(",");
                 for kind in allowed {
@@ -319,6 +324,7 @@ pub(super) fn catalog(sql: &mut Sql, q: &Browse, page: &Page, user: &User) {
     if q.hierarchy.suggestion_facets {
         super::suggestions::append_facets(sql, q, user);
     }
+    super::files::append(sql, q, None);
     if !q.hierarchy.nodes.is_empty() {
         sql.push(
             " UNION ALL SELECT NULL,value->>'id',value->>'name',lower(value->>'name'),NULL,
@@ -363,6 +369,7 @@ pub(super) fn hydrate_catalog(sql: &mut Sql, q: &Browse, user: &User, page_ids_j
     .push("))");
     let group_kinds = selected_group_kinds(q);
     append_group_union(sql, user, &group_kinds, Some(page_ids_json), None);
+    super::files::append(sql, q, Some(page_ids_json));
     if q.hierarchy.suggestion_facets {
         super::suggestions::append_facets(sql, q, user);
     }

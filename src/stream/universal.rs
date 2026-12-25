@@ -2,7 +2,7 @@ use super::{mime, open_media, send_file};
 use crate::{ApiError, ApiResult, App};
 use axum::{
     Extension,
-    extract::{Path, Query, State},
+    extract::{Path, Query, RawQuery, State},
     http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
@@ -124,6 +124,7 @@ pub(super) async fn stream(
     Path(id): Path<String>,
     Query(mut limits): Query<Limits>,
     Query(parameters): Query<Vec<(String, String)>>,
+    RawQuery(raw): RawQuery,
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
@@ -183,6 +184,23 @@ pub(super) async fn stream(
         || limits.start_time_ticks.unwrap_or_default() != 0;
     if convert && !user.audio_transcoding {
         return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    if convert
+        && !soundtrack
+        && limits
+            .transcoding_protocol
+            .as_deref()
+            .is_some_and(|protocol| protocol.eq_ignore_ascii_case("hls"))
+    {
+        let container = limits.transcoding_container.as_deref();
+        let container = match container {
+            Some(name) if name.eq_ignore_ascii_case("mp4") => "mp4",
+            _ => "ts",
+        };
+        let mut query = parameters;
+        query.push(("SegmentContainer".into(), container.into()));
+        let raw = format!("{}&SegmentContainer={container}", raw.unwrap_or_default());
+        return crate::hls::variant(&app, &user, &id, query, &raw).await;
     }
     let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &track.path))
         .await
@@ -259,6 +277,15 @@ const EXPLICIT_MP4: Format = Format {
     mime: "video/mp4",
 };
 
+/// Wholphin asks for this when a receiver decodes AC-3.
+const MATROSKA_AC3: Format = Format {
+    containers: &["mka"],
+    codec: "ac3",
+    encoder: "ac3",
+    muxer: "matroska",
+    mime: "audio/x-matroska",
+};
+
 const FORMATS: &[Format] = &[
     Format {
         containers: &["mp3"],
@@ -293,6 +320,17 @@ const FORMATS: &[Format] = &[
         encoder: "libopus",
         muxer: "webm",
         mime: "audio/webm",
+    },
+    MATROSKA_AC3,
+    Format {
+        codec: "aac",
+        encoder: "aac",
+        ..MATROSKA_AC3
+    },
+    Format {
+        codec: "opus",
+        encoder: "libopus",
+        ..MATROSKA_AC3
     },
 ];
 
@@ -349,10 +387,16 @@ impl Plan {
                     })
             })
             .ok_or(UNSUPPORTED)?;
-        let channels = limits
-            .transcoding_audio_channels
-            .unwrap_or_else(|| audio["Channels"].as_u64().unwrap_or(2).min(2) as u32)
-            .min(limits.max_audio_channels.unwrap_or(2));
+        // The limits never add channels the file does not have.
+        let most = match format.codec {
+            "mp3" | "opus" => 2,
+            _ => 6,
+        };
+        let channels = [limits.transcoding_audio_channels, limits.max_audio_channels]
+            .into_iter()
+            .flatten()
+            .fold(audio["Channels"].as_u64().unwrap_or(2) as u32, u32::min)
+            .min(most);
         let max_rate = limits.max_audio_sample_rate.unwrap_or(48000);
         let rate = if format.codec == "opus" {
             // Opus always decodes at 48 kHz, even if the input is resampled.
@@ -362,6 +406,8 @@ impl Plan {
             48000
         } else {
             let ceiling = max_rate.min(audio["SampleRate"].as_u64().unwrap_or(48000) as u32);
+            // AC-3 has no rate below 32 kHz.
+            let ceiling = ceiling.max(if format.codec == "ac3" { 32000 } else { 0 });
             [48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000]
                 .into_iter()
                 .find(|r| *r <= ceiling)
@@ -382,7 +428,7 @@ impl Plan {
             .find(|b| *b <= bitrate.min(max))
             .ok_or(UNSUPPORTED)?;
         }
-        if !(1..=2).contains(&channels) || bitrate < 8000 {
+        if channels == 0 || bitrate < 8000 {
             return Err(UNSUPPORTED);
         }
         Ok(Self {

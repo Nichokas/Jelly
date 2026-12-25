@@ -151,7 +151,7 @@ CREATE TABLE IF NOT EXISTS entries(
     name TEXT NOT NULL COLLATE NOCASE,
     search_name TEXT NOT NULL,
     joined_name TEXT,
-    kind TEXT NOT NULL CHECK(kind IN ('Movie','Audio','Series','Season','Episode')),
+    kind TEXT NOT NULL CHECK(kind IN ('Movie','Video','Audio','Series','Season','Episode')),
     parent_id TEXT NOT NULL,
     series_id TEXT,
     season_number INTEGER,
@@ -262,11 +262,16 @@ CREATE TABLE IF NOT EXISTS library_files(
     library TEXT NOT NULL REFERENCES virtual_folders(id) ON DELETE CASCADE,
     root TEXT NOT NULL,
     parent TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('Book','Photo','PhotoAlbum')),
+    kind TEXT NOT NULL CHECK (kind IN ('Book','Photo','PhotoAlbum','Folder')),
     name TEXT NOT NULL COLLATE NOCASE,
     path TEXT NOT NULL,
+    search_name TEXT NOT NULL,
+    sort_name TEXT NOT NULL,
+    -- An album shows its first photo, whose path, size and tag these are.
+    cover TEXT,
     size INTEGER NOT NULL,
-    tag TEXT NOT NULL
+    tag TEXT NOT NULL,
+    modified INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS library_files_parent ON library_files(parent);
 CREATE INDEX IF NOT EXISTS library_files_library ON library_files(library);

@@ -61,8 +61,6 @@ fn scaled(source: u64, requested: u64, track: &Value, output: &str) -> u64 {
 }
 
 pub(super) fn bandwidth(p: &Prepared) -> u64 {
-    let video = &p.plan.video;
-    let requested = u64::from(video.bitrate);
     let audio = p.plan.audio.as_ref().map_or(0, |a| {
         let limit = p
             .params
@@ -76,6 +74,10 @@ pub(super) fn bandwidth(p: &Prepared) -> u64 {
             _ => u64::from(a.bitrate),
         }
     });
+    let Some(video) = &p.plan.video else {
+        return audio;
+    };
+    let requested = u64::from(video.bitrate);
     let container = p.media.bitrate();
     if let Some(track) = p.media.video() {
         let measured = track["BitRate"].as_u64().filter(|n| *n > 0);

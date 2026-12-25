@@ -1815,7 +1815,7 @@ enum Page {
 // on the already joined progress row.
 fn favorite_value(sql: &mut QueryBuilder<'_, Sqlite>, user: &User) {
     sql.push(
-        " CASE WHEN entry.kind IN ('Series','Season','MusicArtist','MusicAlbum','MusicGenre','Genre','Person','Studio','Playlist','BoxSet') THEN EXISTS(
+        " CASE WHEN entry.kind IN ('Series','Season','MusicArtist','MusicAlbum','MusicGenre','Genre','Person','Studio','Playlist','BoxSet','Photo','PhotoAlbum','Book') THEN EXISTS(
         SELECT 1 FROM entity_favorites ef WHERE ef.entity_id=entry.id AND ef.user_id=",
     )
     .push_bind(user.id.clone())
@@ -1826,7 +1826,7 @@ const ADDED_EXPR: &str = "CASE entry.kind
         WHEN 'Season' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.parent_id=entry.id)
         WHEN 'Series' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.series_id=entry.id)
         WHEN 'BoxSet' THEN (SELECT created FROM collections WHERE id=entry.id)
-        ELSE items.added END";
+        ELSE coalesce(items.added,(SELECT modified FROM library_files WHERE id=entry.id)) END";
 
 const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
@@ -2098,10 +2098,10 @@ fn filtered(
     sql.push(" WHERE entry.id NOT IN (SELECT alternate FROM video_versions)");
     crate::access::restrict(&mut sql, user.hidden(), "entry.id");
     if contains(&query.filters, "IsFolder") {
-        sql.push(" AND entry.kind NOT IN ('Movie','Audio','Episode')");
+        sql.push(" AND entry.kind NOT IN ('Movie','Video','Audio','Episode','Photo','Book')");
     }
     if contains(&query.filters, "IsNotFolder") {
-        sql.push(" AND entry.kind IN ('Movie','Audio','Episode')");
+        sql.push(" AND entry.kind IN ('Movie','Video','Audio','Episode','Photo','Book')");
     }
     if !query.hierarchy.global_suggestions {
         extras::restrict(&mut sql, query);
@@ -2178,6 +2178,15 @@ fn filtered(
         MOVIES | MUSIC | TV => {
             sql.push(" AND entry.parent_id=").push_bind(parent);
         }
+        _ if recursive
+            && query
+                .hierarchy
+                .files
+                .as_ref()
+                .is_some_and(|files| files.inside) =>
+        {
+            files::push_tree(&mut sql, &parent);
+        }
         _ => {
             sql.push(" AND (entry.parent_id=").push_bind(parent.clone());
             crate::environment::include_members(&mut sql, &parent, recursive);
@@ -2234,6 +2243,7 @@ fn filtered(
     if !groups {
         let allowed: Vec<&'static str> = [
             ("Movie", "Video"),
+            ("Video", "Video"),
             ("Audio", "Audio"),
             ("Series", "Unknown"),
             ("Season", "Unknown"),
@@ -2252,7 +2262,7 @@ fn filtered(
             sql.push(" AND 0");
         } else if allowed.len() == 1 {
             sql.push(" AND entry.kind=").push_bind(allowed[0]);
-        } else if allowed.len() < 5 {
+        } else if allowed.len() < 6 {
             sql.push(" AND entry.kind IN (");
             let mut sep = sql.separated(",");
             for kind in allowed {
@@ -2545,10 +2555,15 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     if user.unknown {
         query.enable_user_data = Some(false);
     }
-    if matches!(page, Page::Library | Page::Latest)
-        && let Some(result) = files::list(app, user, &query, matches!(page, Page::Latest)).await?
+    files::prepare(app, user, &mut query, &page).await?;
+    if matches!(page, Page::Latest)
+        && query
+            .hierarchy
+            .files
+            .as_ref()
+            .is_some_and(|files| files.inside)
     {
-        return Ok(Json(result));
+        return files::latest(app, user, query).await;
     }
     if matches!(page, Page::Library) {
         facets::prepare(app, user, &mut query).await?;
@@ -2734,6 +2749,11 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     // The number of parts is always sent, so this is not limited to the count fields.
     extras::counts(app, &mut items).await?;
     artwork::attach_selected(app, &mut items, query.images()).await?;
+    if query.hierarchy.files.is_some() {
+        let mut db = app.db.acquire().await?;
+        files::attach(&mut db, app, user, &mut items).await?;
+        artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
+    }
     if query.enable_user_data == Some(false) {
         for item in &mut items {
             if let Some(fields) = item.as_object_mut() {
@@ -2838,6 +2858,13 @@ fn lists_root(uri: &axum::http::Uri, query: &Browse) -> bool {
         })
 }
 
+fn names_parameter(uri: &axum::http::Uri, name: &str) -> bool {
+    uri.query().unwrap_or_default().split('&').any(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        key.eq_ignore_ascii_case(name) && !value.is_empty()
+    })
+}
+
 /// Jellyfin 12.4's `BaseItemKind` names.
 const ITEM_KINDS: [&str; 37] = [
     "AggregateFolder",
@@ -2919,6 +2946,16 @@ async fn list(
         ));
     }
     let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
+    // Asked for some types, a library looks for them in its folders unless told not to.
+    if !query.recursive
+        && !query.include_item_types.is_empty()
+        && !matches!(parent.as_str(), "" | ROOT)
+        && parent != *AGGREGATE
+        && !names_parameter(&uri, "recursive")
+        && is_library(&app, &parent).await?
+    {
+        query.recursive = true;
+    }
     if parent == ROOT || parent == *AGGREGATE {
         if !query.recursive {
             let mut items = root_folders(&app, &user).await?;
@@ -3189,21 +3226,24 @@ async fn ancestors(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Value>>> {
     let mut ancestors = Vec::new();
-    if let Some(mut file) = files::get(&app, &user, &id).await? {
-        while file.parent != file.library {
-            let Some(folder) = files::get(&app, &user, &file.parent).await? else {
-                return Err(ApiError(StatusCode::NOT_FOUND));
-            };
-            ancestors.push(folder.dto(&app));
-            file = folder;
-        }
-        if let Some(view) = crate::environment::detail(&app, &user, &file.library).await? {
-            ancestors.push(view);
+    let item = find(&app, &user, &id).await;
+    let mut above = match &item {
+        Ok(item) if item.kind == "Video" => Some(item.parent_id.clone()),
+        _ => files::get(&app, &user, &id).await?.map(|file| file.parent),
+    };
+    if above.is_some() {
+        while let Some(parent) = above.take() {
+            if let Some(folder) = files::get(&app, &user, &parent).await? {
+                ancestors.push(folder.dto(&app, &user));
+                above = Some(folder.parent);
+            } else if let Some(view) = crate::environment::detail(&app, &user, &parent).await? {
+                ancestors.push(view);
+            }
         }
         ancestors.push(root_item(&app, &user).await?.0);
         return Ok(Json(ancestors));
     }
-    let mut parent = match find(&app, &user, &id).await {
+    let mut parent = match item {
         Ok(item) => item.parent_id,
         Err(ApiError(StatusCode::NOT_FOUND))
             if music::detail(&app, &user, &id, false).await?.is_some() =>
@@ -3341,7 +3381,7 @@ async fn stored_detail(app: App, user: User, id: String) -> ApiResult<Json<Value
                 return Ok(Json(folder));
             }
             if let Some(file) = files::get(&app, &user, &id).await? {
-                return Ok(Json(file.dto(&app)));
+                return file.detail(&app, &user).await.map(Json);
             }
             if let Some(folder) = crate::environment::detail(&app, &user, &id).await?
                 && folder["Id"].as_str().is_some_and(|id| user.sees_folder(id))

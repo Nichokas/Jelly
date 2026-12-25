@@ -113,13 +113,59 @@ pub async fn discard_outdated(db: &mut SqliteConnection) -> sqlx::Result<()> {
     .fetch_one(&mut *db)
     .await?;
     if outdated {
-        sqlx::query("DROP TABLE artwork").execute(db).await?;
+        sqlx::query("DROP TABLE artwork").execute(&mut *db).await?;
     }
+    let outdated: bool = sqlx::query_scalar(
+        "SELECT count(*)>0 AND NOT max(name='search_name') FROM pragma_table_info('library_files')",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    if outdated {
+        sqlx::raw_sql("DROP VIEW active_library_files; DROP TABLE library_files;")
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Lets older `entries` tables hold the kind `Video`. A check does not change what is stored, so
+/// this follows SQLite's own recipe for it, which keeps every row, index and reference in place.
+async fn allow_videos(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    const OLD: &str = "kind IN ('Movie','Audio',";
+    let outdated: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='entries' AND instr(sql,?))",
+    )
+    .bind(OLD)
+    .fetch_one(&mut *db)
+    .await?;
+    if !outdated {
+        return Ok(());
+    }
+    let version: i64 = sqlx::query_scalar("PRAGMA schema_version")
+        .fetch_one(&mut *db)
+        .await?;
+    sqlx::query("PRAGMA writable_schema=ON")
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "UPDATE sqlite_schema SET sql=replace(sql,?,?) WHERE type='table' AND name='entries'",
+    )
+    .bind(OLD)
+    .bind("kind IN ('Movie','Video','Audio',")
+    .execute(&mut *db)
+    .await?;
+    sqlx::raw_sql(&format!(
+        "PRAGMA schema_version={}; PRAGMA writable_schema=OFF;",
+        version + 1
+    ))
+    .execute(&mut *db)
+    .await?;
     Ok(())
 }
 
 /// Prepares `entries.sort_name` for a database of any age. Older ones computed it in SQL.
 pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    allow_videos(db).await?;
     let generated: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('entries') WHERE name='sort_name' AND hidden<>0)",
     )
@@ -263,6 +309,7 @@ pub struct Roles {
     roles: HashMap<PathBuf, Role>,
     versions: Vec<(String, String)>,
     parts: Vec<(String, String, usize)>,
+    home: Vec<HomeVideos>,
 }
 
 impl Roles {
@@ -290,7 +337,7 @@ impl Roles {
         }
         let mut found = Self::default();
         for (dir, files) in directories {
-            let library = if home.iter().any(|root| dir.starts_with(root)) {
+            let library = if home.iter().any(|home| dir.starts_with(&home.root)) {
                 Some(Library::HomeVideos)
             } else {
                 naming::library(&dir)
@@ -299,7 +346,7 @@ impl Roles {
             let titles = crate::grouping::group(&dir, &names, library);
             let extras = extras.get(&dir).copied().unwrap_or_default();
             let depth = dir.components().count();
-            let root = depth < 2 || home.contains(&dir);
+            let root = depth < 2 || home.iter().any(|home| home.root == dir);
             for title in &titles {
                 let alone = titles.len() == 1 && !folders.contains(&dir);
                 let folder = name_of(&dir);
@@ -331,6 +378,7 @@ impl Roles {
                 found.link(&dir, &files, title);
             }
         }
+        found.home = home;
         Ok(found)
     }
 
@@ -375,14 +423,42 @@ impl Roles {
     }
 }
 
+/// A directory of a library that holds home videos.
+struct HomeVideos {
+    library: String,
+    root: PathBuf,
+}
+
 /// The directories of the libraries that hold home videos.
-async fn home_videos(db: &mut SqliteConnection) -> sqlx::Result<Vec<PathBuf>> {
-    let roots: Vec<String> = sqlx::query_scalar(
-        "SELECT p.value FROM virtual_folders f JOIN json_each(f.paths) p WHERE f.kind='homevideos'",
+async fn home_videos(db: &mut SqliteConnection) -> sqlx::Result<Vec<HomeVideos>> {
+    let roots: Vec<(String, String)> = sqlx::query_as(
+        "SELECT f.id,p.value FROM virtual_folders f JOIN json_each(f.paths) p
+         WHERE f.kind='homevideos' ORDER BY f.id,p.value",
     )
     .fetch_all(db)
     .await?;
-    Ok(roots.into_iter().map(PathBuf::from).collect())
+    Ok(roots
+        .into_iter()
+        .map(|(library, root)| HomeVideos {
+            library,
+            root: root.into(),
+        })
+        .collect())
+}
+
+/// Changes when a library of home videos comes, goes or moves, which gives its videos other
+/// kinds and parents.
+pub async fn home_videos_fingerprint(db: &mut SqliteConnection) -> sqlx::Result<String> {
+    let homes = home_videos(db).await?;
+    let list: Vec<_> = homes
+        .iter()
+        .map(|home| format!("{}\0{}", home.library, home.root.display()))
+        .collect();
+    Ok(
+        Uuid::new_v5(&Uuid::NAMESPACE_URL, list.join("\n").as_bytes())
+            .simple()
+            .to_string(),
+    )
 }
 
 struct Entry {
@@ -535,9 +611,19 @@ impl<'a> Batch<'a> {
     fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &Pictures<'a>) {
         let dir = path.parent().unwrap_or(Path::new(""));
         let extra = crate::extras::is_candidate(path, audio);
+        // The folder that shows a home video, which is the library itself at its top.
+        let home = self.roles.filter(|_| !audio && !extra).and_then(|roles| {
+            let home = roles.home.iter().find(|home| dir.starts_with(&home.root))?;
+            Some(crate::catalog::files::folder_id(
+                &home.library,
+                &home.root,
+                dir,
+            ))
+        });
         let place = place(dir);
         let episode = !audio
             && !extra
+            && home.is_none()
             && place.show.file_name().is_some()
             && match naming::library(path) {
                 Some(Library::Shows) => true,
@@ -586,8 +672,12 @@ impl<'a> Batch<'a> {
             let file = Entry {
                 id,
                 name: title.name,
-                kind: if audio { "Audio" } else { "Movie" },
-                parent: if audio { MUSIC } else { MOVIES }.into(),
+                kind: match (audio, &home) {
+                    (true, _) => "Audio",
+                    (false, Some(_)) => "Video",
+                    (false, None) => "Movie",
+                },
+                parent: home.unwrap_or_else(|| if audio { MUSIC } else { MOVIES }.into()),
                 series: None,
                 season: None,
                 episode: None,
@@ -595,7 +685,7 @@ impl<'a> Batch<'a> {
                 year: title.year,
             };
             let place = Subject {
-                kind: file.kind,
+                kind: if audio { "Audio" } else { "Movie" },
                 dir,
                 stem: &name,
                 mixed,
@@ -781,7 +871,7 @@ pub async fn sync(
     // The rules for names changed. Entries can move between movies and shows.
     let renamed = new_artwork.is_some()
         && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names-4:%')",
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names-5:%')",
         )
         .fetch_one(&mut *db)
         .await?;

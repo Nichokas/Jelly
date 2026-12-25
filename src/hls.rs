@@ -1,4 +1,4 @@
-//! Jellyfin's HLS video routes: master and media playlists, segments and encoding cleanup.
+//! Jellyfin's HLS routes for video and audio: master and media playlists, segments and encoding cleanup.
 mod bitrate;
 use crate::{
     ApiError, ApiResult, App,
@@ -20,6 +20,9 @@ pub fn routes() -> Router<App> {
         .route("/Videos/{itemId}/master.m3u8", get(master))
         .route("/Videos/{itemId}/main.m3u8", get(main))
         .route("/Videos/{itemId}/hls1/{playlistId}/{segment}", get(segment))
+        .route("/Audio/{itemId}/master.m3u8", get(master))
+        .route("/Audio/{itemId}/main.m3u8", get(main))
+        .route("/Audio/{itemId}/hls1/{playlistId}/{segment}", get(segment))
         .route("/Videos/ActiveEncodings", delete(stop))
 }
 
@@ -46,11 +49,16 @@ async fn prepare(
     query: Vec<(String, String)>,
 ) -> ApiResult<Prepared> {
     let encodings = app.encoder.clone().ok_or(ApiError(StatusCode::FORBIDDEN))?;
-    if !user.can_play() || !(user.video_transcoding || user.can_remux()) {
+    if !user.can_play() {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     let params = Params(query);
     let media = Media::load(app, id, params.get("MediaSourceId")).await?;
+    let denied = Err(ApiError(StatusCode::FORBIDDEN));
+    let music = media.video().is_none();
+    if !music && !(user.video_transcoding || user.can_remux()) {
+        return denied;
+    }
     let output = Output::segments(params.get("SegmentContainer"))?;
     let mut plan = Plan::configured(app, &media, &params, output).await?;
     let length = params
@@ -62,15 +70,20 @@ async fn prepare(
     let length = length.clamp(1.0, 30.0);
     let (boundaries, mux_length) = encodings.boundaries(app, &media, &mut plan, length).await?;
     // Sparse keyframes can turn a remux into a video encode.
-    if !user.video_transcoding && (!plan.video.copy || plan.audio.as_ref().is_some_and(|a| !a.copy))
-    {
-        return Err(ApiError(StatusCode::FORBIDDEN));
+    let encodes_audio = plan.audio.as_ref().is_some_and(|audio| !audio.copy);
+    let allowed = if music {
+        user.audio_transcoding || !encodes_audio
+    } else {
+        user.video_transcoding || (plan.copies_video() && !encodes_audio)
+    };
+    if !allowed {
+        return denied;
     }
     // Apply the level after keyframe analysis, which may turn a copy into an encode.
-    if !plan.video.copy
+    if let Some(video) = plan.video.as_mut().filter(|video| !video.copy)
         && let Some(level) = params.get("h264-level").and_then(|v| v.parse().ok())
     {
-        plan.video.constrain_avc_level(level);
+        video.constrain_avc_level(level);
     }
     Ok(Prepared {
         media,
@@ -101,8 +114,19 @@ async fn master(
     Query(query): Query<Vec<(String, String)>>,
     RawQuery(raw): RawQuery,
 ) -> ApiResult<Response> {
-    let prepared = prepare(&app, &user, &id, query).await?;
-    let (plan, video) = (&prepared.plan, &prepared.plan.video);
+    variant(&app, &user, &id, query, &raw.unwrap_or_default()).await
+}
+
+/// The master playlist, whose media playlist repeats the query `raw`.
+pub(crate) async fn variant(
+    app: &App,
+    user: &User,
+    id: &str,
+    query: Vec<(String, String)>,
+    raw: &str,
+) -> ApiResult<Response> {
+    let prepared = prepare(app, user, id, query).await?;
+    let plan = &prepared.plan;
     let bandwidth = bitrate::bandwidth(&prepared);
     let mut body = String::from("#EXTM3U\n");
     let mut subtitles = "";
@@ -139,15 +163,21 @@ async fn master(
         writeln!(body, "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"{name}\",DEFAULT=YES,FORCED={forced},AUTOSELECT=YES,URI=\"{owner}/Subtitles/{index}/subtitles.m3u8?segmentLength={length}{container}{key}\"").unwrap();
         subtitles = ",SUBTITLES=\"subs\"";
     }
+    let (range, picture) = plan.video.as_ref().map_or_else(Default::default, |video| {
+        (
+            format!("VIDEO-RANGE={},", video.range),
+            format!(
+                ",RESOLUTION={}x{},FRAME-RATE={}",
+                video.width,
+                video.height,
+                rate(video.frame_rate)
+            ),
+        )
+    });
     playlist(format!(
         "{body}#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},\
-         VIDEO-RANGE={},CODECS=\"{}\",RESOLUTION={}x{},FRAME-RATE={}{subtitles}\nmain.m3u8?{}\n",
-        video.range,
+         {range}CODECS=\"{}\"{picture}{subtitles}\nmain.m3u8?{raw}\n",
         plan.codecs(),
-        video.width,
-        video.height,
-        rate(video.frame_rate),
-        raw.unwrap_or_default()
     ))
 }
 

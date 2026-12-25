@@ -32,7 +32,10 @@ pub fn public_routes() -> Router<App> {
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/System/Configuration/Branding", post(update))
+        .route(
+            "/System/Configuration/Branding",
+            get(configuration).post(update),
+        )
         .route(
             "/Branding/Splashscreen",
             post(upload)

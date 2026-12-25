@@ -1,4 +1,4 @@
-//! FFmpeg video conversion. One [`Plan`] drives both progressive streams and HLS segments.
+//! FFmpeg conversion of video and audio. One [`Plan`] drives both progressive streams and HLS segments.
 mod jobs;
 pub mod settings;
 
@@ -72,7 +72,7 @@ impl Params {
     }
 }
 
-/// An indexed video file and its probed tracks, including external subtitles.
+/// An indexed video or audio file and its probed tracks, including external subtitles.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Media {
     pub id: String,
@@ -89,7 +89,7 @@ impl Media {
         let row: (String, i64, Option<i64>, String, String) = sqlx::query_as(
             "SELECT path,size,duration_ticks,streams,(SELECT json_group_array(json(stream)
                 ORDER BY stream_index) FROM subtitles WHERE owner=items.id)
-             FROM items WHERE id=? AND kind='Movie'",
+             FROM items WHERE id=? AND kind IN ('Movie','Audio')",
         )
         .bind(&id)
         .fetch_optional(&app.db)
@@ -291,7 +291,8 @@ pub enum Burn {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     settings: settings::Settings,
-    pub video: Video,
+    /// `None` for music, whose cover art is never converted.
+    pub video: Option<Video>,
     pub audio: Option<Audio>,
     pub burn: Option<Burn>,
     pub output: Output,
@@ -343,16 +344,6 @@ impl Plan {
 
     /// Builds the conversion a request asks for, remuxing tracks that already fit.
     pub fn new(media: &Media, params: &Params, output: Output) -> ApiResult<Self> {
-        let track = media.video().ok_or(BAD)?;
-        let source = track["Codec"].as_str().unwrap_or_default().to_owned();
-        let codecs = params.list("VideoCodec");
-        if !codecs.is_empty()
-            && !codecs
-                .iter()
-                .any(|codec| codec == "h264" || codec == "copy" || *codec == source)
-        {
-            return Err(BAD);
-        }
         let limit = params.number::<u64>("MaxStreamingBitrate")?;
         let audio_bitrate = params
             .number::<u32>("AudioBitRate")?
@@ -362,6 +353,35 @@ impl Plan {
                 192_000
             })
             .clamp(32_000, 640_000);
+        let auto_copy = params.flag("EnableAutoStreamCopy") != Some(false);
+        let mut audio = audio(media, params, output, audio_bitrate, auto_copy)?;
+        let settings = settings::Settings::default();
+        let Some(track) = media.video() else {
+            // Jellyfin allows 128 kbps for each channel unless the client asks for less.
+            let audio = audio.as_mut().ok_or(BAD)?;
+            if !audio.copy {
+                let asked = params.number::<u32>("AudioBitRate")?.unwrap_or(u32::MAX);
+                let limit = limit.map_or(u32::MAX, |max| max.try_into().unwrap_or(u32::MAX));
+                let most = (audio.channels * 128_000).min(640_000);
+                audio.bitrate = asked.min(limit).min(most).max(32_000);
+            }
+            return Ok(Self {
+                settings,
+                video: None,
+                audio: Some(audio.clone()),
+                burn: None,
+                output,
+            });
+        };
+        let source = track["Codec"].as_str().unwrap_or_default().to_owned();
+        let codecs = params.list("VideoCodec");
+        if !codecs.is_empty()
+            && !codecs
+                .iter()
+                .any(|codec| codec == "h264" || codec == "copy" || *codec == source)
+        {
+            return Err(BAD);
+        }
         let requested = params.number::<u64>("VideoBitRate")?;
         let cap = requested.or(limit.map(|max| max.saturating_sub(u64::from(audio_bitrate))));
         let bitrate = cap.unwrap_or(7_808_000).clamp(64_000, 200_000_000) as u32;
@@ -399,7 +419,6 @@ impl Plan {
             None
         };
         let allow = |name| params.flag(name) != Some(false);
-        let auto_copy = allow("EnableAutoStreamCopy");
         let fits = |max: Option<u32>, actual: u32| max.is_none_or(|max| actual <= max);
         let copy = auto_copy
             && allow("AllowVideoStreamCopy")
@@ -458,10 +477,9 @@ impl Plan {
                 "SDR"
             },
         };
-        let audio = audio(media, params, output, audio_bitrate, auto_copy)?;
         Ok(Self {
-            settings: settings::Settings::default(),
-            video,
+            settings,
+            video: Some(video),
             audio,
             burn,
             output,
@@ -470,13 +488,13 @@ impl Plan {
 
     /// Re-encodes the video track; used when the original keyframes cannot form segments.
     pub fn encode_video(&mut self, media: &Media) {
-        if !self.video.copy {
+        let Some(video) = self.video.as_mut().filter(|video| video.copy) else {
             return;
-        }
+        };
         let track = media.video().cloned().unwrap_or_default();
         let fps = track["AverageFrameRate"].as_f64().unwrap_or(24.0);
-        let (width, height) = fit(self.video.width, self.video.height, Some(1920), None);
-        self.video = Video {
+        let (width, height) = fit(video.width, video.height, Some(1920), None);
+        *video = Video {
             copy: false,
             codec: "h264".into(),
             width,
@@ -484,25 +502,25 @@ impl Plan {
             profile: "High".into(),
             level: level(width, height, fps),
             range: "SDR",
-            ..self.video.clone()
+            ..video.clone()
         };
     }
 
     /// The `CODECS` attribute of an HLS variant.
     pub fn codecs(&self) -> String {
-        let video = match self.video.codec.as_str() {
-            "hevc" => format!("hvc1.1.4.L{}.B0", self.video.level),
+        let video = self.video.as_ref().map(|video| match video.codec.as_str() {
+            "hevc" => format!("hvc1.1.4.L{}.B0", video.level),
             "av1" => "av01.0.08M.08".to_owned(),
             _ => {
-                let profile = match self.video.profile.to_ascii_lowercase().as_str() {
+                let profile = match video.profile.to_ascii_lowercase().as_str() {
                     "baseline" | "constrained baseline" => "42E0",
                     "main" => "4D40",
                     "high 10" => "6E00",
                     _ => "6400",
                 };
-                format!("avc1.{profile}{:02X}", self.video.level)
+                format!("avc1.{profile}{:02X}", video.level)
             }
-        };
+        });
         let audio = self.audio.as_ref().map(|audio| match audio.codec.as_str() {
             "mp3" => "mp4a.40.34",
             "ac3" => "ac-3",
@@ -511,41 +529,43 @@ impl Plan {
             "opus" => "Opus",
             _ => "mp4a.40.2",
         });
-        audio.map_or(video.clone(), |audio| format!("{video},{audio}"))
+        let codecs: Vec<String> = video.into_iter().chain(audio.map(Into::into)).collect();
+        codecs.join(",")
     }
 
     /// Arguments after the input: track maps, codecs and filters.
     fn encoding(&self, keyframes: Option<f64>) -> Vec<String> {
         let mut args: Vec<String> = Vec::new();
         let mut push = |values: &[&str]| args.extend(values.iter().map(|v| (*v).to_owned()));
-        let video = &self.video;
-        let mut chain = Vec::new();
-        if let Some(fps) = video.fps {
-            chain.push(format!("fps={fps}"));
-        }
-        if !video.copy {
-            chain.push(format!(
-                "scale={}:{}:flags=bicubic,setsar=1",
-                video.width, video.height
-            ));
-        }
-        if let Some(Burn::Text(_)) = self.burn {
-            chain.push("subtitles=burn.srt".to_owned());
-        }
-        chain.push("format=yuv420p".to_owned());
-        match self.burn {
-            Some(Burn::Image(index)) => {
-                let graph = format!(
-                    "[0:{}][0:{index}]overlay=eof_action=pass,{}[v]",
-                    video.index,
-                    chain.join(",")
-                );
-                push(&["-filter_complex", &graph, "-map", "[v]"]);
+        if let Some(video) = &self.video {
+            let mut chain = Vec::new();
+            if let Some(fps) = video.fps {
+                chain.push(format!("fps={fps}"));
             }
-            _ => {
-                push(&["-map", &format!("0:{}", video.index)]);
-                if !video.copy {
-                    push(&["-vf", &chain.join(",")]);
+            if !video.copy {
+                chain.push(format!(
+                    "scale={}:{}:flags=bicubic,setsar=1",
+                    video.width, video.height
+                ));
+            }
+            if let Some(Burn::Text(_)) = self.burn {
+                chain.push("subtitles=burn.srt".to_owned());
+            }
+            chain.push("format=yuv420p".to_owned());
+            match self.burn {
+                Some(Burn::Image(index)) => {
+                    let graph = format!(
+                        "[0:{}][0:{index}]overlay=eof_action=pass,{}[v]",
+                        video.index,
+                        chain.join(",")
+                    );
+                    push(&["-filter_complex", &graph, "-map", "[v]"]);
+                }
+                _ => {
+                    push(&["-map", &format!("0:{}", video.index)]);
+                    if !video.copy {
+                        push(&["-vf", &chain.join(",")]);
+                    }
                 }
             }
         }
@@ -557,50 +577,52 @@ impl Plan {
             &self.settings.max_muxing_queue_size.to_string(),
         ]);
         push(&["-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn"]);
-        if video.copy {
-            push(&["-c:v", "copy", "-copypriorss", "0"]);
-        } else {
-            let rate = video.bitrate.to_string();
-            let buffer = (u64::from(video.bitrate) * 2).to_string();
-            push(&[
-                "-c:v",
-                "libx264",
-                "-preset",
-                if self.settings.encoder_preset == "auto" {
-                    "veryfast"
-                } else {
-                    &self.settings.encoder_preset
-                },
-                "-crf",
-                &self.settings.h264_crf.to_string(),
-                "-maxrate",
-                &rate,
-                "-bufsize",
-                &buffer,
-                "-profile:v",
-                "high",
-                "-level:v",
-                &format!("{}.{}", video.level / 10, video.level % 10),
-                "-threads",
-                &self.settings.encoding_thread_count.max(0).to_string(),
-            ]);
-            if let Some(length) = keyframes {
+        if let Some(video) = &self.video {
+            if video.copy {
+                push(&["-c:v", "copy", "-copypriorss", "0"]);
+            } else {
+                let rate = video.bitrate.to_string();
+                let buffer = (u64::from(video.bitrate) * 2).to_string();
                 push(&[
-                    "-x264-params",
-                    "keyint=infinite:scenecut=0:open_gop=0",
-                    "-force_key_frames",
-                    &format!("expr:gte(t,n_forced*{length})"),
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    if self.settings.encoder_preset == "auto" {
+                        "veryfast"
+                    } else {
+                        &self.settings.encoder_preset
+                    },
+                    "-crf",
+                    &self.settings.h264_crf.to_string(),
+                    "-maxrate",
+                    &rate,
+                    "-bufsize",
+                    &buffer,
+                    "-profile:v",
+                    "high",
+                    "-level:v",
+                    &format!("{}.{}", video.level / 10, video.level % 10),
+                    "-threads",
+                    &self.settings.encoding_thread_count.max(0).to_string(),
                 ]);
+                if let Some(length) = keyframes {
+                    push(&[
+                        "-x264-params",
+                        "keyint=infinite:scenecut=0:open_gop=0",
+                        "-force_key_frames",
+                        &format!("expr:gte(t,n_forced*{length})"),
+                    ]);
+                }
             }
         }
         if let Some(audio) = &self.audio {
             if audio.copy {
                 push(&["-c:a", "copy", "-copypriorss", "0"]);
             } else {
-                let encoder = if audio.codec == "mp3" {
-                    "libmp3lame"
-                } else {
-                    "aac"
+                let encoder = match audio.codec.as_str() {
+                    "mp3" => "libmp3lame",
+                    "opus" => "libopus",
+                    codec => codec,
                 };
                 push(&[
                     "-c:a",
@@ -682,18 +704,28 @@ fn audio(
     let codec = if copy {
         source
     } else {
-        codecs
-            .iter()
-            .find(|codec| matches!(codec.as_str(), "aac" | "mp3"))
-            .cloned()
+        let encodes = |known: &[&str]| {
+            let found = codecs.iter().find(|codec| known.contains(&codec.as_str()));
+            found.filter(|codec| output.carries_audio(codec)).cloned()
+        };
+        encodes(&["aac", "mp3"])
+            .or_else(|| encodes(&["opus", "flac", "ac3", "eac3"]))
             .ok_or(BAD)?
     };
-    let most = if codec == "mp3" { 2 } else { 6 };
+    let most = if matches!(codec.as_str(), "mp3" | "opus") {
+        2
+    } else {
+        6
+    };
     Ok(Some(Audio {
         index: track["Index"].as_u64().ok_or(BAD)? as u32,
         channels: channels.min(limit.unwrap_or(channels)).min(most),
         bitrate: if copy {
-            track["BitRate"].as_u64().unwrap_or(128_000) as u32
+            let measured = track["BitRate"].as_u64().or_else(|| {
+                let alone = media.video().is_none();
+                alone.then(|| media.bitrate()).flatten()
+            });
+            measured.unwrap_or(128_000) as u32
         } else {
             bitrate
         },
@@ -891,7 +923,7 @@ mod tests {
             Output::Ts,
         );
         let plan = plan.unwrap();
-        assert!(plan.video.copy && plan.audio.as_ref().unwrap().copy);
+        assert!(plan.video.as_ref().unwrap().copy && plan.audio.as_ref().unwrap().copy);
         assert_eq!(plan.codecs(), "avc1.640028,mp4a.40.2");
         let capped = Plan::new(
             &media(),
@@ -899,10 +931,11 @@ mod tests {
             Output::Ts,
         );
         let capped = capped.unwrap();
-        assert!(!capped.video.copy);
-        assert_eq!((capped.video.width, capped.video.height), (960, 400));
+        let capped = capped.video.unwrap();
+        assert!(!capped.copy);
+        assert_eq!((capped.width, capped.height), (960, 400));
         let burned = Plan::new(&media(), &params("SubtitleStreamIndex=3"), Output::Ts).unwrap();
-        assert!(!burned.video.copy && burned.burn == Some(Burn::Text(3)));
+        assert!(!burned.video.unwrap().copy && burned.burn == Some(Burn::Text(3)));
         let shown = "SubtitleStreamIndex=3&SubtitleMethod=External";
         assert!(
             Plan::new(&media(), &params(shown), Output::Ts)
@@ -924,6 +957,6 @@ mod tests {
         assert_eq!(audio.bitrate, 128_000);
         assert!(Plan::new(&media(), &params("AudioStreamIndex=0"), Output::Ts).is_err());
         let split = Plan::new(&media(), &params("MaxStreamingBitrate=500000"), Output::Ts).unwrap();
-        assert_eq!(split.video.bitrate, 372_000);
+        assert_eq!(split.video.unwrap().bitrate, 372_000);
     }
 }

@@ -908,10 +908,10 @@ async fn image(
             if kind == "Primary"
                 && index == 0
                 && let Some(file) = crate::catalog::files::get(&app, &user, &owner).await?
-                && file.kind == "Photo"
+                && let Some(path) = file.picture()
             {
                 let picture = Picture {
-                    origin: Origin::Local(file.path),
+                    origin: Origin::Local(path.to_owned()),
                     tag: file.tag,
                     size: file.size as u64,
                     name: None,

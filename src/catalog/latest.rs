@@ -221,7 +221,7 @@ async fn hydrate(
     let selected = Browse {
         fields: query.fields.clone(),
         ids: ids.join(","),
-        include_item_types: "Series,Season,MusicAlbum,Movie,Episode,Audio".into(),
+        include_item_types: "Series,Season,MusicAlbum,Movie,Video,Episode,Audio".into(),
         recursive: true,
         ..Browse::default()
     };

@@ -76,6 +76,7 @@ const ENABLED: &str = "(CASE WHEN coalesce(o.kind,e.kind) IN ('Episode','Season'
         WHERE instr(i.path, p.value || '/')=1 AND f.options->>'Enabled'=1
             AND f.options->>'EnableChapterImageExtraction'=1
             AND (f.kind='unknown' OR f.kind='movies' AND coalesce(o.kind,e.kind)='Movie'
+                    OR f.kind='homevideos' AND coalesce(o.kind,e.kind)='Video'
                 OR f.kind='tvshows' AND coalesce(o.kind,e.kind)='Episode')
     ))";
 

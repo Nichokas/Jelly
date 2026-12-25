@@ -137,7 +137,7 @@ impl Limits {
 const HEAD: &str = "SELECT x.id FROM (SELECT e.id, p.doc, coalesce(o.kind,e.kind) subject,
     CASE WHEN ex.kind='Trailer' THEN 'Trailer' WHEN ex.child IS NOT NULL THEN 'Other'
         WHEN e.kind IN ('Series','Season','Episode') THEN 'Series'
-        WHEN e.kind='Audio' THEN 'Music' ELSE 'Movie' END unrated,
+        WHEN e.kind='Audio' THEN 'Music' WHEN e.kind='Video' THEN 'Other' ELSE 'Movie' END unrated,
     json_array(e.id, o.id,
         CASE WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END,
         coalesce(o.series_id,e.series_id)) chain,
@@ -153,13 +153,14 @@ static TAIL: LazyLock<String> = LazyLock::new(|| {
     format!(
         " AS doc) p) x WHERE (
     (json_type(x.doc,'$.folders')='array'
-        AND CASE x.subject WHEN 'Movie' THEN '{MOVIES}' WHEN 'Audio' THEN '{MUSIC}' ELSE '{TV}' END
+        AND CASE x.subject WHEN 'Movie' THEN '{MOVIES}' WHEN 'Video' THEN '' WHEN 'Audio' THEN '{MUSIC}' ELSE '{TV}' END
             NOT IN (SELECT value FROM json_each(x.doc,'$.folders'))
         AND NOT EXISTS(SELECT 1 FROM virtual_folders f JOIN json_each(f.paths) path
             JOIN entries m ON m.id=x.id OR m.series_id=x.id OR m.parent_id=x.id
             JOIN items i ON i.id=m.id AND instr(i.path,path.value || '/')=1
             WHERE f.id IN (SELECT value FROM json_each(x.doc,'$.folders')) AND f.options->>'Enabled'=1
             AND (f.kind='unknown' OR f.kind='movies' AND m.kind='Movie'
+                OR f.kind='homevideos' AND m.kind='Video'
                 OR f.kind='music' AND m.kind='Audio' OR f.kind='tvshows' AND m.kind='Episode')))
     OR EXISTS(SELECT 1 FROM json_each(x.chain) c JOIN facets t ON t.owner=c.value AND t.kind='Tag'
         WHERE t.entity_id IN (SELECT value FROM json_each(x.doc,'$.blocked')))

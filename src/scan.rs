@@ -166,8 +166,8 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             Ok(age) => i64::try_from(age.as_nanos())?,
             Err(before) => -i64::try_from(before.duration().as_nanos())?,
         };
-        if matches!(kind, "Image" | "Book") && !pictures_only {
-            snapshot.library_files.add(relative, kind, size, mtime_ns);
+        if matches!(kind, "Image" | "Book" | "Movie") && !pictures_only {
+            snapshot.library_files.add(path, kind, size, mtime_ns);
             if kind == "Book" {
                 continue;
             }
@@ -898,6 +898,21 @@ pub async fn scan_with_reset(
     )
     .fetch_one(&app.db)
     .await?;
+    let from_files = crate::configuration::named::dates_from_files(app)
+        .await
+        .map_err(|_| anyhow::anyhow!("cannot read the metadata configuration"))?;
+    if from_files {
+        // Older versions dated everything by the scan that found it.
+        sqlx::query(
+            "UPDATE items SET added=mtime_ns/1000000000 WHERE added>mtime_ns/1000000000
+             AND NOT EXISTS(SELECT 1 FROM settings WHERE key='dated_by_file')",
+        )
+        .execute(&app.db)
+        .await?;
+    }
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('dated_by_file','1')")
+        .execute(&app.db)
+        .await?;
     let mut snapshot = Snapshot {
         library_files: crate::catalog::files::Index::new(app).await?,
         ..Snapshot::default()
@@ -929,7 +944,8 @@ pub async fn scan_with_reset(
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
     library_files.save(app).await?;
     // Revisit existing entries once when the filename fallback changes.
-    let fingerprint = format!("jellyfin-names-4:{}", pictures.fingerprint());
+    let homes = crate::library::home_videos_fingerprint(&mut *app.db.acquire().await?).await?;
+    let fingerprint = format!("jellyfin-names-5:{}:{homes}", pictures.fingerprint());
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
             .fetch_optional(&app.db)
@@ -1094,6 +1110,15 @@ pub async fn scan_with_reset(
         has_embedded_subtitles=excluded.has_embedded_subtitles,video_streams=excluded.video_streams,
         video_width=excluded.video_width,video_height=excluded.video_height")
         .execute(&mut *tx).await?;
+    if from_files {
+        // The files read just now, new or changed. Nothing is newer than the scan.
+        sqlx::query(
+            "UPDATE items SET added=min(mtime_ns/1000000000,unixepoch())
+             WHERE id IN (SELECT id FROM scanned)",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query("DELETE FROM item_languages WHERE owner IN (SELECT id FROM scanned)")
         .execute(&mut *tx)
         .await?;
