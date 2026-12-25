@@ -667,7 +667,7 @@ pub(crate) async fn attach_selected(
         item["ImageBlurHashes"] = Value::Object(hashes);
     }
     chapters::attach(app, items).await?;
-    entities::attach(app, items).await?;
+    entities::attach(app, items, options).await?;
     for item in items.iter_mut() {
         let Some(fields) = item.as_object_mut() else {
             continue;
