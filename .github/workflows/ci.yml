@@ -250,8 +250,17 @@ jobs:
       - name: Check the viewer stayed signed in
         run: |
           curl -fsS -o /dev/null http://127.0.0.1:8096/Users/Me -H "X-Emby-Token: $VIEWER_TOKEN"
+      # Code scanning rejects http:// locations and shows only the message, so the path becomes the
+      # location and the message carries the request and the attack.
+      - name: Prepare the report for code scanning
+        if: ${{ !cancelled() }}
+        run: |
+          jq '.runs[].results[] |= (
+            .message.text = "\(.webRequest.method) \(.webRequest.target)\nAttack: \(.locations[0].properties.attack // "")\nEvidence: \(.locations[0].physicalLocation.region.snippet.text // "")\n\n\(.message.text)"
+            | .locations[].physicalLocation.artifactLocation.uri |= (sub("^https?://[^/]+/?"; "") | sub("[?#].*"; "") | if . == "" then "root" else . end)
+            | del(.webRequest, .webResponse))' "$RUNNER_TEMP/zap/zap.sarif.json" > "$RUNNER_TEMP/zap.sarif"
       - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ !cancelled() }}
         with:
-          sarif_file: ${{ runner.temp }}/zap/zap.sarif.json
+          sarif_file: ${{ runner.temp }}/zap.sarif
           category: zap
