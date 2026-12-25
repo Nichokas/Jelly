@@ -41,6 +41,7 @@ struct Snapshot {
     pictures: crate::library::Sidecars,
     nfos: crate::library::Sidecars,
     subtitles: BTreeSet<String>,
+    folders: crate::library::Folders,
     missing: HashMap<String, (i64, i64, bool)>,
     changes: crate::sessions::library::Changes,
     changed: Vec<MediaFile>,
@@ -87,6 +88,11 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
                     .file_name()
                     .to_str()
                     .is_some_and(crate::naming::ignored)
+                || (entry.file_type().is_dir()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(crate::artwork::local::is_picture_folder))
         });
     for entry in walk {
         let entry = match entry {
@@ -107,10 +113,18 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             }
             entry => entry?,
         };
+        let relative = entry.path().strip_prefix(root)?;
+        if entry.file_type().is_dir()
+            && let Some(parent) = relative.parent()
+            && !entry.file_name().to_str().is_some_and(|name| {
+                crate::extras::is_folder(name) || crate::artwork::local::is_picture_folder(name)
+            })
+        {
+            snapshot.folders.insert(parent.to_owned());
+        }
         if !entry.file_type().is_file() {
             continue;
         }
-        let relative = entry.path().strip_prefix(root)?;
         if relative.starts_with(".jelly/LiveTv/Recordings") {
             continue;
         }
@@ -121,6 +135,14 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             continue;
         };
         let container = extension.to_ascii_lowercase();
+        // Jellyfin ignores these directories, but shows the pictures right inside them.
+        let pictures_only = relative.parent().is_some_and(|dir| {
+            dir.components().any(|part| {
+                part.as_os_str()
+                    .to_str()
+                    .is_some_and(crate::artwork::local::is_picture_folder)
+            })
+        });
         let kind = match container.as_str() {
             "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "mpg" | "mpeg" | "ts"
             | "m2ts" | "ogv" | "flv" | "3gp" => "Movie",
@@ -129,26 +151,31 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             "jpg" | "jpeg" | "png" | "webp" => "Image",
             "epub" | "pdf" | "cbz" | "cbr" | "mobi" => "Book",
             "nfo" => "Nfo",
-            "srt" | "vtt" | "ass" | "ssa" => {
+            "srt" | "vtt" | "ass" | "ssa" if !pictures_only => {
                 snapshot.subtitles.insert(path.to_owned());
                 continue;
             }
             _ => continue,
         };
+        if pictures_only && kind != "Image" {
+            continue;
+        }
         let metadata = entry.metadata()?;
         let size = i64::try_from(metadata.len())?;
         let mtime_ns = match metadata.modified()?.duration_since(UNIX_EPOCH) {
             Ok(age) => i64::try_from(age.as_nanos())?,
             Err(before) => -i64::try_from(before.duration().as_nanos())?,
         };
-        if matches!(kind, "Image" | "Book") {
+        if matches!(kind, "Image" | "Book") && !pictures_only {
             snapshot.library_files.add(relative, kind, size, mtime_ns);
             if kind == "Book" {
                 continue;
             }
         }
         if kind == "Image" {
-            snapshot.pictures.add(path, size, mtime_ns);
+            if size > 0 {
+                snapshot.pictures.add(path, size, mtime_ns);
+            }
             continue;
         }
         if kind == "Nfo" {
@@ -894,6 +921,7 @@ pub async fn scan_with_reset(
         pictures,
         nfos,
         subtitles,
+        folders,
         changed,
         mut changes,
         missing,
@@ -901,7 +929,7 @@ pub async fn scan_with_reset(
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
     library_files.save(app).await?;
     // Revisit existing entries once when the filename fallback changes.
-    let fingerprint = format!("jellyfin-names:{}", pictures.fingerprint());
+    let fingerprint = format!("jellyfin-names-3:{}", pictures.fingerprint());
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
             .fetch_optional(&app.db)
@@ -912,10 +940,10 @@ pub async fn scan_with_reset(
         .fetch_optional(&app.db)
         .await?;
     let membership_changed = upgrade || stats.added > 0 || stats.removed > 0;
-    let mut sources = (reset.is_some()
+    let new_nfos = reset.is_some()
         || previous.as_ref().is_some_and(|old| old != &nfo_key)
-        || (!nfos.is_empty() && (previous.is_none() || membership_changed)))
-        .then(|| crate::metadata::Sources::new(nfos));
+        || (!nfos.is_empty() && (previous.is_none() || membership_changed));
+    let mut sources = crate::metadata::Sources::new(nfos, new_nfos || new_artwork.is_some());
     let subtitle_key = crate::subtitles::fingerprint(&subtitles);
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='subtitles'")
@@ -927,7 +955,7 @@ pub async fn scan_with_reset(
         && !upgrade_video
         && missing.is_empty()
         && new_artwork.is_none()
-        && sources.is_none()
+        && !new_nfos
         && reset_images.is_none()
     {
         return Ok(stats);
@@ -1088,13 +1116,16 @@ pub async fn scan_with_reset(
         }
         query.push(")").build().execute(&mut *tx).await?;
     }
-    if new_artwork.is_some() || stats.added > 0 || stats.removed > 0 || sources.is_some() {
-        crate::library::sync(
+    let mut roles = crate::library::Roles::default();
+    let synced = new_artwork.is_some() || stats.added > 0 || stats.removed > 0 || new_nfos;
+    if synced {
+        roles = crate::library::sync(
             &mut tx,
             &pictures,
+            &folders,
             new_artwork,
             stats.removed > 0,
-            sources.as_mut(),
+            &mut sources,
         )
         .await?;
     }
@@ -1128,7 +1159,10 @@ pub async fn scan_with_reset(
     sqlx::query("DROP TABLE temp.scanned_music")
         .execute(&mut *tx)
         .await?;
-    if membership_changed {
+    if synced {
+        roles.save(&mut tx).await?;
+    }
+    if membership_changed || synced {
         extras.sync(&mut tx).await?;
         if upgrade {
             sqlx::query("INSERT INTO settings VALUES ('extras','1')")
@@ -1138,7 +1172,7 @@ pub async fn scan_with_reset(
     }
     // `library::sync` can also move entries when only the naming rules or NFO files changed.
     crate::catalog::refresh_library_roots(&mut tx).await?;
-    if let Some(sources) = sources {
+    if synced {
         sources.apply(&mut tx, &app.media_dir, reset).await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
             .bind(nfo_key)
@@ -1152,6 +1186,7 @@ pub async fn scan_with_reset(
             .execute(&mut *tx)
             .await?;
     }
+    crate::library::settle_sort_names(&mut tx).await?;
     sqlx::query("DROP TABLE temp.scanned")
         .execute(&mut *tx)
         .await?;

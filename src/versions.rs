@@ -80,7 +80,7 @@ async fn split(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiR
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(MISSING)?;
-    sqlx::query("DELETE FROM video_versions WHERE main=?")
+    sqlx::query("DELETE FROM video_versions WHERE main=? AND NOT found")
         .bind(main)
         .execute(&mut *tx)
         .await?;
@@ -139,7 +139,7 @@ pub async fn alternates(app: &App, main: &str) -> ApiResult<Vec<String>> {
 pub async fn attach(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()> {
     let ids: Vec<_> = items
         .iter()
-        .filter(|i| i["Type"] == "Movie")
+        .filter(|i| matches!(i["Type"].as_str(), Some("Movie" | "Episode")))
         .filter_map(|i| i["Id"].as_str())
         .collect();
     if ids.is_empty()

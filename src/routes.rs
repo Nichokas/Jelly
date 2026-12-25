@@ -3,43 +3,50 @@
 //! `scripts/route_table.py` writes that table and documents its columns. `paths::canonical`
 //! attaches the matching `Route` to each request, so one place can decide what every handler
 //! would otherwise repeat. Routes of Jelly's own have no entry.
+use crate::binding::Parameter;
 use axum::http::Method;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 pub struct Route {
-    method: &'static str,
+    pub method: &'static str,
     /// The path with its parameters in braces, such as `/Items/{itemId}`.
     pub path: &'static str,
     parts: Vec<&'static str>,
+    /// The authorization policies a request must pass.
+    pub policies: Vec<&'static str>,
     /// Whether the handler acts for the account the `userId` parameter names.
     pub account: bool,
+    pub parameters: Vec<Parameter>,
 }
 
 impl Route {
     fn parse(line: &'static str) -> Self {
         let mut columns = line.split('\t');
         let mut next = || columns.next().unwrap_or_default();
-        let (method, path, _policy, account) = (next(), next(), next(), next());
+        let (method, path, policies, account) = (next(), next(), next(), next());
+        let (_body, parameters) = (next(), next());
         Self {
             method,
             path,
             parts: path.split('/').skip(1).collect(),
+            policies: policies.split(' ').collect(),
             account: account == "account",
+            parameters: parameters
+                .split(' ')
+                .filter(|text| !text.is_empty())
+                .map(Parameter::parse)
+                .collect(),
         }
     }
 
-    /// The template with the literal segments in their official case and the values of `parts`.
-    pub fn canonical(&self, parts: &[&str]) -> String {
-        fill(self.path, self, parts)
-    }
-
-    /// Whether `parts` already has every literal byte for byte.
-    pub fn is_exact(&self, parts: &[&str]) -> bool {
-        self.parts.iter().zip(parts).all(|(expected, actual)| {
-            parameter_prefix(expected)
-                .map_or(expected == actual, |prefix| actual.starts_with(prefix))
-        })
+    /// The declared parameter that fills the whole segment at `index`.
+    pub fn parameter_at(&self, index: usize) -> Option<&Parameter> {
+        let segment = self.parts.get(index)?;
+        self.parameters
+            .iter()
+            .find(|parameter| parameter.fills(segment))
     }
 
     /// The number of literal segments when `parts` matches the template, ignoring case.
@@ -70,7 +77,7 @@ fn parameter_prefix(segment: &str) -> Option<&str> {
 }
 
 /// `template` with each parameter replaced by the value it has in `parts`, matched by `source`.
-pub fn fill(template: &str, source: &Route, parts: &[&str]) -> String {
+pub fn fill(template: &str, source: &Route, parts: &[Cow<str>]) -> String {
     let mut path = String::new();
     for segment in template.split('/').skip(1) {
         path.push('/');
@@ -102,19 +109,29 @@ static ROUTES: LazyLock<Index> = LazyLock::new(|| {
     index
 });
 
+fn matching(parts: &[&str]) -> impl Iterator<Item = (usize, &'static Route)> {
+    parts
+        .first()
+        .and_then(|head| ROUTES.get(&(parts.len(), head.to_ascii_lowercase())))
+        .into_iter()
+        .flatten()
+        .filter_map(|route| Some((route.literals(parts)?, route)))
+}
+
 /// The route that answers `method` at the path split into `parts`. ASP.NET prefers the template
 /// with the most literal segments, such as `/Items/Latest` to `/Items/{itemId}`, among those that
-/// accept the method. Without one, any template of the path still gives its official spelling.
+/// accept the method.
 pub fn find(method: &Method, parts: &[&str]) -> Option<&'static Route> {
-    let head = parts.first()?.to_ascii_lowercase();
-    let method = match method.as_str() {
-        "HEAD" => "GET",
-        other => other,
-    };
-    ROUTES
-        .get(&(parts.len(), head))?
-        .iter()
-        .filter_map(|route| Some(((route.method == method, route.literals(parts)?), route)))
-        .max_by_key(|(rank, _)| *rank)
+    matching(parts)
+        .filter(|(_, route)| route.method == method.as_str())
+        .max_by_key(|(literals, _)| *literals)
         .map(|(_, route)| route)
+}
+
+/// The `Allow` header for a path whose routes accept other methods, `None` for an unknown path.
+pub fn allowed(parts: &[&str]) -> Option<String> {
+    let mut methods: Vec<_> = matching(parts).map(|(_, route)| route.method).collect();
+    methods.sort_unstable();
+    methods.dedup();
+    (!methods.is_empty()).then(|| methods.join(", "))
 }

@@ -25,7 +25,7 @@ use axum::{
     Extension, Json, Router,
     extract::{FromRequestParts, Path, Query, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::IntoResponse,
     routing::get,
 };
 use serde::Deserialize;
@@ -986,29 +986,6 @@ impl Item {
         Some(path.to_string_lossy().into_owned())
     }
 
-    /// The `SortName` Jellyfin derives for numbered items, such as `001 - 0002 - Pilot`. Jelly
-    /// sorts by the numbers themselves, so its stored name holds only the title.
-    fn numbered_sort_name(&self) -> String {
-        let number = |value: Option<i64>, width: usize| {
-            value.map_or(String::new(), |n| format!("{n:0width$} - "))
-        };
-        match self.kind.as_str() {
-            _ if self.extra_kind.is_some() => self.sort_name.clone(),
-            "Audio" => {
-                let tag = |key: &str| self.music.as_ref().and_then(|music| music[key].as_i64());
-                let (disc, track) = (tag("ParentIndexNumber"), tag("IndexNumber"));
-                number(disc, 4) + &number(track, 4) + &self.name
-            }
-            "Episode" => {
-                number(self.season_number, 3) + &number(self.episode_number, 4) + &self.name
-            }
-            "Season" => self
-                .season_number
-                .map_or_else(|| self.sort_name.clone(), |n| format!("{n:04}")),
-            _ => self.sort_name.clone(),
-        }
-    }
-
     /// A season whose episodes sit directly in the show's folder has no directory of its own.
     fn lacks_directory(&self) -> bool {
         self.kind == "Season"
@@ -1037,8 +1014,11 @@ impl Item {
         if wants("DateCreated") {
             dto["DateCreated"] = self.date_created();
         }
+        if wants("Settings") && dto["SortName"].is_string() {
+            dto["ForcedSortName"] = dto["SortName"].clone();
+        }
         if wants("SortName") {
-            dto["SortName"] = json!(self.numbered_sort_name());
+            dto["SortName"] = json!(self.sort_name);
         }
         if wants("ExternalUrls") && dto.get("ExternalUrls").is_none() {
             let imdb = dto["ProviderIds"]["Imdb"].as_str();
@@ -1508,7 +1488,7 @@ struct Browse {
     enable_images: Option<bool>,
     #[serde(alias = "EnableImageTypes")]
     enable_image_types: String,
-    #[serde(alias = "ImageTypeLimit")]
+    #[serde(deserialize_with = "at_least_zero", alias = "ImageTypeLimit")]
     image_type_limit: Option<u32>,
     #[serde(alias = "IncludeMedia")]
     include_media: Option<bool>,
@@ -1559,9 +1539,9 @@ struct Browse {
     start_item_id: String,
     #[serde(alias = "IsMissing")]
     is_missing: Option<bool>,
-    #[serde(alias = "StartIndex")]
+    #[serde(deserialize_with = "from_zero", alias = "StartIndex")]
     start_index: u32,
-    #[serde(alias = "Limit")]
+    #[serde(deserialize_with = "positive", alias = "Limit")]
     limit: Option<u32>,
     #[serde(alias = "SearchTerm")]
     search_term: String,
@@ -1577,7 +1557,7 @@ struct Browse {
     series_id: String,
     #[serde(alias = "SeasonId")]
     season_id: String,
-    #[serde(alias = "Season")]
+    #[serde(deserialize_with = "positive", alias = "Season")]
     season: Option<u32>,
     #[serde(alias = "IsSpecialSeason")]
     is_special_season: Option<bool>,
@@ -1674,7 +1654,7 @@ impl Browse {
         }
     }
 
-    fn sort_column(&self, key: &str, has_track_numbers: bool) -> &'static str {
+    fn sort_column(&self, key: &str) -> &'static str {
         match key.trim().to_ascii_lowercase().as_str() {
             "datecreated" => ADDED_EXPR,
             "dateplayed" => "last_played",
@@ -1714,66 +1694,11 @@ impl Browse {
             "indexnumber" => {
                 "coalesce(entry.episode_number,entry.season_number,(SELECT track FROM music_tracks WHERE item_id=entry.id))"
             }
-            "sortname" | ""
-                if self.include_item_types.eq_ignore_ascii_case("Audio")
-                    || (!self.albums.is_empty() || !self.album_ids.is_empty())
-                        && self.include_item_types.is_empty() =>
-            {
-                if !has_track_numbers {
-                    "entry.sort_name"
-                } else {
-                    "(SELECT CASE WHEN disc IS NULL AND track IS NULL THEN entry.sort_name ELSE
-                    CASE WHEN disc IS NULL THEN '' ELSE printf('%04d ',disc) END ||
-                    CASE WHEN track IS NULL THEN '' ELSE printf('%04d ',track) END ||
-                    entry.sort_name END FROM music_tracks WHERE item_id=entry.id)"
-                }
-            }
-            // Jellyfin sorts an episode as "season - episode - name", padded.
-            "sortname" | "" if !self.hierarchy.nodes.is_empty() || self.hierarchy.music => {
-                if self.parent_id.replace('-', "").eq_ignore_ascii_case(MOVIES) {
-                    "entry.sort_name"
-                } else if !has_track_numbers {
-                    "CASE entry.kind WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
-                    WHEN 'Season' THEN printf('%04d',entry.season_number)
-                    ELSE entry.sort_name END"
-                } else {
-                    "CASE entry.kind WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
-                    WHEN 'Season' THEN printf('%04d',entry.season_number)
-                    WHEN 'Audio' THEN coalesce((SELECT CASE WHEN disc IS NULL THEN '' ELSE printf('%04d - ',disc) END ||
-                    CASE WHEN track IS NULL THEN '' ELSE printf('%04d - ',track) END FROM music_tracks WHERE item_id=entry.id),'')||entry.sort_name
-                    ELSE entry.sort_name END"
-                }
-            }
-            _ if self.sort_by.is_empty() => {
-                if self.include_item_types.eq_ignore_ascii_case("Episode") {
-                    "printf('%03d - %04d - ', coalesce(entry.season_number,0), coalesce(entry.episode_number,0)) || entry.sort_name"
-                } else if !self.allows_type("Episode")
-                    || self.parent_id.replace('-', "").eq_ignore_ascii_case(MOVIES)
-                    || self.parent_id.replace('-', "").eq_ignore_ascii_case(MUSIC)
-                {
-                    "entry.sort_name"
-                } else {
-                    "CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',
-                    coalesce(entry.season_number,0),coalesce(entry.episode_number,0)) || entry.sort_name
-                    ELSE entry.sort_name END"
-                }
-            }
             _ => "entry.sort_name",
         }
     }
 
-    fn needs_track_number_check(&self) -> bool {
-        self.sort_by
-            .split(',')
-            .any(|k| matches!(k.trim().to_ascii_lowercase().as_str(), "sortname" | ""))
-            && (self.include_item_types.eq_ignore_ascii_case("Audio")
-                || (!self.albums.is_empty() || !self.album_ids.is_empty())
-                    && self.include_item_types.is_empty()
-                || ((!self.hierarchy.nodes.is_empty() || self.hierarchy.music)
-                    && !self.parent_id.replace('-', "").eq_ignore_ascii_case(MOVIES)))
-    }
-
-    fn ordering(&self, has_track_numbers: bool) -> String {
+    fn ordering(&self) -> String {
         let mut directions = self.sort_order.split(',');
         // Jellyfin 12.4 ignores sortOrder unless sortBy names an order.
         let first = if self.sort_by.is_empty() {
@@ -1788,7 +1713,7 @@ impl Browse {
             } else {
                 directions.next().unwrap_or(first)
             };
-            let column = self.sort_column(key, has_track_numbers);
+            let column = self.sort_column(key);
             order.push(if direction.trim().eq_ignore_ascii_case("Descending") {
                 format!("{column} DESC")
             } else {
@@ -1796,12 +1721,15 @@ impl Browse {
             });
         }
         if self.sort_by.is_empty()
-            || self.sort_column(
-                self.sort_by.split(',').next().unwrap_or_default(),
-                has_track_numbers,
-            ) == "entry.sort_name"
+            || self.sort_column(self.sort_by.split(',').next().unwrap_or_default())
+                == "entry.sort_name"
         {
-            order.push("entry.name".to_owned());
+            let tie = if first.trim().eq_ignore_ascii_case("Descending") {
+                "entry.name DESC"
+            } else {
+                "entry.name"
+            };
+            order.push(tie.to_owned());
         }
         order.join(", ")
     }
@@ -1845,93 +1773,32 @@ impl Browse {
 }
 
 impl FromRequestParts<App> for Browse {
-    type Rejection = Response;
+    type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &App) -> Reply<Self> {
-        if let Ok(Query(query)) = Query::try_from_uri(&parts.uri) {
-            return Ok(query);
-        }
-        let bad_query = |_| ApiError(StatusCode::BAD_REQUEST);
-        let Query(pairs) =
-            Query::<Vec<(String, String)>>::try_from_uri(&parts.uri).map_err(bad_query)?;
-        let mut merged = std::collections::BTreeMap::<String, String>::new();
-        for (key, value) in pairs {
-            // Jellyfin 12.4 ignores a negative page window.
-            if matches!(key.to_ascii_lowercase().as_str(), "startindex" | "limit")
-                && value.parse::<i64>().is_ok_and(|number| number < 0)
-            {
-                continue;
-            }
-            if let Some(existing) = merged.get_mut(&key) {
-                if !matches!(
-                    key.to_ascii_lowercase().as_str(),
-                    "fields"
-                        | "includeitemtypes"
-                        | "excludeitemtypes"
-                        | "mediatypes"
-                        | "type"
-                        | "mediatype"
-                        | "subtitlelanguages"
-                        | "audiolanguages"
-                        | "filters"
-                        | "sortby"
-                        | "sortorder"
-                        | "ids"
-                        | "excludeitemids"
-                        | "genres"
-                        | "genreids"
-                        | "artists"
-                        | "artistids"
-                        | "excludeartistids"
-                        | "albumartistids"
-                        | "contributingartistids"
-                        | "albums"
-                        | "albumids"
-                        | "studios"
-                        | "studioids"
-                        | "tags"
-                        | "years"
-                        | "officialratings"
-                        | "personids"
-                        | "persontypes"
-                        | "excludepersontypes"
-                        | "enableimagetypes"
-                ) {
-                    return Err(ApiError(StatusCode::BAD_REQUEST).into());
-                }
-                existing.push(
-                    if matches!(
-                        key.to_ascii_lowercase().as_str(),
-                        "genres" | "artists" | "albums" | "studios" | "tags" | "officialratings"
-                    ) {
-                        '|'
-                    } else {
-                        ','
-                    },
-                );
-                existing.push_str(&value);
-            } else {
-                merged.insert(key, value);
-            }
-        }
-        let parse = |pairs: &[(&String, &String)]| {
-            serde_urlencoded::to_string(pairs)
-                .ok()
-                .and_then(|encoded| serde_urlencoded::from_str::<Browse>(&encoded).ok())
-        };
-        let pairs: Vec<_> = merged.iter().collect();
-        if let Some(query) = parse(&pairs) {
-            return Ok(query);
-        }
-        // Name the first parameter that fails on its own, as ASP.NET model binding does.
-        Err(pairs
-            .iter()
-            .find(|pair| parse(std::slice::from_ref(pair)).is_none())
-            .map_or_else(
-                || ApiError(StatusCode::BAD_REQUEST).into_response(),
-                |(key, value)| crate::validation_error(key, value),
-            ))
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &App,
+    ) -> ApiResult<Self> {
+        Query::try_from_uri(&parts.uri)
+            .map(|Query(query)| query)
+            .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
     }
+}
+
+/// A page window or number that Jellyfin 12.4 ignores when it is negative.
+pub(crate) fn positive<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<u32>, D::Error> {
+    i64::deserialize(value).map(|number| u32::try_from(number).ok())
+}
+
+fn from_zero<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u32, D::Error> {
+    positive(value).map(Option::unwrap_or_default)
+}
+
+/// A limit on the images of one type, where a negative one leaves none.
+fn at_least_zero<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Error> {
+    from_zero(value).map(Some)
 }
 
 enum Page {
@@ -2419,7 +2286,7 @@ fn filtered(
         let range = if query.hierarchy.nodes.is_empty() {
             "entry.name"
         } else {
-            query.sort_column("sortname", true)
+            query.sort_column("sortname")
         };
         name_filters(&mut sql, query, range, "entry.name");
     }
@@ -2734,17 +2601,6 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             Vec::new()
         } else {
             let (needs_items, needs_metadata, needs_progress) = query.sort_join_needs(&page);
-            let has_track_numbers = if matches!(page, Page::Library)
-                && query.needs_track_number_check()
-            {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM music_tracks WHERE disc IS NOT NULL OR track IS NOT NULL)",
-                )
-                .fetch_one(&mut *tx)
-                .await?
-            } else {
-                true
-            };
             let projection = if anchored || two_phase {
                 Projection::PageIds {
                     needs_items,
@@ -2789,7 +2645,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
                     &order
                 }
                 Page::Library => {
-                    order = query.ordering(has_track_numbers);
+                    order = query.ordering();
                     &order
                 }
             };
@@ -3157,9 +3013,6 @@ async fn hints(
     Extension(user): Extension<User>,
     query: Browse,
 ) -> Reply<Json<Value>> {
-    if query.search_term.trim().is_empty() {
-        return Err(crate::required_error("searchTerm"));
-    }
     Ok(browse(&app, &user, query, Page::Hints).await?)
 }
 
@@ -3243,6 +3096,62 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     }
     episode_counts(&mut db, user, std::slice::from_mut(&mut item)).await?;
     Ok(item)
+}
+
+/// The kind of the item an ID names, when the account may see it. Jellyfin 12.4 keeps every kind
+/// in one table, so a route that takes an item accepts folders, genres and playlists alike.
+pub(crate) async fn item_kind(app: &App, user: &User, id: &str) -> ApiResult<Option<String>> {
+    let id = id.replace('-', "").to_ascii_lowercase();
+    let fixed = match id.as_str() {
+        ROOT => Some("UserRootFolder"),
+        playlists::FOLDER => Some("UserView"),
+        MOVIES | MUSIC | TV | collections::FOLDER => {
+            return Ok(user.sees_folder(&id).then(|| "CollectionFolder".into()));
+        }
+        id if id == *AGGREGATE => Some("AggregateFolder"),
+        id if id == *MANUAL_PLAYLISTS => Some("ManualPlaylistsFolder"),
+        _ => None,
+    };
+    if let Some(kind) = fixed {
+        return Ok(Some(kind.into()));
+    }
+    let mut entry = QueryBuilder::new("SELECT kind FROM entries WHERE id=");
+    entry.push_bind(&id);
+    crate::access::restrict(&mut entry, user.hidden(), "id");
+    let stored: Option<String> = entry.build_query_scalar().fetch_optional(&app.db).await?;
+    if stored.is_some() {
+        return Ok(stored);
+    }
+    if let Some(file) = files::get(app, user, &id).await? {
+        return Ok(Some(file.kind));
+    }
+    if crate::environment::detail(app, user, &id).await?.is_some() {
+        return Ok(user.sees_folder(&id).then(|| "CollectionFolder".into()));
+    }
+    if playlists::favorite_data(app, user, &id).await?.is_some() {
+        return Ok(Some("Playlist".into()));
+    }
+    if collections::detail(app, user, &id).await?.is_some() {
+        return Ok(Some("BoxSet".into()));
+    }
+    let derived = id.as_bytes().get(12) == Some(&b'5');
+    if derived {
+        let roots = hierarchy::roots(app, Some(user)).await?;
+        if roots.iter().any(|node| node["id"] == id) {
+            return Ok(Some("Folder".into()));
+        }
+        if years::names(app, user, &id).await? {
+            return Ok(Some("Year".into()));
+        }
+    }
+    if let Some(kind) = music::kind(app, user, &id).await? {
+        return Ok(Some(kind));
+    }
+    if let Some(kind) = facets::kind(app, user, &id).await? {
+        return Ok(Some(kind));
+    }
+    let live = crate::livetv::item(app, user, &id).await?;
+    Ok(live.and_then(|entry| entry["Type"].as_str().map(str::to_owned)))
 }
 
 /// The fields a detail only carries for a known user.
@@ -3484,7 +3393,11 @@ pub(crate) async fn entity_user_data(app: &App, user: &User, id: &str) -> ApiRes
     if let Some(data) = collections::favorite_data(app, user, id).await? {
         return Ok(data);
     }
-    facets::favorite_data(app, user, id)
+    if let Some(data) = facets::favorite_data(app, user, id).await? {
+        return Ok(data);
+    }
+    item_kind(app, user, id)
         .await?
+        .map(|_| blank_user_data(&id.replace('-', "")))
         .ok_or(ApiError(StatusCode::NOT_FOUND))
 }

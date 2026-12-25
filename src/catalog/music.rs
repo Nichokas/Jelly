@@ -30,7 +30,8 @@ pub(super) fn routes() -> Router<App> {
         .route("/Songs/{id}/InstantMix", get(mix))
         .route("/Items/{id}/InstantMix", get(mix))
         .route("/MusicGenres/{name}/InstantMix", get(genre_mix))
-        .route("/MusicGenres/InstantMix", get(genre_mix_id))
+        .route("/MusicGenres/InstantMix", get(mix_by_id))
+        .route("/Artists/InstantMix", get(mix_by_id))
 }
 
 // One membership per track and entity, even when both artist tags are identical. Artists,
@@ -827,6 +828,14 @@ async fn lookup(
         .ok_or(NOT_FOUND)
 }
 
+pub(super) async fn kind(app: &App, user: &User, id: &str) -> ApiResult<Option<String>> {
+    match lookup(app, user, id, "", false).await {
+        Ok((_, kind)) => Ok(Some(kind)),
+        Err(ApiError(StatusCode::NOT_FOUND)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 async fn named(
     State(app): State<App>,
     Extension(user): Extension<User>,
@@ -943,21 +952,20 @@ async fn mix(
     Path(id): Path<String>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
-    // All four routes use the seed's actual type, even when it differs from the URL.
-    match lookup(&app, &user, &id, "", false).await {
-        Ok(seed) => instant(&app, &user, seed, q).await,
-        Err(ApiError(StatusCode::NOT_FOUND)) => {
-            let mut video = QueryBuilder::new(
-                "SELECT 1 FROM entries WHERE kind IN ('Movie','Episode','Series') AND id=",
-            );
-            video.push_bind(id.replace('-', "").to_ascii_lowercase());
-            crate::access::restrict(&mut video, user.hidden(), "id");
-            if video.build().fetch_optional(&app.db).await?.is_some() {
-                return Ok(no_items());
-            }
-            playlists::mix_from_item(&app, &user, &id, q).await
-        }
-        Err(error) => Err(error),
+    seeded(&app, &user, &id, q).await
+}
+
+/// All routes use the seed's actual kind, even when it differs from the URL.
+async fn seeded(app: &App, user: &User, id: &str, q: Browse) -> ApiResult<Json<Value>> {
+    match lookup(app, user, id, "", false).await {
+        Ok(seed) => return instant(app, user, seed, q).await,
+        Err(ApiError(StatusCode::NOT_FOUND)) => {}
+        Err(error) => return Err(error),
+    }
+    match super::item_kind(app, user, id).await?.as_deref() {
+        Some("Playlist") => playlists::mix_from_item(app, user, id, q).await,
+        Some(_) => Ok(no_items()),
+        None => Err(NOT_FOUND),
     }
 }
 
@@ -967,20 +975,21 @@ async fn genre_mix(
     Path(name): Path<String>,
     q: Browse,
 ) -> ApiResult<Json<Value>> {
-    let seed = lookup(&app, &user, &name, GENRE, true).await?;
-    instant(&app, &user, seed, q).await
+    match lookup(&app, &user, &name, GENRE, true).await {
+        Ok(seed) => instant(&app, &user, seed, q).await,
+        Err(ApiError(StatusCode::NOT_FOUND)) => Ok(no_items()),
+        Err(error) => Err(error),
+    }
 }
 
-async fn genre_mix_id(
+/// `/Artists/InstantMix` and `/MusicGenres/InstantMix`, which name the seed in `id`.
+async fn mix_by_id(
     State(app): State<App>,
     Extension(user): Extension<User>,
     q: Browse,
-) -> crate::Reply<Json<Value>> {
-    if q.id.is_empty() {
-        return Err(crate::required_error("id"));
-    }
-    let seed = lookup(&app, &user, &q.id, GENRE, false).await?;
-    Ok(instant(&app, &user, seed, q).await?)
+) -> ApiResult<Json<Value>> {
+    let id = q.id.clone();
+    seeded(&app, &user, &id, q).await
 }
 
 async fn instant(

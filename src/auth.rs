@@ -575,6 +575,7 @@ pub fn public_routes() -> Router<App> {
     let authenticate = post(login).layer(DefaultBodyLimit::max(16 * 1024));
     Router::new()
         .route("/Users/AuthenticateByName", authenticate)
+        .route("/Users/{userId}/Authenticate", post(login_by_id))
         .merge(users::public_routes())
         .merge(quick_connect::public_routes())
 }
@@ -724,11 +725,54 @@ fn header_parameter<'header>(
         })
 }
 
+#[derive(Deserialize)]
+struct Password {
+    pw: String,
+}
+
+/// The obsolete `POST /Users/{userId}/Authenticate?pw=`.
+async fn login_by_id(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(Password { pw }): Query<Password>,
+) -> ApiResult<Response> {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await?;
+    match name {
+        Some(username) => {
+            sign_in(
+                app,
+                peer,
+                headers,
+                Credentials {
+                    username: Some(username),
+                    pw,
+                },
+            )
+            .await
+        }
+        None => Ok(crate::not_found("User not found")),
+    }
+}
+
 async fn login(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
+) -> ApiResult<Response> {
+    sign_in(app, peer, headers, credentials).await
+}
+
+async fn sign_in(
+    app: App,
+    peer: SocketAddr,
+    headers: HeaderMap,
+    credentials: Credentials,
 ) -> ApiResult<Response> {
     let Some(username) = credentials.username.filter(|name| !name.is_empty()) else {
         return Ok(crate::exception(StatusCode::BAD_REQUEST));
@@ -968,7 +1012,7 @@ fn public_media(request: &Request) -> bool {
     }
     let path: Vec<&str> = request.uri().path().split('/').skip(1).collect();
     match path.as_slice() {
-        ["UserImage"] | ["Users", _, "Images", "Primary"] => true,
+        ["UserImage"] => true,
         [
             "Items" | "Artists" | "Genres" | "MusicGenres" | "Persons" | "Studios",
             _,
@@ -988,7 +1032,7 @@ fn public_media(request: &Request) -> bool {
 }
 
 async fn as_guest(mut request: Request, next: Next) -> ApiResult<Response> {
-    if let Some(response) = crate::validation::validate_identifiers(&request) {
+    if let Some(response) = crate::binding::rejected(&request) {
         return Ok(response);
     }
     request.extensions_mut().insert(User::guest());
@@ -1035,6 +1079,25 @@ async fn acting_account(
     }
 }
 
+/// The parent of a list on these routes must exist: Jellyfin 12.4 throws an argument error
+/// (400) for an unknown `parentId`. Other lists ignore it or come back empty.
+fn checked_parent(route: &Route, request: &Request) -> Option<String> {
+    let checked = matches!(
+        route.path,
+        "/Artists"
+            | "/Artists/AlbumArtists"
+            | "/Genres"
+            | "/Items"
+            | "/Items/Filters"
+            | "/MusicGenres"
+            | "/Studios"
+            | "/Years"
+    );
+    checked
+        .then(|| crate::binding::query_value(request, "parentId"))
+        .flatten()
+}
+
 pub async fn require(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1078,7 +1141,7 @@ pub async fn require(
         if public_media(&request) {
             return as_guest(request, next).await;
         }
-        return Err(ApiError(StatusCode::UNAUTHORIZED));
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
     };
     let token = match &credential {
         Credential::Token(key) => Some(AccessToken(key.clone())),
@@ -1113,7 +1176,7 @@ pub async fn require(
             if public_media(&request) {
                 return as_guest(request, next).await;
             }
-            return Err(ApiError(StatusCode::UNAUTHORIZED));
+            return Ok(StatusCode::UNAUTHORIZED.into_response());
         };
         user.hidden = user.limits.document(&app.db).await?;
         let stale = user.stale;
@@ -1143,15 +1206,7 @@ pub async fn require(
             .await?
             .is_some_and(|file| file.kind == "Photo")
     {
-        return Err(ApiError(StatusCode::UNAUTHORIZED));
-    }
-    // `EnableLiveTvAccess` covers every Live TV route, as in Jellyfin.
-    if path
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/LiveTv/"))
-        && !user.watches_live_tv(&app)
-    {
-        return Err(ApiError(StatusCode::FORBIDDEN));
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
     }
     if stale {
         sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
@@ -1160,17 +1215,17 @@ pub async fn require(
             .await?;
         app.auth_cache.touch(is_asset, digest, now);
     }
-    // ASP.NET authorizes before model binding, so the download policy outranks a bad ID.
-    let download_denied = !user.can_download(&app)
-        && path.starts_with("/Items/")
-        && (path.ends_with("/Download") || path.ends_with("/File"));
-    if !download_denied && let Some(response) = crate::validation::validate_identifiers(&request) {
+    // ASP.NET authorizes before it reports a parameter that did not bind.
+    let route = request.extensions().get::<&'static Route>().copied();
+    if route.is_some_and(|route| !user.passes(&app, route)) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    if let Some(response) = crate::binding::rejected(&request) {
         return Ok(response);
     }
-    let route = request.extensions().get::<&'static Route>().copied();
     let user = match route.filter(|route| route.account) {
         Some(route) => {
-            let id = crate::validation::query_value(&request, "userId");
+            let id = crate::binding::query_value(&request, "userId");
             match acting_account(&app, user, route, id).await {
                 Ok(user) => user,
                 Err(response) => return Ok(response),
@@ -1181,7 +1236,7 @@ pub async fn require(
     if let Some(item) = crate::access::path_item(path) {
         crate::access::check(&app.db, user.hidden(), &item).await?;
     }
-    if let Some(parent) = crate::validation::checked_parent(&request)
+    if let Some(parent) = route.and_then(|route| checked_parent(route, &request))
         && !crate::catalog::known_parent(&app, &parent).await?
     {
         return Ok(crate::exception(StatusCode::BAD_REQUEST));
@@ -1265,6 +1320,25 @@ impl User {
     /// first account is always an administrator; Jelly's operator may at least rescan.
     pub fn can_scan(&self, app: &App) -> bool {
         self.operator || self.is_admin(app)
+    }
+
+    /// Whether the account passes the authorization policies Jellyfin 12.4 puts on a route.
+    fn passes(&self, app: &App, route: &Route) -> bool {
+        route.policies.iter().all(|policy| match *policy {
+            // The operator may rescan without being an administrator.
+            "RequiresElevation" if route.path == "/Library/Refresh" => self.can_scan(app),
+            "RequiresElevation" | "FirstTimeSetupOrElevated" => self.is_admin(app),
+            "CollectionManagement" => self.manages_collections(app),
+            "Download" => self.can_download(app),
+            "LiveTvAccess" => self.watches_live_tv(app),
+            "LiveTvManagement" => self.manages_live_tv(app),
+            "LyricManagement" => self.manages_lyrics(app),
+            "SubtitleManagement" => self.manages_subtitles(app),
+            "SyncPlayHasAccess" | "SyncPlayJoinGroup" => self.sync_play(app).0,
+            "SyncPlayCreateGroup" => self.sync_play(app).1,
+            // Any account. The handlers check `SyncPlayIsInGroup` and local access themselves.
+            _ => true,
+        })
     }
 
     pub fn is_admin(&self, app: &App) -> bool {

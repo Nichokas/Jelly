@@ -171,6 +171,11 @@ async fn answer(
     };
     let item = match catalog::find(app, &user, id).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
+            // Jellyfin 12.4 fails to cast an item without media sources.
+            let kind = catalog::item_kind(app, &user, id).await?;
+            if kind.is_some_and(|kind| !matches!(kind.as_str(), "LiveTvChannel" | "Video")) {
+                return Err(crate::exception(StatusCode::BAD_REQUEST));
+            }
             if user.watches_live_tv(app) {
                 let live =
                     match crate::livetv::channel_sources(app, id, ask.source.as_deref()).await {
@@ -191,13 +196,7 @@ async fn answer(
                     }
                 }
             }
-            // A genre, person or year is an item without media sources.
-            let known = crate::artwork::owner_name(app, id).await?.is_some();
-            return Err(if known {
-                crate::exception(StatusCode::BAD_REQUEST)
-            } else {
-                ApiError(StatusCode::NOT_FOUND).into()
-            });
+            return Err(ApiError(StatusCode::NOT_FOUND).into());
         }
         result => result?,
     };

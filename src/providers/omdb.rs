@@ -276,7 +276,9 @@ pub(super) async fn apply(app: &App, remote: &Remote, owner: &str, imdb: &str) -
                 .fetch_optional(&mut *tx)
                 .await?;
         // Scans keep `manual` metadata, like an edit.
-        let fingerprint = fingerprint.unwrap_or_else(|| "manual".into());
+        let fingerprint = fingerprint
+            .filter(|tag| !tag.starts_with(metadata::PATH))
+            .unwrap_or_else(|| "manual".into());
         metadata::store(&mut tx, owner, &fingerprint, &item.fallback, details).await?;
         checked(&mut tx, owner, CHECK, &format!("{fingerprint}:{imdb}")).await?;
     }

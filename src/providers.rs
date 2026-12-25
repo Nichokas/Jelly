@@ -83,14 +83,14 @@ CREATE VIEW preferred_downloads AS
            AND NOT EXISTS(SELECT 1 FROM artwork a WHERE a.owner=d.owner AND a.image_type='Primary'))
        OR NOT EXISTS(SELECT 1 FROM episode_placeholders p WHERE p.owner=d.owner);
 CREATE VIEW catalog_images AS
-    SELECT owner,image_type,path,tag,size,1 AS downloaded FROM preferred_downloads
+    SELECT owner,image_type,path,tag,size,1 AS downloaded,0 AS position FROM preferred_downloads
     UNION ALL
-    SELECT owner,image_type,path,tag,size,0 FROM artwork a
+    SELECT owner,image_type,path,tag,size,0,position FROM artwork a
     WHERE NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=a.owner AND d.image_type=a.image_type)
     UNION ALL
-    SELECT entity_id,image_type,path,tag,size,3 FROM entity_images
+    SELECT entity_id,image_type,path,tag,size,3,0 FROM entity_images
     UNION ALL
-    SELECT x.owner,'Primary','extracted.jpg',x.tag,length(x.data),4 FROM extracted_images x
+    SELECT x.owner,'Primary','extracted.jpg',x.tag,length(x.data),4,0 FROM extracted_images x
     WHERE NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=x.owner AND a.image_type='Primary')
       AND NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=x.owner AND d.image_type='Primary');
 ";

@@ -716,12 +716,8 @@ fn ttml_text(text: &str) -> String {
 /// Western Europe, which most older files use.
 pub fn decode(bytes: Vec<u8>) -> String {
     let utf16 = |unit: fn([u8; 2]) -> u16| {
-        let units = bytes[2..].chunks_exact(2);
-        String::from_utf16_lossy(
-            &units
-                .map(|pair| unit([pair[0], pair[1]]))
-                .collect::<Vec<_>>(),
-        )
+        let units = bytes[2..].as_chunks().0.iter().map(|&pair| unit(pair));
+        String::from_utf16_lossy(&units.collect::<Vec<_>>())
     };
     match bytes[..] {
         [0xff, 0xfe, ..] => return utf16(u16::from_le_bytes),

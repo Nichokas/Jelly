@@ -749,11 +749,12 @@ impl Source {
             .await?
             .into_iter()
             .collect();
-        let described: HashSet<String> = sqlx::query_scalar("SELECT owner FROM metadata")
-            .fetch_all(&app.db)
-            .await?
-            .into_iter()
-            .collect();
+        let described: HashSet<String> =
+            sqlx::query_scalar("SELECT owner FROM metadata WHERE fingerprint NOT LIKE 'path:%'")
+                .fetch_all(&app.db)
+                .await?
+                .into_iter()
+                .collect();
         let (mut found, mut lost) = (HashMap::new(), 0);
         for item in &items {
             let kind = item.kind.rsplit('.').next().unwrap_or_default();
