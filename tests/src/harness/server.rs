@@ -11,9 +11,10 @@ use super::http::{self, Response};
 use super::{Json, Process, secs, wait_for};
 use crate::json;
 
-/// `$CARGO_TARGET_DIR/release/jelly`.
+/// `$CARGO_TARGET_DIR/release/jelly`. The path is absolute, because some tools start it in another folder.
 pub fn jelly_binary() -> PathBuf {
-    Path::new(&std::env::var("CARGO_TARGET_DIR").unwrap_or("target".into())).join("release/jelly")
+    let target = std::env::var("CARGO_TARGET_DIR").unwrap_or("target".into());
+    std::path::absolute(Path::new(&target).join("release/jelly")).unwrap()
 }
 
 /// How to start a server. It uses `media/` and `test.db` in the test's directory.

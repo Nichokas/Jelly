@@ -194,4 +194,4 @@ cargo e2e stress-scale --output benchmarks/stress_scale.json
 cargo e2e stress-playback --output benchmarks/stress_playback.json
 ```
 
-Use a fresh `--work` folder for another cold scale scan. The default folder intentionally keeps its database, so a repeated run measures a warm scan. Each command documents its parameters with `--help`.
+`stress-scale` uses a new folder for each run, so it measures a cold scan. To measure a warm scan, run it twice with the same `--work` folder. Each command documents its parameters with `--help`.
