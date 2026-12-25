@@ -8,6 +8,8 @@
 > [!WARNING]
 > **Alpha. Security work is ongoing.** Test on localhost with a separate database and a test library. Never expose Jelly to the public internet.
 
+I don't have access to Claude CVP or ChatGPT Daybreak. If you do, could you review Jelly's code? [Report security issues privately](https://github.com/Nichokas/Jelly/security/advisories/new).
+
 ## Jelly vs. Jellyfin 12.4.0
 
 In our tests, Jelly searched titles **14× faster** (P95, eight clients) and used **28 MiB vs. 182 MiB** at idle under a 1 GB limit.
