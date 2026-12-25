@@ -53,6 +53,9 @@ const PROVIDERS: [&str; 17] = [
     "MusicBrainzRecording",
 ];
 
+/// Where `parse` leaves the names a show gives its seasons, by number.
+pub const NAMED_SEASONS: &str = "NamedSeasons";
+
 /// Markup where the file should hold plain text. Jellyfin stops reading there.
 struct Stop;
 
@@ -151,10 +154,10 @@ fn provider_tag(tag: &str, kind: &str) -> Option<&'static str> {
         _ => (),
     }
     let known: &[&'static str] = match kind {
-        "Movie" => &["Imdb", "Tmdb", "TmdbCollection"],
-        "Series" => &["Imdb", "Tmdb", "Zap2It"],
-        "Episode" => &["Imdb", "Tmdb"],
-        "Season" => &["Tmdb"],
+        "Movie" => &["Imdb", "Tmdb", "Tvdb", "TmdbCollection"],
+        "Series" => &["Imdb", "Tmdb", "Tvdb", "Zap2It"],
+        "Episode" => &["Imdb", "Tmdb", "Tvdb"],
+        "Season" => &["Tmdb", "Tvdb"],
         "MusicAlbum" => &[
             "MusicBrainzReleaseGroup",
             "MusicBrainzAlbum",
@@ -364,6 +367,17 @@ impl Item {
                 self.number("AirsBeforeSeasonNumber", node)?;
             }
             ("seasonnumber", "Season") => self.number("IndexNumber", node)?,
+            // Media managers name the seasons of a show in its own file.
+            ("namedseason", "Series") => {
+                let name = text(node)?;
+                if let Some(number) = node.attribute("number").and_then(|n| n.trim().parse().ok())
+                    && !name.is_empty()
+                {
+                    let number: i64 = number;
+                    let seasons = self.fields.entry(NAMED_SEASONS);
+                    seasons.or_insert_with(|| json!({}))[number.to_string()] = json!(name);
+                }
+            }
             ("seasonname", "Season") | ("name" | "title" | "localtitle", _) => {
                 self.string("Name", node)?;
             }
@@ -584,8 +598,9 @@ impl Item {
                 .try_for_each(|node| item.read(node, kind))
                 .is_ok())
         };
-        let Err(error) = read(self, xml) else {
-            return true;
+        let error = match read(self, xml) {
+            Ok(whole) => return whole,
+            Err(error) => error,
         };
         // Close the root after the last element that is still whole, and read up to there.
         // Errors about the end of the file carry no useful position.

@@ -185,9 +185,16 @@ impl Subject {
 /// brings every track they perform on, and a music genre its tracks.
 pub(crate) async fn files(app: &App, user: &User, id: &str) -> ApiResult<Vec<String>> {
     let subject = Subject::find(app, user, id).await?;
+    // A playlist brings its entries in their order, repeated ones too.
     let mut files: Vec<String> = sqlx::query_scalar(&format!(
-        "SELECT item_id FROM music_tracks WHERE (?1=artist_id OR ?1=genre_id){}
-        ORDER BY album_artist, album, disc, track, title",
+        "SELECT item_id FROM (
+            SELECT item_id,ordinal,NULL album_artist,NULL album,NULL disc,NULL track,NULL title
+            FROM playlist_entries WHERE playlist_id=?1
+            UNION ALL
+            SELECT item_id,NULL,album_artist,album,disc,track,title
+            FROM music_tracks WHERE ?1=artist_id OR ?1=genre_id
+        ) WHERE true{}
+        ORDER BY ordinal, album_artist, album, disc, track, title",
         user.visible("item_id", "?2")
     ))
     .bind(subject.id())
@@ -202,18 +209,19 @@ pub(crate) async fn files(app: &App, user: &User, id: &str) -> ApiResult<Vec<Str
 
 /// Stored state of an item that is not a file, laid over the state its files add up to.
 pub(crate) async fn overlay(app: &App, user: &User, id: &str, data: &mut Value) -> ApiResult<()> {
-    type Row = (Option<f64>, bool, i64, i64, Option<String>);
+    type Row = (Option<f64>, bool, bool, i64, i64, Option<String>);
     let row: Option<Row> = sqlx::query_as(
-        "SELECT rating,played,play_count,position,last_played FROM entity_preferences
+        "SELECT rating,favorite,played,play_count,position,last_played FROM entity_preferences
          WHERE user_id=? AND entity_id=?",
     )
     .bind(&user.id)
     .bind(id.replace('-', "").to_ascii_lowercase())
     .fetch_optional(&app.db)
     .await?;
-    let Some((rating, played, plays, position, last_played)) = row else {
+    let Some((rating, favorite, played, plays, position, last_played)) = row else {
         return Ok(());
     };
+    data["IsFavorite"] = json!(favorite);
     if let Some(rating) = rating {
         data["Rating"] = json!(rating);
         data["Likes"] = json!(rating >= 6.5);
@@ -426,7 +434,8 @@ impl Playback {
     /// Applies a reported position and says whether the file is finished.
     fn stopped_at(&mut self, position: i64, limits: &Thresholds) -> bool {
         const SECOND: i64 = 10_000_000;
-        let (mut position, duration) = (position.max(0), self.duration);
+        // A position far past the end still counts as the end.
+        let (mut position, duration) = (position.clamp(0, i64::MAX / 100), self.duration);
         let finished = if duration <= 0 {
             true
         } else if position == 0 || position * 100 < duration * limits.low {
@@ -495,6 +504,7 @@ async fn report(
     let id = event.item_id.replace('-', "").to_ascii_lowercase();
     crate::access::check(&app.db, user.hidden(), &id).await?;
     let file = versions::played_version(&app, &id, event.media_source_id.as_deref()).await?;
+    crate::access::check(&app.db, user.hidden(), &file).await?;
     let failed = matches!(kind, Report::Stop) && event.failed == Some(true);
     if !failed && (event.position_ticks.is_some() || !matches!(kind, Report::Progress)) {
         let others = sessions::additional_users(&app, &user);

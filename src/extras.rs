@@ -10,6 +10,8 @@ struct Candidate<'a> {
     dir: &'a Path,
     stem: Option<String>,
     kind: &'static str,
+    /// Whether the folder around the file says so, not its name.
+    inside: bool,
 }
 
 /// Directories whose files belong to the title next to them. Jellyfin 12.4 knows all but the
@@ -87,6 +89,7 @@ fn classify(path: &Path, audio: bool) -> Option<Candidate<'_>> {
             dir: dir.parent()?,
             stem: None,
             kind,
+            inside: true,
         });
     }
     let name = path.file_stem()?.to_str()?.to_ascii_lowercase();
@@ -104,6 +107,7 @@ fn classify(path: &Path, audio: bool) -> Option<Candidate<'_>> {
                 dir,
                 stem: Some(stem.trim_end().to_owned()),
                 kind,
+                inside: false,
             });
         }
     };
@@ -111,11 +115,14 @@ fn classify(path: &Path, audio: bool) -> Option<Candidate<'_>> {
         dir,
         stem: None,
         kind,
+        inside: false,
     })
 }
 
-pub fn is_candidate(path: &Path, audio: bool) -> bool {
-    classify(path, audio).is_some()
+/// Whether the name of a file says it is an extra. Between home videos, a folder called `Clips`
+/// or `Scenes` is one like any other.
+pub fn is_candidate(path: &Path, audio: bool, home: bool) -> bool {
+    classify(path, audio).is_some_and(|candidate| !(home && candidate.inside))
 }
 
 #[derive(Default)]
@@ -135,6 +142,8 @@ impl Owner {
 pub struct Index {
     targets: HashMap<PathBuf, HashMap<Option<String>, Owner>>,
     candidates: HashMap<String, (PathBuf, Option<String>, &'static str)>,
+    /// The files that only their folder makes extras, with that folder.
+    inside: Vec<(PathBuf, String)>,
 }
 
 impl Index {
@@ -150,6 +159,11 @@ impl Index {
             .or_default()
             .entry(candidate.stem.clone())
             .or_default();
+        if candidate.inside
+            && let Some(folder) = path.parent()
+        {
+            self.inside.push((folder.to_owned(), id.clone()));
+        }
         self.candidates.insert(
             id,
             (candidate.dir.to_owned(), candidate.stem, candidate.kind),
@@ -160,6 +174,12 @@ impl Index {
         sqlx::query("DELETE FROM extras WHERE kind<>'Part'")
             .execute(&mut *db)
             .await?;
+        let homes = crate::library::home_videos(db).await?;
+        for (folder, id) in &self.inside {
+            if homes.iter().any(|home| folder.starts_with(&home.root)) {
+                self.candidates.remove(id);
+            }
+        }
         if self.candidates.is_empty() {
             return Ok(());
         }
@@ -249,6 +269,11 @@ mod tests {
         sqlx::raw_sql(include_str!("schema.sql"))
             .execute(&mut db)
             .await?;
+        add_files(&mut db, paths).await?;
+        Ok(db)
+    }
+
+    async fn add_files(db: &mut SqliteConnection, paths: &[&str]) -> sqlx::Result<()> {
         let mut index = Index::default();
         for path in paths {
             let file = Path::new(path);
@@ -257,10 +282,10 @@ mod tests {
                 .bind(Uuid::new_v5(&Uuid::NAMESPACE_URL, path.as_bytes()).simple().to_string())
                 .bind(path)
                 .bind(file.file_stem().unwrap().to_str().unwrap())
-                .execute(&mut db).await?;
+                .execute(&mut *db).await?;
         }
         let roles = crate::library::sync(
-            &mut db,
+            db,
             &Default::default(),
             &Default::default(),
             Some(String::new()),
@@ -268,9 +293,8 @@ mod tests {
             &mut crate::metadata::Sources::new(Default::default(), true),
         )
         .await?;
-        roles.save(&mut db).await?;
-        index.sync(&mut db).await?;
-        Ok(db)
+        roles.save(db).await?;
+        index.sync(db).await
     }
 
     #[tokio::test]
@@ -291,6 +315,35 @@ mod tests {
         .fetch_one(&mut db)
         .await?;
         assert_eq!(owner, "S01E01 - Interview");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn folders_of_home_videos_hold_no_extras() -> sqlx::Result<()> {
+        let mut db = SqliteConnection::connect(":memory:").await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut db)
+            .await?;
+        sqlx::query(
+            "INSERT INTO virtual_folders(id,name,kind,options,paths) VALUES('h','Photos','homevideos','{}','[\"Photos\"]')",
+        )
+        .execute(&mut db)
+        .await?;
+        add_files(
+            &mut db,
+            &["Photos/Birthday.mp4", "Photos/Clips/Walk (2015).mp4"],
+        )
+        .await?;
+        let videos: Vec<(String, String)> =
+            sqlx::query_as("SELECT kind,name FROM entries ORDER BY name")
+                .fetch_all(&mut db)
+                .await?;
+        let video = |name: &str| ("Video".to_owned(), name.to_owned());
+        assert_eq!(videos, [video("Birthday"), video("Walk (2015)")]);
+        let extras: i64 = sqlx::query_scalar("SELECT count(*) FROM extras")
+            .fetch_one(&mut db)
+            .await?;
+        assert_eq!(extras, 0);
         Ok(())
     }
 

@@ -158,6 +158,12 @@ impl Index {
                     Self::folders(&mut rows, library, root, dir);
                 }
             }
+            let mut shelves = HashMap::<&Path, usize>::new();
+            for (path, _) in self.files.iter().filter(|_| books) {
+                *shelves
+                    .entry(path.parent().unwrap_or(Path::new("")))
+                    .or_default() += 1;
+            }
             for (path, seen) in self.files.iter().filter(|(path, _)| path.starts_with(root)) {
                 if !books && !self.is_photo(path) {
                     continue;
@@ -185,16 +191,22 @@ impl Index {
                     album.tag.clone_from(&tag);
                     album.modified = seen.modified / 1_000_000_000;
                 }
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let name = if books {
+                    // A folder with one book is that book.
+                    let folder = (dir != Path::new(root) && shelves.get(dir) == Some(&1))
+                        .then(|| dir.file_name())
+                        .flatten();
+                    crate::naming::book(&folder.map_or(stem, |folder| folder.to_string_lossy()))
+                } else {
+                    stem.into_owned()
+                };
                 let row = File {
                     library: library.clone(),
                     root: root.clone(),
                     parent,
                     kind: if books { "Book" } else { "Photo" }.into(),
-                    name: path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
+                    name,
                     path: text,
                     cover: None,
                     size: seen.size,
@@ -373,19 +385,22 @@ pub(super) async fn attach(
     .bind(&ids)
     .fetch_all(&mut *db)
     .await?;
-    let albums: HashMap<String, (String, i64)> = sqlx::query_as::<_, (String, String, i64)>(
-        "SELECT id,name,(SELECT count(*) FROM active_library_files c WHERE c.parent=f.id)
-            +(SELECT count(*) FROM entries e WHERE e.parent_id=f.id AND e.kind='Video')
+    let albums: HashMap<String, (String, i64)> =
+        sqlx::query_as::<_, (String, String, i64)>(&format!(
+            "SELECT id,name,(SELECT count(*) FROM active_library_files c WHERE c.parent=f.id)
+            +(SELECT count(*) FROM entries e WHERE e.parent_id=f.id AND e.kind='Video'{})
          FROM active_library_files f WHERE kind IN ('PhotoAlbum','Folder') AND (id IN (
             SELECT value FROM json_each(?1)) OR id IN (SELECT parent FROM active_library_files
             WHERE id IN (SELECT value FROM json_each(?1))))",
-    )
-    .bind(&ids)
-    .fetch_all(&mut *db)
-    .await?
-    .into_iter()
-    .map(|(id, name, children)| (id, (name, children)))
-    .collect();
+            user.visible("e.id", "?2")
+        ))
+        .bind(&ids)
+        .bind(user.visibility())
+        .fetch_all(&mut *db)
+        .await?
+        .into_iter()
+        .map(|(id, name, children)| (id, (name, children)))
+        .collect();
     let files: HashMap<_, _> = files.iter().map(|file| (file.id.as_str(), file)).collect();
     for item in items {
         let Some(file) = item["Id"].as_str().and_then(|id| files.get(id)) else {
@@ -442,7 +457,7 @@ impl File {
             "UserData":blank_user_data(&self.id),"Etag":self.tag,"ImageTags":{},"BackdropImageTags":[],
             "ImageBlurHashes":{},"Genres":[],"GenreItems":[],"Studios":[],"People":[],"ProviderIds":{},
             "PlayAccess":if user.can_play() { "Full" } else { "None" },
-            "CanDelete":user.can_delete(app, &self.library),
+            "CanDelete":false,
             "CanDownload":!folder && user.can_download(app)
         });
         if folder {
@@ -512,7 +527,15 @@ pub(crate) async fn children(app: &App, user: &User, parent: &str) -> ApiResult<
         .bind(parent)
         .fetch_all(&app.db)
         .await?;
-    Ok(rows.iter().filter(|file| file.visible(user)).count())
+    let videos: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM entries e WHERE e.parent_id=?1 AND e.kind='Video'{}",
+        user.visible("e.id", "?2")
+    ))
+    .bind(parent)
+    .bind(user.visibility())
+    .fetch_one(&app.db)
+    .await?;
+    Ok(rows.iter().filter(|file| file.visible(user)).count() + videos as usize)
 }
 
 pub(crate) async fn get(app: &App, user: &User, id: &str) -> ApiResult<Option<File>> {

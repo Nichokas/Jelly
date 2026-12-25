@@ -298,7 +298,7 @@ fn root_rows(views: &mut [Value], query: &Browse) {
 /// Lists the items that `ids` names when they include views, genres, studios, people or years,
 /// which have no catalog entry.
 async fn list_by_ids(app: &App, user: &User, query: &Browse) -> ApiResult<Option<Json<Value>>> {
-    if query.ids.is_empty() || query.start_index > 0 {
+    if query.ids.is_empty() || !query.selects_by_id_only() {
         return Ok(None);
     }
     let ids: Vec<String> = query
@@ -322,28 +322,37 @@ async fn list_by_ids(app: &App, user: &User, query: &Browse) -> ApiResult<Option
             .collect()
     };
     let views = found.len();
+    // The page is cut from all of them together.
     let mut entries = query.clone();
     entries.ids = missing(&found).join(",");
+    entries.start_index = 0;
+    entries.limit = None;
     let mut page = no_items().0;
     if !entries.ids.is_empty() {
         page = browse(app, user, entries, Page::Library).await?.0;
         found.extend(page["Items"].as_array().into_iter().flatten().cloned());
     }
+    let listed = found.len();
     let rest = missing(&found);
-    if !rest.is_empty() && query.selects_by_id_only() {
+    if !rest.is_empty() {
         found.extend(facets::rows_by_id(app, user, query, &rest).await?);
     }
-    if views == 0 && found.len() == page["Items"].as_array().map_or(0, Vec::len) {
-        return Ok(Some(Json(page)));
+    if views == 0 && found.len() == listed {
+        let whole = query.start_index == 0 && query.limit.is_none();
+        return Ok(whole.then_some(Json(page)));
     }
     if query.sort_by.is_empty() {
         found.sort_by_key(|item| ids.iter().position(|id| item["Id"] == *id));
     }
     let total = found.len();
-    found.truncate(query.limit.map_or(usize::MAX, |limit| limit as usize));
-    Ok(Some(Json(
-        json!({"Items":found,"TotalRecordCount":total,"StartIndex":0}),
-    )))
+    let page: Vec<_> = found
+        .into_iter()
+        .skip(query.start_index as usize)
+        .take(query.limit.map_or(usize::MAX, |limit| limit as usize))
+        .collect();
+    Ok(Some(Json(json!({
+        "Items":page,"TotalRecordCount":total,"StartIndex":query.start_index
+    }))))
 }
 
 /// The user-specific fields `/Library/MediaFolders` leaves out of a view.
@@ -740,6 +749,7 @@ pub struct Item {
     rating: Option<f64>,
     has_subtitles: bool,
     has_lyrics: bool,
+    /// The file beside the track with its lyrics, when there is one.
     lyrics_path: Option<String>,
     /// Known only by the tags that name it, so it has no directory.
     #[sqlx(skip)]
@@ -1084,12 +1094,8 @@ impl Item {
         {
             dto["UserData"]["Key"] = json!(dto::dashed(&self.id));
         }
-        let library = match self.kind.as_str() {
-            "Movie" | "Trailer" | "Video" => MOVIES,
-            "Audio" | "MusicAlbum" | "MusicArtist" => MUSIC,
-            _ => TV,
-        };
-        dto["CanDelete"] = json!(!self.by_name && user.can_delete(app, library));
+        // Jelly deletes collections and playlists, never media files. Clients offer what this says.
+        dto["CanDelete"] = json!(false);
         dto["CanDownload"] = json!(self.child_count.is_none() && user.can_download(app));
         if detailed || contains(fields, "Chapters") {
             dto["Chapters"] = if self.media_type() == "Video" {
@@ -1129,7 +1135,7 @@ impl Item {
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
             // `dto::project` drops what the request did not ask for.
             for (key, value) in values {
-                if detailed || key != "Name" {
+                if key != crate::nfo::NAMED_SEASONS && (detailed || key != "Name") {
                     dto[key] = value;
                 }
             }
@@ -1674,8 +1680,8 @@ impl Browse {
         let column = match key.trim().to_ascii_lowercase().as_str() {
             "officialrating" => {
                 return format!(
-                    "(SELECT value FROM json_each('{}') WHERE key=coalesce(metadata.summary->>'OfficialRating',
-                        (SELECT m.summary->>'OfficialRating' FROM metadata m WHERE m.owner=entry.series_id)))",
+                    "(SELECT value FROM json_each('{}') WHERE key=lower(coalesce(metadata.summary->>'OfficialRating',
+                        (SELECT m.summary->>'OfficialRating' FROM metadata m WHERE m.owner=entry.series_id))))",
                     quoted(&self.rating_scores)
                 )
                 .into();
@@ -1829,6 +1835,9 @@ impl Browse {
             &self.albums,
             &self.album_ids,
             &self.name_starts_with,
+            &self.name_starts_with_or_greater,
+            &self.name_less_than,
+            &self.exclude_item_ids,
         ]
         .iter()
         .all(|value| value.is_empty())
@@ -1924,7 +1933,7 @@ const COLUMNS: &str = concat!(
     (EXISTS(SELECT 1 FROM lyrics WHERE owner=entry.id)
         OR EXISTS(SELECT 1 FROM lyric_files WHERE owner=entry.id)
         OR EXISTS(SELECT 1 FROM music_tracks WHERE item_id=entry.id AND tagged_lyrics<>'')) has_lyrics,
-    (SELECT f.path FROM lyric_files f WHERE f.owner=entry.id) lyrics_path,
+    (SELECT path FROM lyric_files WHERE owner=entry.id) lyrics_path,
 
     CASE entry.kind
         WHEN 'Season' THEN (SELECT i.path FROM entries e JOIN items i ON i.id=e.id

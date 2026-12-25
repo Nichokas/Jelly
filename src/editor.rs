@@ -339,9 +339,10 @@ async fn update(
                 .await?
                 .remove(&id)
                 .unwrap_or_else(|| json!({}));
+            let named = json!({"Name": update["Name"], "LockData": update["LockData"]});
             edit(&mut details, update)?;
             if let "Playlist" | "BoxSet" = kind.as_str() {
-                rename(&mut tx, &id, &details).await?;
+                rename(&mut tx, &id, &named).await?;
             } else if let Some(fields) = details.as_object_mut() {
                 fields.retain(|key, _| ENTITY_FIELDS.contains(&key.as_str()));
             }
@@ -356,7 +357,8 @@ async fn update(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Playlists and collections keep their name and lock in their own table.
+/// Playlists and collections keep their name and lock in their own table, where other requests
+/// also change them. `details` has only what this request says.
 async fn rename(db: &mut SqliteConnection, id: &str, details: &Value) -> ApiResult<()> {
     let name = details["Name"].as_str();
     sqlx::query("UPDATE playlists SET name=coalesce(?,name) WHERE id=?")

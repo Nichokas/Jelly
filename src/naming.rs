@@ -471,6 +471,23 @@ pub fn trailing_number(stem: &str) -> Option<i64> {
     parts["number"].parse().ok()
 }
 
+/// The title in the name of a book, such as `01 - Title (1999)` or `Title (Series, #2)`.
+pub fn book(name: &str) -> String {
+    static TITLES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+        [
+            r"^(?<name>.+?)\s\(.+?,\s#[0-9]+\)(?:\s\([0-9]{4}\))?$",
+            r"^[0-9]+(?:\.0)?\s-\s(?<name>.+?)(?:\s\([0-9]{4}\))?$",
+            r"^(?<name>.*)\([0-9]{4}\)",
+        ]
+        .map(compile)
+    });
+    (TITLES.iter())
+        .find_map(|title| title.captures(name).ok()?)
+        .map(|parts| parts["name"].trim().to_owned())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| name.to_owned())
+}
+
 /// Whether a directory outside a recognized library is clearly one season of a show.
 pub fn is_season_folder(name: &str) -> bool {
     static SEASON: LazyLock<Regex> = LazyLock::new(|| {

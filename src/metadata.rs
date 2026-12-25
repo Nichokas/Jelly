@@ -6,7 +6,11 @@ use crate::{
 use cap_std::fs::Dir;
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, SqliteConnection};
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 use tokio::{io::AsyncReadExt, task};
 use uuid::Uuid;
 
@@ -35,6 +39,8 @@ impl Facts {
 /// Starts the fingerprint of a row that holds nothing but what the path of an item says. To
 /// providers such an item is still undescribed.
 pub const PATH: &str = "path:";
+/// Starts the fingerprint of a season that holds nothing but the name its show gives it.
+const NAMED: &str = "path:named:";
 
 pub struct Sources {
     files: Sidecars,
@@ -115,8 +121,16 @@ impl Sources {
             sqlx::query_as("SELECT owner,fingerprint,fallback FROM metadata")
                 .fetch_all(&mut *db)
                 .await?;
+        // The names a show gives its seasons last as long as the file of the show.
+        let shows: HashSet<String> = (self.matched.values())
+            .filter(|source| source.kind == "Series")
+            .map(|source| format!("{NAMED}{}", source.tag))
+            .collect();
         for (owner, tag, fallback) in previous {
             let wanted = self.tag(&owner);
+            if wanted.is_none() && shows.contains(&tag) && reset != Some(owner.as_str()) {
+                continue;
+            }
             if wanted.is_none() && !self.full {
                 continue;
             }
@@ -147,6 +161,22 @@ impl Sources {
         }
         for (owner, facts) in self.facts {
             store(db, &owner, &facts.tag(), &facts.fallback, facts.details).await?;
+        }
+        // Also the seasons that came after the show was read.
+        let named: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT s.id,s.name,show.fingerprint,names.value FROM metadata show
+             JOIN json_each(show.details,?) names
+             JOIN entries s ON s.series_id=show.owner AND s.kind='Season'
+                AND s.season_number=CAST(names.key AS INTEGER)
+             WHERE NOT EXISTS (SELECT 1 FROM metadata WHERE owner=s.id)",
+        )
+        .bind(format!("$.{}", nfo::NAMED_SEASONS))
+        .fetch_all(&mut *db)
+        .await?;
+        for (season, fallback, show, name) in named {
+            // The fingerprint of a show may go on with that of its folder.
+            let tag = format!("{NAMED}{}", show.split('+').next().unwrap_or_default());
+            store(db, &season, &tag, &fallback, json!({"Name": name})).await?;
         }
         Ok(())
     }

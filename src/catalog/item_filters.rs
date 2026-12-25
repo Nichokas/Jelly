@@ -29,7 +29,7 @@ pub(super) async fn resolve_ratings(app: &crate::App, query: &mut Browse) -> cra
     if sorted {
         let scores: serde_json::Map<_, _> = labels
             .iter()
-            .filter_map(|label| Some((label.clone(), score(label)?.0.into())))
+            .filter_map(|label| Some((label.to_ascii_lowercase(), score(label)?.0.into())))
             .collect();
         query.rating_scores = serde_json::Value::Object(scores).to_string();
     }

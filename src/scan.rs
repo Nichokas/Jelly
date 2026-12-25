@@ -1,3 +1,5 @@
+mod ignored;
+
 use crate::App;
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -60,6 +62,8 @@ fn nfo_revision(app: &App, path: &str) -> Option<String> {
         return None;
     }
     let mut hash = Sha256::new();
+    // Raised when the files are read differently, so that existing libraries follow.
+    hash.update(b"nfo-2");
     let read = std::io::copy(&mut file.take(MAX_NFO_BYTES + 1), &mut hash).ok()?;
     (read == size).then(|| format!("{:x}", hash.finalize()))
 }
@@ -79,11 +83,15 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         );
     }
 
+    let mut ignored = ignored::Ignored::default();
     let walk = WalkDir::new(root)
         .follow_root_links(false)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
+            if ignored.hides(root, entry.path(), entry.file_type().is_dir()) {
+                return false;
+            }
             entry.depth() == 0
                 || !entry
                     .file_name()
@@ -449,7 +457,9 @@ fn media_stream(track: &Value, music: bool) -> Option<Value> {
         );
         let pixel = ratio(&track["sample_aspect_ratio"]);
         stream["IsAnamorphic"] = json!(match (pixel, shape) {
-            (Some((width, height)), _) if height > 0. => (width / height - 1.).abs() > 0.01,
+            (Some((width, height)), _) if width > 0. && height > 0. => {
+                (width / height - 1.).abs() > 0.01
+            }
             // FFprobe writes 0:1 for a pixel shape it does not know.
             (_, Some((w, h))) =>
                 size().is_some_and(|(x, y)| format!("{w}:{h}") != aspect_ratio(x, y)),
@@ -1267,12 +1277,22 @@ pub async fn scan_with_reset(
     )
     .execute(&mut *tx)
     .await?;
+    // Tracks sort by their disc and number, which `music_tracks` holds.
+    let retagged = sqlx::query(
+        "UPDATE entries SET sort_name='' WHERE id IN (SELECT item_id FROM scanned_music)",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
     sqlx::query("DROP TABLE temp.scanned_music")
         .execute(&mut *tx)
         .await?;
-    if synced {
+    if synced || retagged {
         crate::library::albums::save(&mut tx, &crate::artwork::local::Pictures::new(&pictures))
             .await?;
+    }
+    if synced {
         roles.save(&mut tx).await?;
     }
     if membership_changed || synced {
@@ -1287,6 +1307,12 @@ pub async fn scan_with_reset(
     crate::catalog::refresh_library_roots(&mut tx).await?;
     if synced {
         sources.apply(&mut tx, &app.media_dir, reset).await?;
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
+            .bind(nfo_key)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if synced || stats.updated > 0 {
         // An NFO file knows better when its title was added.
         sqlx::query(
             "UPDATE items SET added=unixepoch(details->>'DateCreated') FROM metadata
@@ -1294,10 +1320,6 @@ pub async fn scan_with_reset(
         )
         .execute(&mut *tx)
         .await?;
-        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
-            .bind(nfo_key)
-            .execute(&mut *tx)
-            .await?;
     }
     if update_subtitles {
         crate::subtitles::sync(&mut tx, &subtitles).await?;

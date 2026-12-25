@@ -509,10 +509,15 @@ pub async fn playback_sources(app: &App, user: &User, id: &str) -> ApiResult<Vec
 /// serves what has been written so far.
 async fn play(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<String>,
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    // Jellyfin serves only running recordings here. Jelly also serves the finished ones.
+    if !user.watches_live_tv(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     let (dir, filename, container) = match dvr_recording(&app, &id).await? {
         Some(recording) => (
             (*app.media_dir).try_clone().map_err(|_| UNAVAILABLE)?,

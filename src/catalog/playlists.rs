@@ -435,6 +435,14 @@ async fn update(
     let playlist = Playlist::load(&mut tx, &user, &id, Access::Edit)
         .await
         .map_err(missing_playlist)?;
+    // Unlike Jellyfin, only the owner decides who sees the playlist. Clients send the
+    // visibility along with a new name, so one that stays the same is fine.
+    let opens = changes
+        .is_public
+        .is_some_and(|value| value != playlist.is_public);
+    if playlist.owner_id != user.id && (opens || changes.users.is_some()) {
+        return Err(FORBIDDEN.into());
+    }
     sqlx::query(
         "UPDATE playlists SET name=coalesce(?,name),is_public=coalesce(?,is_public) WHERE id=?",
     )
@@ -861,7 +869,7 @@ async fn rows(app: &App, user: &User, query: &Browse, rows: &[Summary]) -> ApiRe
         .take(query.limit.unwrap_or(u32::MAX) as usize)
         .map(|row| row.dto(app, user, query.enable_user_data != Some(false)))
         .collect();
-    if contains(&query.fields, "Genres") {
+    if query.fields == "*" || contains(&query.fields, "Genres") {
         let mut db = app.db.acquire().await?;
         super::hierarchy::playlist_genres(&mut db, user, &mut items).await?;
     }

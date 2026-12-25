@@ -14,3 +14,6 @@ GET /Users
 GET /Items/Latest?userId=@{User|viewer}&fields=CustomRating&fields=Studios&fields=Genres&fields=ChildCount&fields=DateCreated&fields=Overview&fields=Taglines&limit=100&groupItems=false
 GET /Items/@{Series|The Pilots}?userId=@{User|viewer}
 headers={'Accept': 'application/json, text/plain, */*', 'User-Agent': 'axios/1.12.2', 'Authorization': 'MediaBrowser Client="Homarr", Device="Homarr", DeviceId="homarr", Version="0.0.1", Token="@{saved|shown or saved|key}"'}
+GET /Sessions
+GET /Users
+GET /Items/Latest?userId=@{User|viewer}&fields=Genres&limit=100&groupItems=false
