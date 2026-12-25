@@ -7,6 +7,33 @@
 
 Jelly is a single-binary Rust media server backed by SQLite that targets the [Jellyfin 12.4 OpenAPI contract](https://api.jellyfin.org/openapi/stable/jellyfin-openapi-12.4.json) for existing apps and browsers.
 
+> [!WARNING]
+> **Jelly is alpha software. Security work is ongoing.** Run it only on `localhost` with a test library and its own database. Never expose Jelly to the public internet or use Jellyfin's database as Jelly's own.
+
+## Try Jelly alongside Jellyfin
+
+On Linux, [`jellyup beside`](docs/jellyup.md#run-jelly-beside-jellyfin) runs Jelly on a separate port while Jellyfin keeps serving. Jelly imports accounts, watch history, and metadata into its own database and reads the same media files at the same paths. Choose a `--state` directory outside your media and Jellyfin folders.
+
+For a Docker container named `jellyfin`, run these commands from the repository root as a normal user with Docker access and Python 3.9 or later.
+
+```bash
+docker build -t jelly:local .
+scripts/jellyup beside --docker --container jellyfin --state ~/jelly-beside
+```
+
+The image includes FFmpeg and serves the API without a web client.
+
+For a packaged Jellyfin, set the folder that contains your libraries and choose the native binary or [the Docker image](docs/jellyup.md#run-jelly-beside-jellyfin).
+
+```bash
+cargo build --release --locked
+export JFRS_MEDIA=/path/to/media
+scripts/jellyup beside --jelly "${CARGO_TARGET_DIR:-target}/release/jelly" \
+	--import-from /var/lib/jellyfin /etc/jellyfin --state ~/jelly-beside
+```
+
+Add `http://127.0.0.1:8097` as a separate server in your Jellyfin client and sign in with your existing account. Press Ctrl-C to stop Jelly. Run `beside` again with the same `--state` to import updates. Jelly never writes changes back to Jellyfin.
+
 ## Speed compared with Jellyfin 12.4.0
 
 <a href="benchmarks/clients.md">
@@ -30,31 +57,6 @@ Jelly is a single-binary Rust media server backed by SQLite that targets the [Je
 | First scan of 44 movies from a fresh start, same limits | 9.3 s | 46.5 s | 5.0x |
 
 Measured on 2026-12-24 against Jellyfin 12.4.0 on one eight-CPU Linux host with local clients and 24-title and 44-title libraries. The servers can return different metadata. Decoding dominates warm starts, so the first decoded frame took 33 ms on Jelly and 39 ms on Jellyfin. Encoders differ, so these numbers make no transcoding claim. See the [concurrent client report](benchmarks/clients.md) and [single-instance benchmarks](benchmarks/README.md).
-
-> [!WARNING]
-> **Jelly is in Alpha.** Run it on localhost with a test library and a separate database. Never expose it to the public internet or point it at Jellyfin's database. On Linux, try Jelly alongside Jellyfin with [`jellyup beside`](docs/jellyup.md#run-jelly-beside-jellyfin).
-
-## Try Jelly alongside Jellyfin
-
-Keep Jellyfin running. Jelly imports accounts, watch history, and metadata into its own database and reads the same media at the same paths. It gets a separate server ID. Sign in with your Jellyfin account at `http://127.0.0.1:8097` in a Jellyfin client.
-
-For a Docker container named `jellyfin`, run these commands from the repository root as a normal user with Docker access and Python 3.9 or later.
-
-```bash
-docker build -t jelly:local .
-scripts/jellyup beside --docker --container jellyfin --state ~/jelly-beside
-```
-
-The image includes FFmpeg and serves the API without a web client. Press Ctrl-C to stop Jelly. Run the command again to import updates. Jelly never writes changes back to Jellyfin.
-
-For a packaged Jellyfin, set the folder that contains your libraries and choose the native binary or [the Docker image](docs/jellyup.md#run-jelly-beside-jellyfin).
-
-```bash
-cargo build --release --locked
-export JFRS_MEDIA=/path/to/media
-scripts/jellyup beside --jelly "${CARGO_TARGET_DIR:-target}/release/jelly" \
-	--import-from /var/lib/jellyfin /etc/jellyfin --state ~/jelly-beside
-```
 
 ## Run Jelly with a new account
 
