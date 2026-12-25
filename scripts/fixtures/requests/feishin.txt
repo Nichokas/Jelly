@@ -1,0 +1,161 @@
+# Feishin 1.17.0 (Electron, ts-rest and axios)
+# Source: github.com/jeffvli/feishin 1e0c543, src/renderer/api/jellyfin/jellyfin-controller.ts and jellyfin-api.ts (lower-case routes, arrays repeated by qs)
+headers={'Accept': 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Feishin/1.17.0 Chrome/142.0.0.0 Electron/39.2.4 Safari/537.36', 'Content-Type': 'application/json', 'Authorization': 'MediaBrowser Client="Feishin", Device="Desktop Client", DeviceId="feishin-0001", Version="1.17.0"'}
+
+# Sign-in :290-367
+GET /QuickConnect/Enabled
+POST /QuickConnect/Initiate  save={"qc": "Secret"}
+GET /QuickConnect/Connect?secret=@{saved|qc}
+POST /users/authenticatebyname  body={"Pw": "diff-password", "Username": "viewer"}  save={"token": "AccessToken"}
+headers={'Accept': 'application/json, text/plain, */*', 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Feishin/1.17.0 Chrome/142.0.0.0 Electron/39.2.4 Safari/537.36', 'Content-Type': 'application/json', 'Authorization': 'MediaBrowser Client="Feishin", Device="Desktop Client", DeviceId="feishin-0001", Version="1.17.0", Token="@{saved|token}"'}
+# :1352
+GET /system/info
+# music folders :890
+GET /users/@{User|viewer}/items
+# :1782
+GET /users/@{User|viewer}
+GET /ScheduledTasks
+
+# Albums :679 with JFAlbumListSort
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=AlbumArtist%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=AlbumArtist%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=CommunityRating%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=CommunityRating%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=CriticRating%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=CriticRating%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=SortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=PlayCount&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=PlayCount&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Random%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Random%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=DateCreated%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=DateCreated%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=ProductionYear%2CPremiereDate%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=ProductionYear%2CPremiereDate%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&IsFavorite=true&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&GenreIds=@{MusicGenre|Rock; Jazz}%2C@{MusicGenre|Soundtrack}&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0&Years=2021%2C2022
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SearchTerm=exam&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?ContributingArtistIds=@{MusicArtist|Example Artist}&Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?ContributingArtistIds=@{MusicArtist|Guest Singer}&Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?AlbumArtistIds=@{MusicArtist|Example Artist}&Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?AlbumArtistIds=@{MusicArtist|Guest Singer}&Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?ArtistIds=@{MusicArtist|Example Artist}&Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?ArtistIds=@{MusicArtist|Guest Singer}&Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&IncludeItemTypes=MusicAlbum&Limit=100&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+
+# Songs :1480 with JFSongListSort
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Album%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Album%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=AlbumArtist%2CAlbum%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=AlbumArtist%2CAlbum%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Artist%2CAlbum%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Artist%2CAlbum%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=CommunityRating%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=CommunityRating%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Runtime%2CAlbumArtist%2CAlbum%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Runtime%2CAlbumArtist%2CAlbum%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Name&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Name&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=PlayCount%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=PlayCount%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Random%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Random%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=DateCreated%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=DateCreated%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=DatePlayed%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=DatePlayed%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=PremiereDate%2CAlbumArtist%2CAlbum%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=PremiereDate%2CAlbumArtist%2CAlbum%2CSortName&SortOrder=Descending&StartIndex=0
+GET /users/@{User|viewer}/items?AlbumIds=@{MusicAlbum|Example Album}&Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&Recursive=true&SortBy=Album%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?ArtistIds=@{MusicArtist|Example Artist}&Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Album%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&GenreIds=@{MusicGenre|Soundtrack}&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Album%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&IsFavorite=true&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Album%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Album%2CSortName&SortOrder=Ascending&StartIndex=0&Years=1998%2C2022
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SearchTerm=song&SortBy=Album%2CSortName&SortOrder=Ascending&StartIndex=0
+
+# Artists :568, :740, genres :1054, playlists :1178
+GET /artists/albumArtists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Album%2CSortName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+GET /artists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Album%2CSortName&SortOrder=Descending&StartIndex=0&UserId=@{User|viewer}
+GET /artists/albumArtists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Runtime%2CAlbumArtist%2CAlbum%2CSortName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+GET /artists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Runtime%2CAlbumArtist%2CAlbum%2CSortName&SortOrder=Descending&StartIndex=0&UserId=@{User|viewer}
+GET /artists/albumArtists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=SortName%2CName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+GET /artists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=SortName%2CName&SortOrder=Descending&StartIndex=0&UserId=@{User|viewer}
+GET /artists/albumArtists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Random%2CSortName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+GET /artists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Random%2CSortName&SortOrder=Descending&StartIndex=0&UserId=@{User|viewer}
+GET /artists/albumArtists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=DateCreated%2CSortName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+GET /artists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&Limit=100&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=DateCreated%2CSortName&SortOrder=Descending&StartIndex=0&UserId=@{User|viewer}
+GET /artists/albumArtists?Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&IsFavorite=true&Limit=100&Recursive=true&SortBy=SortName%2CName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+GET /musicgenres?EnableTotalRecordCount=true&Fields=ItemCounts&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+GET /musicgenres?EnableTotalRecordCount=true&Fields=ItemCounts&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+GET /users/@{User|viewer}/items?Fields=ChildCount&Fields=Genres&Fields=DateCreated&Fields=ParentId&Fields=Overview&IncludeItemTypes=Playlist&MediaTypes=Audio%2C%20Unknown&Recursive=true&SortBy=Runtime&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=ChildCount&Fields=Genres&Fields=DateCreated&Fields=ParentId&Fields=Overview&IncludeItemTypes=Playlist&MediaTypes=Audio%2C%20Unknown&Recursive=true&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /users/@{User|viewer}/items?Fields=ChildCount&Fields=Genres&Fields=DateCreated&Fields=ParentId&Fields=Overview&IncludeItemTypes=Playlist&MediaTypes=Audio%2C%20Unknown&Recursive=true&SortBy=ChildCount&SortOrder=Ascending&StartIndex=0
+
+# Details :516-618, :1102-1246, :1381-1433, :1677-1734
+GET /users/@{User|viewer}/items/@{MusicArtist|Example Artist}?Fields=Genres&Fields=Overview&Fields=SortName
+GET /artists/@{MusicArtist|Example Artist}/similar?Limit=10
+GET /users/@{User|viewer}/items/@{MusicAlbum|Example Album}?Fields=Genres&Fields=DateCreated&Fields=ChildCount&Fields=Tags&Fields=ProviderIds
+GET /users/@{User|viewer}/items?EnableUserData=true&Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&ParentId=@{MusicAlbum|Example Album}&Recursive=true&SortBy=ParentIndexNumber%2CIndexNumber%2CSortName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+GET /users/@{User|viewer}/items/@{Audio|First Song}
+GET /audio/@{Audio|First Song}/Lyrics
+GET /users/@{User|viewer}/items/@{Playlist|Mixed List}?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ChildCount&Fields=ParentId&Fields=SortName&Ids=@{Playlist|Mixed List}
+GET /playlists/@{Playlist|Mixed List}/items?IncludeItemTypes=Audio&UserId=@{User|viewer}
+GET /playlists/@{Playlist|Mixed List}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ChildCount&Fields=ParentId&Fields=SortName&IncludeItemTypes=Audio&UserId=@{User|viewer}
+GET /playlists/@{Playlist|Mixed List}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&UserId=@{User|viewer}
+GET /items/@{Audio|First Song}/similar?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&Limit=20&UserId=@{User|viewer}
+GET /items/@{Audio|First Song}/InstantMix?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&Limit=20&UserId=@{User|viewer}
+GET /items/@{MusicAlbum|Example Album}/InstantMix?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&Limit=20&UserId=@{User|viewer}
+GET /items/@{MusicArtist|Example Artist}/InstantMix?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&Limit=20&UserId=@{User|viewer}
+GET /users/@{User|viewer}/items?ArtistIds=@{MusicArtist|Example Artist}&Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=5&Recursive=true&SortBy=PlayCount%2CSortName&SortOrder=Descending&UserId=@{User|viewer}
+GET /users/@{User|viewer}/items?ArtistIds=@{MusicArtist|Example Artist}&Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=5&Recursive=true&SortBy=CommunityRating%2CSortName&SortOrder=Descending&UserId=@{User|viewer}
+GET /users/@{User|viewer}/items?ArtistIds=@{MusicArtist|Example Artist}&Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&IsFavorite=true&Recursive=true&SortBy=PlayCount%2CSortName&SortOrder=Descending&UserId=@{User|viewer}
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&IsPlayed=false&Limit=50&ParentId=@{CollectionFolder|Music}&Recursive=true&SortBy=Random%2CSortName&SortOrder=Ascending&StartIndex=0
+GET /items/filters?IncludeItemTypes=Audio&ParentId=@{CollectionFolder|Music}&UserId=@{User|viewer}
+GET /studios?EnableTotalRecordCount=true&IncludeItemTypes=Audio&ParentId=@{CollectionFolder|Music}
+GET /items/filters?IncludeItemTypes=MusicAlbum&ParentId=@{CollectionFolder|Music}&UserId=@{User|viewer}
+GET /studios?EnableTotalRecordCount=true&IncludeItemTypes=MusicAlbum&ParentId=@{CollectionFolder|Music}
+
+# Folders :847-965
+GET /users/@{User|viewer}/items?ParentId=@{CollectionFolder|Music}
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&ParentId=@{CollectionFolder|Music}&SortBy=SortName&SortOrder=Ascending
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&ParentId=@{MusicArtist|Example Artist}
+GET /users/@{User|viewer}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&ParentId=@{MusicAlbum|Example Album}&SortBy=Name&SortOrder=Ascending
+
+# Search :2052-2100
+GET /users/@{User|viewer}/items?EnableTotalRecordCount=true&Fields=Tags&Fields=Studios&Fields=SortName&Fields=ProviderIds&Fields=ChildCount&ImageTypeLimit=1&IncludeItemTypes=MusicAlbum&Limit=4&Recursive=true&SearchTerm=example&SortBy=SortName&SortOrder=Ascending&StartIndex=0
+GET /artists/albumArtists?EnableTotalRecordCount=true&Fields=Genres&Fields=DateCreated&Fields=ExternalUrls&Fields=Overview&Fields=SortName&Fields=ProviderIds&ImageTypeLimit=1&IncludeArtists=true&Limit=4&Recursive=true&SearchTerm=example&StartIndex=0&UserId=@{User|viewer}
+GET /users/@{User|viewer}/items?EnableTotalRecordCount=true&Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&Limit=4&Recursive=true&SearchTerm=song&SortBy=Album%2CSortName&SortOrder=Ascending&StartIndex=0&UserId=@{User|viewer}
+
+# Images :96 and streams :1568-1665
+GET /Items/@{MusicAlbum|Example Album}/Images/Primary?quality=96&width=300  headers={'Authorization': None, 'Content-Type': None}
+GET /Items/@{MusicArtist|Example Artist}/Images/Primary?quality=96  headers={'Authorization': None, 'Content-Type': None}
+GET /Items/@{Audio|First Song}/Download?apiKey=@{saved|token}&playSessionId=  headers={'Authorization': None, 'Content-Type': None}
+GET /items/@{Audio|First Song}/download?apiKey=@{saved|token}  headers={'Authorization': None, 'Content-Type': None}
+GET /audio/@{Audio|First Song}/universal?userId=@{User|viewer}&deviceId=&audioCodec=mp3&apiKey=@{saved|token}&playSessionId=feishin-1-mp3-0-0&container=mp3&transcodingProtocol=http&transcodingContainer=mp3&maxStreamingBitrate=192000  headers={'Authorization': None, 'Content-Type': None}
+GET /Audio/@{Audio|First Song}/stream.mp3?audioCodec=mp3&static=false&apiKey=@{saved|token}&playSessionId=feishin-1-mp3-0-1&audioBitRate=192000  headers={'Authorization': None, 'Content-Type': None}
+
+# Scrobbles :1968-2029, favourites :392, playlists :266-490, :1801-1938, :2136
+POST /sessions/playing  body={"ItemId": "@{Audio|First Song}", "NowPlayingQueue": [{"Id": "@{Audio|First Song}", "PlaylistItemId": "playlistItem0"}], "PositionTicks": 0}
+POST /sessions/playing/progress  body={"EventName": "timeupdate", "ItemId": "@{Audio|First Song}", "PositionTicks": 10000000}
+POST /sessions/playing/progress  body={"EventName": "pause", "IsPaused": true, "ItemId": "@{Audio|First Song}", "PositionTicks": 10000000}
+POST /sessions/playing/progress  body={"EventName": "unpause", "IsPaused": false, "ItemId": "@{Audio|First Song}", "NowPlayingQueue": [{"Id": "@{Audio|First Song}", "PlaylistItemId": "playlistItem0"}], "PositionTicks": 10000000}
+POST /sessions/playing/stopped  body={"IsPaused": true, "ItemId": "@{Audio|First Song}", "PositionTicks": 20000000}
+POST /users/@{User|viewer}/favoriteitems/@{Audio|First Song}  body={}
+DELETE /users/@{User|viewer}/favoriteitems/@{Audio|First Song}  body={}
+POST /users/@{User|viewer}/favoriteitems/@{MusicAlbum|Example Album}  body={}
+DELETE /users/@{User|viewer}/favoriteitems/@{MusicAlbum|Example Album}  body={}
+POST /users/@{User|viewer}/favoriteitems/@{MusicArtist|Example Artist}  body={}
+DELETE /users/@{User|viewer}/favoriteitems/@{MusicArtist|Example Artist}  body={}
+POST /users/@{User|viewer}/favoriteitems/@{MusicArtist|Example Artist}  body={}
+POST /playlists  body={"IsPublic": false, "MediaType": "Audio", "Name": "Feishin list", "UserId": "@{User|viewer}"}  save={"pl": "Id"}
+POST /playlists/@{saved|pl}/items?Ids=@{Audio|First Song}%2C@{Audio|Finale}&UserId=@{User|viewer}
+GET /playlists/@{saved|pl}/items?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ParentId&Fields=Tags&Fields=SortName&Fields=ProviderIds&IncludeItemTypes=Audio&UserId=@{User|viewer}  save={"entry": "Items.1.PlaylistItemId"}
+POST /playlists/@{saved|pl}/items/@{saved|entry}/move/0
+GET /playlists/@{saved|pl}/items?IncludeItemTypes=Audio&UserId=@{User|viewer}
+DELETE /playlists/@{saved|pl}/items?EntryIds=@{saved|entry}
+POST /playlists/@{saved|pl}  body={"Ids": ["@{Audio|First Song}", "@{Audio|Opener}"]}
+POST /playlists/@{saved|pl}  body={"IsPublic": true, "Name": "Feishin renamed"}
+GET /users/@{User|viewer}/items/@{saved|pl}?Fields=Genres&Fields=DateCreated&Fields=MediaSources&Fields=ChildCount&Fields=ParentId&Fields=SortName&Ids=@{saved|pl}
+DELETE /items/@{saved|pl}

@@ -63,6 +63,12 @@ def run(check, directory):
         assert header['Type'] == 'BoxSet' and header['Name'] == 'Soundtrack' and header['IsFolder']
         assert header['ChildCount'] == 2 and header['LockData'] and not header['CanDelete']
         assert request(address, detail, editor)['CanDelete']
+        # A collection list carries the requested fields, whether or not it asks for collections only.
+        for listing in (catalog, f'/Items?ids={box}'):
+            plain, = [row for row in request(address, listing, editor)['Items'] if row['Id'] == box]
+            assert not {'ChildCount', 'ParentId', 'CanDelete', 'Studios', 'LockData'} & plain.keys(), plain
+            asked, = [row for row in request(address, listing + '&fields=ChildCount,CanDelete', editor)['Items'] if row['Id'] == box]
+            assert asked == dict(plain, ChildCount=2, CanDelete=True), asked
         assert request(address, '/Items/' + empty, viewer)['ChildCount'] == 0
         assert browse() == sorted([film, track]) == browse(token=viewer)
         assert browse('&includeItemTypes=Movie') == [film]

@@ -340,7 +340,9 @@ async fn update(
                 .remove(&id)
                 .unwrap_or_else(|| json!({}));
             edit(&mut details, update)?;
-            if let Some(fields) = details.as_object_mut() {
+            if let "Playlist" | "BoxSet" = kind.as_str() {
+                rename(&mut tx, &id, &details).await?;
+            } else if let Some(fields) = details.as_object_mut() {
                 fields.retain(|key, _| ENTITY_FIELDS.contains(&key.as_str()));
             }
             providers::store_entity(&mut tx, &id, &details).await?;
@@ -352,6 +354,25 @@ async fn update(
     tx.commit().await?;
     providers::notify(&app);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Playlists and collections keep their name and lock in their own table.
+async fn rename(db: &mut SqliteConnection, id: &str, details: &Value) -> ApiResult<()> {
+    let name = details["Name"].as_str();
+    sqlx::query("UPDATE playlists SET name=coalesce(?,name) WHERE id=?")
+        .bind(name)
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "UPDATE collections SET name=coalesce(?,name),is_locked=coalesce(?,is_locked) WHERE id=?",
+    )
+    .bind(name)
+    .bind(details["LockData"].as_bool())
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 #[derive(Deserialize, Default)]

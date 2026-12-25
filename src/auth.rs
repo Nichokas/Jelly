@@ -301,9 +301,9 @@ async fn authentication(
 
 #[derive(Deserialize)]
 struct Credentials {
-    #[serde(alias = "Username", alias = "UserName", alias = "userName")]
-    username: String,
-    #[serde(alias = "Pw", alias = "Password", alias = "password")]
+    #[serde(alias = "Username")]
+    username: Option<String>,
+    #[serde(default, alias = "Pw")]
     pw: String,
 }
 
@@ -743,7 +743,18 @@ async fn login_by_id(
         .fetch_optional(&app.db)
         .await?;
     match name {
-        Some(username) => sign_in(app, peer, headers, Credentials { username, pw }).await,
+        Some(username) => {
+            sign_in(
+                app,
+                peer,
+                headers,
+                Credentials {
+                    username: Some(username),
+                    pw,
+                },
+            )
+            .await
+        }
         None => Ok(crate::not_found("User not found")),
     }
 }
@@ -763,6 +774,9 @@ async fn sign_in(
     headers: HeaderMap,
     credentials: Credentials,
 ) -> ApiResult<Response> {
+    let Some(username) = credentials.username.filter(|name| !name.is_empty()) else {
+        return Ok(crate::exception(StatusCode::BAD_REQUEST));
+    };
     // Infuse signs in four to six times at once. Jellyfin answers each, so a sign-in waits for
     // a password check slot and gives up only when the queue stays full.
     let permit = tokio::time::timeout(
@@ -774,7 +788,7 @@ async fn sign_in(
     .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
     let account: Option<(String, String, bool)> =
         sqlx::query_as("SELECT id, password_hash, remote_access FROM users WHERE name = ?")
-            .bind(credentials.username)
+            .bind(username)
             .fetch_optional(&app.db)
             .await?;
     let stored = account.as_ref().map(|(_, hash, _)| hash.clone());

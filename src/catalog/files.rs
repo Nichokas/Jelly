@@ -201,6 +201,15 @@ pub(super) async fn counts(app: &App, user: &User) -> ApiResult<(i64, i64)> {
     Ok((total, books))
 }
 
+/// Visible files and albums directly in `parent`.
+pub(crate) async fn children(app: &App, user: &User, parent: &str) -> ApiResult<usize> {
+    let rows: Vec<File> = sqlx::query_as("SELECT * FROM active_library_files WHERE parent=?")
+        .bind(parent)
+        .fetch_all(&app.db)
+        .await?;
+    Ok(rows.iter().filter(|file| file.visible(user)).count())
+}
+
 pub(crate) async fn get(app: &App, user: &User, id: &str) -> ApiResult<Option<File>> {
     Ok(
         sqlx::query_as::<_, File>("SELECT * FROM active_library_files WHERE id=?")

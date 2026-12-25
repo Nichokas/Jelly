@@ -124,12 +124,19 @@ pub async fn store(
     details.as_object_mut().unwrap().remove("GenreItems");
     let facets = enrich(&mut details);
     let mut summary = json!({});
+    // What every list row carries, whichever fields the request names.
     for key in [
-        "ProductionYear",
-        "PremiereDate",
-        "OfficialRating",
+        "AirDays",
+        "AirTime",
         "CommunityRating",
         "CriticRating",
+        "DisplayOrder",
+        "EndDate",
+        "OfficialRating",
+        "OriginalLanguage",
+        "PremiereDate",
+        "ProductionYear",
+        "Status",
     ] {
         if let Some(value) = details.get(key) {
             summary[key] = value.clone();

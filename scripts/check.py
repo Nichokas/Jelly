@@ -1,5 +1,6 @@
 """Exercise a release binary against temporary media, never a running server."""
 
+import argparse
 import http.client
 import json
 import os
@@ -7,9 +8,14 @@ import re
 import secrets
 import sqlite3
 import subprocess
+import sys
 import tempfile
+import time
+import uuid
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+from importlib import import_module
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -363,6 +369,40 @@ def metadata(directory):
     print('PASS: movie and TV metadata, title index refresh, watch history and invalid sidecars')
 
 
+def item_fields(address, token, show, season, episodes):
+    """An item carries the optional fields a request names and no others, in Jellyfin 12.4's forms."""
+    def item(row, query=''):
+        found, = request(address, f"/Items?ids={row['Id']}{query}", token)['Items']
+        return found
+
+    headers = {}
+    request(address, '/Items/Counts', token, response_headers=headers)
+    assert {key.lower(): value for key, value in headers.items()}['content-type'] == 'application/json; charset=utf-8'
+    optional = ('CanDelete', 'CanDownload', 'EnableMediaSourceDisplay', 'LocalTrailerCount', 'PlayAccess',
+                'SpecialFeatureCount', 'Tags', 'Taglines', 'People', 'Studios')
+    detail = request(address, f"/Items/{episodes[0]['Id']}", token)
+    pilot = item(episodes[0])
+    assert not {*optional, 'ParentId', 'Etag', 'Width', 'LockData', 'LockedFields', 'DateCreated'} & pilot.keys()
+    for name in optional:
+        asked = item(episodes[0], '&fields=' + name)
+        assert asked[name] == detail[name] and asked.keys() - pilot.keys() == {name}, (name, asked.keys() - pilot.keys())
+    settings = item(episodes[0], '&fields=Settings')
+    assert settings['LockData'] is False and settings['LockedFields'] == []
+    assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z', item(show, '&fields=DateCreated')['DateCreated'])
+    # The keys of a season and an episode are the series' key and their numbers.
+    series_key = str(uuid.UUID(show['Id']))
+    assert item(show)['UserData']['Key'] == series_key
+    assert item(season)['UserData']['Key'] == series_key + '001'
+    assert [row['UserData']['Key'] for row in episodes] == [f"{series_key}001{row['IndexNumber']:03}" for row in episodes]
+    # Artwork comes from the season and the series, as far as the request wants images.
+    second = item(episodes[1])
+    assert second['ParentBackdropItemId'] == show['Id'] and second['ParentPrimaryImageItemId'] == season['Id']
+    assert second['ParentBackdropImageTags'] == show['BackdropImageTags']
+    assert second['ImageBlurHashes']['Backdrop'].keys() == set(show['BackdropImageTags'])
+    for query in ('&enableImageTypes=Primary', '&imageTypeLimit=0', '&enableImages=false'):
+        assert not {'ParentBackdropItemId', 'BackdropImageTags'} & item(episodes[1], query).keys()
+
+
 def television(directory):
     media = directory / 'media'
     movie, _ = fixture(media)
@@ -397,6 +437,8 @@ def television(directory):
         views = get('/UserViews')['Items']
         tv = next(view['Id'] for view in views if view['CollectionType'] == 'tvshows')
         show, = get(f'/Items?parentId={tv}&fields=Path&fields=MediaSourceCount')['Items']
+        assert 'PrimaryImageAspectRatio' not in show, 'Jellyfin sends it only on request'
+        show, = get(f'/Items?parentId={tv}&fields=PrimaryImageAspectRatio')['Items']
         show_id = show['Id']
         assert show['Type'] == 'Series'
         assert abs(show['PrimaryImageAspectRatio'] - 2 / 3) < 0.001
@@ -416,6 +458,7 @@ def television(directory):
         episodes = get(f'/Shows/{show_id}/Episodes?seasonId={season_id}')['Items']
         assert [item['IndexNumber'] for item in episodes] == [1, 2, 10]
         assert get(f'/Shows/{show_id}/Episodes?season=1&limit=1&startIndex=1')['Items'] == episodes[1:2]
+        item_fields(address, token, show, seasons[1], episodes)
         pilot = episodes[0]['Id']
         detail = get(f'/Items/{pilot}')
         # Jellyfin 12.4 ends every library ancestor chain at the user's root folder.
@@ -628,7 +671,8 @@ def check(directory):
         assert request(address, '/Items/' + root['Id'], token) == root
         # The root also holds the playlists folder, which views list only once it has a playlist.
         children = request(address, '/Items?parentId=' + root['Id'], token)['Items']
-        assert [item for item in children if item['Type'] != 'ManualPlaylistsFolder'] == views
+        listed = [item for item in children if item['Type'] != 'ManualPlaylistsFolder']
+        assert listed == [{key: view[key] for key in row} for view, row in zip(views, listed, strict=True)]
         suggested = request(address, '/Items/Suggestions?type=Movie&type=Audio&mediaType=Video&enableTotalRecordCount=true', token)
         assert suggested['TotalRecordCount'] == 1 and suggested['Items'][0]['Type'] == 'Movie'
         assert not request(address, '/Items/Suggestions?type=Movie&startIndex=1', token)['Items']
@@ -734,29 +778,79 @@ def check(directory):
     print('PASS: discovery, login, browse, direct play, seek, conversion, resume, user isolation, refresh, logout, rotation')
 
 
-if __name__ == '__main__':
-    import sys
-    from importlib import import_module
+# These need a Jellyfin server or arguments, or are tests of the tooling. Every other check_*.py runs.
+STANDALONE = {'client_flows', 'client_outcomes', 'coverage_test', 'import', 'jellyup', 'jellyup_live',
+              'parameter_outcomes'}
+# Start the longest suites first, so they do not run alone at the end.
+SLOWEST = ('dvr', 'hls', 'intro_skipper', 'library_notifications', 'filter_combinations')
+CORE = {'assets': web_assets, 'playback': check, 'television': television, 'metadata': metadata}
 
-    suites = """
-        api_keys attachments audio_normalization audio_progressive backup branding catalog_pages channels chapter_images client_compat collections configuration cors
-        cue_timing devices diagnostics discovery download dvr editor embedded entity_images environment extras facet_favorites
-        file_libraries filter_combinations fonts guide_providers guide_times hierarchy hls image_edits images intro_skipper latest library_access library_names lifecycle live_playback livetv localization lyrics media_ranges
-        metadata_providers missing_ids music music_order next_up packages playlist_sequences playlists plugins poster_changes profiles quickconnect recordings
-        refresh_people remote_search remote_subtitles reports resume_sequences retained_progress routing segments sessions similar_types subtitle_edits subtitle_formats suggestions syncplay tasks tmdb tmdb_upcoming
-        track_preferences transcoding_policy trickplay tuners unicode_search users versions video_progressive view_preferences years
-    """.split()
-    for name in suites:
-        suite = import_module(f'check_{name}')
-        with tempfile.TemporaryDirectory() as folder:
-            suite.run(sys.modules[__name__], Path(folder))
+
+def suite_names():
+    files = {path.stem.removeprefix('check_') for path in Path(__file__).parent.glob('check_*.py')}
+    return [*SLOWEST, *CORE, *sorted(files - STANDALONE - set(SLOWEST))]
+
+
+def run_suite(name, seen_file):
+    """Run one suite in this process and save the operations it exercised."""
+    import check as module  # The suites import this name too, so they share one contract.
+
     with tempfile.TemporaryDirectory() as folder:
-        web_assets(Path(folder))
-    with tempfile.TemporaryDirectory() as folder:
-        check(Path(folder))
-    with tempfile.TemporaryDirectory() as folder:
-        television(Path(folder))
-    with tempfile.TemporaryDirectory() as folder:
-        metadata(Path(folder))
-    if contract:
+        if name in CORE:
+            module.CORE[name](Path(folder))
+        else:
+            import_module(f'check_{name}').run(module, Path(folder))
+    if module.contract:
+        Path(seen_file).write_text(json.dumps(sorted(module.contract.seen)))
+
+
+def run_suites(names, jobs):
+    """Run each suite in its own process. Every suite runs, even after a failure."""
+    env = {key: value for key, value in os.environ.items() if key != 'JFRS_COVERAGE'}
+    failures = []
+    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(jobs) as pool:
+        def launch(name):
+            started = time.monotonic()
+            seen = Path(folder, name)
+            proc = subprocess.run([sys.executable, __file__, '--worker', str(seen), name], env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            return name, proc, seen, time.monotonic() - started
+
+        for done in as_completed([pool.submit(launch, name) for name in names]):
+            name, proc, seen, elapsed = done.result()
+            print(f'{"FAIL" if proc.returncode else "ok":4} {elapsed:6.1f}s {name}', flush=True)
+            if proc.returncode:
+                failures.append((name, proc.stdout))
+            elif contract:
+                contract.seen.update(map(tuple, json.loads(seen.read_text())))
+    # spec_drift.py reads the end of the output, so schema mismatches go last.
+    for name, output in sorted(failures, key=lambda failure: 'OpenAPI mismatch:' in failure[1]):
+        print(f'\n--- {name} failed\n{output.rstrip()}', file=sys.stderr)
+    return not failures
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('suites', nargs='*', metavar='suite', help='suites to run (default: all)')
+    parser.add_argument('--jobs', type=int, default=int(os.getenv('JFRS_JOBS') or os.cpu_count() or 2),
+                        help='suites to run at once (default: $JFRS_JOBS or the CPU count)')
+    parser.add_argument('--list', action='store_true', help='print the suite names and exit')
+    parser.add_argument('--worker', metavar='FILE', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    known = suite_names()
+    if args.list:
+        print('\n'.join(known))
+        return
+    if unknown := set(args.suites) - set(known):
+        parser.error(f'unknown suites: {", ".join(sorted(unknown))}')
+    if args.worker:
+        run_suite(args.suites[0], args.worker)
+        return
+    passed = run_suites(args.suites or known, args.jobs)
+    if passed and contract:
         contract.report()
+    sys.exit(not passed)
+
+
+if __name__ == '__main__':
+    main()

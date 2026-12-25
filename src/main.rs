@@ -6,6 +6,7 @@ mod attachments;
 mod auth;
 mod backup;
 mod binding;
+mod body;
 mod branding;
 mod catalog;
 mod child;
@@ -47,6 +48,7 @@ mod tasks;
 mod tmdb;
 mod transcode;
 mod trickplay;
+mod user_data;
 mod versions;
 mod web;
 
@@ -148,7 +150,13 @@ fn validation_problem(field: &str, message: String) -> Response {
 
 /// A parameter whose value could not be bound.
 pub fn validation_error(field: &str, value: &str) -> Response {
-    validation_problem(field, format!("The value '{value}' is not valid."))
+    // ASP.NET words an empty value differently.
+    let problem = if value.is_empty() {
+        "invalid"
+    } else {
+        "not valid"
+    };
+    validation_problem(field, format!("The value '{value}' is {problem}."))
 }
 
 /// A required parameter the request left out.
@@ -324,6 +332,7 @@ fn router(
         .merge(subtitles::routes())
         .merge(syncplay::routes())
         .merge(tasks::routes())
+        .merge(user_data::routes())
         .merge(versions::routes())
         .route("/System/Info", get(configuration::authenticated_info))
         .route("/System/Endpoint", get(endpoint))
@@ -333,11 +342,14 @@ fn router(
         .route("/Library/Movies/Updated", post(media_updated))
         .route("/Library/Series/Added", post(media_updated))
         .route("/Library/Series/Updated", post(media_updated))
+        .route_layer(middleware::from_fn_with_state(app.clone(), body::bind))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
-    Router::new()
-        .merge(auth::public_routes())
+    let public = auth::public_routes()
         .merge(branding::public_routes())
         .merge(plugins::public_routes())
+        .route_layer(middleware::from_fn_with_state(app.clone(), body::bind));
+    Router::new()
+        .merge(public)
         .route("/System/Info/Public", get(configuration::info))
         .route("/System/Ping", get(ping).post(ping))
         .route("/GetUtcTime", get(utc_time))
@@ -467,6 +479,27 @@ async fn main() -> anyhow::Result<()> {
         sqlx::query("ALTER TABLE progress ADD COLUMN rating REAL")
             .execute(&mut *schema)
             .await?;
+    }
+    for (column, definition) in [
+        ("rating", "REAL"),
+        ("played", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("play_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("position", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_played", "TEXT"),
+    ] {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entity_preferences') WHERE name=?)",
+        )
+        .bind(column)
+        .fetch_one(&mut *schema)
+        .await?;
+        if !present {
+            sqlx::query(&format!(
+                "ALTER TABLE entity_preferences ADD COLUMN {column} {definition}"
+            ))
+            .execute(&mut *schema)
+            .await?;
+        }
     }
     let has_year: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='year')",

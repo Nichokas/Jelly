@@ -2,53 +2,19 @@ mod profiles;
 mod tracks;
 use profiles::Delivery;
 
-use crate::{
-    ApiError, ApiResult, App,
-    auth::User,
-    catalog,
-    sessions::{self, PlaybackInfo, Report},
-    versions,
-};
+use crate::{ApiError, ApiResult, App, auth::User, catalog, versions};
 use axum::{
     Extension, Json, Router,
-    body::Bytes,
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::get,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub fn routes() -> Router<App> {
-    Router::new()
-        .route("/Items/{id}/PlaybackInfo", get(info).post(info))
-        .route(
-            "/Sessions/Playing",
-            post(progress).layer(Extension(Report::Start)),
-        )
-        .route(
-            "/Sessions/Playing/Progress",
-            post(progress).layer(Extension(Report::Progress)),
-        )
-        .route(
-            "/Sessions/Playing/Stopped",
-            post(progress).layer(Extension(Report::Stop)),
-        )
-        .route("/Sessions/Playing/Ping", post(ping))
-        .route(
-            "/PlayingItems/{id}",
-            post(obsolete_progress).delete(obsolete_progress),
-        )
-        .route("/PlayingItems/{id}/Progress", post(obsolete_progress))
-        .route(
-            "/UserFavoriteItems/{id}",
-            post(mark).delete(mark).layer(Extension(Flag::Favorite)),
-        )
-        .route(
-            "/UserPlayedItems/{id}",
-            post(mark).delete(mark).layer(Extension(Flag::Played)),
-        )
+    Router::new().route("/Items/{id}/PlaybackInfo", get(info).post(info))
 }
 
 #[derive(Deserialize, Default)]
@@ -712,204 +678,6 @@ async fn negotiate(
     source["TranscodingSubProtocol"] = json!(if hls { "hls" } else { "http" });
     source["SupportsDirectStream"] = json!(false);
     Ok(Some(source))
-}
-
-/// The obsolete `/PlayingItems` reports, which carry in the query what the body has now.
-async fn obsolete_progress(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    Query(pairs): Query<Vec<(String, String)>>,
-    request: axum::extract::Request,
-) -> ApiResult<StatusCode> {
-    let kind = if request.method() == axum::http::Method::DELETE {
-        Report::Stop
-    } else if request.uri().path().ends_with("/Progress") {
-        Report::Progress
-    } else {
-        Report::Start
-    };
-    let mut report = json!({"ItemId":id});
-    for (key, value) in pairs {
-        let value = match key.as_str() {
-            "positionTicks" | "audioStreamIndex" | "subtitleStreamIndex" | "volumeLevel" => {
-                json!(value.parse::<i64>().ok())
-            }
-            "canSeek" | "isPaused" | "isMuted" => json!(value == "true"),
-            _ => json!(value),
-        };
-        report[format!("{}{}", key[..1].to_ascii_uppercase(), &key[1..])] = value;
-    }
-    progress(
-        State(app),
-        Extension(user),
-        Extension(kind),
-        report.to_string().into(),
-    )
-    .await
-}
-
-async fn progress(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Extension(kind): Extension<Report>,
-    body: Bytes,
-) -> ApiResult<StatusCode> {
-    let event = PlaybackInfo::parse(&body)?;
-    let id = event.item_id.replace('-', "");
-    crate::access::check(&app.db, user.hidden(), &id).await?;
-    if event.position_ticks.is_some_and(|ticks| ticks < 0) {
-        return Err(ApiError(StatusCode::BAD_REQUEST));
-    }
-    let failed = matches!(kind, Report::Stop) && event.failed == Some(true);
-    if !failed && (event.position_ticks.is_some() || !matches!(kind, Report::Progress)) {
-        let started = matches!(kind, Report::Start);
-        let completed = matches!(kind, Report::Stop) && event.position_ticks.is_none();
-        let changed = sqlx::query("WITH limits AS (
-                SELECT coalesce((value->>'MinResumeDurationSeconds') * 10000000, ?3) AS minimum,
-                    coalesce(value->>'MinResumePct', ?8) AS low,
-                    coalesce(value->>'MaxResumePct', ?9) AS high
-                FROM settings WHERE key='configuration'
-            ), playback AS (
-                SELECT id, ?1 OR coalesce(duration_ticks > 0 AND ?2 > 0 AND
-                    (duration_ticks < minimum OR ?2 * 100 > duration_ticks * high), 0) AS finished,
-                    coalesce(?2 * 100 < duration_ticks * low,0) AS early
-                FROM items CROSS JOIN limits WHERE id=?4
-            ) INSERT INTO progress(user_id,item_id,position,played,play_count,last_played)
-            SELECT ?5,id,CASE WHEN finished OR early THEN 0 ELSE coalesce(?2,0) END,
-                finished,?6 OR finished,CASE WHEN ?6 OR finished OR (NOT early AND ?2>0) THEN ?7 END
-            FROM playback WHERE true
-            ON CONFLICT(user_id,item_id) DO UPDATE SET
-                position=CASE WHEN ?6 AND ?2 IS NULL THEN progress.position ELSE excluded.position END,
-                played=progress.played OR excluded.played,
-                -- Opening a watched video alone must not advance rewatch Next Up.
-                last_played=CASE WHEN ?6 AND progress.played AND EXISTS(
-                    SELECT 1 FROM items WHERE id=?4 AND kind='Movie'
-                    AND NOT EXISTS(SELECT 1 FROM extras WHERE child=?4 AND kind IN ('Sample','ThemeVideo','Trailer'))
-                ) THEN progress.last_played ELSE coalesce(excluded.last_played,progress.last_played) END,
-                play_count=progress.play_count+(?6 OR ?1 OR (excluded.played AND progress.play_count=0))")
-            .bind(completed).bind(event.position_ticks).bind(app.min_resume_ticks).bind(&id)
-            .bind(&user.id).bind(started).bind(chrono::Utc::now().to_rfc3339())
-            .bind(crate::configuration::MIN_RESUME_PCT).bind(crate::configuration::MAX_RESUME_PCT)
-            .execute(&app.db).await?;
-        if changed.rows_affected() == 0 {
-            return Err(ApiError(StatusCode::NOT_FOUND));
-        }
-        // Jellyfin skips progress reports, which arrive every few seconds.
-        if !matches!(kind, Report::Progress) {
-            sessions::user_data_changed(&app, &user, &id).await?;
-        }
-    }
-    if matches!(kind, Report::Progress)
-        && (event.audio_stream_index.is_some() || event.subtitle_stream_index.is_some())
-    {
-        let source = event
-            .media_source_id
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&id)
-            .replace('-', "");
-        if source == id || versions::alternates(&app, &id).await?.contains(&source) {
-            let config = user.configuration(&app).await?;
-            let order = crate::streams::StreamOrder::load(&app.db, &source).await?;
-            let stored = |index: i32| {
-                if index == -1 {
-                    Some(-1)
-                } else {
-                    order.stored(index as u32).map(|i| i as i32)
-                }
-            };
-            let audio = event
-                .audio_stream_index
-                .filter(|&i| i >= 0 && config["RememberAudioSelections"] == true)
-                .and_then(stored);
-            let subtitle = event
-                .subtitle_stream_index
-                .filter(|&i| i >= -1 && config["RememberSubtitleSelections"] == true)
-                .and_then(stored);
-            sqlx::query(
-                "INSERT INTO track_selections(user_id,item_id,audio,subtitle)
-                SELECT ?,id,?,? FROM items WHERE id=? AND kind='Movie'
-                ON CONFLICT(user_id,item_id) DO UPDATE SET
-                    audio=CASE WHEN ?5 THEN excluded.audio ELSE audio END,
-                    subtitle=CASE WHEN ?6 THEN excluded.subtitle ELSE subtitle END
-                WHERE (?5 AND audio IS NOT excluded.audio) OR (?6 AND subtitle IS NOT excluded.subtitle)",
-            )
-            .bind(&user.id)
-            .bind(audio)
-            .bind(subtitle)
-            .bind(source)
-            .bind(event.audio_stream_index.is_some())
-            .bind(event.subtitle_stream_index.is_some())
-            .execute(&app.db)
-            .await?;
-        }
-    }
-    if let (Report::Stop, Some(encodings), Some(session)) =
-        (kind, &app.encoder, event.play_session_id.as_deref())
-    {
-        encodings.end_session(&user.id, session).await;
-    }
-    sessions::report(&app, &user, kind, event).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn ping(State(app): State<App>, Extension(user): Extension<User>) -> StatusCode {
-    sessions::ping(&app, &user);
-    StatusCode::NO_CONTENT
-}
-
-#[derive(Clone, Copy)]
-enum Flag {
-    Favorite,
-    Played,
-}
-
-#[derive(Deserialize)]
-struct MarkOptions {
-    #[serde(rename = "datePlayed", alias = "DatePlayed")]
-    date_played: Option<String>,
-}
-
-async fn mark(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    Extension(flag): Extension<Flag>,
-    Query(options): Query<MarkOptions>,
-    method: axum::http::Method,
-) -> ApiResult<Json<Value>> {
-    let set = method == axum::http::Method::POST;
-    let statement = match flag {
-        Flag::Favorite => "INSERT INTO progress(user_id,item_id,favorite) SELECT ?,id,? FROM items WHERE id=?
-            ON CONFLICT(user_id,item_id) DO UPDATE SET favorite=excluded.favorite",
-        Flag::Played => "INSERT INTO progress(user_id,item_id,played,play_count,last_played)
-            SELECT ?1,id,?2,?2,?4 FROM items WHERE id=?3
-            ON CONFLICT(user_id,item_id) DO UPDATE SET position=0, played=excluded.played,
-            last_played=CASE WHEN excluded.played AND progress.played AND NOT ?5
-                THEN coalesce(progress.last_played,excluded.last_played) ELSE excluded.last_played END,
-            play_count=CASE WHEN excluded.played THEN max(1,progress.play_count + ?5) ELSE 0 END",
-    };
-    let mut update = sqlx::query(statement)
-        .bind(&user.id)
-        .bind(set)
-        .bind(id.replace('-', ""));
-    if matches!(flag, Flag::Played) {
-        let requested = options
-            .date_played
-            .as_deref()
-            .map(str::parse::<chrono::DateTime<chrono::Utc>>)
-            .transpose()
-            .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
-        let date = set.then(|| requested.unwrap_or_else(chrono::Utc::now).to_rfc3339());
-        update = update.bind(date).bind(requested.is_some());
-    }
-    let result = update.execute(&app.db).await?;
-    if matches!(flag, Flag::Favorite) && result.rows_affected() == 0 {
-        catalog::favorite_entity(&app, &user, &id, set).await?;
-    }
-    sessions::user_data_changed(&app, &user, &id).await?;
-    catalog::item_user_data(&app, &user, &id).await
 }
 
 #[test]

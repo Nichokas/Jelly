@@ -29,6 +29,11 @@ def run(check, directory):
             get('/Library/VirtualFolders?' + query, data={'LibraryOptions': {}}, status=204)
         get('/Library/Refresh', method='POST', status=204)
         views = {v['Name']: v['Id'] for v in get('/UserViews')['Items']}
+        root = get('/Items/Root')['Id']
+        for name, children in (('Books', 1), ('Photos', 1)):
+            view = get('/Items/' + views[name])
+            assert view['ParentId'] == root and view['ChildCount'] == children, view
+            assert view['UserData']['ItemId'] == views[name] and view['CanDelete'] is False and view['Tags'] == []
         counts = get('/Items/Counts')
         assert counts['BookCount'] == 1 and counts['ItemCount'] == 5, counts
         volume, = get('/Items?parentId=' + views['Books'])['Items']
