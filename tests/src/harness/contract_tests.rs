@@ -1,20 +1,19 @@
 //! Tests of the coverage accounting. They need the pinned specification at `$JFRS_CONTRACT`.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 
-use super::contract::{Contract, Key};
+use super::contract::{Contract, Key, location};
 use super::{Client, Fake, Headers, Json, Reply, Response};
 use crate::json;
 
-/// A private copy of the contract, or None (and a note) without a specification.
+/// A private copy of the contract, or None (and a note) without a specification. CI must have one.
 fn pinned() -> Option<&'static Contract> {
-    let path = std::env::var("JFRS_CONTRACT").ok().filter(|path| !path.is_empty());
+    let path = location();
     if path.is_none() {
+        assert!(std::env::var_os("CI").is_none(), "CI must set JFRS_CONTRACT, or these tests check nothing");
         eprintln!("skipped: set JFRS_CONTRACT to the pinned specification");
     }
-    // Cargo runs tests inside the package, and the variable is relative to the repository.
-    path.map(|path| &*Box::leak(Box::new(Contract::load(&super::repository().join(Path::new(&path))))))
+    path.map(|path| &*Box::leak(Box::new(Contract::load(&path))))
 }
 
 fn key(method: &str, route: &str) -> Key {

@@ -13,7 +13,7 @@ use crate::json;
 /// How a string looks when it has a special form.
 pub fn text_form(text: &str) -> Option<String> {
     let is_hex = |part: &str, length: usize| part.len() == length && part.bytes().all(|byte| byte.is_ascii_hexdigit());
-    if chrono::NaiveDateTime::parse_from_str(text.get(..19).unwrap_or(""), "%Y-%m-%dT%H:%M:%S").is_ok() {
+    if jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", text.get(..19).unwrap_or("")).is_ok() {
         let zone = Regex::new(r"^(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$").unwrap();
         let rest = &text[19..];
         return zone

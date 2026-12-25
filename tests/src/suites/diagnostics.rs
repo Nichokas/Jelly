@@ -32,9 +32,9 @@ fn startup_log(client: &Client, secrets: &[&str]) -> String {
     let record = logs.only();
     let created = record["DateCreated"].str();
     let name = record["Name"].str();
-    // The name carries the local date, so read the time with its own offset.
-    let date = chrono::DateTime::parse_from_rfc3339(created).unwrap();
-    assert_eq!(name, date.format("log_%Y%m%d.log").to_string());
+    // The name carries the local date, so read it from the time as written.
+    parse_time(created);
+    assert_eq!(name, format!("log_{}.log", created[..10].replace('-', "")));
     let reply = log(client, name);
     assert_eq!(reply.headers.media_type(), "text/plain");
     assert_eq!(reply.header("Cache-Control"), Some("no-store"));

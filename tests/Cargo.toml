@@ -8,17 +8,17 @@ description = "End-to-end tests for Jelly. They drive the release binary over HT
 
 [dependencies]
 base64 = "0.22.1"
-chrono = "0.4"
 clap = { version = "4", features = ["derive", "env"] }
 fancy-regex = "0.22"
 flate2 = "1"
 indexmap = { version = "2", features = ["serde"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 libc = "0.2"
 rand = "0.8"
 regex = "1"
 roxmltree = "0.21.3"
 # The same SQLite build that Jelly links through sqlx.
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

@@ -1,7 +1,7 @@
 //! Checks every successful response against the pinned OpenAPI document and counts the operations seen.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use regex::Regex;
@@ -24,12 +24,16 @@ pub struct Contract {
     seen: Mutex<BTreeSet<Key>>,
 }
 
+/// `$JFRS_CONTRACT`, if set. Cargo runs unit tests inside the package, so there it starts at the repository.
+pub fn location() -> Option<PathBuf> {
+    let path = std::env::var("JFRS_CONTRACT").ok().filter(|path| !path.is_empty())?;
+    Some(if cfg!(test) { super::repository().join(path) } else { path.into() })
+}
+
 /// The contract at `$JFRS_CONTRACT`, if set.
 pub fn contract() -> Option<&'static Contract> {
     static CONTRACT: OnceLock<Option<Contract>> = OnceLock::new();
-    let load = || {
-        std::env::var("JFRS_CONTRACT").ok().filter(|path| !path.is_empty()).map(|path| Contract::load(path.as_ref()))
-    };
+    let load = || location().map(|path| Contract::load(&path));
     CONTRACT.get_or_init(load).as_ref()
 }
 

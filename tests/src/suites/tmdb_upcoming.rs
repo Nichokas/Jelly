@@ -3,7 +3,8 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use chrono::{Duration, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::{Timestamp, ToSpan};
 
 use crate::harness::media::{fixture, link};
 use crate::harness::providers::{self, Answer};
@@ -14,10 +15,10 @@ const TASK: &str = "1ee23a5dd39fb4225715375c91bc2990";
 
 /// A show with specials and two seasons. S01E03 airs `third` days from today, and the answer for
 /// season 2 calls itself season `second`.
-fn show(today: NaiveDate, third: i64, second: i64) -> Vec<Answer> {
+fn show(today: Date, third: i64, second: i64) -> Vec<Answer> {
     let episode = |season: i64, number: i64, days: i64| {
         json!({"id": 100 * (season + 1) + number, "season_number": season, "episode_number": number,
-            "name": format!("Episode {season}-{number}"), "air_date": (today + Duration::days(days)).to_string(),
+            "name": format!("Episode {season}-{number}"), "air_date": (today + days.days()).to_string(),
             "overview": "From TMDb"})
     };
     let season = |number: i64, episodes: Vec<Json>| json!({"season_number": number, "episodes": episodes});
@@ -61,7 +62,7 @@ pub fn run(directory: &Path) {
     link(&movie, folder.join("S01E01.mp4"));
     write(folder.join("tvshow.nfo"), r#"<tvshow><title>Horizon</title><uniqueid type="tmdb">21</uniqueid></tvshow>"#);
     let password = secret();
-    let today = Utc::now().date_naive();
+    let today = jiff::tz::Offset::UTC.to_datetime(Timestamp::now()).date();
     let answers = Arc::new(Mutex::new(show(today, 4, 2)));
     let served = answers.clone();
     let tmdb = Fake::serve(move |request| providers::reply(&served.lock().unwrap(), None, request));
@@ -113,7 +114,7 @@ pub fn run(directory: &Path) {
     *answers.lock().unwrap() = show(today, -2, 2);
     refresh(&client, "Completed");
     let premiere = client.get(&item)["PremiereDate"].clone();
-    assert!(premiere.str().starts_with(&(today - Duration::days(2)).to_string()), "{premiere}");
+    assert!(premiere.str().starts_with(&(today - 2.days()).to_string()), "{premiere}");
     *answers.lock().unwrap() = show(today, -8, 2);
     refresh(&client, "Completed");
     client.call("GET", &item, 404);

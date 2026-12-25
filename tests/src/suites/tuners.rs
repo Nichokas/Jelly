@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use chrono::{TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use super::livetv::xmltv_time;
 use crate::harness::media::{fixture, link};
@@ -41,8 +41,9 @@ pub fn run(directory: &Path) {
     let canary = TcpListener::bind("127.0.0.1:0").unwrap();
     let remote = format!("http://{}/live.ts", canary.local_addr().unwrap());
 
-    let now = Utc::now();
-    let (start, stop) = (xmltv_time(now - TimeDelta::minutes(10)), xmltv_time(now + TimeDelta::hours(1)));
+    let now = Timestamp::now();
+    let (start, stop) =
+        (xmltv_time(now - SignedDuration::from_mins(10)), xmltv_time(now + SignedDuration::from_hours(1)));
     let channel = |key: &str, name: &str, extra: &str| {
         format!(
             "<channel id=\"{key}.example\"><display-name>{name}</display-name>{extra}</channel>\

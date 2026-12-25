@@ -4,7 +4,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use chrono::{DateTime, TimeDelta, Timelike, Utc};
+use jiff::{SignedDuration, Timestamp};
 use walkdir::WalkDir;
 
 use super::{FAKE_PORT, MOVIE_SECONDS};
@@ -130,13 +130,12 @@ fn live_tv_files(live: &Path) {
         );
         guide += &format!(r#"<channel id="e2e.{id}"><display-name>E2E {name}</display-name></channel>"#);
     }
-    let now = Utc::now();
-    let hour = now - TimeDelta::seconds(i64::from(now.num_seconds_from_midnight() % 3600));
-    let stamp = |time: DateTime<Utc>| time.format("%Y%m%d%H%M%S +0000");
+    let hour = Timestamp::from_second(Timestamp::now().as_second() / 3600 * 3600).unwrap();
+    let stamp = |time: Timestamp| time.strftime("%Y%m%d%H%M%S +0000");
     for (id, _, _, show) in channels {
         for offset in -2..24 {
-            let start = hour + TimeDelta::hours(offset);
-            let (stop, part) = (start + TimeDelta::hours(1), offset + 3);
+            let start = hour + SignedDuration::from_hours(offset);
+            let (stop, part) = (start + SignedDuration::from_hours(1), offset + 3);
             guide += &format!(
                 r#"<programme start="{}" stop="{}" channel="e2e.{id}"><title lang="en">{show}</title>"#,
                 stamp(start),

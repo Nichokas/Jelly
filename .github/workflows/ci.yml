@@ -258,15 +258,7 @@ jobs:
       - name: Prepare the report for code scanning
         if: ${{ !cancelled() }}
         run: |
-          # A random traceId sometimes holds digits that look like a card number (rule 10062).
-          jq 'def in_trace_id:
-              .locations[0].physicalLocation.region.snippet.text as $number
-              | (.webResponse.body.text // "") as $body
-              | ($number // "" | test("^[0-9]+$"))
-                and ($body | test("\"traceId\":\"[0-9a-f-]*" + $number))
-                and ($body | gsub("\"traceId\":\"[0-9a-f-]*\""; "") | contains($number) | not);
-            .runs[].results |= map(select((.ruleId == "10062" and in_trace_id) | not))
-            | .runs[].results[] |= (
+          jq '.runs[].results[] |= (
             .message.text = "\(.webRequest.method) \(.webRequest.target)\nAttack: \(.locations[0].properties.attack // "")\nEvidence: \(.locations[0].physicalLocation.region.snippet.text // "")\n\n\(.message.text)"
             | .locations[].physicalLocation.artifactLocation.uri |= (sub("^https?://[^/]+/?"; "") | sub("[?#].*"; "") | if . == "" then "root" else . end)
             | del(.webRequest, .webResponse))' "$RUNNER_TEMP/zap/zap.sarif.json" > "$RUNNER_TEMP/zap.sarif"

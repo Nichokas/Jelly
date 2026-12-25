@@ -43,8 +43,12 @@ fn load(path: &Path) -> Json {
     Json::parse(&read(path)).unwrap()
 }
 
-fn log(state: &mut Json, line: String) {
+/// Adds a line to the log and saves the state. The rename keeps a reader from finding a half-written file.
+fn save(path: &Path, mut state: Json, line: String) {
     state.obj_mut()["log"].arr_mut().push(line.into());
+    let partial = path.with_extension("tmp");
+    write(&partial, state.to_string());
+    rename(&partial, path);
 }
 
 /// Returns whether the command succeeded.
@@ -75,18 +79,17 @@ fn fake_control(tool: &str, path: &Path, mut arguments: Vec<String>) -> bool {
             println!("{}", std::env::var("FAKE_AUTO_REMOVE").unwrap_or("false".into()));
         }
         "inspect" => println!("{is_up}"),
-        "daemon-reload" | "enable" => log(&mut state, arguments.join(" ")),
+        "daemon-reload" | "enable" => save(path, state, arguments.join(" ")),
         action @ ("start" | "stop") => {
             if !variable(&format!("FAKE_{}_FAILS", action.to_uppercase())).is_empty() {
                 return false;
             }
             let down = if tool == "docker" { "exited" } else { "inactive" };
             state.obj_mut()[tool].set(&last, if action == "start" { up } else { down });
-            log(&mut state, format!("{tool} {action} {last}"));
+            save(path, state, format!("{tool} {action} {last}"));
         }
         _ => {}
     }
-    write(path, state.to_string());
     true
 }
 
@@ -96,10 +99,9 @@ fn fake_jelly(path: &Path, arguments: &[String]) -> bool {
     assert!(std::env::var_os("JFRS_NFO_SAVER").is_none());
     if arguments.first().is_some_and(|command| command == "import") {
         assert!(std::env::var_os("JFRS_PASSWORD").is_none());
-        let mut state = load(path);
+        let state = load(path);
         let running = state["systemctl"][UNIT] == "active";
-        log(&mut state, format!("{} {}", arguments.join(" "), if running { "beside" } else { "after" }));
-        write(path, state.to_string());
+        save(path, state, format!("{} {}", arguments.join(" "), if running { "beside" } else { "after" }));
         return mode == "import-breaks" || mode == "late-import-breaks" && !running;
     }
     let reports = variable("JELLY_REPORT_DIR");

@@ -2,31 +2,30 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, FixedOffset, SubsecRound, TimeDelta, Timelike, Utc};
+use jiff::tz::{Offset, TimeZone};
+use jiff::{SignedDuration, Timestamp};
 use uuid::Uuid;
 
 use crate::harness::media::{fixture, link, poster};
 use crate::harness::*;
 use crate::json;
 
-type Time = DateTime<Utc>;
-
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-fn minutes(count: i64) -> TimeDelta {
-    TimeDelta::minutes(count)
+fn minutes(count: i64) -> SignedDuration {
+    SignedDuration::from_mins(count)
 }
 
-fn zone(hours: i32) -> FixedOffset {
-    FixedOffset::east_opt(hours * 3600).unwrap()
+fn zone(hours: i8) -> TimeZone {
+    TimeZone::fixed(Offset::constant(hours))
 }
 
-pub fn iso(moment: Time) -> String {
-    moment.format("%Y-%m-%dT%H:%M:%S.0000000Z").to_string()
+pub fn iso(moment: Timestamp) -> String {
+    moment.strftime("%Y-%m-%dT%H:%M:%S.0000000Z").to_string()
 }
 
-pub fn xmltv_time(moment: Time) -> String {
-    moment.format("%Y%m%d%H%M%S %z").to_string()
+pub fn xmltv_time(moment: Timestamp) -> String {
+    moment.strftime("%Y%m%d%H%M%S +0000").to_string()
 }
 
 fn genre_id(name: &str) -> String {
@@ -35,8 +34,8 @@ fn genre_id(name: &str) -> String {
 }
 
 /// One programme. `start` and `stop` are minutes from now, written in the zone `offset` hours east of UTC.
-fn airing(now: Time, channel: &str, start: i64, stop: Option<i64>, offset: i32, title: &str, body: &str) -> String {
-    let time = |at| (now + minutes(at)).with_timezone(&zone(offset)).format("%Y%m%d%H%M%S %z");
+fn airing(now: Timestamp, channel: &str, start: i64, stop: Option<i64>, offset: i8, title: &str, body: &str) -> String {
+    let time = |at| (now + minutes(at)).to_zoned_datetime(zone(offset)).strftime("%Y%m%d%H%M%S %z").to_string();
     let stop = stop.map(|at| format!(" stop=\"{}\"", time(at))).unwrap_or_default();
     format!(
         "<programme start=\"{}\"{stop} channel=\"{channel}.example\"><title lang=\"en\">{title}</title>{body}</programme>",
@@ -44,7 +43,7 @@ fn airing(now: Time, channel: &str, start: i64, stop: Option<i64>, offset: i32, 
     )
 }
 
-fn guide(now: Time, extra: &str) -> String {
+fn guide(now: Timestamp, extra: &str) -> String {
     let add = |channel, start, stop, title, body| airing(now, channel, start, Some(stop), 0, title, body);
     let programmes = [
         add("news", -180, -120, "Morning News", "<category>News</category>"),
@@ -118,12 +117,12 @@ pub fn run(directory: &Path) {
     poster(media.join("Night Shift/poster.jpg"));
     let path = mkdir(media.join(".jelly/LiveTv")).join("guide.xml");
     let password = secret();
-    let now = Utc::now().trunc_subsecs(0).with_second(0).unwrap();
+    let now = Timestamp::from_second(Timestamp::now().as_second() / 60 * 60).unwrap();
     browse(directory, &password, &path, now);
     timers(directory, &password, &path, now);
 }
 
-fn browse(directory: &Path, password: &str, path: &Path, now: Time) {
+fn browse(directory: &Path, password: &str, path: &Path, now: Timestamp) {
     let server = Launch::new(directory, password).start();
     for route in ["/LiveTv/Programs", "/LiveTv/Channels"] {
         server.anonymous().call("GET", route, 401);
@@ -219,7 +218,7 @@ fn browse(directory: &Path, password: &str, path: &Path, now: Time) {
     ] {
         assert_eq!(sorted(&programs(query)), expected, "{query}");
     }
-    let offset = (now + minutes(120)).with_timezone(&zone(2)).to_rfc3339();
+    let offset = (now + minutes(120)).to_zoned_datetime(zone(2)).strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
     for (query, expected) in [
         ("hasAired=true", &["Morning News"][..]),
         ("isMovie=true", &["Big Film", "Second Feature"]),
@@ -342,7 +341,7 @@ fn browse(directory: &Path, password: &str, path: &Path, now: Time) {
     }
 }
 
-fn timers(directory: &Path, password: &str, path: &Path, now: Time) {
+fn timers(directory: &Path, password: &str, path: &Path, now: Timestamp) {
     // Later airings of Night Shift: one in the same time slot that the library already has,
     // one in another slot, and one on another channel in the same slot.
     let (owned_at, other_slot_at, other_channel_at) = (24 * 60 + 30, 51 * 60, 48 * 60 + 30);
@@ -398,7 +397,7 @@ fn timers(directory: &Path, password: &str, path: &Path, now: Time) {
 }
 
 /// Everything an administrator does with timers. Returns the id of the series timer it leaves behind.
-fn manage(directory: &Path, launch: &Launch, password: &str, path: &Path, now: Time) -> String {
+fn manage(directory: &Path, launch: &Launch, password: &str, path: &Path, now: Timestamp) -> String {
     let server = launch.start();
     let client = server.login("viewer", password);
     let get = |route: &str| client.get(route);

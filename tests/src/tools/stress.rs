@@ -29,7 +29,7 @@ pub struct Report {
 
 impl Report {
     pub fn new(path: &Path, scenario: &str, parameters: Json) -> Report {
-        let started = chrono::Utc::now().to_rfc3339();
+        let started = crate::harness::rfc3339(jiff::Timestamp::now());
         let data = json!({"scenario": scenario, "started_at": started, "parameters": parameters,
             "machine": machine(), "errors": []});
         Report { path: path.into(), data }
@@ -57,7 +57,7 @@ impl Drop for Report {
         if std::thread::panicking() {
             self.data.set("errors", ["the run stopped early, see the terminal"]);
         }
-        self.set("finished_at", chrono::Utc::now().to_rfc3339());
+        self.set("finished_at", crate::harness::rfc3339(jiff::Timestamp::now()));
         self.set("machine_at_finish", machine());
         if let Some(parent) = self.path.parent() {
             mkdir(parent);

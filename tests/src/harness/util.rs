@@ -258,15 +258,32 @@ pub fn database(path: impl AsRef<Path>) -> rusqlite::Connection {
     db
 }
 
-/// Parses the date-times that servers send.
+/// Parses the date-times that servers send. They must be RFC 3339, and jiff alone takes looser forms.
 #[track_caller]
-pub fn parse_time(text: &str) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339(text).unwrap_or_else(|error| panic!("{text:?}: {error}")).into()
+pub fn parse_time(text: &str) -> jiff::Timestamp {
+    let form = r"^\d{4}-\d\d-\d\d[Tt ]\d\d:\d\d:\d\d(\.\d+)?([Zz]|[+-]\d\d:\d\d)$";
+    assert!(regex::Regex::new(form).unwrap().is_match(text), "{text:?} is not RFC 3339");
+    text.parse().unwrap_or_else(|error| panic!("{text:?}: {error}"))
+}
+
+/// `2026-12-21T16:13:24.214578400+00:00`
+pub fn rfc3339(time: jiff::Timestamp) -> String {
+    time.strftime("%Y-%m-%dT%H:%M:%S%.9f+00:00").to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_must_be_rfc_3339() {
+        let time = parse_time("2026-12-21T18:13:24.2145784+02:00");
+        assert_eq!(rfc3339(time), "2026-12-21T16:13:24.214578400+00:00");
+        assert_eq!(parse_time(&rfc3339(time)), time);
+        for loose in ["2026-12-21T16:13Z", "2026-12-21T16:13:24", "20261221T161324Z", "2026-12-21T16:13:24+02"] {
+            assert!(std::panic::catch_unwind(|| parse_time(loose)).is_err(), "{loose}");
+        }
+    }
 
     #[test]
     fn queries_round_trip() {

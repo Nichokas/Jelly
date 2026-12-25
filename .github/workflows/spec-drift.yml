@@ -41,7 +41,13 @@ jobs:
           cargo build --release --locked
           cargo build --locked --package jelly-tests
       - name: Unit tests
-        run: cargo test --locked --package jelly-tests
+        env:
+          JFRS_CONTRACT: target/coverage-spec.json
+        run: |
+          mkdir -p target
+          curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o "$JFRS_CONTRACT"
+          echo "$(jq -r .sha256 spec/lock.json)  $JFRS_CONTRACT" | sha256sum -c -
+          cargo test --locked --package jelly-tests
       - name: Compare specs and run contract check
         id: drift
         env:
