@@ -9,6 +9,7 @@ restore  restarts an original left stopped by a trial that was killed.
 install  keeps Jelly running as a service in place of a packaged or Docker Jellyfin.
 wait     waits for a Docker Jellyfin to become healthy.
 report   prints the opt-in usage report as Markdown for a GitHub issue. Nothing is sent.
+bench    times a fixed workload on a throwaway database and prints it after the report.
 """
 import argparse
 import fcntl
@@ -17,15 +18,21 @@ import math
 import json
 import os
 import platform
+import queue
+import secrets
 import shutil
 import re
 import signal
 import socket
+import sqlite3
 import stat
+import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import gzip
 import http.client
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -36,8 +43,15 @@ RESTORE_TIMEOUT = 120
 SAFE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.@:-]{0,200}')
 
 
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
 class Interrupted(Exception):
     pass
+
+
+def interrupted(signum, _frame):
+    raise Interrupted(signal.Signals(signum).name)
 
 
 class TrialFailed(Exception):
@@ -460,10 +474,7 @@ def trial(args):
     if args.import_from and not import_original(command, args.import_from, state, env):
         sys.exit('jellyup: the import failed. The original keeps running.')
 
-    def interrupted(signum, _frame):
-        raise Interrupted(signal.Signals(signum).name)
-
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for sig in SIGNALS:
         signal.signal(sig, interrupted)
     child, failure = None, None
     marker = {'kind': kind, 'name': name, 'sudo': args.sudo, 'jelly': str(jelly)}
@@ -523,7 +534,7 @@ def trial(args):
         failure = TrialFailed('jellyup-error', error.__class__.__name__)
         print(f'jellyup: trial failed, {error!r}', file=sys.stderr)
     finally:
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        for sig in SIGNALS:
             signal.signal(sig, signal.SIG_IGN)
         try:
             stop_jelly(child)
@@ -652,10 +663,7 @@ def serve_beside(args, original, folders, media):
     if not import_original(command, folders, state, env):
         sys.exit('jellyup: the import failed. Jellyfin was not touched.')
 
-    def interrupted(signum, _frame):
-        raise Interrupted(signal.Signals(signum).name)
-
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for sig in SIGNALS:
         signal.signal(sig, interrupted)
     child = None
     try:
@@ -674,7 +682,7 @@ def serve_beside(args, original, folders, media):
         print(f'jellyup: {stop}, stopping Jelly.', file=sys.stderr)
         return 0
     finally:
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        for sig in SIGNALS:
             signal.signal(sig, signal.SIG_IGN)
         stop_jelly(child)
         if original or args.docker:
@@ -1102,7 +1110,7 @@ def code(value):
     return f"`{cell(value).replace('`', '')}`"
 
 
-def report(args):
+def report_lines(args):
     usage = json.loads(Path(args.usage).read_text()) if args.usage else {}
     rss, scan = usage.get('peak_rss_kib'), usage.get('last_scan_seconds')
     docker = probe(install_method).startswith('Docker')
@@ -1213,7 +1221,321 @@ def report(args):
             lines += [f'| {code(r["route"])} | {code(r["client"])} | {r["status"]} | {r["count"]} |' for r in routes]
         else:
             lines.append('None.')
-    print('\n'.join(lines))
+    return lines
+
+
+def report(args):
+    print('\n'.join(report_lines(args)))
+    return 0
+
+
+# The benchmark. It measures Jelly from outside, through /proc, so a normal start pays nothing for it.
+
+# Frame grabs for a large library without pictures can take hours.
+IMAGES_SECONDS = 300
+START_SECONDS = 120
+RESTARTS = 5
+REPEATS = 20
+POSTERS = 24
+
+
+class Measured:
+    """A Jelly on the throwaway database. Its `Phase:` lines say when each part of the start begins."""
+
+    def __init__(self, jelly, env, state):
+        with socket.socket() as free:
+            free.bind(('127.0.0.1', 0))
+            self.port = free.getsockname()[1]
+        self.closed, self.marking, self.resets = queue.Queue(), True, True
+        self.time, self.read = time.monotonic(), 0
+        # Its own process group, so that stopping it also stops the FFmpeg it started.
+        self.child = subprocess.Popen([jelly], cwd=state, env=dict(env, JFRS_BIND=f'127.0.0.1:{self.port}'),
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                      errors='replace', start_new_session=True)
+        threading.Thread(target=self.follow, daemon=True).start()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        try:
+            os.killpg(self.child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        stop_jelly(self.child)
+
+    def follow(self):
+        name = 'start'
+        for line in self.child.stderr:
+            if not line.startswith('Phase: '):
+                sys.stderr.write(line)
+                if name == 'start' and line.startswith('Scan: '):
+                    self.closed.put((None, 'this Jelly is too old for bench. Update it first'))
+            elif self.marking:
+                cost = self.mark()
+                # Later passes find nothing to do, and would disturb what is measured next.
+                self.marking = name != 'images'
+                # Last, because whoever waits for it may turn marking off.
+                self.closed.put((name, cost))
+                name = line[len('Phase: '):].strip()
+        self.closed.put((None, 'Jelly stopped during the benchmark'))
+
+    def kernel(self, file, field):
+        for line in Path(f'/proc/{self.child.pid}/{file}').read_text().splitlines():
+            if line.startswith(field + ':'):
+                return int(line.split()[1])
+
+    def mark(self):
+        """Seconds, peak memory and bytes read from disk since the last mark."""
+        now, read = time.monotonic(), probe(lambda: self.kernel('io', 'read_bytes'))
+        peak = probe(lambda: self.kernel('status', 'VmHWM') * 1024) if self.resets else 'unknown'
+        known = isinstance(read, int) and isinstance(self.read, int)
+        cost = (now - self.time, peak, read - self.read if known else 'unknown')
+        self.time, self.read = now, read
+        # 5 sets the peak back to the current size.
+        self.resets = probe(lambda: Path(f'/proc/{self.child.pid}/clear_refs').write_text('5')) == 1
+        return cost
+
+    def until(self, last, limit=None):
+        """The cost of each phase up to `last`, which is missing if it takes longer than `limit`."""
+        costs = {}
+        while last not in costs:
+            try:
+                name, cost = self.closed.get(timeout=limit if last == 'images' and 'idle' in costs else None)
+            except queue.Empty:
+                break
+            if name is None:
+                sys.exit(f'jellyup: {cost}')
+            costs[name] = cost
+        return costs
+
+    def healthy(self):
+        deadline = time.monotonic() + START_SECONDS
+        while not health('127.0.0.1', self.port):
+            if self.child.poll() is not None or time.monotonic() > deadline:
+                sys.exit('jellyup: Jelly did not become healthy during the benchmark')
+            time.sleep(.002)
+
+
+def evict(jelly, state):
+    """Drop Jelly's own files from the page cache, so the next start reads them from the disk."""
+    for path in [Path(jelly), *(p for p in state.rglob('*') if p.is_file())]:
+        with open(path, 'rb') as file:
+            os.fsync(file.fileno())
+            os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+
+
+class Visitor:
+    """A signed-in client on one connection. Only an answer of 200 counts as a time."""
+
+    def __init__(self, port, token=None):
+        self.connection = http.client.HTTPConnection('127.0.0.1', port, timeout=120)
+        self.headers = {'Accept-Encoding': 'gzip', 'Authorization':
+                        'MediaBrowser Client="jellyup", Device="jellyup", DeviceId="jellyup", Version="1"'
+                        + (f', Token="{token}"' if token else '')}
+        self.sent = 0
+
+    def ask(self, path, body=None):
+        """Milliseconds and the body, or None twice for a request that failed."""
+        self.sent += 1
+        headers = dict(self.headers, **({'Content-Type': 'application/json'} if body else {}))
+        started = time.monotonic()
+        try:
+            self.connection.request('POST' if body else 'GET', path, body, headers)
+            response = self.connection.getresponse()
+            data = response.read()
+        except (OSError, http.client.HTTPException):
+            self.connection.close()
+            return None, None
+        elapsed = (time.monotonic() - started) * 1000
+        if response.status != 200:
+            return None, None
+        return elapsed, gzip.decompress(data) if response.getheader('Content-Encoding') == 'gzip' else data
+
+    def json(self, path, body=None):
+        data = self.ask(path, body)[1]
+        return json.loads(data) if data else {}
+
+
+def largest_library(port, password):
+    """A token, and the id of the view with the most items."""
+    visitor = Visitor(port)
+    token = visitor.json('/Users/AuthenticateByName',
+                         json.dumps({'Username': 'viewer', 'Pw': password})).get('AccessToken')
+    if not token:
+        sys.exit('jellyup: could not sign in during the benchmark')
+    visitor = Visitor(port, token)
+    views = [view['Id'] for view in visitor.json('/UserViews').get('Items', [])]
+    count = {view: visitor.json(f'/Items?parentId={view}&recursive=true&limit=0').get('TotalRecordCount', 0)
+             for view in views}
+    return token, max(views, key=count.get, default=None)
+
+
+def open_library(visitor, view):
+    """What a client asks for on its home page, in the library and for one title.
+
+    Each row is a name, the first time, the times after it and the number of requests that failed.
+    """
+    rows = []
+
+    def visit(name, path):
+        first, body = visitor.ask(path)
+        times = [first]
+        # A request that failed may have taken the whole timeout, so it is not repeated.
+        while times[-1] is not None and len(times) <= REPEATS:
+            times.append(visitor.ask(path)[0])
+        rows.append((name, first, times[1:], times.count(None)))
+        return json.loads(body) if body else {}
+
+    visit('Libraries', '/UserViews')
+    visit('Continue watching', '/UserItems/Resume?limit=12')
+    visit('Next up', '/Shows/NextUp?limit=24')
+    if view is None:
+        return rows
+    visit('Latest', f'/Items/Latest?parentId={view}&limit=16&fields=PrimaryImageAspectRatio')
+    titles = visit('First 50 titles', f'/Items?parentId={view}&recursive=true&includeItemTypes=Movie,Series,MusicAlbum'
+                   '&sortBy=SortName&limit=50&fields=PrimaryImageAspectRatio').get('Items', [])
+    visit('Filters', f'/Items/Filters?parentId={view}')
+    if titles:
+        visit('One title', f'/Items/{titles[0]["Id"]}')
+    posters = [f'/Items/{title["Id"]}/Images/Primary' for title in titles
+               if title.get('ImageTags', {}).get('Primary')][:POSTERS]
+    # Jelly resizes each picture the first time and keeps the result in memory.
+    for name in ('resized', 'the same again') if posters else ():
+        times = [visitor.ask(f'{poster}?fillWidth=300&fillHeight=450&quality=90')[0] for poster in posters]
+        rows.append((f'{len(posters)} posters, {name}', times[0], times[1:] or times, times.count(None)))
+    return rows
+
+
+def duration(seconds):
+    return f'{seconds * 1000:.0f} ms' if seconds < 1 else f'{seconds:.1f} s'
+
+
+def latency(milliseconds):
+    return 'failed' if milliseconds is None else f'{milliseconds:.1f} ms'
+
+
+def bytes_or_unknown(value):
+    return size(value) if isinstance(value, int) else value
+
+
+def measure(jelly, media, state, path):
+    """Run the workload and return its Markdown."""
+    load = probe(lambda: ', '.join(f'{x:.2f}' for x in os.getloadavg()))
+    password = secrets.token_urlsafe()
+    # Nothing from the caller's shell, so no provider key can make Jelly contact anyone.
+    env = {'PATH': path, 'JFRS_MEDIA': str(media), 'JFRS_DB': str(state / 'jelly.db'), 'JFRS_USER': 'viewer',
+           'JFRS_PASSWORD': password}
+    followed = dict(env, JELLY_PHASES='1')
+
+    print('jellyup: scanning the library. This reads every media file once.', file=sys.stderr)
+    with Measured(jelly, followed, state) as server:
+        costs = server.until('images', IMAGES_SECONDS)
+        stopped = 'images' not in costs
+        if stopped:
+            server.marking = False
+            costs['images'] = server.mark()
+    database = sqlite3.connect(f'{(state / "jelly.db").as_uri()}?mode=ro', uri=True)
+    files, unread = database.execute("SELECT count(*), coalesce(sum(streams='[]'), 0) FROM items").fetchone()
+    [analysed] = database.execute('SELECT count(*) FROM image_analyses').fetchone()
+    [extracted] = database.execute('SELECT count(DISTINCT tag) FROM extracted_images').fetchone()
+    database.close()
+
+    print(f'jellyup: restarting {RESTARTS} times.', file=sys.stderr)
+    starts = []
+    for _ in range(RESTARTS):
+        evict(jelly, state)
+        with Measured(jelly, env, state) as server:
+            server.healthy()
+            starts.append(server.mark())
+            token, view = largest_library(server.port, password)
+    times = sorted(start[0] for start in starts)
+
+    def middle(column):
+        values = [start[column] for start in starts]
+        return statistics.median_low(values) if all(isinstance(v, int) for v in values) else 'unknown'
+
+    print('jellyup: opening the library.', file=sys.stderr)
+    evict(jelly, state)
+    with Measured(jelly, followed, state) as server:
+        server.until('idle' if stopped else 'images')
+        server.marking = False
+        server.mark()
+        visitor = Visitor(server.port, token)
+        rows = open_library(visitor, view)
+        opened = server.mark()
+    images = f'{analysed} pictures analysed, {extracted} of them taken from media files'
+    if stopped:
+        images += f'; stopped after {IMAGES_SECONDS} s'
+    phases = [
+        (f'Cold start, median of {RESTARTS}', (statistics.median(times), middle(1), middle(2)),
+         f'{duration(times[0])} to {duration(times[-1])}'),
+        ('File discovery', costs['files'], f'{files} media files'),
+        ('Metadata read', costs['metadata'], f'{files - unread} files read, {unread} unreadable'),
+        ('Image generation', costs['images'], images),
+        ('Opening a library', opened, f'{visitor.sent} requests, {sum(row[3] for row in rows)} failed'),
+    ]
+    lines = ['', '#### Benchmark', '', f'Load before the run (1, 5, 15 min): {load}. Peak memory is Jelly alone, without the '
+             'FFmpeg processes it starts. A phase that read 0 B found its files in memory.', '',
+             '| Phase | Time | Peak memory | Read from disk | Work |', '| --- | ---: | ---: | ---: | --- |']
+    lines += [f'| {name} | {duration(cost[0])} | {bytes_or_unknown(cost[1])} | {bytes_or_unknown(cost[2])} | {work} |'
+              for name, cost, work in phases]
+    lines += ['', '#### Opening a library', '']
+    if stopped:
+        lines += ['Jelly was still generating images during these requests.', '']
+    lines += ['| Request | First | Median after | Slowest after | Failed |', '| --- | ---: | ---: | ---: | ---: |']
+    for name, first, times, failed in rows:
+        answered = [time for time in times if time is not None]
+        median, slowest = (statistics.median(answered), max(answered)) if answered else (None, None)
+        lines.append(f'| {name} | {latency(first)} | {latency(median)} | {latency(slowest)} | {failed} |')
+    return lines
+
+
+def bench(args):
+    if probe(install_method).startswith('Docker'):
+        sys.exit('jellyup: bench cannot measure Jelly in Docker')
+    jelly = Path(args.jelly or '/opt/jelly/jelly').resolve()
+    if not jelly.is_file() or not os.access(jelly, os.X_OK):
+        sys.exit(f'jellyup: {jelly} is not executable. Name the Jelly binary with --jelly')
+    media = Path(args.media)
+    if not media.is_absolute() or not media.is_dir():
+        sys.exit('jellyup: --media must be an existing absolute folder')
+    if args.usage:
+        # The report reads it at the end, too late to find out that the path is wrong.
+        try:
+            json.loads(Path(args.usage).read_text())
+        except (OSError, ValueError) as error:
+            sys.exit(f'jellyup: cannot read the usage file ({type(error).__name__})')
+    path = os.environ.get('PATH', os.defpath)
+    if args.jelly:
+        args.jelly = str(jelly)
+    else:
+        # As in jelly.service, and as the report's FFmpeg row says.
+        path = f'/usr/lib/jellyfin-ffmpeg:{path}'
+    # /tmp is often in memory, which would hide the disk and use up a small machine.
+    parent = Path(os.environ.get('TMPDIR') or '/var/tmp').resolve()
+    if parent.is_relative_to(media.resolve()):
+        sys.exit(f'jellyup: {parent} is inside the media folder. Set TMPDIR to a folder outside it')
+    for sig in SIGNALS:
+        signal.signal(sig, interrupted)
+    state = None
+    try:
+        state = Path(tempfile.mkdtemp(prefix='jellyup-bench-', dir=parent))
+        lines = measure(str(jelly), media, state, path)
+    except Interrupted as stop:
+        print(f'jellyup: {stop}, the benchmark stopped.', file=sys.stderr)
+        return 1
+    finally:
+        for sig in SIGNALS:
+            signal.signal(sig, signal.SIG_IGN)
+        if state:
+            # A signal can arrive before a Jelly that has just started is known here.
+            stop_orphans(str(jelly), state)
+            shutil.rmtree(state)
+        for sig in SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
+    # The report walks the library, which would have put its folders in memory before the scan.
+    print('\n'.join(report_lines(args) + lines))
     return 0
 
 
@@ -1262,15 +1584,18 @@ def main():
                                  help='confirm that Jelly may take over from Jellyfin')
     install_command.add_argument('--root', type=Path, default=Path('/'), help=argparse.SUPPRESS)
     report_command = commands.add_parser('report', help='print the usage report for a GitHub issue (read-only)')
-    report_command.add_argument('--usage', help='the JELLY_USAGE_FILE that Jelly writes; without it the report has no '
-                                'request counts, running time, peak memory or scan time')
-    report_command.add_argument('--media', required=True,
-                                help='the media folder; for Docker, the path inside the Jelly container')
-    report_command.add_argument('--jelly', help='the jelly binary that runs, for a trial or beside run outside Docker')
-    report_command.add_argument('--no-size', action='store_true',
-                                help='skip walking the library, which reads every file entry')
-    report_command.add_argument('--db', help='the Jelly database, /var/lib/jelly/jelly.db after jellyup install',
-                                default='/var/lib/jelly/jelly.db')
+    bench_command = commands.add_parser('bench', help='time a fixed workload and print it with the report (read-only)')
+    for command in (report_command, bench_command):
+        command.add_argument('--usage', help='the JELLY_USAGE_FILE that Jelly writes; without it the report has no '
+                             'request counts, running time, peak memory or scan time')
+        command.add_argument('--media', required=True,
+                             help='the media folder; for a report from Docker, the path inside the Jelly container')
+        command.add_argument('--jelly', help='the jelly binary that runs, for a trial or beside run outside Docker; '
+                             'bench starts /opt/jelly/jelly without it')
+        command.add_argument('--no-size', action='store_true',
+                             help='skip walking the library, which reads every file entry')
+        command.add_argument('--db', help='the Jelly database, /var/lib/jelly/jelly.db after jellyup install',
+                             default='/var/lib/jelly/jelly.db')
     wait_command = commands.add_parser('wait', help='wait up to 120 seconds for a Docker Jellyfin to become healthy')
     wait_command.add_argument('--container', required=True, help='name of the Jellyfin container')
     args = parser.parse_args()
@@ -1280,6 +1605,8 @@ def main():
         return install(args)
     if args.command == 'report':
         return report(args)
+    if args.command == 'bench':
+        return bench(args)
     if args.command == 'detect':
         instances, notes = detect(args.sudo)
         if args.json:

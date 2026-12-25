@@ -249,6 +249,35 @@ For Docker, pass the media path inside the Jelly container, as for `install`: `r
 
 A value the platform does not expose prints as `unknown`. The report leaves out host names, paths, user names and addresses. Review it before posting.
 
+## Benchmark your server
+
+```bash
+scripts/jellyup bench --media /path/to/media
+```
+
+`bench` runs the same steps on every server and prints the numbers below the report, ready to paste into a GitHub issue. It takes the same options as `report`. It runs `/opt/jelly/jelly` unless `--jelly` names another binary.
+
+| Phase | What it covers |
+| --- | --- |
+| Cold start | Five restarts with an existing library, from the start of the process to the first healthy answer |
+| File discovery | The walk of the media folder, which also reads NFO files |
+| Metadata read | FFprobe on every media file, and writing the results and NFO data to the database |
+| Image generation | Analysing every picture, and taking the missing episode pictures from the videos. It stops after five minutes. |
+| Opening a library | The requests of a home page, the largest library, one title and up to 24 posters, listed one by one in a second table |
+
+Each phase lists its time, the peak memory of Jelly without FFmpeg, and the bytes that Jelly and FFmpeg read from disk.
+
+`bench` never writes to your media folder or to the database that Jelly uses. It starts its own Jelly on a loopback port, with a new database in `TMPDIR` or `/var/tmp`, and deletes that database at the end. That Jelly gets no provider keys, so it contacts no one, and `bench` sends nothing.
+
+Before you run it:
+
+- Run it when the server is quiet. It scans the whole library and adds load to the disk and processor, and other work changes the numbers.
+- Use an account that can read the media, or `sudo`.
+- `bench` drops Jelly's own files from memory before each restart, but not your media folder. A scan soon after another one reads less from disk and finishes sooner. For a first-scan number, run it after a reboot.
+- Filesystems such as ZFS and FUSE mounts can count disk reads differently.
+
+`bench` does not support Jelly in Docker.
+
 ## Test jellyup
 
 [`cargo e2e jellyup`](../tests/src/tools/jellyup.rs) runs every trial outcome, `beside` run and `install` refusal check against a fake `systemctl`, a fake `docker`, and a fake Jelly in a temporary directory. It does not touch real services.

@@ -1069,6 +1069,7 @@ pub async fn scan_with_reset(
 async fn timed(scan: impl Future<Output = anyhow::Result<Stats>>) -> anyhow::Result<Stats> {
     let started = std::time::Instant::now();
     let stats = scan.await;
+    crate::diagnostics::usage::phase("idle");
     crate::diagnostics::usage::scan_finished(started.elapsed(), stats.is_err());
     stats
 }
@@ -1125,6 +1126,7 @@ async fn scan_holding(
     }
     drop(rows);
     let scanner = app.clone();
+    crate::diagnostics::usage::phase("files");
     let Snapshot {
         library_files,
         extras,
@@ -1140,6 +1142,7 @@ async fn scan_holding(
         missing,
         mut stats,
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
+    crate::diagnostics::usage::phase("metadata");
     library_files.save(app).await?;
     save_nfo_revisions(app, known_nfos, new_nfos).await?;
     // Revisit existing entries once when the filename fallback changes.

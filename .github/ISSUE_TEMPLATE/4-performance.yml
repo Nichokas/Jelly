@@ -29,7 +29,7 @@ body:
     id: report
     attributes:
       label: Output of `jellyup report`
-      description: Run `scripts/jellyup report --media <folder>` (add `--usage <file>` if Jelly runs with `JELLY_USAGE_FILE`) and paste its output. It includes the Jelly version and how Jelly runs, and contains no titles, paths or user names; review it before posting.
+      description: Run `scripts/jellyup report --media <folder>` (add `--usage <file>` if Jelly runs with `JELLY_USAGE_FILE`) and paste its output. If Jelly does not run in Docker, use `scripts/jellyup bench --media <folder>` instead, which adds timings, memory and disk reads. It includes the Jelly version and how Jelly runs, and contains no titles, paths or user names; review it before posting.
       render: markdown
     validations:
       required: true
