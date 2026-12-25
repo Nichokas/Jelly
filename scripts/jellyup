@@ -20,6 +20,7 @@ import shutil
 import re
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -858,8 +859,11 @@ def library_size(folder, inside=()):
 
     for root, _, names in os.walk(folder, onerror=fail):
         for name in names:
-            total += os.lstat(os.path.join(root, name)).st_size
-            files += 1
+            # Regular files only, like find -type f in the container.
+            status = os.lstat(os.path.join(root, name))
+            if stat.S_ISREG(status.st_mode):
+                total += status.st_size
+                files += 1
     return f'{size(total)} in {files} files'
 
 
