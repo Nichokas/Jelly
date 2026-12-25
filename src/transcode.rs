@@ -278,6 +278,8 @@ pub struct Audio {
     pub codec: String,
     pub bitrate: u32,
     pub channels: u32,
+    /// The sample rate to convert to, when the client cannot play that of the track.
+    pub rate: Option<u32>,
 }
 
 /// A subtitle drawn into the picture, by its media stream index.
@@ -360,10 +362,9 @@ impl Plan {
             // Jellyfin allows 128 kbps for each channel unless the client asks for less.
             let audio = audio.as_mut().ok_or(BAD)?;
             if !audio.copy {
-                let asked = params.number::<u32>("AudioBitRate")?.unwrap_or(u32::MAX);
-                let limit = limit.map_or(u32::MAX, |max| max.try_into().unwrap_or(u32::MAX));
+                let asked = bitrate_limit(media, params)?.unwrap_or(u64::MAX);
                 let most = (audio.channels * 128_000).min(640_000);
-                audio.bitrate = asked.min(limit).min(most).max(32_000);
+                audio.bitrate = asked.clamp(32_000, u64::from(most.max(32_000))) as u32;
             }
             return Ok(Self {
                 settings,
@@ -610,6 +611,9 @@ impl Plan {
                     "-b:a",
                     &audio.bitrate.to_string(),
                 ]);
+                if let Some(rate) = audio.rate {
+                    push(&["-ar", &rate.to_string()]);
+                }
             }
         }
         args
@@ -620,6 +624,37 @@ fn burns(params: &Params) -> bool {
     params
         .get("SubtitleMethod")
         .is_none_or(|method| method.eq_ignore_ascii_case("Encode"))
+}
+
+/// The most channels a client plays in this codec.
+fn channel_limit(params: &Params, codec: &str) -> ApiResult<Option<u32>> {
+    let own = params
+        .get(&format!("{codec}-audiochannels"))
+        .and_then(|max| max.parse().ok());
+    let mut limits = vec![own];
+    for name in [
+        "TranscodingMaxAudioChannels",
+        "MaxAudioChannels",
+        "AudioChannels",
+    ] {
+        limits.push(params.number(name)?);
+    }
+    Ok(limits.into_iter().flatten().filter(|max| *max > 0).min())
+}
+
+/// The most bits per second for the audio. Without a picture, the limit of the stream is its own.
+fn bitrate_limit(media: &Media, params: &Params) -> ApiResult<Option<u64>> {
+    let asked = params.number("AudioBitRate")?;
+    if asked.is_some() || media.video().is_some() {
+        return Ok(asked);
+    }
+    params.number("MaxStreamingBitrate")
+}
+
+fn within(track: &Value, field: &str, limit: Option<u64>) -> bool {
+    limit
+        .zip(track[field].as_u64())
+        .is_none_or(|(limit, value)| value <= limit)
 }
 
 fn audio(
@@ -651,18 +686,7 @@ fn audio(
     };
     let source = track["Codec"].as_str().unwrap_or_default().to_owned();
     let channels = track["Channels"].as_u64().unwrap_or(2).clamp(1, 8) as u32;
-    let limit = [
-        "TranscodingMaxAudioChannels",
-        "MaxAudioChannels",
-        "AudioChannels",
-    ]
-    .into_iter()
-    .map(|name| params.number::<u32>(name))
-    .collect::<ApiResult<Vec<_>>>()?
-    .into_iter()
-    .flatten()
-    .filter(|max| *max > 0)
-    .min();
+    let rate_limit = params.number::<u64>("AudioSampleRate")?;
     let mut codecs = params.list("AudioCodec");
     if codecs.is_empty() {
         codecs.push("aac".into());
@@ -673,18 +697,17 @@ fn audio(
             .iter()
             .any(|codec| *codec == source || codec == "copy")
         && output.carries_audio(&source)
-        && limit.is_none_or(|max| channels <= max)
-        && params.number::<u32>("AudioBitRate")?.is_none_or(|max| {
-            track["BitRate"]
-                .as_u64()
-                .is_none_or(|b| b <= u64::from(max))
-        });
+        && channel_limit(params, &source)?.is_none_or(|max| channels <= max)
+        && within(track, "BitRate", bitrate_limit(media, params)?)
+        && within(track, "SampleRate", rate_limit)
+        && within(track, "BitDepth", params.number("MaxAudioBitDepth")?);
     let codec = if copy {
         source
     } else {
         let encodes = |known: &[&str]| {
-            let found = codecs.iter().find(|codec| known.contains(&codec.as_str()));
-            found.filter(|codec| output.carries_audio(codec)).cloned()
+            let fits =
+                |codec: &&String| known.contains(&codec.as_str()) && output.carries_audio(codec);
+            codecs.iter().find(fits).cloned()
         };
         encodes(&["aac", "mp3"])
             .or_else(|| encodes(&["opus", "flac", "ac3", "eac3"]))
@@ -697,7 +720,13 @@ fn audio(
     };
     Ok(Some(Audio {
         index: track["Index"].as_u64().ok_or(BAD)? as u32,
-        channels: channels.min(limit.unwrap_or(channels)).min(most),
+        channels: channels
+            .min(channel_limit(params, &codec)?.unwrap_or(channels))
+            .min(most),
+        // Opus only knows its own rates, and FFmpeg picks the right one.
+        rate: rate_limit
+            .filter(|_| !copy && codec != "opus" && !within(track, "SampleRate", rate_limit))
+            .and_then(|rate| rate.try_into().ok()),
         bitrate: if copy {
             let measured = track["BitRate"].as_u64().or_else(|| {
                 let alone = media.video().is_none();
@@ -935,5 +964,28 @@ mod tests {
         assert!(Plan::new(&media(), &params("AudioStreamIndex=0"), Output::Ts).is_err());
         let split = Plan::new(&media(), &params("MaxStreamingBitrate=500000"), Output::Ts).unwrap();
         assert_eq!(split.video.unwrap().bitrate, 372_000);
+    }
+
+    #[test]
+    fn audio_is_only_copied_within_the_limits_of_the_client() {
+        let audio = |query: &str, output| {
+            let track = json!({"Type":"Audio","Index":0,"Codec":"aac","Channels":6,
+                "BitRate":320_000,"SampleRate":96_000});
+            let media = Media {
+                streams: vec![track],
+                ..media()
+            };
+            let plan = Plan::new(&media, &params(query), output).unwrap();
+            plan.audio.unwrap()
+        };
+        assert!(audio("AudioCodec=aac&MaxStreamingBitrate=400000", Output::Ts).copy);
+        let slower = audio("AudioCodec=aac&MaxStreamingBitrate=128000", Output::Ts);
+        assert_eq!((slower.copy, slower.bitrate), (false, 128_000));
+        let stereo = audio("AudioCodec=aac&aac-audiochannels=2", Output::Ts);
+        assert_eq!((stereo.copy, stereo.channels), (false, 2));
+        let resampled = audio("AudioCodec=aac&AudioSampleRate=48000", Output::Ts);
+        assert_eq!((resampled.copy, resampled.rate), (false, Some(48_000)));
+        // MPEG-TS has no Opus here, but the client can play the next codec too.
+        assert_eq!(audio("AudioCodec=opus,ac3", Output::Ts).codec, "ac3");
     }
 }
