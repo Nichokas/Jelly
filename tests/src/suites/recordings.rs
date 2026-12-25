@@ -44,7 +44,7 @@ pub fn run(directory: &Path) {
     }
     let detail = format!("{PATH}/{}", dashed(one["Id"].str()));
     assert_eq!(client.get(&detail), one);
-    client.call("GET", format!("{detail}?userId={}", random_id()), 404);
+    client.call("GET", format!("{detail}?userId={}", random_id()), 403);
     client.call("DELETE", &detail, 403);
     let source = one["MediaSources"].only();
     assert!(source["Size"] == raw.len() && source["Container"] == "mp4");

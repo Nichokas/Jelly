@@ -74,8 +74,8 @@ pub fn run(directory: &Path) {
     let reader = client.post("/Users/New", json!({"Name": "Reader", "Password": password}), 200).json();
     let of_reader = format!("{LATEST}?userId={}", reader["Id"].str());
     let other = server.login("Reader", &password);
-    refuse(&of_reader, 404);
-    other.call("GET", &unknown, 404);
+    assert!(!get(&of_reader).items().iter().any(|video| video["UserData"]["IsFavorite"].truthy()));
+    other.call("GET", &unknown, 403);
     let own = other.get(&of_reader);
     assert_eq!(own["TotalRecordCount"], 2);
     assert!(own.items().iter().all(|video| !video["UserData"]["IsFavorite"].truthy()));
