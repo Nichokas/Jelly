@@ -829,16 +829,14 @@ fn accepts_webp(headers: &HeaderMap) -> bool {
         .any(|value| value.contains("image/webp"))
 }
 
-fn image_format(path: &str, bytes: &[u8]) -> Option<ImageFormat> {
-    let extension = std::path::Path::new(path).extension()?.to_str()?;
-    match extension.to_ascii_lowercase().as_str() {
-        "jpeg" | "jpg" if bytes.starts_with(b"\xff\xd8\xff") => Some(ImageFormat::Jpeg),
-        "png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Some(ImageFormat::Png),
-        "webp" if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => {
-            Some(ImageFormat::WebP)
-        }
-        _ => None,
-    }
+/// By content, since many posters are saved with the extension of another format.
+fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
+    image::guess_format(bytes).ok().filter(|format| {
+        matches!(
+            format,
+            ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP
+        )
+    })
 }
 
 fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
@@ -1099,7 +1097,7 @@ async fn serve(
                 .fill_buf()
                 .await
                 .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-            let source = image_format(path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
+            let source = image_format(prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
             (source, Some(reader))
         }
     };
@@ -1206,4 +1204,20 @@ async fn serve(
         .header(header::CONTENT_LENGTH, length)
         .body(body)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_what_its_content_says() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        assert_eq!(image_format(png), Some(ImageFormat::Png));
+        assert_eq!(
+            image_format(b"\xff\xd8\xff\xe0\0\x10JFIF"),
+            Some(ImageFormat::Jpeg)
+        );
+        assert_eq!(image_format(b"<html>"), None);
+    }
 }
