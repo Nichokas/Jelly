@@ -82,7 +82,11 @@ def run(check, directory):
         assert played['MediaSources'][0]['Container'] == 'mp4'
         for options in (None, {}):
             unprofiled, = get(f'/Items/{film["Id"]}/PlaybackInfo', data=options)['MediaSources']
-            assert unprofiled['Container'] == film['MediaSources'][0]['Container']
+            assert unprofiled['Container'] == film['Container']
+        # Finamp names JSON on a GET without a body.
+        named = check.request(address, f'/Items/{film["Id"]}/PlaybackInfo', signed_in['AccessToken'],
+                              **{'Content-Type': 'application/json'})
+        assert named['MediaSources'][0]['Id'] == film['Id']
         mov = get(f'/Items/{film["Id"]}/PlaybackInfo', data={'DeviceProfile': {
             'DirectPlayProfiles': [{'Container': 'mp4,mov', 'Type': 'Video'}]}})
         assert mov['MediaSources'][0]['Container'] == 'mov'

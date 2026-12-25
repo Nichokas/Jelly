@@ -97,7 +97,7 @@ def run(check, directory):
         for row in rows.values():
             assert row['HasLyrics'] and row['MediaStreams'][-1]['Type'] == 'Lyric', row
         inside = check.request(address, f"/Audio/{rows['Tagged']['Id']}/Lyrics", reader)
-        assert inside['Lyrics'] == [dict(Text='Dentro', Start=10000000)], inside
+        assert inside['Lyrics'] == [dict(Text='Dentro', Start=10000000, Cues=[])], inside
     tagged.unlink()
 
     with check.server(directory, password) as (address, _):
