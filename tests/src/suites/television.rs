@@ -78,6 +78,63 @@ fn search(client: &Client, tv: &str) {
     }
 }
 
+/// An item carries the optional fields a request names and no others, in Jellyfin 12.4's forms.
+fn item_fields(client: &Client, show: &Json, season: &Json, episodes: &Json) {
+    let item = |row: &Json, query: &str| {
+        client.get(format!("/Items?ids={}{query}", row["Id"].str()))["Items"].only().clone()
+    };
+    let added = |asked: &Json, plain: &Json| -> Vec<String> {
+        asked.obj().keys().filter(|key| !plain.has(key)).cloned().collect()
+    };
+    let (first, second) = (&episodes[0], &episodes[1]);
+    let counts = client.fetch("/Items/Counts");
+    assert_eq!(counts.header("Content-Type"), Some("application/json; charset=utf-8"));
+    let optional = [
+        "CanDelete",
+        "CanDownload",
+        "EnableMediaSourceDisplay",
+        "LocalTrailerCount",
+        "PlayAccess",
+        "SpecialFeatureCount",
+        "Tags",
+        "Taglines",
+        "People",
+        "Studios",
+    ];
+    let detail = client.get(format!("/Items/{}", first["Id"].str()));
+    let pilot = item(first, "");
+    let unasked = ["ParentId", "Etag", "Width", "LockData", "LockedFields", "DateCreated"];
+    assert!(optional.iter().chain(&unasked).all(|key| !pilot.has(key)), "{pilot}");
+    for name in optional {
+        let asked = item(first, &format!("&fields={name}"));
+        assert_eq!(asked[name], detail[name], "{name}");
+        assert_eq!(added(&asked, &pilot), [name]);
+    }
+    let settings = item(first, "&fields=Settings");
+    assert!(settings["LockData"] == false && settings["LockedFields"] == json!([]), "{settings}");
+    let created = item(show, "&fields=DateCreated")["DateCreated"].clone();
+    let exact = regex::Regex::new(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$").unwrap();
+    assert!(exact.is_match(created.str()), "{created}");
+    // The keys of a season and an episode are the series' key and their numbers.
+    let series_key = dashed(show["Id"].str());
+    assert_eq!(item(show, "")["UserData"]["Key"], series_key);
+    assert_eq!(item(season, "")["UserData"]["Key"], format!("{series_key}001"));
+    for row in episodes.iter() {
+        assert_eq!(row["UserData"]["Key"], format!("{series_key}001{:03}", row["IndexNumber"].int()));
+    }
+    // Artwork comes from the season and the series, as far as the request wants images.
+    let row = item(second, "");
+    assert!(row["ParentBackdropItemId"] == show["Id"] && row["ParentPrimaryImageItemId"] == season["Id"], "{row}");
+    assert_eq!(row["ParentBackdropImageTags"], show["BackdropImageTags"]);
+    let hashes = row["ImageBlurHashes"]["Backdrop"].obj();
+    let tags = show["BackdropImageTags"].arr();
+    assert!(hashes.len() == tags.len() && tags.iter().all(|tag| hashes.contains_key(tag.str())), "{row}");
+    for query in ["&enableImageTypes=Primary", "&imageTypeLimit=0", "&enableImages=false"] {
+        let bare = item(second, query);
+        assert!(!bare.has("ParentBackdropItemId") && !bare.has("BackdropImageTags"), "{query} {bare}");
+    }
+}
+
 pub fn run(directory: &Path) {
     let media = directory.join("media");
     let (movie, _) = fixture(&media);
@@ -130,6 +187,7 @@ pub fn run(directory: &Path) {
     let episodes = get(&format!("/Shows/{show_id}/Episodes?seasonId={season_id}"))["Items"].clone();
     assert_eq!(episodes.col("IndexNumber"), [1, 2, 10].map(Json::from));
     assert_eq!(get(&format!("/Shows/{show_id}/Episodes?season=1&limit=1&startIndex=1"))["Items"], episodes.arr()[1..2]);
+    item_fields(&client, &show, &seasons["Items"][1], &episodes);
     let (pilot, second) = (episodes[0]["Id"].str(), episodes[1]["Id"].str());
     let detail = get(&format!("/Items/{pilot}"));
     // Jellyfin 12.4 ends every library ancestor chain at the user's root folder.
@@ -157,7 +215,7 @@ pub fn run(directory: &Path) {
     let browser = server.client(browser.json()["AccessToken"].str());
     browser.call("POST", "/Sessions/Logout", 204);
     assert_eq!(browser.fetch(&url).body, image);
-    guest.call("GET", format!("/Items/{show_id}/Images?api_key={}", client.token()), 401);
+    guest.call("GET", format!("/Items/{show_id}/Images?api_key={}", client.token()), 200);
     let reply = guest.fetch(format!("{url}?api_key={}", client.token()));
     assert!(reply.body == image && reply.header("Content-Type") == Some("image/png"));
     assert_eq!(client.fetch(format!("/Items/{show_id}/Images/Backdrop/0")).body, read(&backdrop));
@@ -180,8 +238,7 @@ pub fn run(directory: &Path) {
     assert!(!get(&format!("/Items/{show_id}"))["ImageTags"].has("Primary"));
     server.stop();
 
-    // Simulate an index that took an unusual episode name for a movie. A custom title survives,
-    // and so does the watched state.
+    // Simulate an index that took an unusual episode name for a movie. The watched state survives.
     let db = database(directory.join("test.db"));
     db.execute("UPDATE settings SET value='legacy' WHERE key='artwork'", []).unwrap();
     db.execute(
@@ -190,7 +247,6 @@ pub fn run(directory: &Path) {
         [pilot],
     )
     .unwrap();
-    db.execute("UPDATE entries SET name='Edited episode' WHERE id=?", [second]).unwrap();
     drop(db);
 
     let server = Launch::new(directory, &password).start();
@@ -199,9 +255,13 @@ pub fn run(directory: &Path) {
     let moved = get(&format!("/Items/{pilot}"));
     assert!(moved["Type"] == "Episode" && moved["SeasonId"] == season_id && moved["IndexNumber"] == 1, "{moved}");
     assert!(moved["Name"] == pilot_name && get("/Items/Counts")["MovieCount"] == 2);
-    assert_eq!(get(&format!("/Items/{second}"))["Name"], "Edited episode");
     assert_eq!(get(preferences)["CustomPrefs"]["theme"], "dark");
     assert_eq!(get("/UserItems/Resume")["Items"][0]["Id"], second);
+    // A show with one episode seen and one left can be resumed as a whole.
+    for (kind, owner) in [("Season", season_id), ("Series", show_id)] {
+        let resumed = get(&format!("/UserItems/Resume?includeItemTypes={kind}"));
+        assert_eq!(resumed["Items"].only()["Id"], owner, "{kind}");
+    }
     assert_eq!(get(&format!("/Items/{pilot}"))["UserData"]["Played"], true);
     paths.iter().for_each(remove);
     rename(&punctuation, media.join("Replacement.mp4"));

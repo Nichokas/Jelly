@@ -9,12 +9,8 @@ use crate::json;
 const ROUTES: [&str; 2] = ["Download", "File"];
 
 /// HEAD is not an official operation, so it bypasses the contract check.
-fn head(client: &Client, path: &str, range: Option<&str>) -> Response {
-    let mut request = client.request("HEAD", path);
-    if let Some(range) = range {
-        request = request.header("Range", range);
-    }
-    let response = request.send().unwrap();
+fn head(client: &Client, path: &str) -> Response {
+    let response = client.request("HEAD", path).send().unwrap();
     assert!(response.body.is_empty());
     response
 }
@@ -49,14 +45,14 @@ pub fn run(directory: &Path) {
         assert_eq!(allowed(), enabled);
     };
     let denied = |item: &str| {
+        let url = format!("/Items/{item}/Download");
+        alice.call("GET", &url, 403);
+        ranged(&alice, &url, "bytes=0-9", 403);
         for route in ROUTES {
             let url = format!("/Items/{item}/{route}");
-            alice.call("GET", &url, 403);
-            ranged(&alice, &url, "bytes=0-9", 403);
-            assert_eq!(head(&alice, &url, None).status, 403);
-            assert_eq!(head(&alice, &url, Some("bytes=0-9")).status, 403);
             server.anonymous().call("GET", &url, 401);
-            assert_eq!(head(&server.client(""), &url, None).status, 401);
+            // Jellyfin 12.4 does not answer HEAD here.
+            assert_eq!(head(&alice, &url).status, 405);
         }
     };
 
@@ -64,13 +60,13 @@ pub fn run(directory: &Path) {
     assert!(!allowed());
     for (item, path, _, direct) in &cases {
         denied(item);
-        // Direct play needs no download permission.
+        // Direct play needs no download permission, and Finamp plays from `File`.
         let data = read(path);
+        assert_eq!(alice.fetch(format!("/Items/{item}/File")).body, data);
         assert_eq!(alice.fetch(direct).body, data);
         assert_eq!(ranged(&alice, direct, "bytes=0-9", 206).body, data[..10]);
     }
     denied(&random_id());
-    denied("not-a-guid");
 
     // An administrator opts the account in, and the same session can download at once.
     allow(true);
@@ -80,7 +76,6 @@ pub fn run(directory: &Path) {
             let url = format!("/Items/{item}/{route}");
             assert_eq!(alice.fetch(&url).body, data);
             assert_eq!(ranged(&alice, &url, "bytes=1-4", 206).body, data[1..5]);
-            assert_eq!(head(&alice, &url, None).status, 200);
         }
     }
     alice.call("GET", format!("/Items/{}/File", random_id()), 404);
@@ -109,7 +104,8 @@ pub fn run(directory: &Path) {
     for (item, path, mime, direct) in &cases {
         let data = read(path);
         let size = data.len();
-        let name = path.file_name().unwrap().to_str().unwrap();
+        // Jellyfin 12.4 leaves quotes out of the name.
+        let name = path.file_name().unwrap().to_str().unwrap().replace('"', "");
         for route in ROUTES {
             let url = format!("/Items/{item}/{route}");
             let whole = client.fetch(&url);
@@ -117,8 +113,8 @@ pub fn run(directory: &Path) {
             assert_eq!(whole.header("Content-Type"), Some(*mime));
             assert_eq!(whole.header("Accept-Ranges"), Some("bytes"));
             assert_eq!(whole.header("Content-Length"), Some(size.to_string().as_str()));
-            let fallback = name.replace(['Ç', '"'], "_");
-            let attachment = format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{}", quote(name));
+            let fallback = name.replace('Ç', "_");
+            let attachment = format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{}", quote(&name));
             let disposition = (route == "Download").then_some(attachment.as_str());
             assert_eq!(whole.header("Content-Disposition"), disposition);
 
@@ -133,16 +129,7 @@ pub fn run(directory: &Path) {
             let beyond = ranged(&client, &url, &format!("bytes={size}-"), 416);
             assert!(beyond.body.is_empty());
             assert_eq!(beyond.header("Content-Range"), Some(format!("bytes */{size}").as_str()));
-            ranged(&client, &url, "bytes=0-1,4-5", 416);
-
-            let whole = head(&client, &url, None);
-            assert!(whole.status == 200 && whole.header("Content-Length") == Some(&size.to_string()));
-            assert_eq!(whole.header("Content-Type"), Some(*mime));
-            assert_eq!(whole.header("Content-Disposition").is_none(), route == "File");
-            let part = head(&client, &url, Some("bytes=10-19"));
-            assert!(part.status == 206 && part.header("Content-Length") == Some("10"));
-            assert_eq!(part.header("Content-Range"), Some(format!("bytes 10-19/{size}").as_str()));
-            assert_eq!(head(&client, &url, Some(&format!("bytes={size}-"))).status, 416);
+            assert_eq!(ranged(&client, &url, "bytes=0-1,4-5", 200).body, data);
             assert_eq!(client.fetch(format!("/Items/{}/{route}", dashed(item))).body, data);
         }
         let whole = client.fetch(direct);

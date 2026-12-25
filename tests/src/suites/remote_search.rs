@@ -472,9 +472,8 @@ pub fn run(directory: &Path) {
     apply_films(call, &ids);
     check_answers(&observe(call, &ids));
     let route = format!("/Items/{}", ids.movie);
-    let invalid = client.call("GET", format!("{route}/RemoteImages?type=NoSuch"), 400).json();
-    assert_eq!(invalid["title"], "One or more validation errors occurred.");
-    assert_eq!(invalid["errors"]["type"], ["The value 'NoSuch' is not valid."]);
+    // An optional enum reads an unknown name as no filter in Jellyfin 12.4.
+    assert!(client.get(format!("{route}/RemoteImages?type=NoSuch"))["Providers"].truthy());
     for (language, provider, expected) in applied() {
         apply_in_language(call, &ids.movie, language, provider);
         settle(&expected, || details(call, &ids.movie));

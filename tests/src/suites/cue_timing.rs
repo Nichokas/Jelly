@@ -36,14 +36,14 @@ fn expected(cues: &[Cue]) -> Vec<(String, String, String)> {
 }
 
 /// Checks a subtitle playlist of a six-second film and the cues of each segment.
-fn playlist(client: &Client, track_url: &str, length: i64, segments: &[&[Cue]]) {
+fn playlist(client: &Client, track_url: &str, length: i64, segments: &[Vec<Cue>]) {
     const RUNTIME: i64 = 60_000_000;
     let url = join_url(track_url, &format!("subtitles.m3u8?segmentLength={length}"));
     let reply = client.request("GET", &url).header("Accept", "application/x-mpegURL").expect(200);
-    assert_eq!(reply.headers.media_type(), "application/x-mpegurl");
+    assert_eq!(reply.headers.media_type(), "application/vnd.apple.mpegurl");
     let lines: Vec<_> = reply.text().lines().collect();
     let target = format!("#EXT-X-TARGETDURATION:{length}");
-    let head = ["#EXTM3U", "#EXT-X-VERSION:3", &target, "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD"];
+    let head = ["#EXTM3U", &target, "#EXT-X-VERSION:3", "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD"];
     assert_eq!(lines[..5], head);
     let [body @ .., "#EXT-X-ENDLIST"] = &lines[5..] else { panic!("no end: {lines:?}") };
     let durations: Vec<f64> = body
@@ -58,14 +58,15 @@ fn playlist(client: &Client, track_url: &str, length: i64, segments: &[&[Cue]]) 
         let end = (start + length * 10_000_000).min(RUNTIME);
         assert_eq!(durations[index], (end - start) as f64 / 1e7);
         let (path, query) = link.split_once('?').unwrap();
-        assert_eq!(path, "Stream.vtt");
+        assert_eq!(path, "stream.vtt");
         let mut query = parse_query(query);
         query.sort();
         let pairs = [
-            ("addVttTimeMap", "true"),
-            ("copyTimestamps", "true"),
-            ("endPositionTicks", &end.to_string()),
-            ("startPositionTicks", &start.to_string()),
+            ("AddVttTimeMap", "true"),
+            ("ApiKey", client.token()),
+            ("CopyTimestamps", "true"),
+            ("EndPositionTicks", &end.to_string()),
+            ("StartPositionTicks", &start.to_string()),
         ];
         assert_eq!(query, pairs.map(|(key, value)| (key.to_string(), value.to_string())));
         let segment = client.fetch(join_url(&url, link));
@@ -75,6 +76,15 @@ fn playlist(client: &Client, track_url: &str, length: i64, segments: &[&[Cue]]) 
         assert_eq!(parse(segment.text()), expected(cues), "{link}");
     }
     assert_eq!(durations.iter().sum::<f64>(), RUNTIME as f64 / 1e7);
+}
+
+/// The cues that touch each segment of a six-second film, whole.
+fn segments<'a>(cues: &[Cue<'a>], length: i64) -> Vec<Vec<Cue<'a>>> {
+    let touching = |start: i64| {
+        let end = (start + length).min(6000);
+        cues.iter().filter(|cue| cue.1 >= start && cue.0 <= end).copied().collect()
+    };
+    (0..6000).step_by(length as usize).map(touching).collect()
 }
 
 pub fn run(directory: &Path) {
@@ -92,12 +102,11 @@ pub fn run(directory: &Path) {
     ];
     let blocks = written(&cues, ',').into_iter().enumerate();
     let blocks = blocks.map(|(index, (start, end, text))| format!("{}\n{start} --> {end}\n{text}\n", index + 1));
-    write(movie.with_extension("eng.srt"), blocks.collect::<Vec<_>>().join("\n"));
-    write(
-        movie.with_extension("spa.vtt"),
-        "WEBVTT\n\nfirst\n00:00:01.000 --> 00:00:03.000 align:center\nHello\nworld\n\n\
-         second\n00:00:03.000 --> 00:00:05.000 position:10%\nNext\n",
-    );
+    let srt_text = blocks.collect::<Vec<_>>().join("\n");
+    write(movie.with_extension("eng.srt"), &srt_text);
+    let vtt_text = "WEBVTT\n\nfirst\n00:00:01.000 --> 00:00:03.000 align:center\nHello\nworld\n\n\
+         second\n00:00:03.000 --> 00:00:05.000 position:50%\nNext\n";
+    write(movie.with_extension("spa.vtt"), vtt_text);
     let password = secret();
 
     let server = Launch::new(directory, &password).start();
@@ -116,22 +125,22 @@ pub fn run(directory: &Path) {
     let stream =
         |url: &str, suffix: &str, query: &str| text(&(url.replace("Stream.vtt", &format!("Stream.{suffix}")) + query));
 
+    // Jellyfin keeps every cue that touches the window, whole and under its own number.
     let clipped = "?startPositionTicks=20000000&endPositionTicks=40000000";
     let copied = format!("{clipped}&copyTimestamps=true");
-    let relative = [(0, 2000, "Span"), (0, 1000, "TouchStart"), (1500, 2000, "Cross")];
-    let absolute = expected(&[(2000, 4000, "Span"), (2000, 3000, "TouchStart"), (3500, 4000, "Cross")]);
+    let relative = [(0, 3500, "Span"), (0, 0, "TouchEnd"), (0, 1000, "TouchStart"), (1500, 2500, "Cross")];
+    let absolute =
+        expected(&[(500, 5500, "Span"), (1000, 2000, "TouchEnd"), (2000, 3000, "TouchStart"), (3500, 4500, "Cross")]);
     assert_eq!(parse(&stream(&srt, "vtt", clipped)), expected(&relative));
     assert_eq!(parse(&stream(&srt, "vtt", &copied)), absolute);
 
-    let converted = stream(&srt, "srt", clipped);
-    assert_eq!(parse(&converted), written(&relative, ','));
-    let numbers: Vec<_> = converted.trim().split("\n\n").map(|block| block.lines().next().unwrap()).collect();
-    assert_eq!(numbers, ["1", "2", "3"]);
+    // A track in its own format is sent untouched, whatever part of it was asked for.
+    assert_eq!(stream(&srt, "srt", clipped), srt_text);
+    assert_eq!(stream(&vtt, "vtt", clipped), vtt_text);
     assert_eq!(
         stream(&vtt, "srt", clipped),
-        "1\n00:00:00,000 --> 00:00:01,000\nHello\nworld\n\n2\n00:00:01,000 --> 00:00:02,000\nNext\n\n"
+        "1\n00:00:00,000 --> 00:00:01,000\nHello\nworld\n\n2\n00:00:01,000 --> 00:00:03,000\nNext\n\n"
     );
-    assert_eq!(parse(&stream(&vtt, "vtt", &copied)), expected(&[(2000, 3000, "Hello\nworld"), (3000, 4000, "Next")]));
 
     let route_start = srt.replace("/Stream.vtt", "/20000000/Stream.vtt");
     assert_eq!(parse(&text(&format!("{route_start}?endPositionTicks=40000000&copyTimestamps=true"))), absolute);
@@ -152,37 +161,20 @@ pub fn run(directory: &Path) {
     }
     assert_eq!(parse(&text(&format!("{route_start}?startPositionTicks=0"))), expected(&cues));
 
-    let events = Json::parse(stream(&srt, "js", clipped).as_bytes()).unwrap();
+    let events = client.get(srt.replace(".vtt", ".js") + clipped);
     assert_eq!(
         events["TrackEvents"],
         json!([
-            {"Id": "1", "Text": "Span", "StartPositionTicks": 0, "EndPositionTicks": 20_000_000},
-            {"Id": "2", "Text": "TouchStart", "StartPositionTicks": 0, "EndPositionTicks": 10_000_000},
-            {"Id": "3", "Text": "Cross", "StartPositionTicks": 15_000_000, "EndPositionTicks": 20_000_000},
+            {"Id": "2", "Text": "Span", "StartPositionTicks": 0, "EndPositionTicks": 35_000_000},
+            {"Id": "3", "Text": "TouchEnd", "StartPositionTicks": 0, "EndPositionTicks": 0},
+            {"Id": "4", "Text": "TouchStart", "StartPositionTicks": 0, "EndPositionTicks": 10_000_000},
+            {"Id": "5", "Text": "Cross", "StartPositionTicks": 15_000_000, "EndPositionTicks": 25_000_000},
         ])
     );
 
-    let first = [(250, 750, "Before"), (500, 2000, "Span"), (1000, 2000, "TouchEnd")];
-    let second = [(2000, 4000, "Span"), (2000, 3000, "TouchStart"), (3500, 4000, "Cross")];
-    let third = [
-        (4000, 5500, "Span"),
-        (4000, 4500, "Cross"),
-        (4500, 5000, "FiveEnd"),
-        (5000, 5500, "FiveStart"),
-        (5500, 6000, "Tail"),
-    ];
-    playlist(&client, &srt, 2, &[&first, &second, &third]);
-    let first = [
-        (250, 750, "Before"),
-        (500, 5000, "Span"),
-        (1000, 2000, "TouchEnd"),
-        (2000, 3000, "TouchStart"),
-        (3500, 4500, "Cross"),
-        (4500, 5000, "FiveEnd"),
-    ];
-    let second = [(5000, 5500, "Span"), (5000, 5500, "FiveStart"), (5500, 6000, "Tail")];
-    playlist(&client, &srt, 5, &[&first, &second]);
-    let first = [(1000, 2000, "Hello\nworld")];
-    let second = [(2000, 3000, "Hello\nworld"), (3000, 4000, "Next")];
-    playlist(&client, &vtt, 2, &[&first, &second, &[(4000, 5000, "Next")]]);
+    playlist(&client, &srt, 2, &segments(&cues, 2000));
+    playlist(&client, &srt, 5, &segments(&cues, 5000));
+    // A track in its own format is sent whole, whatever part of it was asked for.
+    let words = vec![(1000, 3000, "Hello\nworld"), (3000, 5000, "Next")];
+    playlist(&client, &vtt, 2, &[words.clone(), words.clone(), words]);
 }

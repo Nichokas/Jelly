@@ -77,18 +77,18 @@ pub fn run(directory: &Path) {
     assert!(programs.items().is_sorted_by_key(|item| item["StartDate"].str()), "{programs}");
 
     for (name, start, end) in [
-        ("Equivalent UTC", "2099-01-12T18:00:00Z", "2099-01-12T19:00:00Z"),
-        ("Equivalent East", "2099-01-12T18:00:00Z", "2099-01-12T19:00:00Z"),
-        ("Equivalent West", "2099-01-12T18:00:00Z", "2099-01-12T19:00:00Z"),
-        ("Equivalent Nepal", "2099-01-12T18:00:00Z", "2099-01-12T19:00:00Z"),
-        ("East Midnight", "2099-01-12T22:00:00Z", "2099-01-12T23:00:00Z"),
-        ("West Midnight", "2099-01-13T03:30:00Z", "2099-01-13T04:30:00Z"),
-        ("Cross Midnight", "2099-01-12T23:30:00Z", "2099-01-13T00:30:00Z"),
+        ("Equivalent UTC", "2099-01-12T18:00:00.0000000Z", "2099-01-12T19:00:00.0000000Z"),
+        ("Equivalent East", "2099-01-12T18:00:00.0000000Z", "2099-01-12T19:00:00.0000000Z"),
+        ("Equivalent West", "2099-01-12T18:00:00.0000000Z", "2099-01-12T19:00:00.0000000Z"),
+        ("Equivalent Nepal", "2099-01-12T18:00:00.0000000Z", "2099-01-12T19:00:00.0000000Z"),
+        ("East Midnight", "2099-01-12T22:00:00.0000000Z", "2099-01-12T23:00:00.0000000Z"),
+        ("West Midnight", "2099-01-13T03:30:00.0000000Z", "2099-01-13T04:30:00.0000000Z"),
+        ("Cross Midnight", "2099-01-12T23:30:00.0000000Z", "2099-01-13T00:30:00.0000000Z"),
     ] {
         assert_eq!((row(name)["StartDate"].str(), row(name)["EndDate"].str()), (start, end), "{name}");
     }
     let midnight = &row("UTC Midnight")["StartDate"];
-    assert_eq!(*midnight, "2099-01-13T00:00:00Z");
+    assert_eq!(*midnight, "2099-01-13T00:00:00.0000000Z");
     // A programme without a stop time ends when the next one on its channel starts.
     assert_eq!(row("Unstopped Evening")["EndDate"], midnight);
 

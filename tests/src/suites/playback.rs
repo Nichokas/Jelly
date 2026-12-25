@@ -31,12 +31,18 @@ fn subtitles(client: &Client, movie: &Path, item: &str, password: &str) {
     client.refresh();
     let playback = format!("/Items/{item}/PlaybackInfo");
     let source = get(&playback)["MediaSources"][0].clone();
-    let default = |info: Json| info["MediaSources"][0].get("DefaultSubtitleStreamIndex").cloned().unwrap_or_default();
     // Jellyfin 12.4 prefers the full external subtitle, even without audio.
     assert_eq!(source["DefaultSubtitleStreamIndex"], 0);
-    assert_eq!(default(get(&format!("{playback}?subtitleStreamIndex=1"))), 1);
-    assert!(default(client.post(&playback, json!({"SubtitleStreamIndex": -1}), 200).json()).is_null());
-    assert_eq!(default(client.post(&playback, json!({"SubtitleStreamIndex": "0"}), 200).json()), 0);
+    // A chosen track needs a device profile and the media source it belongs to.
+    let choose = json!({"MediaSourceId": item, "DeviceProfile": {}});
+    for (index, query, body) in [
+        (1, "?subtitleStreamIndex=1", choose.clone()),
+        (-1, "", choose.with("SubtitleStreamIndex", -1)),
+        (0, "", choose.with("SubtitleStreamIndex", "0")),
+    ] {
+        let chosen = client.post(format!("{playback}{query}"), body, 200).json();
+        assert_eq!(chosen["MediaSources"].only()["DefaultSubtitleStreamIndex"], index);
+    }
     let tracks = &source["MediaStreams"];
     assert_eq!(*tracks, get(&format!("/Items/{item}"))["MediaStreams"]);
     assert_eq!(tracks.col("Index"), [0, 1, 2].map(Json::from));
@@ -128,8 +134,10 @@ pub fn run(directory: &Path) {
     assert_eq!(get("/Items?recursive=true&limit=0")["TotalRecordCount"], 2);
     assert_eq!(get("/Items?searchTerm=%25")["TotalRecordCount"], 2);
     assert!(get("/Items?includeItemTypes=Series").items().is_empty());
-    guest.call("GET", format!("/Items?api_key={token}"), 401);
-    guest.call("GET", format!("/Items?ApiKey={token}"), 401);
+    // Jellyfin 12.4 takes the token from the URL on every route.
+    guest.call("GET", format!("/Items?api_key={token}"), 200);
+    guest.call("GET", format!("/Items?ApiKey={token}"), 200);
+    guest.call("GET", "/Items?api_key=wrong", 401);
     assert_eq!(get("/Items?recursive=true&startIndex=2")["Items"], json!([]));
     let views = get("/UserViews")["Items"].clone();
     let root = get(&format!("/Items/Root?userId={user_id}"));
@@ -138,7 +146,12 @@ pub fn run(directory: &Path) {
     // The root also holds the playlists folder, which views list only once it has a playlist.
     let children = get(&format!("/Items?parentId={}", root["Id"].str()));
     let visible: Vec<_> = children.items().iter().filter(|item| item["Type"] != "ManualPlaylistsFolder").collect();
-    assert_eq!(views, visible);
+    assert_eq!(views.len(), visible.len());
+    for (view, row) in views.iter().zip(visible) {
+        for (key, value) in row.obj() {
+            assert_eq!(view[key], *value, "{key}");
+        }
+    }
     let suggested = get("/Items/Suggestions?type=Movie&type=Audio&mediaType=Video&enableTotalRecordCount=true");
     assert!(suggested["TotalRecordCount"] == 1 && suggested["Items"][0]["Type"] == "Movie");
     assert!(get("/Items/Suggestions?type=Movie&startIndex=1").items().is_empty());
@@ -164,8 +177,12 @@ pub fn run(directory: &Path) {
     assert_eq!(get(&data)["Likes"], false);
     let updated = client.post(&data, json!({"Rating": 6.5, "PlaybackPositionTicks": 1000}), 200).json();
     assert!(updated["Likes"] == true && updated["IsFavorite"] == true && updated["PlaybackPositionTicks"] == 1000);
-    client.post(&data, json!({"PlayCount": -1}), 400);
-    client.post(format!("{data}?userId={}", "0".repeat(32)), json!({"Played": true}), 403);
+    // Jellyfin 12.4 stores any count it is given.
+    assert_eq!(client.post(&data, json!({"PlayCount": -1}), 200).json()["PlayCount"], -1);
+    assert_eq!(client.post(&data, json!({"PlayCount": 0}), 200).json(), updated);
+    // The empty GUID means the caller, and another account needs an administrator.
+    assert_eq!(get(&format!("{data}?userId={}", "0".repeat(32))), updated);
+    client.post(format!("{data}?userId={}", "f".repeat(32)), json!({"Played": true}), 403);
     assert_eq!(get(&data), updated);
 
     let songs = get("/Items?includeItemTypes=Audio");
@@ -179,13 +196,13 @@ pub fn run(directory: &Path) {
     let source = client.post(&playback, json!({}), 200).json()["MediaSources"][0].clone();
     assert!(source["SupportsDirectPlay"] == true && source["SupportsTranscoding"] == false, "{source}");
     assert!(source["MediaStreams"][0]["Codec"] == "h264" && source["RunTimeTicks"] == 60_000_000, "{source}");
-    let refused = client.post(&playback, json!({"EnableDirectPlay": false}), 200).json();
+    let refused = client.post(&playback, json!({"MediaSourceId": "x"}), 200).json();
     assert_eq!(refused["ErrorCode"], "NoCompatibleStream");
     let profile = json!({"DirectPlayProfiles": [{"Type": "Video", "Container": "mp4", "VideoCodec": "hevc"}]});
-    assert_eq!(
-        client.post(&playback, json!({"DeviceProfile": profile}), 200).json()["ErrorCode"],
-        "NoCompatibleStream"
-    );
+    let other = client.post(&playback, json!({"DeviceProfile": profile}), 200).json();
+    for way in ["SupportsDirectPlay", "SupportsDirectStream", "SupportsTranscoding"] {
+        assert_eq!(other["MediaSources"].only()[way], false, "{way}");
+    }
     client.call("GET", format!("/Videos/{item}/stream.ts?static=false"), 403);
 
     let url = format!("/Videos/{item}/stream.mp4");
@@ -201,8 +218,10 @@ pub fn run(directory: &Path) {
     assert_eq!(part.body, raw[12..37]);
     assert_eq!(range("bytes=-9", 206).body, raw[raw.len() - 9..]);
     range(&format!("bytes={}-", raw.len()), 416);
-    range("bytes=10-1", 416);
-    range("bytes=1-2,4-5", 416);
+    // ASP.NET ignores a range it cannot read and does not split a file into several.
+    for ignored in ["bytes=10-1", "bytes=1-2,4-5"] {
+        assert_eq!(range(ignored, 200).body, raw);
+    }
     client.call("GET", format!("/Audio/{item}/stream"), 404);
     let mut player = Command::new("ffmpeg");
     player.args(["-nostdin", "-v", "error", "-xerror", "-headers", &format!("X-Emby-Token: {token}\r\n")]);
@@ -210,7 +229,8 @@ pub fn run(directory: &Path) {
     for suffix in ["", "/Progress", "/Stopped"] {
         client.post(format!("/Sessions/Playing{suffix}"), json!({"ItemId": item, "PositionTicks": 20_000_000}), 204);
     }
-    client.call("POST", "/Sessions/Playing/Ping", 204);
+    client.call("POST", "/Sessions/Playing/Ping", 400);
+    client.call("POST", "/Sessions/Playing/Ping?playSessionId=x", 204);
     assert_eq!(client.call("DELETE", format!("/UserFavoriteItems/{item}"), 200).json()["IsFavorite"], false);
     client.call("POST", format!("/UserFavoriteItems/{item}"), 200);
     sdk(&server.address, &password, "movies");
@@ -223,7 +243,9 @@ pub fn run(directory: &Path) {
     let other = server.login("other", &password);
     assert!(other.get(&data).get("Rating").is_none_or(Json::is_null));
     assert_eq!(get(&data)["Rating"], 6.5);
-    let fallback = other.post(&playback, json!({"EnableDirectPlay": false}), 200).json()["MediaSources"][0].clone();
+    let target = json!({"Type": "Video", "Container": "ts", "VideoCodec": "h264", "AudioCodec": "aac"});
+    let converts = json!({"EnableDirectPlay": false, "DeviceProfile": {"TranscodingProfiles": [target]}});
+    let fallback = other.post(&playback, converts, 200).json()["MediaSources"][0].clone();
     assert!(fallback["SupportsDirectPlay"] == false && fallback["SupportsTranscoding"] == true, "{fallback}");
     let converted = other.fetch(format!("{}&maxHeight=64", fallback["TranscodingUrl"].str())).body;
     let video = probe(&converted, &[])["streams"][0].clone();
@@ -240,7 +262,8 @@ pub fn run(directory: &Path) {
         client.post("/Sessions/Playing/Stopped", json!({"ItemId": item, "PositionTicks": 59_000_000}), 204);
     }
     let state = get(&data);
-    assert!(state["Played"] == true && state["PlayCount"] == 1 && state["PlaybackPositionTicks"] == 0, "{state}");
+    // Jellyfin 12.4 counts plays when they start.
+    assert!(state["Played"] == true && state["PlayCount"] == 0 && state["PlaybackPositionTicks"] == 0, "{state}");
     remove(&audio);
     client.call("POST", "/Library/Refresh", 403);
     other.refresh();

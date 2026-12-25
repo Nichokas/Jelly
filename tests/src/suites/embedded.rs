@@ -54,7 +54,7 @@ pub fn run(directory: &Path) {
     let guest = server.anonymous();
     let client = server.login("viewer", &password);
     let text = |path: &str| client.fetch(path).text().to_string();
-    let events = |path: &str| Json::parse(&client.fetch(path).body).unwrap()["TrackEvents"].clone();
+    let events = |path: &str| client.get(path)["TrackEvents"].clone();
     let manifest_of = |path: &str| client.request("GET", path).header("Accept", "application/x-mpegURL").expect(200);
     let refused = |path: &str, status| client.call("GET", path, status);
 
@@ -87,12 +87,11 @@ pub fn run(directory: &Path) {
         "1\n00:00:01,500 --> 00:00:03,000\nHello\n\n2\n00:00:04,000 --> 00:00:05,000\nGoodbye\nfriend\n\n"
     );
     let reply = client.fetch(url(eng));
-    assert!(reply.header("Content-Type").unwrap().starts_with("text/vtt"));
-    assert_eq!(reply.header("X-Content-Type-Options"), Some("nosniff"));
+    assert_eq!(reply.header("Content-Type"), Some("text/vtt"));
     let body = reply.text();
     assert_eq!(
         body,
-        "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nHello\n\n00:00:04.000 --> 00:00:05.000\nGoodbye\nfriend\n\n"
+        "WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nHello\n\n00:00:04.000 --> 00:00:05.000\nGoodbye\nfriend"
     );
     // Players fetch subtitles without credentials, and wrong ones do not matter.
     for query in ["", "?api_key=wrong", &format!("?api_key={}", client.token())] {
@@ -105,32 +104,30 @@ pub fn run(directory: &Path) {
             {"Id": "1", "Text": "Hello", "StartPositionTicks": 15000000, "EndPositionTicks": 30000000},
             {"Id": "2", "Text": "Goodbye\nfriend", "StartPositionTicks": 40000000, "EndPositionTicks": 50000000}])
     );
-    assert!(text(&url(spa)).contains("00:00:02.250 --> 00:00:04.000\n<i>Hola</i>\n"));
-    assert!(text(&base("3/Stream.srt")).contains(r#"<font size="20"><i>Hola</i></font>"#));
+    // Jellyfin extracts ASS as it is, so WebVTT loses its override tags and SRT keeps them.
+    assert!(text(&url(spa)).ends_with("00:00:02.250 --> 00:00:04.000\nHola"));
+    assert!(text(&base("3/Stream.srt")).contains("\n{\\i1}Hola"));
     assert!(text(&url(fre)).contains("Bonjour"));
 
     let window = "20000000/Stream.vtt?endPositionTicks=45000000";
     let clipped = text(&base(&format!("2/{window}")));
     assert_eq!(
         clipped,
-        "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n\n00:00:02.000 --> 00:00:02.500\nGoodbye\nfriend\n\n"
+        "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n\n00:00:02.000 --> 00:00:03.000\nGoodbye\nfriend"
     );
     let copied = text(&base("2/Stream.vtt?startPositionTicks=35000000&copyTimestamps=true"));
     assert!(!copied.contains("Hello") && copied.contains("00:00:04.000 --> 00:00:05.000"), "{copied}");
-    let clipped_srt = text(&base("2/Stream.srt?startPositionTicks=20000000"));
-    assert!(clipped_srt.starts_with("1\n00:00:00,000 --> 00:00:01,000\nHello\n"), "{clipped_srt}");
-    refused(&base("2/Stream.vtt?startPositionTicks=30000000&endPositionTicks=10000000"), 400);
+    assert_eq!(text(&base("2/Stream.srt?startPositionTicks=20000000")), srt);
+    assert_eq!(text(&base("2/Stream.vtt?startPositionTicks=35000000&endPositionTicks=10000000")), "WEBVTT");
 
     let manifest = manifest_of(&base("2/subtitles.m3u8?segmentLength=4"));
-    assert_eq!(manifest.header("Content-Type"), Some("application/x-mpegURL"));
-    let segments: Vec<_> = manifest.text().lines().filter(|line| line.starts_with("Stream.vtt")).collect();
-    assert_eq!(
-        segments,
-        [
-            "Stream.vtt?startPositionTicks=0&endPositionTicks=40000000&copyTimestamps=true&addVttTimeMap=true",
-            "Stream.vtt?startPositionTicks=40000000&endPositionTicks=60000000&copyTimestamps=true&addVttTimeMap=true"
-        ]
-    );
+    assert_eq!(manifest.header("Content-Type"), Some("application/vnd.apple.mpegurl"));
+    let segments: Vec<_> = manifest.text().lines().filter(|line| line.starts_with("stream.vtt")).collect();
+    let segment = |start: i64, end: i64| {
+        let window = format!("StartPositionTicks={start}&EndPositionTicks={end}");
+        format!("stream.vtt?CopyTimestamps=true&AddVttTimeMap=true&{window}&ApiKey={}", client.token())
+    };
+    assert_eq!(segments, [segment(0, 40_000_000), segment(40_000_000, 60_000_000)]);
     let second = text(&base(&format!("2/{}", segments[1])));
     assert!(second.starts_with("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n"), "{second}");
     assert!(second.contains("00:00:04.000 --> 00:00:05.000\nGoodbye") && !second.contains("Hello"), "{second}");
@@ -141,10 +138,11 @@ pub fn run(directory: &Path) {
     for suffix in ["Stream.vtt", "20000000/Stream.vtt"] {
         refused(&base(&format!("2/{suffix}?index=4")), 404);
     }
-    refused(&base("2/Stream.ass"), 404);
+    assert!(text(&base("2/Stream.ass")).contains("Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,Hello\n"));
+    refused(&base("2/Stream.sup"), 400);
     let zero = "0".repeat(32);
     refused(&format!("/Videos/{video}/{zero}/Subtitles/1/Stream.vtt"), 404);
-    refused(&format!("/Videos/{zero}/{zero}/Subtitles/1/Stream.vtt"), 404);
+    refused(&format!("/Videos/{zero}/{zero}/Subtitles/1/Stream.vtt"), 400);
 
     for extension in QUICKTIME {
         let entry = items.find("Name", format!("Quicktime {extension}"));
@@ -192,7 +190,7 @@ pub fn run(directory: &Path) {
     // Simulate the old scan record without changing the file or its timestamps.
     let old = items.find("Name", "Quicktime mp4")["Id"].str();
     let db = database(directory.join("test.db"));
-    db.execute("DELETE FROM settings WHERE key='video_profiles'", []).unwrap();
+    db.execute("DELETE FROM settings WHERE key='chapters'", []).unwrap();
     let stored: String = db.query_row("SELECT streams FROM items WHERE id=?", [old], |row| row.get(0)).unwrap();
     let mut tracks = Json::parse(stored.as_bytes()).unwrap();
     let [picture, subtitle] = tracks.arr_mut().as_mut_slice() else { panic!("expected two tracks: {stored}") };

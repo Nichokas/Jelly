@@ -224,8 +224,11 @@ pub fn run(directory: &Path) {
         assert!(text.contains("00:00:00.500 --> 00:00:01.500") && text.contains("open, late"), "{text}");
         assert!(!text.contains(r"\pos"), "{text}");
     }
-    for resource in ["2/Stream.pgssub", "3/Stream.ass", "3/Stream.vtt", "1/Stream.pgssub", "9/Stream.ass"] {
-        client.call("GET", format!("/Videos/{disc}/{disc}/Subtitles/{resource}"), 404);
+    // Jellyfin 12.4 answers 400 to a conversion it cannot make.
+    for (resource, status) in
+        [("2/Stream.pgssub", 400), ("3/Stream.ass", 400), ("3/Stream.vtt", 400), ("9/Stream.ass", 404)]
+    {
+        client.call("GET", format!("/Videos/{disc}/{disc}/Subtitles/{resource}"), status);
     }
 }
 

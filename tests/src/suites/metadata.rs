@@ -33,6 +33,14 @@ fn browse(client: &Client, movie: &Path, info: &Json, show: &str) {
     same("/Studios/Example%20Studios", &studio);
     same("/Persons/Alex%20Doe", &actor);
     assert_eq!(get("/Persons?excludePersonTypes=Artist&excludePersonTypes=Actor")["Items"][0]["Name"], "Jo Doe");
+    // `fields` applies to by-name rows too, and `/Persons` has no item type filter.
+    let asked = get("/Studios?searchTerm=stud&fields=CanDelete,SortName,Tags,ItemCounts")["Items"].only().clone();
+    assert!(asked["CanDelete"] == false && asked["SortName"] == studio["Name"].str().to_lowercase(), "{asked}");
+    assert!(asked["Tags"] == json!([]) && asked["MovieCount"].truthy(), "{asked}");
+    for name in ["CanDelete", "SortName", "Tags", "MovieCount", "Etag", "Path"] {
+        assert!(!studio.has(name), "{studio}");
+    }
+    assert_eq!(get("/Persons?includeItemTypes=Audio"), get("/Persons"));
     let page = get("/Genres?limit=1&startIndex=1");
     assert!(page["TotalRecordCount"] == 2 && page["Items"][0]["Name"] == "Mystery");
     assert_eq!(get("/Genres?limit=0")["TotalRecordCount"], 2);
@@ -159,15 +167,18 @@ pub fn run(directory: &Path) {
     assert_eq!(restored["UserData"]["PlaybackPositionTicks"], 15_000_000);
     assert_eq!(get("/Items?searchTerm=film")["Items"][0]["Id"], item);
     let oversized = format!("<movie><title>Oversized</title>{}</movie>", " ".repeat(1 << 20));
-    for invalid in [
-        "<movie><title>Bad</title>",
-        "<tvshow><title>Wrong</title></tvshow>",
-        r#"<!DOCTYPE movie [<!ENTITY title "blocked">]><movie><title>&title;</title></movie>"#,
-        &oversized,
+    let film = stem(&movie);
+    // Jellyfin 12.4 keeps what stands before a syntax error, whatever the root is called. Jelly alone
+    // refuses a file this large.
+    for (invalid, name) in [
+        ("<movie><title>Bad</title>", "Bad"),
+        ("<tvshow><title>Wrong</title></tvshow>", "Wrong"),
+        (r#"<!DOCTYPE movie [<!ENTITY title "blocked">]><movie><title>&title;</title></movie>"#, &film),
+        (&oversized, &film),
     ] {
         write(&sidecar, invalid);
         client.refresh();
-        assert_eq!(get(&detail)["Name"], stem(&movie));
+        assert_eq!(get(&detail)["Name"], *name);
     }
     remove(&sidecar);
     let outside = directory.join("outside.nfo");
