@@ -738,7 +738,11 @@ impl<'a> Batch<'a> {
                         ids.entry(key).or_insert(id);
                     }
                 }
-                facts(ids, title.year, None)
+                let mut facts = facts(ids, title.year, None);
+                if let Some(format) = naming::format_3d(&path.to_string_lossy()) {
+                    facts["Video3DFormat"] = json!(format);
+                }
+                facts
             };
             let file = Entry {
                 id,
@@ -863,7 +867,10 @@ impl<'a> Batch<'a> {
             }),
         };
         let ids = naming::ids(&name, &SERIES_IDS[..4]);
-        let known = facts(ids, entry.year, numbers.date);
+        let mut known = facts(ids, entry.year, numbers.date);
+        if let Some(format) = naming::format_3d(&file) {
+            known["Video3DFormat"] = json!(format);
+        }
         self.index(entry, subject("Episode", dir, &name, true), known, pictures);
     }
 

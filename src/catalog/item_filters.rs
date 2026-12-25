@@ -53,7 +53,6 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
     }
     // Filters that only Live TV programs, placeholders, or locked items satisfy.
     let nothing = [
-        query.is_3d,
         query.is_locked,
         query.is_place_holder,
         query.is_series,
@@ -78,6 +77,14 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
             .any(|v| super::contains(&query.video_types, v))
     {
         sql.push(" AND 0");
+    }
+    if let Some(wanted) = query.is_3d {
+        sql.push(if wanted {
+            " AND entry.id IN ("
+        } else {
+            " AND entry.id NOT IN ("
+        })
+        .push("SELECT owner FROM metadata WHERE details->>'Video3DFormat' IS NOT NULL)");
     }
     if query.is_hd.is_some() || query.is_4k == Some(true) || video_file {
         sql.push(" AND ")

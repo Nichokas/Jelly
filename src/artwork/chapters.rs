@@ -55,6 +55,11 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
             size INTEGER NOT NULL,
             mtime_ns INTEGER NOT NULL,
             failed INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        -- The chapters inside a file, as the scan found them.
+        CREATE TABLE IF NOT EXISTS chapters(
+            item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+            list TEXT NOT NULL
         ) WITHOUT ROWID;",
     )
     .execute(&mut *db)
@@ -427,12 +432,20 @@ async fn probe(file: std::fs::File) -> ApiResult<Vec<Chapter>> {
     let mut command = command("ffprobe", file);
     command.args(["-show_chapters", "-of", "json", "-i", "/proc/self/fd/0"]);
     let bytes = timeout(LIMIT, output(command)).await.map_err(|_| BUSY)??;
-    Ok(parse_chapters(&bytes))
+    Ok(parse_chapters(
+        &serde_json::from_slice(&bytes).unwrap_or_default(),
+    ))
 }
 
-fn parse_chapters(bytes: &[u8]) -> Vec<Chapter> {
-    let parsed: Value = serde_json::from_slice(bytes).unwrap_or_default();
-    let mut chapters: Vec<Chapter> = parsed["chapters"]
+/// The chapters in what FFprobe says of a file, for the `chapters` table.
+pub(crate) fn embedded(probe: &Value, runtime: Option<i64>) -> Option<String> {
+    let found = chapters(parse_chapters(probe), 0, runtime.unwrap_or(0), true);
+    let list = found.iter().map(|chapter| (chapter.start, &chapter.name));
+    (!found.is_empty()).then(|| json!(list.collect::<Vec<_>>()).to_string())
+}
+
+fn parse_chapters(probe: &Value) -> Vec<Chapter> {
+    let mut chapters: Vec<Chapter> = probe["chapters"]
         .as_array()
         .into_iter()
         .flatten()
@@ -536,18 +549,45 @@ pub(super) async fn picture(
     Ok(u64::try_from(size).ok().map(|size| (tag, size)))
 }
 
-/// Replaces the dummy `Chapters` of listed videos with the chapters the task stored, with the
-/// tags of their images, while their library extracts chapter images.
+/// Fills the `Chapters` of listed items with those in their files. While their library extracts
+/// chapter images, they are the chapters the task stored, with the tags of their images.
 pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     let ids: Vec<&str> = items
         .iter()
         .filter(|item| item.get("Chapters").is_some())
         .filter_map(|item| item["Id"].as_str())
         .collect();
-    if ids.is_empty()
-        || !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chapter_images)")
-            .fetch_one(&app.db)
-            .await?
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let ids = json!(ids).to_string();
+    let embedded: std::collections::HashMap<String, String> = sqlx::query_as(
+        "SELECT item_id,list FROM chapters WHERE item_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(&ids)
+    .fetch_all(&app.db)
+    .await?
+    .into_iter()
+    .collect();
+    for item in items.iter_mut() {
+        let Some(list) = item["Id"].as_str().and_then(|id| embedded.get(id)) else {
+            continue;
+        };
+        let found: Vec<(i64, String)> = serde_json::from_str(list).unwrap_or_default();
+        // Dummy chapters replace a single one, as `chapters` does.
+        let dummies = item["Chapters"].as_array().is_some_and(|c| !c.is_empty());
+        if item.get("Chapters").is_some() && (found.len() > 1 || !dummies) {
+            item["Chapters"] = found
+                .into_iter()
+                .map(|(start, name)| {
+                    json!({"StartPositionTicks":start,"Name":name,"ImageDateModified":NO_DATE})
+                })
+                .collect();
+        }
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chapter_images)")
+        .fetch_one(&app.db)
+        .await?
     {
         return Ok(());
     }
@@ -560,7 +600,7 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     ))
     .bind(library::TV)
     .bind(library::MOVIES)
-    .bind(json!(ids).to_string())
+    .bind(ids)
     .fetch_all(&app.db)
     .await?;
     if rows.is_empty() {
@@ -600,14 +640,15 @@ mod tests {
 
     #[test]
     fn embedded_chapters_are_named_cut_at_the_runtime_and_sorted() {
-        let probed = br#"{"chapters":[
+        let probed = r#"{"chapters":[
             {"start_time":"20.000000","tags":{"title":"Credits"}},
             {"start_time":"0.000000","tags":{"title":"00:00:00.000"}},
             {"start_time":"10.500000"},
             {"start_time":"99.0","tags":{"title":"After the end"}},
             {"start_time":"nan"}
         ]}"#;
-        let parsed = parse_chapters(probed);
+        let probed = serde_json::from_str(probed).unwrap();
+        let parsed = parse_chapters(&probed);
         assert_eq!(parsed.len(), 4);
         let found = chapters(parsed, 0, 30 * TICKS_PER_SECOND, true);
         assert_eq!(
@@ -621,7 +662,11 @@ mod tests {
                 chapter(20, "Credits"),
             ]
         );
-        assert!(parse_chapters(b"not json").is_empty());
+        assert_eq!(
+            embedded(&probed, Some(30 * TICKS_PER_SECOND)).as_deref(),
+            Some(r#"[[0,"Chapter 1"],[105000000,"Chapter 2"],[200000000,"Credits"]]"#)
+        );
+        assert_eq!(embedded(&Value::Null, Some(1)), None);
     }
 
     #[test]

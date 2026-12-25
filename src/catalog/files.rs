@@ -469,9 +469,7 @@ impl File {
         }
         if self.picture().is_some() {
             value["ImageTags"]["Primary"] = json!(self.tag);
-            if let Some(ratio) = super::artwork::cached_aspect(&self.tag) {
-                value["PrimaryImageAspectRatio"] = json!(ratio);
-            }
+            super::artwork::describe_photo(&mut value, &self.tag);
         }
         value
     }
@@ -549,7 +547,7 @@ pub(crate) async fn get(app: &App, user: &User, id: &str) -> ApiResult<Option<Fi
 }
 
 /// The newest home videos, books and albums of a library or folder. An album stands in for the
-/// photos in it unless the client asks for each one.
+/// photos in it when it has several new ones, unless the client asks for each one.
 pub(super) async fn latest(app: &App, user: &User, mut q: Browse) -> ApiResult<Json<Value>> {
     let limit = q.limit.unwrap_or(20) as usize;
     let grouped = q.group_items != Some(false);
@@ -560,18 +558,26 @@ pub(super) async fn latest(app: &App, user: &User, mut q: Browse) -> ApiResult<J
     q.limit = Some(500);
     let fields = std::mem::replace(&mut q.fields, "ParentId".into());
     let page = Box::pin(super::browse(app, user, q.clone(), Page::Library)).await?;
-    let mut ids: Vec<String> = Vec::new();
+    // Each entry has the album, if any, and the newest item. More photos make it show the album.
+    let mut shown: Vec<(&str, &str, usize)> = Vec::new();
     for item in page["Items"].as_array().into_iter().flatten() {
-        let key = if grouped && item["Type"] == "Photo" && item["AlbumId"].is_string() {
-            "AlbumId"
-        } else {
-            "Id"
-        };
-        let id = item[key].as_str().unwrap_or_default();
-        if ids.len() < limit && !ids.iter().any(|known| known == id) {
-            ids.push(id.to_owned());
+        if shown.len() >= limit {
+            break;
+        }
+        let id = item["Id"].as_str().unwrap_or_default();
+        let album = item["AlbumId"]
+            .as_str()
+            .filter(|_| grouped && item["Type"] == "Photo")
+            .unwrap_or(id);
+        match shown.iter_mut().find(|(known, ..)| *known == album) {
+            Some((.., count)) => *count += 1,
+            None => shown.push((album, id, 1)),
         }
     }
+    let ids: Vec<&str> = shown
+        .into_iter()
+        .map(|(album, id, count)| if count > 1 { album } else { id })
+        .collect();
     if ids.is_empty() {
         return Ok(Json(json!([])));
     }

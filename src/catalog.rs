@@ -935,6 +935,9 @@ impl Item {
             "ETag":self.etag(), "Path":self.absolute_path(app)});
         if self.media_type() == "Video" {
             source["VideoType"] = json!("VideoFile");
+            if let Some(format) = self.path.as_deref().and_then(crate::naming::format_3d) {
+                source["Video3DFormat"] = json!(format);
+            }
         }
         Ok((source, order))
     }
@@ -1035,14 +1038,11 @@ impl Item {
             dto["SortName"] = json!(self.sort_name);
         }
         if wants("ExternalUrls") && dto.get("ExternalUrls").is_none() {
-            let imdb = dto["ProviderIds"]["Imdb"].as_str();
-            dto["ExternalUrls"] = json!(
-                imdb.map(|id| {
-                    json!({"Name":"IMDb","Url":format!("https://www.imdb.com/title/{id}")})
-                })
-                .into_iter()
-                .collect::<Vec<_>>()
-            );
+            let series = self.series_ids.as_deref();
+            let series = series.and_then(|ids| serde_json::from_str(ids).ok());
+            let numbers = (self.season_number, self.episode_number);
+            dto["ExternalUrls"] =
+                dto::external_urls(&self.kind, &dto["ProviderIds"], series.as_ref(), numbers);
         }
         if wants("Etag") {
             dto["Etag"] = json!(self.etag());
@@ -1919,7 +1919,8 @@ const COLUMNS: &str = concat!(
     "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
-    CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id)
+    CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries child WHERE child.parent_id=entry.id
+            AND child.id NOT IN (SELECT alternate FROM video_versions))
     WHEN entry.kind IN ('Playlist','ManualPlaylistsFolder','UserView','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
     items.mtime_ns,
     (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,

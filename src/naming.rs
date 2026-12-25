@@ -187,10 +187,34 @@ pub fn series(directory: &str) -> Title {
         }
         _ => directory.to_owned(),
     };
+    let name = SEPARATORS.replace_all(&name, " ").trim().to_owned();
     Title {
-        name: SEPARATORS.replace_all(&name, " ").trim().to_owned(),
-        year: None,
+        year: title(&name).year,
+        name,
     }
+}
+
+/// How a 3D video holds its two pictures, from a word in its path such as `HSBS`.
+pub fn format_3d(path: &str) -> Option<&'static str> {
+    const WORDS: [(&str, &str); 8] = [
+        ("fsbs", "FullSideBySide"),
+        ("hsbs", "HalfSideBySide"),
+        ("sbs", "HalfSideBySide"),
+        ("ftab", "FullTopAndBottom"),
+        ("htab", "HalfTopAndBottom"),
+        ("tab", "HalfTopAndBottom"),
+        ("sbs3d", "HalfSideBySide"),
+        ("mvc", "MVC"),
+    ];
+    let mut found = path
+        .split(['(', ')', '-', '.', '_', '[', ']', ' '])
+        .filter_map(|part| {
+            WORDS
+                .iter()
+                .position(|(word, _)| word.eq_ignore_ascii_case(part))
+        });
+    let first = found.next()?;
+    Some(WORDS[found.fold(first, usize::min)].1)
 }
 
 /// The provider ids in a name, as in `[tmdbid=1]`, `{tvdb-2}` or a bare `tt0000003`, for the
@@ -653,6 +677,19 @@ mod tests {
             "Extras",
         ] {
             assert!(!ignored(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn words_for_3d() {
+        for (path, format) in [
+            ("Films/Cube (2013) 3D HSBS.mp4", Some("HalfSideBySide")),
+            ("Films/Cube.3D.H-SBS.mkv", Some("HalfSideBySide")),
+            ("Films/Cube.ftab.mkv", Some("FullTopAndBottom")),
+            ("Films/Cube 3D.mkv", None),
+            ("Films/Table.mkv", None),
+        ] {
+            assert_eq!(format_3d(path), format, "{path}");
         }
     }
 

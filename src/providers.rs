@@ -356,6 +356,11 @@ pub(crate) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
                 item[key] = value.clone();
             }
         }
+        if item["ExternalUrls"].is_array() {
+            let kind = item["Type"].as_str().unwrap_or_default();
+            item["ExternalUrls"] =
+                crate::catalog::dto::external_urls(kind, &item["ProviderIds"], None, (None, None));
+        }
     }
     Ok(())
 }

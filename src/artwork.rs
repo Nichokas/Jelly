@@ -148,7 +148,16 @@ fn analyze_image(bytes: &[u8]) -> Option<ImageAnalysis> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    let Ok(image) = reader.decode() else {
+        // A picture too large to decode still has a shape.
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+        let (width, height) = reader.into_dimensions().ok()?;
+        return Some(ImageAnalysis {
+            hash: String::new(),
+            width,
+            height,
+        });
+    };
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
         return None;
@@ -171,8 +180,22 @@ fn analyze_image(bytes: &[u8]) -> Option<ImageAnalysis> {
     })
 }
 
+/// What is known of a picture that nothing here can read, so that no scan tries it again.
+const UNREADABLE: ImageAnalysis = ImageAnalysis {
+    hash: String::new(),
+    width: 0,
+    height: 0,
+};
+
+fn is_analyzed(tag: &str) -> bool {
+    IMAGE_ANALYSES
+        .lock()
+        .is_ok_and(|cache| cache.contains_key(tag))
+}
+
 fn cached_analysis(tag: &str) -> Option<ImageAnalysis> {
-    IMAGE_ANALYSES.lock().ok()?.get(tag).cloned()
+    let cache = IMAGE_ANALYSES.lock().ok()?;
+    cache.get(tag).filter(|found| found.height > 0).cloned()
 }
 
 async fn remember_analysis(app: &App, tag: &str, analysis: ImageAnalysis) {
@@ -209,8 +232,8 @@ pub async fn save_analysis(
 }
 
 async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis> {
-    if let Some(analysis) = cached_analysis(tag) {
-        return Some(analysis);
+    if is_analyzed(tag) {
+        return cached_analysis(tag);
     }
     let (media, path) = (app.media_dir.clone(), path.to_owned());
     let analysis = task::spawn_blocking(move || {
@@ -220,13 +243,13 @@ async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis
         }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).ok()?;
-        analyze_image(&bytes)
+        Some(analyze_image(&bytes).unwrap_or(UNREADABLE))
     })
     .await
     .ok()
     .flatten()?;
-    remember_analysis(app, tag, analysis.clone()).await;
-    Some(analysis)
+    remember_analysis(app, tag, analysis).await;
+    cached_analysis(tag)
 }
 
 async fn analyze_artwork(
@@ -240,8 +263,8 @@ async fn analyze_artwork(
     if origin == 0 {
         return Ok(analyze_local(app, path, tag).await);
     }
-    if let Some(analysis) = cached_analysis(tag) {
-        return Ok(Some(analysis));
+    if is_analyzed(tag) {
+        return Ok(cached_analysis(tag));
     }
     let bytes: Option<Vec<u8>> = match origin {
         1 | 3 => {
@@ -293,7 +316,12 @@ async fn analyze_artwork(
 pub(crate) async fn analyze_new(app: &App) -> ApiResult<()> {
     let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
         "SELECT owner,image_type,tag,path,downloaded FROM catalog_images c
-         WHERE NOT EXISTS(SELECT 1 FROM image_analyses a WHERE a.tag=c.tag) ORDER BY path",
+         WHERE NOT EXISTS(SELECT 1 FROM image_analyses a WHERE a.tag=c.tag)
+         UNION
+         SELECT id,'Primary',tag,coalesce(cover,path),0 FROM active_library_files f
+         WHERE kind IN ('Photo','PhotoAlbum')
+             AND NOT EXISTS(SELECT 1 FROM image_analyses a WHERE a.tag=f.tag)
+         ORDER BY path",
     )
     .fetch_all(&app.db)
     .await?;
@@ -322,7 +350,7 @@ static PAGES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 /// Adds the BlurHash of the picture with this tag to an item's `ImageBlurHashes`.
 fn add_hash(hashes: &mut Map<String, Value>, kind: &str, tag: &str) {
-    if let Some(analysis) = cached_analysis(tag) {
+    if let Some(analysis) = cached_analysis(tag).filter(|found| !found.hash.is_empty()) {
         hashes.entry(kind.to_owned()).or_insert_with(|| json!({}))[tag] = json!(analysis.hash);
     }
 }
@@ -439,6 +467,23 @@ pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) ->
         }
     }
     Ok(())
+}
+
+/// Shows a photo, or the album with this cover, with the shape and the colors of the picture.
+pub(crate) fn describe_photo(item: &mut Value, tag: &str) {
+    let Some(analysis) = cached_analysis(tag) else {
+        return;
+    };
+    if !analysis.hash.is_empty() {
+        item["ImageBlurHashes"]["Primary"][tag] = json!(analysis.hash);
+    }
+    if let Some(ratio) = cached_aspect(tag) {
+        item["PrimaryImageAspectRatio"] = json!(ratio);
+    }
+    if item["Type"] == "Photo" {
+        item["Width"] = json!(analysis.width);
+        item["Height"] = json!(analysis.height);
+    }
 }
 
 pub(crate) fn cached_aspect(tag: &str) -> Option<f64> {
@@ -610,10 +655,7 @@ pub(crate) async fn attach_selected(
             .fetch_all(&app.db)
             .await?
     };
-    if rows
-        .iter()
-        .any(|(_, _, tag, ..)| cached_analysis(tag).is_none())
-    {
+    if rows.iter().any(|(_, _, tag, ..)| !is_analyzed(tag)) {
         let _turn = PAGES.read().await;
         // Two at a time, so the disk reads one picture while the processor decodes another.
         tokio::try_join!(analyze_half(app, &rows, 0), analyze_half(app, &rows, 1))?;

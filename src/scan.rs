@@ -637,6 +637,7 @@ struct Probe {
     video_width: Option<i64>,
     video_height: Option<i64>,
     languages: Vec<(&'static str, String)>,
+    chapters: Option<String>,
 }
 
 struct StreamSummary {
@@ -821,6 +822,7 @@ fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe>
     let duration_ticks = Some(((seconds * 1_000_000.0).round() as i64).checked_mul(10)?);
     let music = MusicTags::parse(&Value::Object(tags));
     Some(Probe {
+        chapters: None,
         music,
         duration_ticks,
         format: "flac".to_owned(),
@@ -920,6 +922,7 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     let summary = summarize_streams(&streams);
     Some(Probe {
         music,
+        chapters: crate::artwork::chapters::embedded(&data, duration_ticks),
         duration_ticks,
         format: format_names(data["format"]["format_name"].as_str()?, &streams),
         streams: serde_json::to_string(&streams).ok()?,
@@ -989,7 +992,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
-            "format=duration,format_name:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data",
+            "format=duration,format_name:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data:chapter=start_time:chapter_tags=title",
             "-of", "json", "-i"])
         .arg(path);
     let result = match timeout(Duration::from_secs(15), command.output()).await {
@@ -1062,7 +1065,7 @@ async fn scan_holding(
 ) -> anyhow::Result<Stats> {
     let (upgrade, upgrade_video) = sqlx::query_as::<_, (bool, bool)>(
         "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE key='extras'),
-                NOT EXISTS(SELECT 1 FROM settings WHERE key='stream_details')",
+                NOT EXISTS(SELECT 1 FROM settings WHERE key='chapters')",
     )
     .fetch_one(&app.db)
     .await?;
@@ -1187,7 +1190,11 @@ async fn scan_holding(
     sqlx::query("CREATE TEMP TABLE scanned_music AS SELECT music_tracks.*, entries.name, search_name, joined_name, NULL AS track_gain
         FROM music_tracks, entries LIMIT 0")
         .execute(&mut *connection).await?;
+    let mut chapters = Vec::new();
     while let Some(batch) = files.try_next().await.map_err(|err| err.1)? {
+        chapters.extend(batch.iter().filter_map(|(file, result)| {
+            Some((file.id.clone(), result.as_ref()?.chapters.clone()?))
+        }));
         stats.probe_failures += batch.iter().filter(|(_, result)| result.is_none()).count();
         let mut query = QueryBuilder::new("INSERT INTO scanned ");
         query.push_values(&batch, |mut row, (file, result)| {
@@ -1284,7 +1291,7 @@ async fn scan_holding(
     use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
-    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('stream_details','1'),('replay_gain','1')")
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('chapters','1'),('replay_gain','1')")
         .execute(&mut *tx)
         .await?;
     if let Some(owner) = reset_images {
@@ -1308,6 +1315,18 @@ async fn scan_holding(
         )
         .execute(&mut *tx)
         .await?;
+    }
+    sqlx::query("DELETE FROM chapters WHERE item_id IN (SELECT id FROM scanned)")
+        .execute(&mut *tx)
+        .await?;
+    for chunk in chapters.chunks(500) {
+        QueryBuilder::new("INSERT INTO chapters ")
+            .push_values(chunk, |mut row, (id, list)| {
+                row.push_bind(id).push_bind(list);
+            })
+            .build()
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query("DELETE FROM item_languages WHERE owner IN (SELECT id FROM scanned)")
         .execute(&mut *tx)

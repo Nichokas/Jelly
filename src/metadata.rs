@@ -184,8 +184,27 @@ impl Sources {
             let tag = format!("{NAMED}{}", show.split('+').next().unwrap_or_default());
             store(db, &season, &tag, &fallback, json!({"Name": name})).await?;
         }
+        number_episodes(db).await?;
         Ok(())
     }
+}
+
+/// The file beside an episode knows its number better than its name, within the same season.
+async fn number_episodes(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE entries SET sort_name='',episode_number=details->>'IndexNumber',
+            episode_end=coalesce(details->>'IndexNumberEnd',
+                iif(episode_number=details->>'IndexNumber',episode_end,NULL))
+         FROM metadata WHERE owner=entries.id AND kind='Episode'
+            AND details->>'IndexNumber' IS NOT NULL
+            AND coalesce(details->>'ParentIndexNumber',season_number)=season_number
+            AND (episode_number,episode_end) IS NOT (details->>'IndexNumber',
+                coalesce(details->>'IndexNumberEnd',
+                    iif(episode_number=details->>'IndexNumber',episode_end,NULL)))",
+    )
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Adds the facts of a path to `details` where those say nothing, id by id.
@@ -212,7 +231,12 @@ pub async fn store(
     mut details: Value,
 ) -> sqlx::Result<()> {
     rename(db, owner, details["Name"].as_str().unwrap_or(fallback)).await?;
-    details.as_object_mut().unwrap().remove("GenreItems");
+    let fields = details.as_object_mut().unwrap();
+    fields.remove("GenreItems");
+    // Jellyfin shows no rating of zero.
+    if fields.get("CommunityRating").and_then(Value::as_f64) == Some(0.0) {
+        fields.remove("CommunityRating");
+    }
     let facets = enrich(&mut details);
     let mut summary = json!({});
     // What every list row carries, whichever fields the request names.

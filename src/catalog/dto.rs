@@ -173,6 +173,97 @@ fn provider<'a>(ids: &'a Value, names: &[&str]) -> Option<&'a str> {
         .find(|id| !id.is_empty())
 }
 
+/// The pages of an item on the sites that know it, as Jellyfin's external URL providers name them.
+/// Seasons and episodes have pages below that of their `series`.
+pub(crate) fn external_urls(
+    kind: &str,
+    ids: &Value,
+    series: Option<&Value>,
+    (season, episode): (Option<i64>, Option<i64>),
+) -> Value {
+    let mut found = Vec::new();
+    let mut add = |name: &str, url: String| found.push(json!({"Name":name,"Url":url}));
+    let id = |name: &str| ids[name].as_str().filter(|id| !id.is_empty());
+    let show = |name: &str| series.and_then(|ids| provider(ids, &[name]));
+    let imdb = "https://www.imdb.com";
+    match (kind, id("Imdb")) {
+        ("Season", _) => {
+            if let (Some(id), Some(season)) = (show("Imdb"), season) {
+                add(
+                    "IMDb",
+                    format!("{imdb}/title/{id}/episodes/?season={season}"),
+                );
+            }
+        }
+        ("Person", Some(id)) => add("IMDb", format!("{imdb}/name/{id}")),
+        (_, Some(id)) => add("IMDb", format!("{imdb}/title/{id}")),
+        _ => (),
+    }
+    let tmdb = match kind {
+        "Movie" => id("Tmdb").map(|id| format!("movie/{id}")),
+        "Series" => id("Tmdb").map(|id| format!("tv/{id}")),
+        "Person" => id("Tmdb").map(|id| format!("person/{id}")),
+        "BoxSet" => id("Tmdb").map(|id| format!("collection/{id}")),
+        "Season" => {
+            (show("Tmdb").zip(season)).map(|(id, season)| format!("tv/{id}/season/{season}"))
+        }
+        "Episode" => (show("Tmdb").zip(season).zip(episode))
+            .map(|((id, season), number)| format!("tv/{id}/season/{season}/episode/{number}")),
+        _ => None,
+    };
+    if let Some(page) = tmdb {
+        add("TMDB", format!("https://www.themoviedb.org/{page}"));
+    }
+    let pages: &[(&str, &str, &str)] = match kind {
+        "MusicArtist" | "Person" => &[
+            (
+                "MusicBrainz Artist",
+                "MusicBrainzArtist",
+                "https://musicbrainz.org/artist",
+            ),
+            (
+                "TheAudioDb Artist",
+                "AudioDbArtist",
+                "https://www.theaudiodb.com/artist",
+            ),
+        ],
+        "MusicAlbum" => &[
+            (
+                "MusicBrainz Album",
+                "MusicBrainzAlbum",
+                "https://musicbrainz.org/release",
+            ),
+            (
+                "MusicBrainz Album Artist",
+                "MusicBrainzAlbumArtist",
+                "https://musicbrainz.org/artist",
+            ),
+            (
+                "MusicBrainz Release Group",
+                "MusicBrainzReleaseGroup",
+                "https://musicbrainz.org/release-group",
+            ),
+            (
+                "TheAudioDb Album",
+                "AudioDbAlbum",
+                "https://www.theaudiodb.com/album",
+            ),
+        ],
+        "Audio" => &[(
+            "MusicBrainz Track",
+            "MusicBrainzTrack",
+            "https://musicbrainz.org/track",
+        )],
+        _ => &[],
+    };
+    for (name, key, page) in pages {
+        if let Some(id) = id(key) {
+            add(name, format!("{page}/{id}"));
+        }
+    }
+    Value::Array(found)
+}
+
 /// What Jellyfin's `GetUserDataKeys` reads from an item.
 pub(crate) struct KeySource<'a> {
     pub id: &'a str,
@@ -377,6 +468,38 @@ mod tests {
             key("Audio", "Closer", Value::Null, Some(&song)),
             "Various Artists-Mixtape-0002Closer"
         );
+    }
+
+    #[test]
+    fn external_pages_of_an_item_and_below_its_series() {
+        let pages = |kind, ids: Value, series: Option<Value>, numbers| -> Vec<String> {
+            let found = external_urls(kind, &ids, series.as_ref(), numbers);
+            let found = found.as_array().unwrap().iter();
+            found
+                .map(|page| page["Url"].as_str().unwrap().into())
+                .collect()
+        };
+        let ids = json!({"Imdb":"tt1","Tmdb":"2"});
+        let none = (None, None);
+        assert_eq!(
+            pages("Movie", ids.clone(), None, none),
+            [
+                "https://www.imdb.com/title/tt1",
+                "https://www.themoviedb.org/movie/2"
+            ]
+        );
+        assert_eq!(
+            pages("Season", json!({}), Some(ids.clone()), (Some(0), None)),
+            [
+                "https://www.imdb.com/title/tt1/episodes/?season=0",
+                "https://www.themoviedb.org/tv/2/season/0"
+            ]
+        );
+        assert_eq!(
+            pages("Episode", json!({}), Some(ids), (Some(1), Some(3))),
+            ["https://www.themoviedb.org/tv/2/season/1/episode/3"]
+        );
+        assert!(pages("Audio", json!({"Tmdb":"2"}), None, none).is_empty());
     }
 
     #[test]
