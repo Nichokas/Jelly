@@ -1011,8 +1011,9 @@ def run(args: argparse.Namespace) -> int:
         else:
             cases = cases_for(family, gen, args.count, args)
         chosen = [case for case in cases if not args.only or args.only.lower() in f'{case.operation} {case.text()}'.lower()]
+        part, parts = map(int, args.shard.split('/'))
         with ThreadPoolExecutor(args.workers) as pool:
-            list(pool.map(one, chosen))
+            list(pool.map(one, chosen[part - 1::parts]))
         for side in lab.pair:
             if side.send('GET', '/health', account=None).status != 200:
                 raise SystemExit(f'{side.name} stopped answering during {family}')
@@ -1084,6 +1085,7 @@ def main() -> int:
     sub.add_argument('--count', type=int, default=1000)
     sub.add_argument('--only', default='')
     sub.add_argument('--workers', type=int, default=4)
+    sub.add_argument('--shard', default='1/1', help='I/N: every N-th request, so that N runs side by side cover a family')
     sub.add_argument('--requests', type=Path, help='file with one request per line, for the replay family')
     sub.add_argument('--report', type=Path)
     sub.add_argument('--show', type=int, default=0)

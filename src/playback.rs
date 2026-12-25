@@ -143,6 +143,10 @@ async fn info(
     body: Option<Json<Options>>,
 ) -> crate::Reply<Json<Value>> {
     let options = body.unwrap_or_default().0;
+    let user = match query.user_id {
+        Some(_) => user,
+        None => user.acting_for(&app, options.user_id.as_deref()).await?,
+    };
     let client = Client {
         session: Uuid::new_v4().simple().to_string(),
         device: crate::auth::parameter(&headers, "DeviceId").map(std::borrow::Cow::into_owned),
@@ -209,9 +213,7 @@ async fn info(
     }
     // A nonexistent requested account has no preferred tracks. Authorization
     // and playback rights still come from the authenticated caller.
-    if let Some(target) = query.user_id.as_ref().or(options.user_id.as_ref())
-        && catalog::unknown_user(&app, &user, target).await?
-    {
+    if user.unknown {
         sources.iter_mut().for_each(forget_preferences);
     }
     Ok(playback_response(sources, client.session))

@@ -150,7 +150,6 @@ def run(check, directory):
         call('/LiveStreams/Open', method='POST', status=400)
         post('/LiveStreams/Open?itemId=' + '0' * 32, status=404)
         post('/LiveStreams/Open?itemId=' + lineup['Movie Max'], status=404)
-        post(f'/LiveStreams/Open?itemId={lineup["News One"]}&userId={"1" * 32}', status=403)
         source = post('/LiveStreams/Open?itemId=' + lineup['News One'])['MediaSource']
         stream = source['LiveStreamId']
         assert source['Id'] == source['OpenToken'] == f'{host["Id"]}_{lineup["News One"]}'

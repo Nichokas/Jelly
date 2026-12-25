@@ -34,6 +34,7 @@ mod playback;
 mod plugins;
 mod providers;
 mod recordings;
+mod routes;
 mod saver;
 mod scan;
 mod segments;

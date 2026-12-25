@@ -56,8 +56,6 @@ pub fn routes() -> Router<App> {
         .route("/Items/Filters2", get(filters))
         .route("/UserItems/Resume", get(resume))
         .route("/Items/{id}", get(detail).delete(delete_group))
-        .route("/Users/{userId}/Items", get(legacy_list))
-        .route("/Users/{userId}/Items/{itemId}", get(legacy_detail))
         .route("/Items/{id}/Ancestors", get(ancestors))
 }
 
@@ -386,14 +384,7 @@ pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
     )
 }
 
-async fn root(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Query(q): Query<UserQuery>,
-) -> ApiResult<Json<Value>> {
-    if let Some(id) = q.user_id {
-        check_legacy_user(&user, &id)?;
-    }
+async fn root(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<Json<Value>> {
     root_item(&app, &user).await
 }
 
@@ -447,14 +438,7 @@ async fn media_folders(
     ))
 }
 
-async fn views(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Query(query): Query<UserQuery>,
-) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
-    }
+async fn views(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<Json<Value>> {
     let views = folders(&app, &user).await?;
     if views.iter().any(|view| view["Id"] == playlists::FOLDER) {
         suggestions::materialize_playlist_view(&app).await?;
@@ -467,11 +451,7 @@ async fn views(
 async fn grouping_options(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    Query(query): Query<UserQuery>,
 ) -> ApiResult<Json<Vec<Value>>> {
-    if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
-    }
     Ok(Json(
         folders(&app, &user)
             .await?
@@ -489,7 +469,7 @@ async fn legacy_filters(
 ) -> ApiResult<Json<Value>> {
     // An unresolved user has no user root. The reference falls back to
     // library-wide facets, still constrained here by the caller's access.
-    if query.parent_id.is_empty() && !anonymous(&app, &user, &query).await? {
+    if query.parent_id.is_empty() && !user.unknown {
         return Ok(Json(
             json!({"Genres":[],"Tags":[],"OfficialRatings":[],"Years":[]}),
         ));
@@ -566,17 +546,6 @@ async fn counts(
         Some(v) if v.eq_ignore_ascii_case("true") => Some(true),
         Some(v) if v.eq_ignore_ascii_case("false") => Some(false),
         Some(v) => return Err(crate::validation_error("isFavorite", v)),
-    };
-    let user = match first("userId") {
-        Some(v) => {
-            let id = uuid::Uuid::parse_str(v).map_err(|_| crate::validation_error("userId", v))?;
-            if id.is_nil() {
-                user
-            } else {
-                user.counts_user(&app, id).await?
-            }
-        }
-        None => user,
     };
     Ok(catalog_counts(&app, &user, favorite).await?)
 }
@@ -2532,14 +2501,9 @@ async fn hydrate_ids(
 }
 
 async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
-        // Library lists answer an administrator's unknown userId without user data, as
-        // Jellyfin 12.4 does. Per-user pages still need the caller's own ID.
-        if !matches!(page, Page::Latest | Page::Resume) && unknown_user(app, user, id).await? {
-            query.enable_user_data = Some(false);
-        } else {
-            check_legacy_user(user, id)?;
-        }
+    // A list for an unknown account carries no user data.
+    if user.unknown {
+        query.enable_user_data = Some(false);
     }
     if matches!(page, Page::Library | Page::Latest)
         && let Some(result) = files::list(app, user, &query, matches!(page, Page::Latest)).await?
@@ -2910,9 +2874,6 @@ async fn list(
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
     if lists_root(&uri, &query) {
-        if let Some(id) = &query.user_id {
-            check_legacy_user(&user, id)?;
-        }
         let mut views = root_folders(&app, &user).await?;
         for view in &mut views {
             as_folder(view);
@@ -2936,9 +2897,6 @@ async fn list(
     }
     let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
     if parent == ROOT || parent == *AGGREGATE {
-        if let Some(id) = &query.user_id {
-            check_legacy_user(&user, id)?;
-        }
         if !query.recursive {
             let mut items = root_folders(&app, &user).await?;
             for item in &mut items {
@@ -3119,31 +3077,6 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     Ok(item)
 }
 
-/// Whether an administrator named a well-formed user ID that no account has.
-pub(crate) async fn unknown_user(app: &App, user: &User, user_id: &str) -> ApiResult<bool> {
-    let Ok(id) = uuid::Uuid::parse_str(user_id) else {
-        return Ok(false);
-    };
-    let id = id.simple().to_string();
-    if id == user.id || !user.is_admin(app) {
-        return Ok(false);
-    }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=?)")
-        .bind(id)
-        .fetch_one(&app.db)
-        .await?;
-    Ok(!exists)
-}
-
-/// Whether the request names an unknown user, which Jellyfin 12.4 answers as if no user
-/// had asked.
-async fn anonymous(app: &App, user: &User, query: &Browse) -> ApiResult<bool> {
-    match &query.user_id {
-        Some(id) => unknown_user(app, user, id).await,
-        None => Ok(false),
-    }
-}
-
 /// The fields a detail only carries for a known user.
 fn strip_user_fields(item: &mut Value) {
     if let Some(fields) = item.as_object_mut() {
@@ -3163,44 +3096,10 @@ fn no_items() -> Json<Value> {
     Json(json!({"Items":[],"TotalRecordCount":0,"StartIndex":0}))
 }
 
-fn check_legacy_user(user: &User, user_id: &str) -> ApiResult<()> {
-    if !uuid::Uuid::parse_str(user_id).is_ok_and(|uuid| uuid.simple().to_string() == user.id) {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
-    Ok(())
-}
-
-async fn legacy_list(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(user_id): Path<String>,
-    uri: axum::http::Uri,
-    query: Browse,
-) -> ApiResult<Json<Value>> {
-    check_legacy_user(&user, &user_id)?;
-    list(State(app), Extension(user), uri, query).await
-}
-
-async fn legacy_detail(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path((user_id, id)): Path<(String, String)>,
-) -> ApiResult<Json<Value>> {
-    check_legacy_user(&user, &user_id)?;
-    detail(
-        State(app),
-        Extension(user),
-        Path(id),
-        Query(UserQuery::default()),
-    )
-    .await
-}
-
 async fn ancestors(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-    Query(query): Query<UserQuery>,
 ) -> ApiResult<Json<Vec<Value>>> {
     let mut ancestors = Vec::new();
     if let Some(mut file) = files::get(&app, &user, &id).await? {
@@ -3249,9 +3148,7 @@ async fn ancestors(
         ancestors.push(folder.dto(&app, &user, "*")?);
         parent = folder.parent_id;
     }
-    if let Some(target) = query.user_id
-        && unknown_user(&app, &user, &target).await?
-    {
+    if user.unknown {
         for folder in &mut ancestors {
             strip_user_fields(folder);
         }
@@ -3294,17 +3191,7 @@ async fn detail(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-    Query(query): Query<UserQuery>,
 ) -> ApiResult<Json<Value>> {
-    if let Some(target) = query.user_id
-        && unknown_user(&app, &user, &target).await?
-    {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
-    item_detail(app, user, id).await
-}
-
-async fn item_detail(app: App, user: User, id: String) -> ApiResult<Json<Value>> {
     if id.replace('-', "").eq_ignore_ascii_case(&AGGREGATE) {
         let mut root = aggregate_root(&app, &user).await?;
         let media = Browse {
@@ -3428,11 +3315,4 @@ pub(crate) async fn entity_user_data(app: &App, user: &User, id: &str) -> ApiRes
     facets::favorite_data(app, user, id)
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct UserQuery {
-    #[serde(alias = "UserId")]
-    user_id: Option<String>,
 }

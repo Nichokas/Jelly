@@ -1,6 +1,5 @@
 use super::{
-    Browse, Page, Projection, anonymous, browse, contains, filtered, find, no_items,
-    strip_user_fields,
+    Browse, Page, Projection, browse, contains, filtered, find, no_items, strip_user_fields,
 };
 use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
@@ -307,7 +306,7 @@ async fn list(
     Extension(kind): Extension<&'static str>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if anonymous(&app, &user, &query).await? {
+    if user.unknown {
         query.enable_user_data = Some(false);
     }
     // A favorite genre, studio or person is one the user marked, not one of a favorite item.
@@ -501,12 +500,11 @@ async fn named(
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     Path(name): Path<String>,
-    query: Browse,
 ) -> ApiResult<Json<Value>> {
     let row = lookup(&app, &user, &crate::metadata::facet_id(kind, &name)).await?;
     let Json(mut item) =
         with_images(&app, row.ok_or(ApiError(StatusCode::NOT_FOUND))?, &user).await?;
-    if anonymous(&app, &user, &query).await? {
+    if user.unknown {
         strip_user_fields(&mut item);
     }
     Ok(Json(item))
@@ -684,7 +682,7 @@ async fn similar(
     Path(id): Path<String>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if anonymous(&app, &user, &query).await? {
+    if user.unknown {
         return Ok(no_items());
     }
     let item = match find(&app, &user, &id).await {
