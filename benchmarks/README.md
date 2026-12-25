@@ -2,6 +2,8 @@
 
 For recent HTTP measurements at 1, 4, and 8 concurrent clients, see the [latency and throughput figures](clients.md).
 
+For a slow hard disk with 256 MB of memory, see [Jelly on a small server](lowspec.md).
+
 ## Rerun on 2026-12-24 on the current build
 
 The [benchmark script](../scripts/benchmark.py) ran again on December 24, 2026 against `Jellyfin.Server 12.4.0.0` on clean current sources. The tested binary had SHA-256 `d608f3f6a0f3b52a4d0296658af1ff9254980ca96004a5826e26dc694c3f90bb`. It used the same host, 44-movie library, and cgroup caps described below. Small sets 1 GB RAM and 25% CPU, and big sets 8 GiB RAM and 400% CPU. See the [generated summary](2026-12-24/summary.md), [summary JSON](2026-12-24/summary.json), and [raw samples](2026-12-24/samples.jsonl).

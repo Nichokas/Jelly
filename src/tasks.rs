@@ -746,7 +746,8 @@ impl Task {
         }
         for trigger in triggers.iter().cloned() {
             if trigger.kind == "StartupTrigger" {
-                if startup {
+                // Every start already scans the library.
+                if startup && !matches!(job, Job::Scan) {
                     self.start(app, job, trigger.max_runtime_ticks);
                 }
                 continue;

@@ -1,7 +1,22 @@
-//! Child processes that are reaped even when the request owning them is abandoned.
+//! Child processes that are reaped even when the request owning them is abandoned, and those that
+//! give way to the rest of the machine.
 
 use std::ops::{Deref, DerefMut};
-use tokio::process::Child;
+use tokio::process::{Child, Command};
+
+/// Lowers the processor priority of a command. For work that nobody is waiting for, so playback
+/// and pages stay fast on a small processor. It still gets about a tenth of a busy processor,
+/// because with less it could run into its time limit.
+pub fn background(command: &mut Command) {
+    #[cfg(unix)]
+    // SAFETY: `nice` is one system call and touches no memory, so it may run between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::nice(10);
+            Ok(())
+        });
+    }
+}
 
 /// Kills and waits for the child on drop. `kill_on_drop` alone sends the signal, but tokio
 /// collects the exit status only when it next spawns or waits on a process, so a quiet
@@ -38,5 +53,19 @@ impl Drop for Reaped {
                 let _ = child.kill().await;
             });
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn background_work_has_a_lower_priority() {
+        // Without arguments, `nice` prints its own priority.
+        let mut command = Command::new("nice");
+        background(&mut command);
+        let output = command.output().await.unwrap();
+        assert_eq!(output.stdout.trim_ascii(), b"10");
     }
 }

@@ -170,7 +170,7 @@ async fn refresh_video(app: &App, options: &Options, video: &Video, import: bool
                 sheet.into()
             } else {
                 let input = file.try_clone().map_err(|_| super::BUSY)?;
-                timeout(SHEET_LIMIT, render(input.into(), layout, index))
+                timeout(SHEET_LIMIT, render(input.into(), layout, index, true))
                     .await
                     .map_err(|_| super::BUSY)??
             };

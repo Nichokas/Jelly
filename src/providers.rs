@@ -179,6 +179,9 @@ pub fn start(app: &App) {
     let app = app.clone();
     tokio::spawn(async move {
         loop {
+            if let Err(error) = crate::artwork::analyze_new(&app).await {
+                eprintln!("Artwork analysis paused: {}", error.0);
+            }
             if let Err(error) = run(&app).await {
                 eprintln!("Metadata providers paused: {}", error.0);
             }
