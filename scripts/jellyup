@@ -952,14 +952,17 @@ def host_media(path):
 
     covering = [mount for mount in mounts if under(path, mount[0])]
     below = sorted(mount for mount in mounts if under(mount[0], path) and mount[0] != path.rstrip('/'))
-    folders, skip = [], []
+    # Each folder pairs its place in the container with its host source.
+    places = []
     if covering:
         target, source = max(covering, key=lambda mount: len(mount[0]))
-        folders.append(source + path[len(target):])
-        skip = [source + inner[len(target):] for inner, _ in below]
+        places.append((path.rstrip('/') or '/', source + path[len(target):]))
     elif not below:
-        folders.append(path)
-    folders += [source for _, source in below]
+        return [path], []
+    places += below
+    folders = [host for _, host in places]
+    skip = [host + inner[len(place):] for place, host in places
+            for inner, _ in below if inner != place and under(inner, place)]
     return folders, skip
 
 
