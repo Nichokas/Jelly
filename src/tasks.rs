@@ -740,18 +740,12 @@ async fn job_status(work: impl Future<Output = ApiResult<()>>) -> &'static str {
 }
 
 impl Task {
-    fn configure(&mut self, app: &App, job: Job, triggers: Vec<Trigger>, startup: bool) {
+    fn configure(&mut self, app: &App, job: Job, triggers: Vec<Trigger>) {
         for timer in self.timers.drain(..) {
             timer.abort();
         }
-        for trigger in triggers.iter().cloned() {
-            if trigger.kind == "StartupTrigger" {
-                // Every start already scans the library.
-                if startup && !matches!(job, Job::Scan) {
-                    self.start(app, job, trigger.max_runtime_ticks);
-                }
-                continue;
-            }
+        let timed = triggers.iter().filter(|t| t.kind != "StartupTrigger");
+        for trigger in timed.cloned() {
             let app = app.clone();
             self.timers.push(tokio::spawn(async move {
                 loop {
@@ -874,15 +868,29 @@ pub async fn init(app: &App) -> anyhow::Result<()> {
                 "Invalid {} schedule",
                 def.key
             );
-            task.configure(app, job, triggers, true);
+            task.configure(app, job, triggers);
         } else {
             let triggers = job.default_triggers();
             if !triggers.is_empty() {
-                task.configure(app, job, triggers, true);
+                task.configure(app, job, triggers);
             }
         }
     }
     Ok(())
+}
+
+/// Starts the tasks with a startup trigger. They come after the scan, because they work on what it
+/// finds. The scan itself needs no trigger.
+pub async fn after_startup_scan(app: &App) {
+    for job in JOBS {
+        let mut task = app.tasks.task(job).await;
+        let trigger = task.triggers.iter().find(|t| t.kind == "StartupTrigger");
+        if let Some(limit) = trigger.map(|trigger| trigger.max_runtime_ticks)
+            && !matches!(job, Job::Scan)
+        {
+            task.start(app, job, limit);
+        }
+    }
 }
 
 pub fn routes() -> Router<App> {
@@ -988,7 +996,7 @@ async fn update(
         .bind(json!(triggers).to_string())
         .execute(&app.db)
         .await?;
-    task.configure(&app, job, triggers, false);
+    task.configure(&app, job, triggers);
     Ok(StatusCode::NO_CONTENT)
 }
 

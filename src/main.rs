@@ -688,6 +688,7 @@ async fn run() -> anyhow::Result<()> {
         if let Some(scan) = scan {
             let _ = scan.await;
         }
+        tasks::after_startup_scan(&scanned).await;
         // These read media too, and would make a hard disk seek back and forth during the scan.
         plugins::intro_skipper::detect::queue_after_scan(&scanned);
         tmdb::start(&scanned);

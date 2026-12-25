@@ -188,6 +188,10 @@ pub fn start(app: &App) {
             if let Err(error) = local_images::fill_gaps(&app).await {
                 eprintln!("Local image providers paused: {}", error.0);
             }
+            // Again, for the pictures that these providers added.
+            if let Err(error) = crate::artwork::analyze_new(&app).await {
+                eprintln!("Artwork analysis paused: {}", error.0);
+            }
             app.providers.signal.notified().await;
         }
     });

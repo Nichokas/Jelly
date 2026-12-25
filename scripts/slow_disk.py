@@ -11,6 +11,7 @@ of the machine can damage IMAGE.
 """
 
 import bisect
+import contextlib
 import errno
 import fcntl
 import json
@@ -43,11 +44,14 @@ class Disk:
         self.free_at = 0.0
         self.slow = False
         self.random = random.Random(1)
+        self.stats: dict[str, float] = {}
         self.reset()
 
     def reset(self) -> None:
-        self.stats = dict.fromkeys(('reads', 'read_bytes', 'writes', 'write_bytes', 'flushes', 'seeks', 'errors'), 0)
-        self.stats['busy_seconds'] = 0.0
+        # Errors stay, so none is lost between two measurements.
+        errors = self.stats['errors'] if self.stats else 0
+        self.stats = dict.fromkeys(('reads', 'read_bytes', 'writes', 'write_bytes', 'flushes', 'seeks'), 0)
+        self.stats |= {'busy_seconds': 0.0, 'errors': errors}
 
     def take(self, count: int) -> bytes:
         parts = bytearray()
@@ -138,12 +142,14 @@ class Disk:
             while True:
                 peer, _ = listener.accept()
                 with peer:
-                    command = peer.recv(64).decode().strip()
+                    command = peer.recv(64).decode(errors='replace').strip()
                     if command in ('slow', 'fast'):
                         self.slow = command == 'slow'
                     elif command == 'reset':
                         self.reset()
-                    peer.sendall(json.dumps(self.stats).encode())
+                    # Whoever asked may be gone already.
+                    with contextlib.suppress(OSError):
+                        peer.sendall(json.dumps(self.stats).encode())
                 if command == 'quit':
                     fcntl.ioctl(device, DISCONNECT)
                     return

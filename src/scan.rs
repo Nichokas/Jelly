@@ -752,7 +752,7 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
     scan_with_reset(app, None, None).await
 }
 
-/// The scan of a start. A task that runs at startup can hold the lock, and this one waits for it.
+/// The scan of a start. If a task takes the lock first, this waits instead of giving up.
 pub async fn scan_in_turn(app: &crate::App) -> anyhow::Result<Stats> {
     let turn = app.scan_lock.lock().await;
     scan_holding(app, turn, None, None).await

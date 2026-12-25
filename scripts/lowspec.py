@@ -16,6 +16,7 @@ import json
 import math
 import os
 import random
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -32,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import stress_lib as lib
 
 HERE = Path(__file__).resolve().parent
-ROOT = Path(os.environ.get('JFRS_LOWSPEC', '/scratch/cache/jelly-lowspec'))
+ROOT = Path(os.environ.get('JFRS_LOWSPEC', '/scratch/cache/jelly-lowspec')).resolve()
 DEVICES = os.environ.get('JFRS_LOWSPEC_DEVICES', '/dev/nbd14,/dev/nbd15').split(',')
 MEMORY = os.environ.get('JFRS_LOWSPEC_MEMORY', '256M')
 CPU = '50000 100000'
@@ -185,7 +186,7 @@ class Server(lib.JellyServer):
 
     def __init__(self, slot: Slot, binary: Path, media: Path, database: Path):
         launcher = slot.mount.parent / f'jelly{slot.port}.sh'
-        launcher.write_text(f'#!/bin/sh\necho $$ | sudo -n tee {slot.group}/cgroup.procs >/dev/null\nexec {binary}\n')
+        launcher.write_text(f'#!/bin/sh\necho $$ | sudo -n tee {slot.group}/cgroup.procs >/dev/null\nexec {shlex.quote(str(binary))}\n')
         launcher.chmod(0o755)
         super().__init__(binary=launcher, media=media, database=database, port=slot.port, password=PASSWORD, admin=True)
         self.slot = slot
@@ -238,7 +239,7 @@ def measure(slot: Slot, binary: Path) -> dict[str, float]:
 
 
 def stages(slot: Slot, binary: Path, out: dict[str, float]) -> dict[str, float]:
-    began = time.perf_counter()
+    began, errors = time.perf_counter(), slot.disk('stats')['errors']
     work = slot.mount / 'run'
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
@@ -337,7 +338,7 @@ def stages(slot: Slot, binary: Path, out: dict[str, float]) -> dict[str, float]:
         db.close()
     finally:
         server.stop()
-    out['disk_errors'] = slot.disk('stats')['errors']
+    out['disk_errors'] = slot.disk('stats')['errors'] - errors
     out['round_s'] = time.perf_counter() - began
     slot.disk('fast')
     return out

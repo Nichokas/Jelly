@@ -14,14 +14,14 @@ def run(check, directory):
     listing = '/Items?recursive=true&mediaTypes=Video'
     settings = {'JFRS_ADMIN': '1'}
 
-    def library_task(address):
-        return next(task for task in check.request(address, '/ScheduledTasks', token) if task['Key'] == 'RefreshLibrary')
+    def task(address, key):
+        return next(task for task in check.request(address, '/ScheduledTasks', token) if task['Key'] == key)
 
     with check.server(directory, password, settings=settings) as (address, _):
         token = check.login(address, password)
         known = check.request(address, listing, token)['TotalRecordCount']
-        # This task takes the lock of the scan. The scan of the next start has to wait for it.
-        optimize = next(task for task in check.request(address, '/ScheduledTasks', token) if task['Key'] == 'OptimizeDatabaseTask')
+        optimize = task(address, 'OptimizeDatabaseTask')
+        assert 'LastExecutionResult' not in optimize
         check.request(address, f'/ScheduledTasks/{optimize["Id"]}/Triggers', token, data=[{'Type': 'StartupTrigger'}], status=204)
     film = next(media.rglob('*.mp4'))
     shutil.copy(film, film.with_name('Arrived later.mp4'))
@@ -41,7 +41,7 @@ def run(check, directory):
         while True:
             try:
                 count = check.request(address, listing, token)['TotalRecordCount']
-                return count, library_task(address)['State'], time.monotonic()
+                return count, task(address, 'RefreshLibrary'), task(address, 'OptimizeDatabaseTask'), time.monotonic()
             except OSError:
                 assert time.monotonic() < deadline
                 time.sleep(.02)
@@ -51,8 +51,13 @@ def run(check, directory):
         visitor = pool.submit(visit)
         with check.server(directory, password, settings=settings):
             scanned = time.monotonic()
-            count, state, served = visitor.result()
+            count, scan, optimize, served = visitor.result()
             assert count == known and scanned - served > 2, (count, known, scanned - served)
-            assert state == 'Running' and library_task(address)['State'] == 'Idle', state
+            assert scan['State'] == 'Running' and task(address, 'RefreshLibrary')['State'] == 'Idle', scan
+            # Tasks with a startup trigger work on what the scan found, so they come after it.
+            assert optimize['State'] == 'Idle' and 'LastExecutionResult' not in optimize, optimize
+            while 'LastExecutionResult' not in task(address, 'OptimizeDatabaseTask'):
+                assert time.monotonic() < scanned + 15
+                time.sleep(.05)
             assert check.request(address, listing, token)['TotalRecordCount'] == known + 1
     print('PASS: the known library is served during the startup scan, and new files follow')
