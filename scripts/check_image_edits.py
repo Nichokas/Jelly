@@ -45,7 +45,7 @@ def run(check, directory):
 
     def client(address, token):
         def get(path, **kwargs):
-            return check.request(address, path, token, **kwargs)
+            return check.request(address, path, token, **{'Accept': 'image/webp,*/*', **kwargs})
         return get
 
     def png_size(data):

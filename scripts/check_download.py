@@ -42,10 +42,11 @@ def run(check, directory):
             assert shown is enabled, shown
 
         def denied(item):
+            url = f'/Items/{item}/Download'
+            check.request(address, url, alice, status=403)
+            check.request(address, url, alice, status=403, Range='bytes=0-9')
             for route in ['Download', 'File']:
                 url = f'/Items/{item}/{route}'
-                check.request(address, url, alice, status=403)
-                check.request(address, url, alice, status=403, Range='bytes=0-9')
                 check.request(address, url, status=401)
                 # Jellyfin 12.4 does not answer HEAD here.
                 assert head(url, alice)[0] == 405
@@ -54,8 +55,9 @@ def run(check, directory):
         assert check.request(address, '/Users/Me', alice)['Policy']['EnableContentDownloading'] is False
         for item, path, _, direct in cases:
             denied(item)
-            # Direct play needs no download permission.
+            # Direct play needs no download permission, and Finamp plays from `File`.
             data = path.read_bytes()
+            assert check.request(address, f'/Items/{item}/File', alice)[1] == data
             assert check.request(address, direct.format(item), alice)[1] == data
             assert check.request(address, direct.format(item), alice, status=206, Range='bytes=0-9')[1] == data[:10]
         denied(uuid4().hex)

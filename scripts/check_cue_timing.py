@@ -1,6 +1,5 @@
 """Verify timed subtitle conversion and HLS cue boundary playback times."""
 
-import json
 import secrets
 from decimal import Decimal
 from urllib.parse import parse_qsl, urljoin, urlsplit
@@ -70,7 +69,8 @@ def run(check, directory):
 
         def stream(track, suffix, query=''):
             url = url_of(track).replace('Stream.vtt', 'Stream.' + suffix)
-            return check.request(address, url + query, token)[1].decode()
+            answer = check.request(address, url + query, token)
+            return answer if suffix == 'js' else answer[1].decode()
 
         # Jellyfin keeps every cue that touches the window, whole and under its own number.
         clipped = '?startPositionTicks=20000000&endPositionTicks=40000000'

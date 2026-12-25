@@ -438,6 +438,7 @@ pub(crate) async fn send_file(
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header(header::CONTENT_RANGE, format!("bytes */{size}"))
                 .header(header::CONTENT_LENGTH, 0)
+                .header(header::CONTENT_TYPE, mime)
                 .body(Body::empty())
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
         }

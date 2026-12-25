@@ -82,7 +82,11 @@ def run(check, directory):
         assert played['MediaSources'][0]['Container'] == 'mp4'
         for options in (None, {}):
             unprofiled, = get(f'/Items/{film["Id"]}/PlaybackInfo', data=options)['MediaSources']
-            assert unprofiled['Container'] == film['MediaSources'][0]['Container']
+            assert unprofiled['Container'] == film['Container']
+        # Finamp names JSON on a GET without a body.
+        named = check.request(address, f'/Items/{film["Id"]}/PlaybackInfo', signed_in['AccessToken'],
+                              **{'Content-Type': 'application/json'})
+        assert named['MediaSources'][0]['Id'] == film['Id']
         mov = get(f'/Items/{film["Id"]}/PlaybackInfo', data={'DeviceProfile': {
             'DirectPlayProfiles': [{'Container': 'mp4,mov', 'Type': 'Video'}]}})
         assert mov['MediaSources'][0]['Container'] == 'mov'
@@ -205,7 +209,7 @@ def run(check, directory):
         assert {i['Type'] for i in get('/Items?includeItemTypes=Movie')['Items']} == {'Movie'}
         # A root folder carries the requested fields like any other item, and an ID finds it in a list.
         assert not {'ChildCount', 'PlayAccess', 'ParentId'} & root['Items'][0].keys()
-        asked = get(f'{legacy}/Items?fields=ChildCount,PlayAccess')['Items'][0]
+        asked = get('/Items?fields=ChildCount,PlayAccess')['Items'][0]
         assert asked['ChildCount'] == 2 and asked['PlayAccess'] == 'Full'
         found = get(f'/Items?ids={film["Id"]},{asked["Id"]}')['Items']
         assert [row['Id'] for row in found] == [film['Id'], asked['Id']]

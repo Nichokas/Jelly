@@ -451,27 +451,9 @@ impl Plan {
         self.video.as_ref().is_some_and(|video| video.copy)
     }
 
-    /// Keep the remux cadence for bitrate-only conversions. Burning captions,
-    /// resizing, or changing the video codec uses shorter encoded segments.
-    pub(crate) fn default_segment_length(&self, media: &Media) -> f64 {
-        let same = |video: &super::Video| {
-            self.burn.is_none()
-                && video.fps.is_none()
-                && media.video().is_some_and(|track| {
-                    track["Codec"] == video.codec
-                        && track["Width"] == video.width
-                        && track["Height"] == video.height
-                })
-        };
-        if self
-            .video
-            .as_ref()
-            .is_some_and(|video| video.copy || same(video))
-        {
-            6.0
-        } else {
-            3.0
-        }
+    /// Short segments start a conversion sooner. A copy is as fast at any length.
+    pub(crate) fn default_segment_length(&self) -> f64 {
+        if self.copies_video() { 6.0 } else { 3.0 }
     }
 }
 

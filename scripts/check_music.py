@@ -317,10 +317,11 @@ def run(check, directory):
             headers, empty = get(mp3, method='HEAD')
             assert not empty and headers.get_content_type() == 'audio/mpeg'
             headers, data = get(mp3)
-            assert headers.get_content_type() == 'audio/mpeg' and headers['Cache-Control'] == 'no-store'
+            assert headers.get_content_type() == 'audio/mpeg' and headers['Accept-Ranges'] == 'none'
             stream = probe(data)
             assert (stream['codec_name'], stream['channels'], stream['sample_rate']) == ('mp3', 1, '22050')
-            assert int(stream['bit_rate']) == 64000
+            # audioBitRate wins over maxStreamingBitrate.
+            assert int(stream['bit_rate']) == 128000
             # A 1 s seek into the 2 s fixture should leave about one second of audio.
             samples = subprocess.check_output(['ffmpeg', '-nostdin', '-v', 'error', '-i', 'pipe:0',
                                                '-f', 's16le', 'pipe:1'], input=data)
@@ -335,6 +336,14 @@ def run(check, directory):
                 if codec == 'opus':
                     assert stream['sample_rate'] == '48000'
                     get(url + '&maxAudioSampleRate=24000', status=406)
+            # Home Assistant names no format. The default is MP3 at up to 128 kbit/s per channel.
+            headers, data = get(universal + '?maxStreamingBitrate=140000000')
+            stream = probe(data)
+            assert headers.get_content_type() == 'audio/mpeg' and stream['codec_name'] == 'mp3', stream
+            assert int(stream['bit_rate']) <= 128000 * stream['channels'], stream
+            # Wholphin asks for AC-3 in Matroska when a receiver decodes it.
+            headers, data = get(universal + '?container=mka&audioCodec=ac3&transcodingContainer=mka')
+            assert headers.get_content_type() == 'audio/x-matroska' and probe(data)['codec_name'] == 'ac3'
             headers, _ = get(universal + '?container=mp3&transcodingProtocol=hls')
             assert headers.get_content_type() == 'application/vnd.apple.mpegurl'
             for option in ['audioCodec=unavailable', 'maxStreamingBitrate=1000',

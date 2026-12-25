@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS items(
     video_streams INTEGER NOT NULL DEFAULT 0,
     -- The first video stream, which clients play.
     video_width INTEGER,
-    video_height INTEGER
+    video_height INTEGER,
+    -- What the file holds, whatever its extension says: the names of its format.
+    format TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS by_name ON items(name, id);
 CREATE INDEX IF NOT EXISTS by_kind ON items(kind, name, id);
@@ -55,6 +57,7 @@ CREATE TABLE IF NOT EXISTS lyrics(
     owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     content TEXT NOT NULL
 );
+-- The lyrics file beside a song.
 CREATE TABLE IF NOT EXISTS lyric_files(
     owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     path TEXT NOT NULL

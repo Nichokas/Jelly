@@ -66,7 +66,8 @@ pub(super) fn bandwidth(p: &Prepared) -> u64 {
             .params
             .get("AudioBitrate")
             .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(a.bitrate);
+            // Jellyfin names the ceiling of a track it copies, not its own rate.
+            .unwrap_or(if a.copy { u32::MAX } else { a.bitrate });
         match a.codec.as_str() {
             "aac" | "mp3" | "opus" | "vorbis" | "ac3" | "eac3" => {
                 u64::from(limit.min((a.channels * 128_000).min(640_000)))

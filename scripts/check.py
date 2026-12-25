@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 
 # Jellyfin 12.4 names subtitle files by their own types, although its OpenAPI document promises
 # text/* for them and application/x-mpegURL for their playlist.
-SUBTITLE_TYPES = {'application/x-subrip', 'application/json', 'application/ttml+xml', 'application/vnd.apple.mpegurl'}
+SUBTITLE_TYPES = {'application/x-subrip', 'application/json', 'application/vnd.apple.mpegurl'}
 
 
 class Contract:
@@ -39,7 +39,7 @@ class Contract:
                               for part in re.split(r'(\{[^}]+\})', route))
             for method, operation in methods.items():
                 if 'operationId' in operation:
-                    self.operations[method.upper(), route] = (re.compile(pattern), operation)
+                    self.operations[method.upper(), route] = (re.compile(pattern, re.IGNORECASE), operation)
         self.routes = sorted(self.operations, key=lambda key: (key[1].count('{'), -len(key[1])))
 
     def is_static(self, method, path):
@@ -55,7 +55,11 @@ class Contract:
         assert key, f'No official operation for {method} {path}'
         operation = self.operations[key][1]
         response = operation['responses'][str(status)]
-        if media_type in SUBTITLE_TYPES and re.fullmatch(r'/Videos/[^/]+/[^/]+/Subtitles/\d+/(\d+/)?[^/]+', path):
+        if media_type in SUBTITLE_TYPES and re.fullmatch(r'/Videos/[^/]+/[^/]+/Subtitles/\d+/(\d+/)?[^/]+', path, re.IGNORECASE):
+            self.seen.add(key)
+            return
+        # The document knows only the audio of this route, and not its HLS answer.
+        if media_type == 'application/vnd.apple.mpegurl' and re.fullmatch(r'/Audio/[^/]+/universal', path, re.IGNORECASE):
             self.seen.add(key)
             return
         content = response.get('content', {})

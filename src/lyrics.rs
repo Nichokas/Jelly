@@ -8,12 +8,13 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::get,
 };
+use regex_lite::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use std::{
     collections::{BTreeSet, HashMap},
-    path::PathBuf,
+    sync::LazyLock,
 };
 use tokio::{io::AsyncReadExt, task};
 
@@ -33,169 +34,231 @@ pub fn routes() -> Router<App> {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Lyrics {
+    /// Only a provider fills this. Jellyfin does not read the tags of a file.
+    #[serde(default)]
     metadata: Value,
     lyrics: Vec<Line>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 struct Line {
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     start: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cues: Option<Vec<Cue>>,
 }
 
-fn ticks(time: &str) -> Option<i64> {
-    let (minutes, seconds) = time.split_once(':')?;
-    let (seconds, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
-    let minutes = minutes.parse::<u32>().ok()?;
-    let seconds = seconds.parse::<u8>().ok()?;
-    if seconds >= 60 || fraction.len() > 7 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let partial =
-        fraction.parse::<i64>().unwrap_or_default() * 10_i64.pow(7 - fraction.len() as u32);
-    Some((i64::from(minutes) * 60 + i64::from(seconds)) * 10_000_000 + partial)
+/// A word and its time. Positions count UTF-16 units, as clients index text.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+struct Cue {
+    position: usize,
+    end_position: usize,
+    start: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end: Option<i64>,
+}
+
+static LINE_TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[(\d+):(\d{2})\.(\d{2,3})\]").expect("valid pattern"));
+static WORD_TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<(\d+):(\d{2})\.(\d{2,3})>").expect("valid pattern"));
+
+fn ticks(tag: &Captures) -> i64 {
+    let part = |index: usize| tag[index].parse::<i64>().unwrap_or_default();
+    let fraction = part(3) * if tag[3].len() == 2 { 10 } else { 1 };
+    (part(1).min(1_000_000) * 60_000 + part(2) * 1000 + fraction) * 10_000
 }
 
 fn parse(source: &str, lrc: bool) -> Option<Lyrics> {
-    let mut metadata = json!({});
-    let mut lyrics = Vec::new();
-    let mut synced = false;
+    let source = source.trim_start_matches('\u{feff}');
+    let mut lyrics = if lrc { timed(source)? } else { Vec::new() };
+    if lyrics.is_empty() {
+        lyrics = source
+            .lines()
+            .map(|line| Line {
+                text: line.trim().to_owned(),
+                start: None,
+                cues: None,
+            })
+            .collect();
+    }
+    lyrics
+        .iter()
+        .any(|line| !line.text.is_empty())
+        .then_some(Lyrics {
+            metadata: json!({}),
+            lyrics,
+        })
+}
+
+/// The lines of an LRC file that have a time, in order. `None` for a file that repeats too much.
+fn timed(source: &str) -> Option<Vec<Line>> {
+    let mut lines = Vec::new();
     let mut remaining = MAX_BYTES;
-    for line in source.trim_start_matches('\u{feff}').lines() {
-        let mut text = line.trim();
-        let mut starts = Vec::new();
-        if lrc {
-            while let Some((tag, rest)) = text.strip_prefix('[').and_then(|s| s.split_once(']')) {
-                if let Some(start) = ticks(tag) {
-                    starts.push(Some(start));
-                    synced = true;
-                } else if let Some((key, value)) = tag.split_once(':') {
-                    let value = value.trim();
-                    match key.to_ascii_lowercase().as_str() {
-                        "ar" => metadata["Artist"] = value.into(),
-                        "al" => metadata["Album"] = value.into(),
-                        "ti" => metadata["Title"] = value.into(),
-                        "au" => metadata["Author"] = value.into(),
-                        "by" => metadata["By"] = value.into(),
-                        "re" => metadata["Creator"] = value.into(),
-                        "ve" => metadata["Version"] = value.into(),
-                        "length" => metadata["Length"] = json!(ticks(value)),
-                        "offset" => {
-                            metadata["Offset"] = json!(
-                                value
-                                    .parse::<i64>()
-                                    .ok()
-                                    .and_then(|ms| ms.checked_mul(10_000))
-                            )
-                        }
-                        _ => break,
-                    }
-                } else {
-                    break;
-                }
-                text = rest.trim_start();
-            }
-        }
-        if starts.is_empty() {
-            if text.is_empty() {
-                continue;
-            }
-            starts.push(None);
-        }
+    for line in source.lines() {
+        let starts: Vec<i64> = LINE_TIME.captures_iter(line).map(|c| ticks(&c)).collect();
+        let text = LINE_TIME.replace_all(line, "");
+        let (text, marks) = match starts[..] {
+            [start] => words(text.trim(), start),
+            _ => (text.trim().to_owned(), Vec::new()),
+        };
         for start in starts {
-            // Multiple timestamps repeat a line in the response. Limit the expanded text too.
+            // Several times repeat a line in the answer. Limit the expanded text too.
             remaining = remaining.checked_sub(text.len() + 1)?;
-            lyrics.push(Line {
-                text: text.to_owned(),
-                start,
-            });
+            lines.push((start, text.clone(), marks.clone()));
         }
     }
-    if !lyrics.iter().any(|line| !line.text.is_empty()) {
-        return None;
+    lines.sort_by_key(|(start, ..)| *start);
+    let next: Vec<Option<i64>> = lines
+        .iter()
+        .skip(1)
+        .map(|(start, ..)| Some(*start))
+        .chain([None])
+        .collect();
+    let timed = lines.into_iter().zip(next);
+    Some(
+        timed
+            .map(|((start, text, marks), next)| Line {
+                cues: Some(cues(&text, &marks, next)),
+                text,
+                start: Some(start),
+            })
+            .collect(),
+    )
+}
+
+/// Splits `<mm:ss.xx>` times off the words of a line. A mark is a position in the text that is
+/// left, and its time.
+fn words(timed: &str, start: i64) -> (String, Vec<(usize, i64)>) {
+    if !WORD_TIME.is_match(timed) {
+        return (timed.to_owned(), Vec::new());
     }
-    if synced {
-        lyrics.sort_by_key(|line| line.start);
+    let mut text = String::new();
+    let mut marks = Vec::new();
+    let (mut time, mut from, mut spaced) = (start, 0, false);
+    let mut add = |piece: &str, time: i64| {
+        let word = piece.trim();
+        if !word.is_empty()
+            && !text.is_empty()
+            && (spaced || piece.starts_with(char::is_whitespace))
+        {
+            text.push(' ');
+        }
+        marks.push((text.encode_utf16().count(), time));
+        text.push_str(word);
+        spaced = piece.ends_with(char::is_whitespace) || (word.is_empty() && spaced);
+    };
+    for tag in WORD_TIME.captures_iter(timed) {
+        let whole = tag.get(0).expect("a match has a whole");
+        add(&timed[from..whole.start()], time);
+        time = ticks(&tag);
+        from = whole.end();
     }
-    metadata["IsSynced"] = synced.into();
-    Some(Lyrics { metadata, lyrics })
+    add(&timed[from..], time);
+    (text, marks)
+}
+
+fn cues(text: &str, marks: &[(usize, i64)], next_line: Option<i64>) -> Vec<Cue> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let ends = marks
+        .iter()
+        .skip(1)
+        .map(|(position, time)| (*position, Some(*time)))
+        .chain([(units.len(), next_line)]);
+    marks
+        .iter()
+        .zip(ends)
+        .filter(|((position, _), (end, _))| {
+            !String::from_utf16_lossy(&units[*position..*end])
+                .trim()
+                .is_empty()
+        })
+        .map(|((position, start), (end_position, end))| Cue {
+            position: *position,
+            end_position,
+            start: *start,
+            end,
+        })
+        .collect()
+}
+
+/// The file with the lyrics of each song, from all lyric files the scan found.
+pub async fn sync(db: &mut SqliteConnection, paths: &BTreeSet<String>) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM lyric_files")
+        .execute(&mut *db)
+        .await?;
+    let mut files = HashMap::new();
+    for path in paths {
+        if let Some((stem, _)) = path.rsplit_once('.') {
+            files.entry(stem).or_insert(path);
+        }
+    }
+    if files.is_empty() {
+        return Ok(());
+    }
+    let songs: Vec<(String, String)> =
+        sqlx::query_as("SELECT id,path FROM items WHERE kind='Audio'")
+            .fetch_all(&mut *db)
+            .await?;
+    for (id, song) in songs {
+        let stem = song.rsplit_once('.').map(|(stem, _)| stem);
+        if let Some(path) = stem.and_then(|stem| files.get(stem)) {
+            sqlx::query("INSERT INTO lyric_files(owner,path) VALUES (?,?)")
+                .bind(id)
+                .bind(path.as_str())
+                .execute(&mut *db)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 async fn read(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Lyrics>> {
-    let (path, content, sidecar, tagged): (String, Option<String>, Option<String>, Option<String>) =
+    let (sidecar, content, tagged): (Option<String>, Option<String>, Option<String>) =
         sqlx::query_as(
-            "SELECT items.path,content,lyric_files.path,nullif(tagged_lyrics,'') FROM items
-         LEFT JOIN lyrics ON lyrics.owner=items.id
-         LEFT JOIN lyric_files ON lyric_files.owner=items.id
-         LEFT JOIN music_tracks ON item_id=items.id
-         WHERE items.id=? AND kind='Audio'",
+            "SELECT lyric_files.path,content,nullif(tagged_lyrics,'') FROM items
+             LEFT JOIN lyrics ON lyrics.owner=items.id
+             LEFT JOIN lyric_files ON lyric_files.owner=items.id
+             LEFT JOIN music_tracks ON item_id=items.id
+             WHERE items.id=? AND kind='Audio'",
         )
         .bind(id.replace('-', ""))
         .fetch_optional(&app.db)
         .await?
         .ok_or(MISSING)?;
     if let Some(content) = content {
-        return serde_json::from_str(&content)
-            .map(Json)
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+        let kept: Lyrics = serde_json::from_str(&content)
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        return Ok(Json(Lyrics {
+            metadata: json!({}),
+            ..kept
+        }));
     }
     // The words in the tags count only without a file beside the track.
-    if sidecar.is_none()
-        && let Some(words) = tagged
-    {
-        return parse(&words, true).map(Json).ok_or(MISSING);
-    }
-    let path = sidecar.map_or_else(
-        || std::path::Path::new(&path).with_extension("lrc"),
-        PathBuf::from,
-    );
-    let synced = path
-        .extension()
-        .is_none_or(|kind| !kind.eq_ignore_ascii_case("txt"));
-    let (file, length) =
-        task::spawn_blocking(move || open_media(&app.media_dir, path.to_str().ok_or(MISSING)?))
-            .await
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    let Some(path) = sidecar else {
+        return tagged
+            .and_then(|words| parse(&words, true))
+            .map(Json)
+            .ok_or(MISSING);
+    };
+    let lrc = !path.to_ascii_lowercase().ends_with(".txt");
+    let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
     if length > MAX_BYTES as u64 {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
     }
-    let mut source = String::new();
+    let mut bytes = Vec::new();
     file.take(length)
-        .read_to_string(&mut source)
+        .read_to_end(&mut bytes)
         .await
         .map_err(|_| MISSING)?;
-    parse(&source, synced).map(Json).ok_or(MISSING)
-}
-
-/// Matches each lyrics file with the track that shares its name.
-pub(crate) async fn sync(db: &mut SqliteConnection, paths: BTreeSet<String>) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM lyric_files")
-        .execute(&mut *db)
-        .await?;
-    if paths.is_empty() {
-        return Ok(());
-    }
-    let mut files = HashMap::new();
-    for path in paths {
-        files
-            .entry(std::path::Path::new(&path).with_extension(""))
-            .or_insert(path);
-    }
-    let tracks: Vec<(String, String)> =
-        sqlx::query_as("SELECT id,path FROM items WHERE kind='Audio'")
-            .fetch_all(&mut *db)
-            .await?;
-    for (id, track) in tracks {
-        if let Some(path) = files.get(&std::path::Path::new(&track).with_extension("")) {
-            sqlx::query("INSERT INTO lyric_files(owner,path) VALUES (?,?)")
-                .bind(id)
-                .bind(path)
-                .execute(&mut *db)
-                .await?;
-        }
-    }
-    Ok(())
+    parse(&crate::subtitles::decode(bytes), lrc)
+        .map(Json)
+        .ok_or(MISSING)
 }
 
 #[derive(Deserialize)]
@@ -230,7 +293,7 @@ async fn upload(
     }
     let (_, extension) = query.file_name.rsplit_once('.').ok_or(INVALID)?;
     let lrc = match extension.to_ascii_lowercase().as_str() {
-        "lrc" => true,
+        "lrc" | "elrc" => true,
         "txt" => false,
         _ => return Err(INVALID),
     };
@@ -268,4 +331,40 @@ async fn remove(
         return Err(MISSING);
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_times_become_cues() {
+        let source = "[ti:Song]\n[00:12.00]<00:12.00>One <00:12.50>two<00:13.00>\n[00:14.00]Next";
+        let lines = parse(source, true).unwrap().lyrics;
+        assert_eq!(lines[0].text, "One two");
+        let cue = |position, end_position, start, end| Cue {
+            position,
+            end_position,
+            start,
+            end: Some(end),
+        };
+        let expected = vec![
+            cue(0, 4, 120_000_000, 125_000_000),
+            cue(4, 7, 125_000_000, 130_000_000),
+        ];
+        assert_eq!(lines[0].cues, Some(expected));
+        assert_eq!(
+            (lines[1].start, &lines[1].cues),
+            (Some(140_000_000), &Some(vec![]))
+        );
+    }
+
+    #[test]
+    fn a_file_without_times_is_plain_text() {
+        let lines = parse("One\r\n\r\nTwo", true).unwrap().lyrics;
+        let texts: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["One", "", "Two"]);
+        assert!(lines.iter().all(|line| line.start.is_none()));
+        assert!(parse(" \n", true).is_none());
+    }
 }

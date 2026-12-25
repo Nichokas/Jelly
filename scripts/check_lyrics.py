@@ -61,7 +61,7 @@ def run(check, directory):
     _, audio = check.fixture(directory / 'media')
     password = secrets.token_urlsafe()
     sidecar = audio.with_suffix('.lrc')
-    local = '[ar:Ana]\n[ti:Sol]\n[offset:-20]\n[00:01.25][00:02.123]Día\n[00:01.50]Luz'
+    local = '[ar:Ana]\n[ti:Sol]\n[offset:-20]\n[00:01.25][00:02.123]Día\n[00:01.50]<00:01.50>Luz <00:01.80>sol<00:02.00>'
     sidecar.write_text(local, encoding='utf-8')
 
     def upload(token, name, content, status=200):
@@ -97,7 +97,7 @@ def run(check, directory):
         for row in rows.values():
             assert row['HasLyrics'] and row['MediaStreams'][-1]['Type'] == 'Lyric', row
         inside = check.request(address, f"/Audio/{rows['Tagged']['Id']}/Lyrics", reader)
-        assert inside['Lyrics'] == [dict(Text='Dentro', Start=10000000)], inside
+        assert inside['Lyrics'] == [dict(Text='Dentro', Start=10000000, Cues=[])], inside
     tagged.unlink()
 
     with check.server(directory, password) as (address, _):
@@ -111,10 +111,17 @@ def run(check, directory):
         check.request(address, search + '/lrclib-17', reader, method='POST', status=403)
         check.request(address, path, status=401)
         original = check.request(address, path, reader)
-        assert original['Metadata'] == dict(Artist='Ana', Title='Sol', Offset=-200000, IsSynced=True)
+        # LrcLyricParser reads the times of lines and words, and none of the tags.
+        assert original['Metadata'] == {}
         assert original['Lyrics'] == [
-            dict(Text='Día', Start=12500000), dict(Text='Luz', Start=15000000),
-            dict(Text='Día', Start=21230000)]
+            dict(Text='Día', Start=12500000, Cues=[]),
+            dict(Text='Luz sol', Start=15000000, Cues=[
+                dict(Position=0, EndPosition=4, Start=15000000, End=18000000),
+                dict(Position=4, EndPosition=7, Start=18000000, End=20000000)]),
+            dict(Text='Día', Start=21230000, Cues=[])], original
+        # The file beside the song is enough for clients to show their lyrics button.
+        listed, = check.request(address, '/Items?includeItemTypes=Audio&fields=MediaStreams', reader)['Items']
+        assert song['HasLyrics'] and [t['Path'] for t in listed['MediaStreams'] if t['Type'] == 'Lyric'] == [str(sidecar)]
         upload(reader, 'track.txt', 'Uno', 403)
         check.request(address, path, reader, method='DELETE', status=403)
 
@@ -124,12 +131,12 @@ def run(check, directory):
         assert check.request(address, search, admin) == []
         check.request(address, preview + 'lrclib-17', admin, status=404)
         timed = upload(admin, 'track.lrc', '[00:01.50]Primera')
-        assert timed['Lyrics'] == [dict(Text='Primera', Start=15000000)]
+        assert timed['Lyrics'] == [dict(Text='Primera', Start=15000000, Cues=[])]
         assert check.request(address, path, admin) == timed
         plain = upload(admin, 'track.txt', 'Uno\r\nDos')
-        assert plain['Metadata']['IsSynced'] is False
+        assert all('Start' not in line for line in plain['Lyrics'])
         assert [line['Text'] for line in plain['Lyrics']] == ['Uno', 'Dos']
-        upload(admin, 'track.lrc', '[ar:Ana]', 400)
+        upload(admin, 'track.lrc', ' ', 400)
         upload(admin, 'track.jpg', 'Otra', 400)
 
     with check.server(directory, password, settings=settings) as (address, _):
@@ -153,21 +160,23 @@ def run(check, directory):
         assert first['ProviderName'] == 'LRCLIB' and first['Id'] == 'lrclib-17'
         timed = check.request(address, preview + first['Id'], admin)
         assert timed == first['Lyrics']
-        assert timed['Metadata'] == dict(Artist='Luz', Title='Track', Album='Sol', IsSynced=True)
-        assert timed['Lyrics'] == [dict(Start=5000000, Text='Brillo')]
+        assert timed['Metadata'] == dict(Artist='Luz', Title='Track', Album='Sol')
+        assert timed['Lyrics'] == [dict(Start=5000000, Text='Brillo', Cues=[])]
         plain = check.request(address, preview + second['Id'], admin)
-        assert plain == second['Lyrics'] and not plain['Metadata']['IsSynced']
+        assert plain == second['Lyrics']
         assert plain['Lyrics'][0]['Text'] == 'Nube'
         check.request(address, path, admin, status=404)
         assert check.request(address, search + '/' + first['Id'], admin, method='POST') == timed
         check.request(address, search + '/lrclib-20', admin, method='POST', status=503)
         assert calls[-1][0] == '/api/get/20'
         check.request(address, search + '/lrclib-21', admin, method='POST', status=404)
-        assert check.request(address, path, admin) == timed
+        # Jellyfin stores a download as a file, whose tags it does not read.
+        kept = {**timed, 'Metadata': {}}
+        assert check.request(address, path, admin) == kept
 
     with check.server(directory, password) as (address, _):
         reader = check.login(address, password)
-        assert check.request(address, path, reader) == timed
+        assert check.request(address, path, reader) == kept
     tagged = audio.with_name('Another.flac')
     subprocess.run(['ffmpeg', '-loglevel', 'error', '-i', str(audio), '-c', 'copy',
                     '-metadata', 'title=Track', '-metadata', 'artist=Luz', '-metadata', 'album=Sol',
@@ -199,6 +208,7 @@ def run(check, directory):
             download()
             assert not calls
             tagged.with_suffix('.lrc').unlink()
+            check.request(address, '/Library/Refresh', admin, method='POST', status=204)
             download()
             assert calls == [('/api/get', {'track_name': ['Track'], 'artist_name': ['Luz'],
                                             'album_name': ['Sol'], 'duration': ['2']})], calls
@@ -207,5 +217,5 @@ def run(check, directory):
             songs = check.request(address, '/Items?includeItemTypes=Audio', admin)['Items']
             assert len(songs) == 2
             for entry in songs:
-                assert check.request(address, f"/Audio/{entry['Id']}/Lyrics", admin) == timed
+                assert check.request(address, f"/Audio/{entry['Id']}/Lyrics", admin) == kept
     print('PASS: local lyrics, LRCLIB search, preview and offline persistence')

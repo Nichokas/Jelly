@@ -2,6 +2,7 @@
 //! of Jellyfin's `LocalImageProvider` and `EpisodeLocalImageProvider`.
 use crate::library::{Sidecar, Sidecars};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     path::Path,
 };
@@ -21,7 +22,21 @@ pub fn is_picture_folder(name: &str) -> bool {
 
 /// Every picture by directory and lowercase name without its extension.
 #[derive(Default)]
-pub struct Pictures<'a>(HashMap<&'a Path, BTreeMap<String, &'a Sidecar>>);
+pub struct Pictures<'a>(HashMap<Cow<'a, Path>, Files<'a>>);
+
+type Files<'a> = BTreeMap<String, &'a Sidecar>;
+
+/// The key of a directory. Jellyfin finds `extrafanart` in any letter case, but not `metadata`.
+fn directory(dir: &Path) -> Cow<'_, Path> {
+    let extra = dir
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("extrafanart"));
+    if extra {
+        dir.with_file_name("extrafanart").into()
+    } else {
+        dir.into()
+    }
+}
 
 /// An item that can have pictures.
 pub struct Subject<'a> {
@@ -39,7 +54,7 @@ type Found<'a> = Vec<(&'static str, &'a Sidecar)>;
 
 impl<'a> Pictures<'a> {
     pub fn new(files: &'a Sidecars) -> Self {
-        let mut found: HashMap<&Path, BTreeMap<String, &Sidecar>> = HashMap::new();
+        let mut found: HashMap<Cow<Path>, Files> = HashMap::new();
         let rank = |file: &Sidecar| {
             let extension = Path::new(&file.path).extension().unwrap_or_default();
             EXTENSIONS
@@ -52,7 +67,8 @@ impl<'a> Pictures<'a> {
                 continue;
             };
             let stem = stem.to_string_lossy().to_lowercase();
-            let best = found.entry(dir).or_default().entry(stem).or_insert(file);
+            let files = found.entry(directory(dir)).or_default();
+            let best = files.entry(stem).or_insert(file);
             if rank(file) < rank(best) {
                 *best = file;
             }
@@ -70,9 +86,9 @@ impl<'a> Pictures<'a> {
             self.episode(item, &mut found);
             return found;
         }
-        let Some(files) = self.0.get(item.dir) else {
-            return found;
-        };
+        // Without a picture here, there can still be some in `extrafanart`.
+        let none = Files::new();
+        let files = self.0.get(item.dir).unwrap_or(&none);
         let stem = item.stem.to_lowercase();
         let prefix = format!("{stem}-");
         let prefixed = files
@@ -187,7 +203,7 @@ impl<'a> Pictures<'a> {
     }
 }
 
-/// `fanart`, `fanart-1`, `fanart-2` and so on, until three numbers in a row are missing.
+/// `fanart`, `fanart-1`, `fanart-2` and so on, until three numbers have been missing.
 fn numbered<'a>(
     found: &mut Vec<&'a Sidecar>,
     first: &str,
@@ -254,6 +270,20 @@ mod tests {
             "Backdrop Film-backdrop.jpg",
         ];
         assert_eq!(found(&files, "Movie", "Film", false), expected);
+    }
+
+    #[test]
+    fn extra_fanart_needs_no_other_picture() {
+        assert_eq!(
+            found(&["ExtraFanArt/a.jpg"], "Movie", "Film", false),
+            ["Backdrop ExtraFanArt/a.jpg"]
+        );
+        // Like Jellyfin, gaps add up: 1, 3 and 5 are missing, so 6 is never tried.
+        let gaps = ["fanart-2.jpg", "fanart-4.jpg", "fanart-6.jpg"];
+        assert_eq!(
+            found(&gaps, "Movie", "Film", false),
+            ["Backdrop fanart-2.jpg", "Backdrop fanart-4.jpg"]
+        );
     }
 
     #[test]

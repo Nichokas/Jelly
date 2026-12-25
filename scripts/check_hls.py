@@ -218,6 +218,30 @@ def keyframe_task(check, directory, password):
         assert mtime == movie.stat().st_mtime_ns and times[1] == 3.0 and len(times) == 7, (mtime, times)
 
 
+def hdr(check, directory):
+    """A copied HDR picture comes with an SDR entry, and playlists repeat what the client wrote."""
+    directory = directory / 'hdr'
+    media = directory / 'media'
+    media.mkdir(parents=True)
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24', '-t', '4',
+                    '-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-x265-params',
+                    'log-level=none:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited',
+                    '-color_primaries', 'bt2020', '-color_trc', 'smpte2084', '-colorspace', 'bt2020nc',
+                    str(media / 'Bright.mkv')], check=True)
+    password = secrets.token_urlsafe()
+    with check.server(directory, password, transcode=True) as (address, _):
+        token = check.login(address, password)
+        bright, = check.request(address, '/Items?recursive=true&includeItemTypes=Movie', token)['Items']
+        query = f'MediaSourceId={bright["Id"]}&VideoCodec=hevc,h264&SegmentContainer=mp4&hevc-Level=153&Unknown=Kept&ApiKey={token}'
+        master = fetch(address, f"/videos/{bright['Id']}/master.m3u8?{query}")[1].decode()
+        first, second = [line for line in master.splitlines() if line.startswith('#EXT-X-STREAM-INF')]
+        assert 'VIDEO-RANGE=PQ' in first and 'CODECS="hvc1.2.4.L' in first, master
+        assert 'VIDEO-RANGE=SDR' in second and 'CODECS="avc1.' in second, master
+        copied, converted = [line for line in master.splitlines() if line.startswith('main.m3u8')]
+        assert copied == f'main.m3u8?{query}', copied
+        assert 'VideoCodec=h264&AllowVideoStreamCopy=false' in converted and 'Unknown=Kept' in converted, converted
+
+
 def run(check, directory):
     fixture(directory / 'media')
     password = secrets.token_urlsafe()
@@ -449,6 +473,7 @@ def run(check, directory):
     assert children(pid) == []
     sidecar_profiles(check, directory, password)
     print('PASS: Keyframe Extractor cache, HLS and progressive conversion, remux, seeking, caps, tracks, burn-in and encoder lifecycle')
+    hdr(check, directory)
 
 
 def sidecar_profiles(check, directory, password):

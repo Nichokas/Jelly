@@ -12,7 +12,6 @@ pub enum Format {
     Vtt,
     Ass,
     Ssa,
-    Ttml,
     Json,
 }
 
@@ -23,7 +22,6 @@ impl Format {
             "vtt" | "webvtt" => Self::Vtt,
             "ass" => Self::Ass,
             "ssa" => Self::Ssa,
-            "ttml" => Self::Ttml,
             "json" | "js" => Self::Json,
             _ => return None,
         })
@@ -53,7 +51,7 @@ pub fn convert(text: &str, from: Format, to: Format, window: Window) -> Option<S
         Format::Srt => read_srt(text),
         Format::Vtt => read_vtt(text),
         Format::Ass | Format::Ssa => read_ass(text),
-        Format::Ttml | Format::Json => return None,
+        Format::Json => return None,
     };
     if cues.is_empty() {
         return None;
@@ -72,9 +70,7 @@ pub fn convert(text: &str, from: Format, to: Format, window: Window) -> Option<S
     Some(match to {
         Format::Srt => write_srt(&cues),
         Format::Vtt => write_vtt(&cues),
-        Format::Ass => write_ass(&cues),
-        Format::Ssa => write_ssa(&cues),
-        Format::Ttml => write_ttml(&cues),
+        Format::Ass | Format::Ssa => write_ass(&cues),
         Format::Json => write_json(&cues),
     })
 }
@@ -317,9 +313,9 @@ pub(super) fn stamp(ticks: i64, separator: char) -> String {
     )
 }
 
-/// `h:mm:ss.cc`, whose hundredths SSA cuts off and ASS rounds.
-fn short_stamp(ticks: i64, round: bool) -> String {
-    let hundredths = (ticks / TICKS_PER_MS + if round { 5 } else { 0 }) / 10;
+/// `h:mm:ss.cc`, rounded.
+fn short_stamp(ticks: i64) -> String {
+    let hundredths = (ticks / TICKS_PER_MS + 5) / 10;
     format!(
         "{}:{:02}:{:02}.{:02}",
         hundredths / 360_000,
@@ -463,9 +459,8 @@ fn escape_vtt(text: &str) -> Cow<'_, str> {
     };
     let entity = |rest: &str| {
         starts(rest, &["&lrm;", "&amp;"])
-            || rest.find(';').is_some_and(|end| {
-                (3..=4).contains(&end) && rest[1..end].chars().all(char::is_alphabetic)
-            })
+            || (rest.bytes().take(5).position(|byte| byte == b';'))
+                .is_some_and(|end| end >= 3 && rest[1..end].chars().all(char::is_alphabetic))
     };
     let mut output = String::with_capacity(text.len());
     let mut open = false;
@@ -501,44 +496,20 @@ fn escape_vtt(text: &str) -> Cow<'_, str> {
     output.into()
 }
 
-const EVENT_COLUMNS: &str = "Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
-
 fn write_ass(cues: &[Cue]) -> String {
-    let mut output = format!(
+    let mut output = String::from(
         "[Script Info]\n; This is an Advanced Sub Station Alpha v4+ script.\nTitle: untitled\n\
          ScriptType: v4.00+\nPlayDepth: 0\nScaledBorderAndShadow: Yes\n\n[V4+ Styles]\n\
          Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, \
          BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, \
          BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
          Style: Default,Arial,20,&H00FFFFFF,&H0000FFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,\
-         1,1,1,2,10,10,10,1\n\n[Events]\nFormat: Layer, {EVENT_COLUMNS}\n"
+         1,1,1,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
     );
     for cue in cues {
-        let (start, end) = (short_stamp(cue.start, true), short_stamp(cue.end, true));
+        let (start, end) = (short_stamp(cue.start), short_stamp(cue.end));
         let words = overrides(&cue.text);
         writeln!(output, "Dialogue: 0,{start},{end},Default,,0,0,0,,{words}").unwrap();
-    }
-    output
-}
-
-fn write_ssa(cues: &[Cue]) -> String {
-    let mut output = format!(
-        "[Script Info]\n; This is a Sub Station Alpha v4 script.\nTitle: untitled\n\
-         ScriptType: v4.00\nCollisions: Normal\nPlayDepth: 0\n\n[V4 Styles]\n\
-         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, \
-         BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, \
-         MarginV, AlphaLevel, Encoding\n\
-         Style: Default,Arial,20,16777215,65535,0,0,0,0,1,1,1,2,10,10,10,0,1\n\n\
-         [Events]\nFormat: Marked, {EVENT_COLUMNS}\n"
-    );
-    for cue in cues {
-        let (start, end) = (short_stamp(cue.start, false), short_stamp(cue.end, false));
-        let words = overrides(&cue.text);
-        writeln!(
-            output,
-            "Dialogue: Marked=0,{start},{end},*Default,NTP,0000,0000,0000,,{words}"
-        )
-        .unwrap();
     }
     output
 }
@@ -601,117 +572,6 @@ fn attribute<'tag>(tag: &'tag str, name: &str) -> Option<&'tag str> {
     }
 }
 
-fn write_ttml(cues: &[Cue]) -> String {
-    let mut output = String::from(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
-         <tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:ttp=\"http://www.w3.org/ns/ttml#parameter\" \
-         ttp:timeBase=\"media\" xmlns:tts=\"http://www.w3.org/ns/ttml#styling\" xml:lang=\"en\" \
-         xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\">\n  <head>\n    <metadata>\n      \
-         <ttm:title></ttm:title>\n    </metadata>\n    <styling>\n      \
-         <style xml:id=\"s0\" tts:backgroundColor=\"black\" tts:fontStyle=\"normal\" \
-         tts:fontSize=\"16px\" tts:fontFamily=\"sansSerif\" tts:color=\"white\" />\n    \
-         </styling>\n    <layout>\n",
-    );
-    for (column, align) in [("Left", "start"), ("Center", "center"), ("Right", "end")] {
-        for (row, origin, display) in [
-            ("top", 10, "before"),
-            ("center", 30, "center"),
-            ("bottom", 50, "after"),
-        ] {
-            writeln!(
-                output,
-                "      <region tts:extent=\"80% 40%\" tts:origin=\"10% {origin}%\" \
-                 tts:displayAlign=\"{display}\" tts:textAlign=\"{align}\" xml:id=\"{row}{column}\" />"
-            )
-            .unwrap();
-        }
-    }
-    output.push_str("    </layout>\n  </head>\n  <body style=\"s0\">\n    <div>\n");
-    for (number, cue) in cues.iter().enumerate() {
-        let region = match cue
-            .text
-            .strip_prefix("{\\an")
-            .and_then(|text| text.get(..2))
-        {
-            Some("1}") => "bottomLeft",
-            Some("2}") => "bottomCenter",
-            Some("3}") => "bottomRight",
-            Some("4}") => "centerLeft",
-            Some("5}") => "centerCenter",
-            Some("6}") => "centerRight",
-            Some("7}") => "topLeft",
-            Some("8}") => "topCenter",
-            Some("9}") => "topRight",
-            _ => "",
-        };
-        let region = if region.is_empty() {
-            String::new()
-        } else {
-            format!(" region=\"{region}\"")
-        };
-        writeln!(
-            output,
-            "      <p begin=\"{}\" xml:id=\"p{number}\" end=\"{}\"{region}>{}</p>",
-            stamp(cue.start, '.'),
-            stamp(cue.end, '.'),
-            ttml_text(&without_overrides(&cue.text))
-        )
-        .unwrap();
-    }
-    output.push_str("    </div>\n  </body>\n</tt>");
-    output
-}
-
-/// Cue text as TTML spans. Tags that do not balance are dropped.
-fn ttml_text(text: &str) -> String {
-    let escape = |text: &str| {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
-    let source = format!(
-        "<root>{}</root>",
-        text.replace('&', "&amp;").replace('\n', "<br/>")
-    );
-    let Ok(document) = roxmltree::Document::parse(&source) else {
-        return escape(&text.replace(['<', '>'], "")).replace('\n', "<br />");
-    };
-    fn spans(node: roxmltree::Node, escape: &dyn Fn(&str) -> String, output: &mut String) {
-        for child in node.children() {
-            if let Some(text) = child.text().filter(|_| child.is_text()) {
-                output.push_str(&escape(text));
-                continue;
-            }
-            let style = match child.tag_name().name() {
-                "br" => {
-                    output.push_str("<br />");
-                    continue;
-                }
-                "i" => " tts:fontStyle=\"italic\"".to_owned(),
-                "b" => " tts:fontWeight=\"bold\"".to_owned(),
-                "u" => " tts:textDecoration=\"underline\"".to_owned(),
-                "font" => [("face", "fontFamily"), ("color", "color")]
-                    .iter()
-                    .filter_map(|(from, to)| {
-                        let value = escape(child.attribute(*from)?).replace('"', "&quot;");
-                        Some(format!(" tts:{to}=\"{value}\""))
-                    })
-                    .collect(),
-                _ => {
-                    spans(child, escape, output);
-                    continue;
-                }
-            };
-            write!(output, "<span{style}>").unwrap();
-            spans(child, escape, output);
-            output.push_str("</span>");
-        }
-    }
-    let mut output = String::new();
-    spans(document.root_element(), &escape, &mut output);
-    output
-}
-
 /// Text in the encoding of its byte order mark, in UTF-8, or in the Windows code page of
 /// Western Europe, which most older files use.
 pub fn decode(bytes: Vec<u8>) -> String {
@@ -757,15 +617,10 @@ mod tests {
         assert!(ass.contains(
             "Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\i1}Hello{\\i0}\\NR&D <now>\n"
         ));
-        let ssa = whole(SRT, Format::Srt, Format::Ssa);
-        assert!(ssa.contains("Dialogue: Marked=0,0:00:01.00,0:00:02.50,*Default,NTP,0000"));
         let json: serde_json::Value =
             serde_json::from_str(&whole(SRT, Format::Srt, Format::Json)).unwrap();
         assert_eq!(json["TrackEvents"][0]["Id"], "7");
         assert_eq!(json["TrackEvents"][1]["StartPositionTicks"], 30_040_000);
-        let ttml = whole(SRT, Format::Srt, Format::Ttml);
-        roxmltree::Document::parse(&ttml).unwrap();
-        assert!(ttml.contains("region=\"topCenter\"><span tts:color=\"#fff000\">Up</span></p>"));
     }
 
     #[test]

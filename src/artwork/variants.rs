@@ -13,15 +13,20 @@ const MAX_EDGE: u32 = 8192;
 const MAX_PIXELS: u64 = 12_000_000;
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 128;
+const QUALITY: u8 = 90;
 
 #[derive(PartialEq)]
-pub(super) struct Variant {
+pub(crate) struct Variant {
     tag: String,
     pub format: ImageFormat,
     width: u32,
     height: u32,
     max_width: u32,
     max_height: u32,
+    /// A box the picture shrinks to cover.
+    fill_width: u32,
+    fill_height: u32,
+    quality: u8,
     /// The name to draw when this is a library card.
     name: Option<&'static str>,
 }
@@ -46,12 +51,26 @@ impl Variant {
             _ if name.is_some() => ImageFormat::Jpeg,
             _ => source,
         };
-        let [width, height, max_width, max_height] =
-            [query.width, query.height, query.max_width, query.max_height]
-                .map(|n| n.unwrap_or_default().max(0) as u32);
-        if name.is_none() && format == source && [width, height, max_width, max_height] == [0; 4] {
+        let sizes = [
+            query.width,
+            query.height,
+            query.max_width,
+            query.max_height,
+            query.fill_width,
+            query.fill_height,
+        ]
+        .map(|n| n.unwrap_or_default().max(0) as u32);
+        if name.is_none() && format == source && sizes == [0; 6] {
             return None;
         }
+        let [
+            width,
+            height,
+            max_width,
+            max_height,
+            fill_width,
+            fill_height,
+        ] = sizes;
         Some(Self {
             tag: name.map_or_else(|| tag.to_owned(), |name| cards::tag(tag, name)),
             format,
@@ -59,37 +78,62 @@ impl Variant {
             height,
             max_width,
             max_height,
+            fill_width,
+            fill_height,
+            quality: query.quality.map_or(QUALITY, |q| q.clamp(1, 100) as u8),
             name,
         })
     }
 
     pub fn etag(&self) -> String {
         format!(
-            "\"{}-v1-{:?}-{}-{}-{}-{}\"",
-            self.tag, self.format, self.width, self.height, self.max_width, self.max_height
+            "\"{}-v2-{:?}-{}-{}-{}-{}-{}-{}-{}\"",
+            self.tag,
+            self.format,
+            self.width,
+            self.height,
+            self.max_width,
+            self.max_height,
+            self.fill_width,
+            self.fill_height,
+            self.quality
         )
     }
 
-    fn dimensions(&self, (w, h): (u32, u32)) -> (u32, u32) {
-        let cap = |limit: u32, original: u32| {
-            if limit == 0 {
-                original
-            } else {
-                limit.min(original)
+    /// Jellyfin's rules in its order: the wanted size, the largest size, the box to cover, and
+    /// never more than the original. Each step rounds halves to even.
+    fn dimensions(&self, original: (u32, u32)) -> (u32, u32) {
+        let scaled = |new: u32, old: u32, other: u32| {
+            (f64::from(new) / f64::from(old) * f64::from(other))
+                .round_ties_even()
+                .max(1.0) as u32
+        };
+        let (mut w, mut h) = match (self.width, self.height) {
+            (0, 0) => original,
+            (w, 0) => (w, scaled(w, original.0, original.1)),
+            (0, h) => (scaled(h, original.1, original.0), h),
+            size => size,
+        };
+        if self.max_height > 0 && self.max_height < h {
+            (w, h) = (scaled(self.max_height, h, w), self.max_height);
+        }
+        if self.max_width > 0 && self.max_width < w {
+            (w, h) = (self.max_width, scaled(self.max_width, w, h));
+        }
+        let ratio = |size: u32, bound: u32| f64::from(size) / f64::from(bound.max(1));
+        if self.fill_width > 0 || self.fill_height > 0 {
+            let shrink = ratio(w, self.fill_width).min(ratio(h, self.fill_height));
+            if shrink >= 1.0 {
+                (w, h) = [w, h].map(|n| (f64::from(n) / shrink).ceil() as u32).into();
             }
-        };
-        let max_w = f64::from(cap(self.max_width, w));
-        let max_h = f64::from(cap(self.max_height, h));
-        let (w, h) = (f64::from(w), f64::from(h));
-        let (width, height) = match (self.width, self.height) {
-            (0, 0) => (w, h),
-            (x, 0) => (f64::from(x), f64::from(x) * h / w),
-            (0, y) => (f64::from(y) * w / h, f64::from(y)),
-            (x, y) => (f64::from(x), f64::from(y)),
-        };
-        let scale = 1.0_f64.min(max_w / width).min(max_h / height);
-        let resized = |x: f64| (x * scale).round_ties_even().max(1.0) as u32;
-        (resized(width), resized(height))
+        }
+        let excess = ratio(w, original.0).max(ratio(h, original.1));
+        if excess <= 1.0 {
+            return (w, h);
+        }
+        let fitted =
+            |n: u32, bound: u32| ((f64::from(n) / excess).round_ties_even() as u32).clamp(1, bound);
+        (fitted(w, original.0), fitted(h, original.1))
     }
 
     fn encode(&self, source: ImageFormat, input: Vec<u8>) -> ApiResult<Bytes> {
@@ -118,7 +162,7 @@ impl Variant {
         }
         let mut output = Vec::new();
         if self.format == ImageFormat::Jpeg {
-            image.write_with_encoder(JpegEncoder::new_with_quality(&mut output, 90))
+            image.write_with_encoder(JpegEncoder::new_with_quality(&mut output, self.quality))
         } else {
             image.write_to(&mut Cursor::new(&mut output), self.format)
         }
@@ -132,7 +176,7 @@ impl Variant {
 /// `render` lock, so only one image is decoded and resized at a time, and a
 /// request that waited for it finds the variant if the render before it made one.
 #[derive(Clone, Default)]
-pub(super) struct Cache {
+pub(crate) struct Cache {
     entries: Arc<std::sync::Mutex<VecDeque<(Variant, Bytes)>>>,
     render: Arc<Mutex<()>>,
 }
@@ -195,6 +239,9 @@ mod tests {
             height: 0,
             max_width: 0,
             max_height: 0,
+            fill_width: 0,
+            fill_height: 0,
+            quality: QUALITY,
             name: None,
         }
     }
@@ -205,6 +252,22 @@ mod tests {
             .write_to(&mut Cursor::new(&mut output), ImageFormat::Png)
             .unwrap();
         output
+    }
+
+    #[test]
+    fn sizes_follow_jellyfin() {
+        // Posters and backdrops as the Android TV, Streamyfin and Roku apps ask for them.
+        let fill = |fill_width, fill_height| Variant {
+            fill_width,
+            fill_height,
+            ..variant(0)
+        };
+        assert_eq!(fill(200, 300).dimensions((1000, 1500)), (200, 300));
+        assert_eq!(fill(300, 300).dimensions((1000, 1500)), (300, 450));
+        assert_eq!(fill(1920, 1080).dimensions((3840, 1600)), (2592, 1080));
+        assert_eq!(fill(300, 0).dimensions((1000, 1500)), (300, 450));
+        assert_eq!(fill(400, 600).dimensions((200, 300)), (200, 300));
+        assert_eq!(variant(2000).dimensions((1000, 1500)), (1000, 1500));
     }
 
     #[tokio::test]

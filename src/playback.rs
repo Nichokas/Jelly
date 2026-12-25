@@ -210,11 +210,21 @@ async fn answer(
     let mut items = vec![];
     if item.media_type() == "Video" {
         for id in versions::alternates(app, &item.id).await? {
-            items.push(catalog::find(app, &user, &id).await?);
+            match catalog::find(app, &user, &id).await {
+                Ok(version) => items.push(version),
+                // A version the account may not see does not keep it from the others.
+                Err(ApiError(StatusCode::NOT_FOUND)) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     let requested = item.id.clone();
     items.insert(0, item);
+    let mut names: Vec<Value> = items.iter().map(|item| json!({"Path":item.path})).collect();
+    versions::label(&mut names);
+    let names: std::collections::HashMap<String, Value> = (items.iter().zip(names))
+        .filter_map(|(item, mut named)| Some((item.id.clone(), named.get_mut("Name")?.take())))
+        .collect();
     items.retain(|item| {
         ask.source
             .as_ref()
@@ -225,7 +235,11 @@ async fn answer(
     }
     let mut sources = Vec::new();
     for item in &items {
-        sources.push(negotiate(app, &user, &requested, item, &ask, &config, &client).await?);
+        let mut source = negotiate(app, &user, &requested, item, &ask, &config, &client).await?;
+        if let Some(name) = names.get(&item.id) {
+            source["Name"] = name.clone();
+        }
+        sources.push(source);
     }
     if user.unknown {
         sources.iter_mut().for_each(forget_preferences);

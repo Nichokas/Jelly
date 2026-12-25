@@ -6,6 +6,7 @@ mod text;
 
 pub(crate) use edits::import;
 pub(crate) use remote::download_missing;
+pub(crate) use text::decode;
 
 pub fn routes() -> axum::Router<App> {
     edits::routes().merge(remote::routes())
@@ -344,9 +345,7 @@ pub async fn stream(
     let same_item = |value: &str| value.replace('-', "").eq_ignore_ascii_case(&id);
     let resource = track.resource.to_ascii_lowercase();
     if resource == "subtitles.m3u8" && track.start.is_none() {
-        if !same_item(&track.source) {
-            return Err(ApiError(StatusCode::NOT_FOUND).into());
-        }
+        let id = crate::versions::resolve(&app, &id, Some(&track.source)).await?;
         let key = token.as_ref().map(|Extension(token)| token.0.as_str());
         return playlist(&app, &id, &params, key).await;
     }
@@ -368,9 +367,8 @@ pub async fn stream(
     if !video {
         return Ok(bad());
     }
-    if !same_item(params.get("mediaSourceId").unwrap_or(&track.source)) {
-        return Err(ApiError(StatusCode::NOT_FOUND).into());
-    }
+    let source = params.get("mediaSourceId").unwrap_or(&track.source);
+    let id = crate::versions::resolve(&app, &id, Some(source)).await?;
     let index = params.number::<i64>("index")?.unwrap_or(track.index);
     let index = match u32::try_from(index) {
         Ok(index) => crate::streams::StreamOrder::load(&app.db, &id)
@@ -405,7 +403,8 @@ pub async fn stream(
         loaded => loaded?,
     };
     // A track in its own format is sent as it is, whatever part of it was asked for.
-    if source != target && (source, target) != (Format::Ssa, Format::Ass) {
+    let styled = |format| matches!(format, Format::Ass | Format::Ssa);
+    if source != target && !(styled(source) && styled(target)) {
         let Some(converted) = text::convert(&text, source, target, window) else {
             return Ok(bad());
         };
@@ -424,7 +423,6 @@ pub async fn stream(
         "vtt" => "text/vtt",
         "srt" => "application/x-subrip",
         "ass" | "ssa" => "text/x-ssa",
-        "ttml" => "application/ttml+xml",
         "json" | "js" => "application/json",
         _ => "application/octet-stream",
     };

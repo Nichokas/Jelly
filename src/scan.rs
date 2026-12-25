@@ -4,7 +4,7 @@ use crate::App;
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde_json::{Value, json};
-use sqlx::QueryBuilder;
+use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
     collections::{BTreeSet, HashMap},
     process::Stdio,
@@ -587,6 +587,7 @@ pub(crate) fn music_id(kind: &str, name: &str) -> String {
 struct Probe {
     music: MusicTags,
     duration_ticks: Option<i64>,
+    format: String,
     streams: String,
     has_embedded_subtitles: bool,
     video_streams: i64,
@@ -779,6 +780,7 @@ fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe>
     Some(Probe {
         music,
         duration_ticks,
+        format: "flac".to_owned(),
         streams: serde_json::to_string(&[stream]).ok()?,
         has_embedded_subtitles: false,
         video_streams: 0,
@@ -786,6 +788,51 @@ fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe>
         video_height: None,
         languages: vec![("Audio", String::new())],
     })
+}
+
+/// FFmpeg's names of a format as Jellyfin shows them. WebM is Matroska with nothing but its codecs.
+fn format_names(names: &str, streams: &[Value]) -> String {
+    let webm = streams.iter().all(|track| {
+        let codec = track["Codec"].as_str().unwrap_or_default();
+        match track["Type"].as_str() {
+            Some("Video") => matches!(codec, "av1" | "vp8" | "vp9"),
+            Some("Audio") => matches!(codec, "opus" | "vorbis"),
+            kind => kind == Some("Attachment"),
+        }
+    });
+    let shown: Vec<_> = names
+        .split(',')
+        .filter(|name| webm || *name != "webm")
+        .map(|name| match name {
+            "matroska" => "mkv",
+            "mpegts" => "ts",
+            "mpegvideo" => "mpeg",
+            name => name,
+        })
+        .collect();
+    shown.join(",")
+}
+
+/// Names the formats of a library that was scanned before they were kept, by extension.
+pub async fn name_formats(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE items SET format=CASE
+            WHEN container IN ('mp4','m4a','m4b','m4v','mov','3gp') THEN 'mov,mp4,m4a,3gp,3g2,mj2'
+            WHEN container IN ('ts','m2ts','mts') THEN 'ts'
+            WHEN container IN ('mpg','mpeg','vob') THEN 'mpeg'
+            WHEN container IN ('wmv','wma','asf') THEN 'asf'
+            WHEN container IN ('ogg','oga','opus') THEN 'ogg'
+            WHEN container='aif' THEN 'aiff'
+            WHEN container NOT IN ('mkv','webm','mka') THEN container
+            WHEN EXISTS(SELECT 1 FROM json_each(streams) WHERE CASE value->>'Type'
+                WHEN 'Video' THEN value->>'Codec' NOT IN ('av1','vp8','vp9')
+                WHEN 'Audio' THEN value->>'Codec' NOT IN ('opus','vorbis')
+                ELSE value->>'Type'<>'Attachment' END) THEN 'mkv'
+            ELSE 'mkv,webm' END",
+    )
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
@@ -831,6 +878,7 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     Some(Probe {
         music,
         duration_ticks,
+        format: format_names(data["format"]["format_name"].as_str()?, &streams),
         streams: serde_json::to_string(&streams).ok()?,
         has_embedded_subtitles: summary.has_embedded_subtitles,
         video_streams: summary.video_streams,
@@ -898,7 +946,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data",
+            "format=duration,format_name:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data",
             "-of", "json", "-i"])
         .arg(path);
     let result = match timeout(Duration::from_secs(15), command.output()).await {
@@ -1030,7 +1078,7 @@ pub async fn scan_with_reset(
     sqlx::query("DROP TABLE IF EXISTS temp.scanned")
         .execute(&mut *connection)
         .await?;
-    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height FROM items LIMIT 0")
+    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format FROM items LIMIT 0")
         .execute(&mut *connection).await?;
     sqlx::query("DROP TABLE IF EXISTS temp.scanned_languages")
         .execute(&mut *connection)
@@ -1064,7 +1112,8 @@ pub async fn scan_with_reset(
                 )
                 .push_bind(result.as_ref().map_or(0, |probe| probe.video_streams))
                 .push_bind(result.as_ref().and_then(|probe| probe.video_width))
-                .push_bind(result.as_ref().and_then(|probe| probe.video_height));
+                .push_bind(result.as_ref().and_then(|probe| probe.video_height))
+                .push_bind(result.as_ref().map_or("", |probe| probe.format.as_str()));
         });
         query.build().execute(&mut *connection).await?;
 
@@ -1150,11 +1199,11 @@ pub async fn scan_with_reset(
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height)
+    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format)
         SELECT * FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
         size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams,
         has_embedded_subtitles=excluded.has_embedded_subtitles,video_streams=excluded.video_streams,
-        video_width=excluded.video_width,video_height=excluded.video_height")
+        video_width=excluded.video_width,video_height=excluded.video_height,format=excluded.format")
         .execute(&mut *tx).await?;
     if from_files {
         // The files read just now, new or changed. Nothing is newer than the scan.
@@ -1280,7 +1329,7 @@ pub async fn scan_with_reset(
             .await?;
     }
     if update_lyrics {
-        crate::lyrics::sync(&mut tx, lyrics).await?;
+        crate::lyrics::sync(&mut tx, &lyrics).await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('lyrics',?)")
             .bind(lyrics_key)
             .execute(&mut *tx)
@@ -1298,7 +1347,8 @@ pub async fn scan_with_reset(
 
 #[cfg(test)]
 mod tests {
-    use super::probe_flac;
+    use super::{format_names, probe_flac};
+    use serde_json::json;
     use std::io::Cursor;
 
     /// One second of 44.1 kHz, 16-bit stereo with these vendor and comment lengths and bytes.
@@ -1320,6 +1370,27 @@ mod tests {
         bytes.extend_from_slice(&block);
         bytes.extend_from_slice(&[0xff, 0xf8]);
         Cursor::new(bytes)
+    }
+
+    #[test]
+    fn formats_have_the_names_of_jellyfin() {
+        let track = |kind: &str, codec: &str| json!({"Type":kind, "Codec":codec});
+        let (vp9, opus) = (track("Video", "vp9"), track("Audio", "opus"));
+        let h264 = track("Video", "h264");
+        for (names, streams, expected) in [
+            ("matroska,webm", vec![vp9.clone(), opus.clone()], "mkv,webm"),
+            ("matroska,webm", vec![h264, opus.clone()], "mkv"),
+            (
+                "matroska,webm",
+                vec![vp9, opus, track("Subtitle", "webvtt")],
+                "mkv",
+            ),
+            ("mpegts", vec![], "ts"),
+            ("mpegvideo", vec![], "mpeg"),
+            ("mov,mp4,m4a,3gp,3g2,mj2", vec![], "mov,mp4,m4a,3gp,3g2,mj2"),
+        ] {
+            assert_eq!(format_names(names, &streams), expected);
+        }
     }
 
     #[test]

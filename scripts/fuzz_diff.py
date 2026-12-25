@@ -505,6 +505,9 @@ def plain(value: Any, side: Side, path: str = '') -> Any:
         text = text.replace(side.server_id, '<server>')
     for account, token in side.tokens.items():
         text = text.replace(token, f'<token {account}>')
+    # Jelly's tokens are not hexadecimal, so HEX does not find the one a client signed in for.
+    if token := side.ids.get('saved|token'):
+        text = text.replace(token, '@{saved|token}')
 
     def rename(match: re.Match[str]) -> str:
         found = match.group(0)
