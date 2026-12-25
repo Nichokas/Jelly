@@ -1,4 +1,5 @@
-# The same advisories deny.toml ignores, for the same reasons.
+# The advisories deny.toml ignores, plus one in a crate that only the unbuilt sqlx-mysql uses:
+# OSV-Scanner reads the whole Cargo.lock.
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0459"
 reason = "fixed by moving to sqlx 0.9"
@@ -6,3 +7,11 @@ reason = "fixed by moving to sqlx 0.9"
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
 reason = "moving to jiff or time is a change of its own"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0071"
+reason = "only sqlx-mysql uses rsa, and Jelly does not build it"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+reason = "ab_glyph parses the bundled fonts with ttf-parser; replacing it is a change of its own"

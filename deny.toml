@@ -1,8 +1,12 @@
 [advisories]
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
 ignore = [
     # sqlx 0.8 pins libsqlite3-sys 0.30. Only an attacker-written database and WAL pair is exposed.
     { id = "RUSTSEC-2026-0459", reason = "fixed by moving to sqlx 0.9" },
     { id = "RUSTSEC-2026-0543", reason = "moving to jiff or time is a change of its own" },
+    { id = "RUSTSEC-2026-0192", reason = "ab_glyph parses the bundled fonts with ttf-parser; replacing it is a change of its own" },
 ]
 
 [licenses]
