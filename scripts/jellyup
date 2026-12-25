@@ -837,19 +837,20 @@ def disk_kind(folder):
     return {'1': 'HDD', '0': 'SSD'}.get(rotational)
 
 
-def library_size(folder):
+def library_size(*folders):
     """Raises on any unreadable folder or file, so a partial total prints as unknown."""
-    if not Path(folder).is_dir():
+    if not all(Path(folder).is_dir() for folder in folders):
         return None
     total = files = 0
 
     def fail(error):
         raise error
 
-    for root, _, names in os.walk(folder, onerror=fail):
-        for name in names:
-            total += os.lstat(os.path.join(root, name)).st_size
-            files += 1
+    for folder in folders:
+        for root, _, names in os.walk(folder, onerror=fail):
+            for name in names:
+                total += os.lstat(os.path.join(root, name)).st_size
+                files += 1
     return f'{size(total)} in {files} files'
 
 
@@ -877,23 +878,25 @@ def first_line(*argv):
     return text.splitlines()[0] if text else None
 
 
-def ffmpeg():
-    """The FFmpeg that jelly.service puts first on its PATH, if installed."""
+def ffmpeg(inside):
+    """The FFmpeg that Jelly runs: first on PATH in its container, or the one jelly.service puts first."""
     bundled = Path('/usr/lib/jellyfin-ffmpeg/ffmpeg')
-    return str(bundled) if bundled.exists() else 'ffmpeg'
+    return str(bundled) if not inside and bundled.exists() else 'ffmpeg'
 
 
-def ffmpeg_version():
-    line = first_line(ffmpeg(), '-hide_banner', '-version')
+def ffmpeg_version(inside):
+    line = first_line(*inside, ffmpeg(inside), '-hide_banner', '-version')
     return line.split(' Copyright')[0] if line else None
 
 
-def hardware_acceleration():
-    methods = (output(ffmpeg(), '-hide_banner', '-hwaccels') or '').splitlines()[1:]
+def hardware_acceleration(inside):
+    methods = (output(*inside, ffmpeg(inside), '-hide_banner', '-hwaccels') or '').splitlines()[1:]
+    nodes = (output(*inside, 'find', '/dev', '-maxdepth', '2', '(', '-name', 'renderD*', '-o', '-name', 'nvidia0', ')')
+             or '').split()
     devices = []
-    if list(Path('/dev/dri').glob('renderD*')):
+    if any(node.startswith('/dev/dri/renderD') for node in nodes):
         devices.append('/dev/dri render node')
-    if Path('/dev/nvidia0').exists():
+    if '/dev/nvidia0' in nodes:
         devices.append('NVIDIA device')
     found = ', '.join(m.strip() for m in methods if m.strip()) or 'none'
     return f"FFmpeg methods: {found}; devices: {', '.join(devices) or 'none'}"
@@ -907,6 +910,11 @@ def install_method():
     marker = Path('/proc/1/cgroup').read_text() if Path('/proc/1/cgroup').exists() else ''
     if Path('/.dockerenv').exists() or any(word in marker for word in ('docker', 'containerd', 'kubepods')):
         return 'inside a container'
+    try:
+        if name_taken():
+            return 'Docker, with jellyup trial or beside'
+    except OSError:
+        pass
     return 'bare metal, run by hand'
 
 
@@ -924,15 +932,21 @@ def container():
 
 
 def host_media(path):
-    """The host folder behind a path inside the Jelly container, or the path itself."""
+    """The host folders behind a path inside the Jelly container, or the path itself.
+
+    A parent folder such as /data can be the media path with only /data/movies and /data/shows
+    mounted, so the mounts below it stand for it.
+    """
     text = output('docker', 'inspect', '--format', '{{json .Mounts}}', CONTAINER)
-    best = None
-    for item in json.loads(text) if text else []:
-        target, source = item.get('Destination', ''), item.get('Source', '')
-        inside = path == target or path.startswith(target.rstrip('/') + '/')
-        if source and inside and (best is None or len(target) > len(best[0])):
-            best = (target, source)
-    return best[1] + path[len(best[0]):] if best else path
+    mounts = [(item.get('Destination', '').rstrip('/') or '/', item.get('Source', ''))
+              for item in (json.loads(text) if text else []) if item.get('Source')]
+    above = [(target, source) for target, source in mounts
+             if path == target or path.startswith(target.rstrip('/') + '/')]
+    if above:
+        target, source = max(above, key=lambda mount: len(mount[0]))
+        return [source + path[len(target):]]
+    below = sorted(source for target, source in mounts if target.startswith(path.rstrip('/') + '/'))
+    return below or [path]
 
 
 def source_commit():
@@ -960,12 +974,17 @@ def report(args):
     rss, scan = usage.get('peak_rss_kib'), usage.get('last_scan_seconds')
     docker = probe(install_method).startswith('Docker')
     # A path inside the container names a different folder, or none, on this host.
-    media = args.media
+    media = [args.media]
     if docker:
         try:
             media = host_media(args.media)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
+    inside = ['docker', 'exec', CONTAINER] if docker else []
+
+    def each(read):
+        return ', '.join(dict.fromkeys(str(probe(lambda folder=folder: read(folder))) for folder in media))
+
     memory = probe(meminfo) if platform.system() == 'Linux' else {}
     memory = memory if isinstance(memory, dict) else {}
     try:
@@ -992,8 +1011,8 @@ def report(args):
             ('Python', platform.python_version()),
             ('cargo', probe(lambda: first_line('cargo', '--version'))),
             ('rustc', probe(lambda: first_line('rustc', '--version'))),
-            ('FFmpeg', probe(ffmpeg_version)),
-            ('Hardware acceleration', probe(hardware_acceleration)),
+            ('FFmpeg', probe(lambda: ffmpeg_version(inside))),
+            ('Hardware acceleration', probe(lambda: hardware_acceleration(inside))),
             ('Docker', probe(lambda: output('docker', 'version', '--format', '{{.Server.Version}}'))),
         ],
         'CPU': [
@@ -1015,11 +1034,11 @@ def report(args):
             ('cgroup memory limit', 'see Container' if docker else probe(lambda: size(int(cgroup('memory.max'))))),
         ],
         'Library storage': [
-            ('Disk', probe(lambda: disk_kind(media))),
-            ('Filesystem', probe(lambda: mount(media))),
-            ('Network mount', probe(lambda: 'yes' if mount(media) in NETWORK_FILESYSTEMS else 'no')),
-            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(media))),
-            ('Space', probe(lambda: free_space(media))),
+            ('Disk', each(disk_kind)),
+            ('Filesystem', each(mount)),
+            ('Network mount', probe(lambda: 'yes' if any(mount(m) in NETWORK_FILESYSTEMS for m in media) else 'no')),
+            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(*media))),
+            ('Space', each(free_space)),
         ],
     }
     lines = ['### Jelly usage report']
