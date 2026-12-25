@@ -217,7 +217,7 @@ Both installs ran in disposable containers with real systemd and Docker. Rehears
 scripts/jellyup report --usage /var/lib/jelly/usage.json --media /path/to/media
 ```
 
-For Docker, pass the host folder that is mounted into Jelly. Add `--no-size` to skip walking a large or network library. `report` reads the file that Jelly writes when [`JELLY_USAGE_FILE`](guide.md#count-requests-jelly-cannot-serve) is set and prints Markdown to paste into a GitHub issue. It changes nothing and sends nothing. Besides the counted routes, it lists:
+For Docker, pass the host folder or the path inside the container: `report` maps a container path to the host folder that Docker mounts there. Add `--no-size` to skip walking a large or network library. `report` reads the file that Jelly writes when [`JELLY_USAGE_FILE`](guide.md#count-requests-jelly-cannot-serve) is set and prints Markdown to paste into a GitHub issue. It changes nothing and sends nothing. Besides the counted routes, it lists:
 
 - **Jelly:** version, the commit of the jellyup source tree, how Jelly is installed, the container image and its limits, running time, peak memory, last scan time, and database type and size (`--db`, default `/var/lib/jelly/jelly.db`).
 - **System:** OS release, kernel, uptime, Python, cargo, rustc, FFmpeg, FFmpeg hardware acceleration methods with render or NVIDIA devices, and Docker.

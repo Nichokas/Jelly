@@ -923,6 +923,18 @@ def container():
     return f"{image.rsplit('/', 1)[-1]} ({limits})"
 
 
+def host_media(path):
+    """The host folder behind a path inside the Jelly container, or the path itself."""
+    text = output('docker', 'inspect', '--format', '{{json .Mounts}}', CONTAINER)
+    best = None
+    for item in json.loads(text) if text else []:
+        target, source = item.get('Destination', ''), item.get('Source', '')
+        inside = path == target or path.startswith(target.rstrip('/') + '/')
+        if source and inside and (best is None or len(target) > len(best[0])):
+            best = (target, source)
+    return best[1] + path[len(best[0]):] if best else path
+
+
 def source_commit():
     return output('git', '-C', str(Path(__file__).resolve().parent), 'rev-parse', '--short', 'HEAD')
 
@@ -947,6 +959,13 @@ def report(args):
     usage = json.loads(Path(args.usage).read_text())
     rss, scan = usage.get('peak_rss_kib'), usage.get('last_scan_seconds')
     docker = probe(install_method).startswith('Docker')
+    # A path inside the container names a different folder, or none, on this host.
+    media = args.media
+    if docker:
+        try:
+            media = host_media(args.media)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     memory = probe(meminfo) if platform.system() == 'Linux' else {}
     memory = memory if isinstance(memory, dict) else {}
     try:
@@ -996,11 +1015,11 @@ def report(args):
             ('cgroup memory limit', 'see Container' if docker else probe(lambda: size(int(cgroup('memory.max'))))),
         ],
         'Library storage': [
-            ('Disk', probe(lambda: disk_kind(args.media))),
-            ('Filesystem', probe(lambda: mount(args.media))),
-            ('Network mount', probe(lambda: 'yes' if mount(args.media) in NETWORK_FILESYSTEMS else 'no')),
-            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(args.media))),
-            ('Space', probe(lambda: free_space(args.media))),
+            ('Disk', probe(lambda: disk_kind(media))),
+            ('Filesystem', probe(lambda: mount(media))),
+            ('Network mount', probe(lambda: 'yes' if mount(media) in NETWORK_FILESYSTEMS else 'no')),
+            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(media))),
+            ('Space', probe(lambda: free_space(media))),
         ],
     }
     lines = ['### Jelly usage report']
@@ -1063,7 +1082,7 @@ def main():
     report_command = commands.add_parser('report', help='print the usage report for a GitHub issue (read-only)')
     report_command.add_argument('--usage', required=True, help='the JELLY_USAGE_FILE that Jelly writes')
     report_command.add_argument('--media', required=True,
-                                help='the media folder on this machine; for Docker, the host folder mounted into Jelly')
+                                help='the media folder; for Docker, the host folder or the path inside the container')
     report_command.add_argument('--no-size', action='store_true',
                                 help='skip walking the library, which reads every file entry')
     report_command.add_argument('--db', help='the Jelly database, /var/lib/jelly/jelly.db after jellyup install',

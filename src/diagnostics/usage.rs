@@ -132,12 +132,10 @@ impl Usage {
 
     fn publish(&self, snapshot: &Value) -> io::Result<()> {
         use io::Write;
-        let temporary = self.path.with_extension("tmp");
-        // A file left there, or a symlink planted there, would keep its own mode or target.
-        match fs::remove_file(&temporary) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        // A fresh name per write never touches a file another process left beside ours.
+        name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+        let temporary = self.path.with_file_name(name);
         let mut options = fs::File::options();
         options.create_new(true).write(true);
         #[cfg(unix)]
@@ -145,12 +143,12 @@ impl Usage {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let result = options
-            .open(&temporary)
-            .and_then(|mut file| file.write_all(snapshot.to_string().as_bytes()))
+        let mut file = options.open(&temporary)?;
+        let result = file
+            .write_all(snapshot.to_string().as_bytes())
             .and_then(|_| fs::rename(&temporary, &self.path));
         if result.is_err() {
-            let _ = fs::remove_file(temporary);
+            let _ = fs::remove_file(&temporary);
         }
         result
     }
@@ -233,5 +231,28 @@ mod tests {
         assert_eq!(client(&request), "Android TV");
         let anonymous = Request::new(axum::body::Body::empty());
         assert_eq!(client(&anonymous), "unknown");
+    }
+
+    #[test]
+    fn publishing_leaves_other_files_alone() {
+        let directory = std::env::temp_dir().join(format!("jelly-usage-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let neighbour = directory.join("usage.tmp");
+        fs::write(&neighbour, "keep").unwrap();
+        let usage = Usage {
+            path: directory.join("usage.json"),
+            started: String::new(),
+            state: Mutex::default(),
+            writing: Mutex::default(),
+        };
+        usage.publish(&serde_json::json!({"version": 1})).unwrap();
+        assert_eq!(fs::read_to_string(&neighbour).unwrap(), "keep");
+        let mut names: Vec<_> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["usage.json", "usage.tmp"]);
+        fs::remove_dir_all(directory).unwrap();
     }
 }
