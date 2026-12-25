@@ -22,7 +22,7 @@ If you find a vulnerability or anything that could disrupt active instances of J
 - **Show that it works.** Say how you found the problem, how you checked the fix and what you saw. "Tests pass" is not evidence on its own. A performance PR needs before and after numbers: RSS, timings or disk reads.
 - **Keep it mergeable.** A PR with conflicts gets the `needs-rebase` label and is closed after seven days without activity, so stale branches don't pile up. Merge or rebase onto `main` to keep it open.
 - **Answer the review bots.** When bots review a PR, check each finding against the code. Fix the real ones, and dismiss a false one with a written reason in its thread, so the next reviewer sees why it was left.
-- **Say who did the work.** End the PR description with the model and harness that wrote the change, such as "Claude Opus 5.5 in Claude Code", or "none" if you wrote it yourself. Reviewers read agent-written code differently, and the template has a section for it.
+- **Say who did the work.** End the PR description with the model and harness that wrote the change, such as the model name and "in Claude Code" or "in Codex", or "none" if you wrote it yourself. Reviewers read agent-written code differently, and the template has a section for it.
 - **Commits:** a conventional, plain-language subject such as `fix(scan): skip unreadable folders`, and no body. The why goes in the PR description.
 
 ## Checks

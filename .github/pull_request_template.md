@@ -14,4 +14,4 @@
 
 ## Model and harness
 
-<!-- The model and tool that wrote the change, such as "Claude Opus 5.5 in Claude Code", or "none". -->
+<!-- The model and tool that wrote the change, the model name and the tool, such as Claude Code or Codex, or "none". -->
