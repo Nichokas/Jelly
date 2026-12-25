@@ -68,11 +68,11 @@ pub(super) fn restrict(sql: &mut QueryBuilder<'static, Sqlite>, query: &Browse) 
 }
 
 pub(super) fn describe(dto: &mut Value, kind: &str) {
+    dto["ParentId"] = Value::Null;
     if kind == "Part" {
         dto["Type"] = json!("Video");
         return;
     }
-    dto["ParentId"] = Value::Null;
     if kind != "Soundtrack" && kind != "Intro" {
         dto["ExtraType"] = json!(kind);
     }
