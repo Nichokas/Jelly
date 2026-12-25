@@ -1,6 +1,6 @@
 //! An HTTPS service, or a loopback gateway that serves the same paths in its place.
 use super::tag;
-use crate::{ApiError, ApiResult, tmdb::Http};
+use crate::{ApiError, ApiResult, image_store::ImageStore, tmdb::Http};
 use axum::http::StatusCode;
 use reqwest::Url;
 use serde_json::Value;
@@ -154,20 +154,45 @@ impl Picture {
     }
 
     /// Stores the image for a scanned entry.
-    pub async fn save(self, db: &mut SqliteConnection, owner: &str) -> sqlx::Result<()> {
-        sqlx::query("INSERT OR REPLACE INTO downloaded_images(owner,image_type,path,tag,size,data) VALUES(?,?,?,?,?,?)")
-            .bind(owner).bind(&self.kind).bind(&self.path).bind(tag(&self.bytes))
-            .bind(self.bytes.len() as i64).bind(&self.bytes)
-            .execute(db).await?;
-        Ok(())
+    pub async fn save(
+        self,
+        db: &mut SqliteConnection,
+        images: &ImageStore,
+        owner: &str,
+    ) -> sqlx::Result<()> {
+        let sql = "INSERT OR REPLACE INTO downloaded_images(owner,image_type,path,tag,size,data) VALUES(?,?,?,?,?,?)";
+        self.insert(db, images, sql, owner).await
     }
 
     /// Stores the image for a person, studio, genre, artist or album.
-    pub async fn save_entity(self, db: &mut SqliteConnection, entity: &str) -> sqlx::Result<()> {
-        sqlx::query("INSERT OR REPLACE INTO entity_images(entity_id,image_type,path,tag,size,data) VALUES(?,?,?,?,?,?)")
-            .bind(entity).bind(&self.kind).bind(&self.path).bind(tag(&self.bytes))
-            .bind(self.bytes.len() as i64).bind(&self.bytes)
-            .execute(db).await?;
+    pub async fn save_entity(
+        self,
+        db: &mut SqliteConnection,
+        images: &ImageStore,
+        entity: &str,
+    ) -> sqlx::Result<()> {
+        let sql = "INSERT OR REPLACE INTO entity_images(entity_id,image_type,path,tag,size,data) VALUES(?,?,?,?,?,?)";
+        self.insert(db, images, sql, entity).await
+    }
+
+    async fn insert(
+        self,
+        db: &mut SqliteConnection,
+        images: &ImageStore,
+        sql: &str,
+        owner: &str,
+    ) -> sqlx::Result<()> {
+        let (tag, size) = (tag(&self.bytes), self.bytes.len() as i64);
+        let data = images.keep(&tag, self.bytes).await;
+        sqlx::query(sql)
+            .bind(owner)
+            .bind(self.kind)
+            .bind(self.path)
+            .bind(tag)
+            .bind(size)
+            .bind(data)
+            .execute(db)
+            .await?;
         Ok(())
     }
 }

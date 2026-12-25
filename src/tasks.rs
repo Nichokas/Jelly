@@ -421,6 +421,7 @@ impl Job {
                 )
                 .execute(&app.db)
                 .await?;
+                app.images.sweep(app).await?;
             }
             Self::DownloadSubtitles => crate::subtitles::download_missing(app).await?,
             Self::DownloadLyrics => crate::lyrics::download_missing(app).await?,

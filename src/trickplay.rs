@@ -131,6 +131,16 @@ impl Settings {
         )
         .execute(db)
         .await?;
+        let tagged: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('trickplay_sheets') WHERE name='tag')",
+        )
+        .fetch_one(db)
+        .await?;
+        if !tagged {
+            sqlx::query("ALTER TABLE trickplay_sheets ADD COLUMN tag TEXT")
+                .execute(db)
+                .await?;
+        }
         Ok(Self {
             options: RwLock::new(Arc::new(Options::parse(&saved))),
             generation: AtomicU64::new(0),
@@ -344,8 +354,8 @@ async fn stored_sheet(
     index: u64,
 ) -> ApiResult<Option<axum::body::Bytes>> {
     let (size, mtime) = stamp(&file.metadata().await.map_err(|_| MISSING)?);
-    let data: Option<Vec<u8>> = sqlx::query_scalar(
-        "SELECT data FROM trickplay_sheets
+    let row: Option<(Option<String>, Vec<u8>)> = sqlx::query_as(
+        "SELECT tag,data FROM trickplay_sheets
          WHERE item_id=? AND layout=? AND idx=? AND size=? AND mtime_ns=?",
     )
     .bind(item.simple().to_string())
@@ -355,7 +365,12 @@ async fn stored_sheet(
     .bind(mtime)
     .fetch_optional(&app.db)
     .await?;
-    Ok(data.map(Into::into))
+    let Some((tag, data)) = row else {
+        return Ok(None);
+    };
+    // Without its file the sheet is drawn again.
+    let sheet = app.images.load(&tag.unwrap_or_default(), data).await;
+    Ok(sheet.ok().map(Into::into))
 }
 
 fn seconds(ms: u64) -> String {

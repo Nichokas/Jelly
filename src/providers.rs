@@ -179,6 +179,9 @@ pub fn start(app: &App) {
     let app = app.clone();
     tokio::spawn(async move {
         loop {
+            if let Err(error) = app.images.take_in(&app.db).await {
+                eprintln!("Moving images out of the database paused: {error}");
+            }
             if let Err(error) = crate::artwork::analyze_new(&app).await {
                 eprintln!("Artwork analysis paused: {}", error.0);
             }
@@ -441,7 +444,7 @@ async fn download_pending(app: &App) -> ApiResult<()> {
         }
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
         for picture in pictures {
-            picture.save_entity(&mut tx, &id).await?;
+            picture.save_entity(&mut tx, &app.images, &id).await?;
         }
         sqlx::query("UPDATE entity_metadata SET pending='[]' WHERE entity_id=? AND pending=?")
             .bind(&id)
@@ -727,9 +730,13 @@ async fn download(
             if Record::load(&mut tx, &item.id).await?.details != item.details {
                 return Err(ApiError(StatusCode::CONFLICT));
             }
-            picture.save(&mut tx, &item.id).await?;
+            picture.save(&mut tx, &app.images, &item.id).await?;
         }
-        Target::Entity(entity) => picture.save_entity(&mut tx, &entity.id).await?,
+        Target::Entity(entity) => {
+            picture
+                .save_entity(&mut tx, &app.images, &entity.id)
+                .await?
+        }
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

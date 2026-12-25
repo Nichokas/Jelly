@@ -195,7 +195,7 @@ pub(crate) async fn identify(
             .await?;
     }
     for picture in pictures {
-        picture.save(&mut tx, &item.id).await?;
+        picture.save(&mut tx, &app.images, &item.id).await?;
     }
     for (name, id, path) in portraits(&data) {
         let entity = metadata::facet_id("Person", name);

@@ -17,6 +17,7 @@ mod environment;
 mod extras;
 mod fonts;
 mod hls;
+mod image_store;
 mod import;
 mod json;
 mod library;
@@ -78,6 +79,7 @@ pub struct App {
     pub scan_lock: Arc<tokio::sync::Mutex<()>>,
     pub login_slots: Arc<tokio::sync::Semaphore>,
     pub encoder: Option<Arc<transcode::Encodings>>,
+    pub images: image_store::ImageStore,
     pub admin: Option<String>,
     pub local_setup: Arc<std::sync::atomic::AtomicBool>,
     pub tmdb: Option<Arc<tmdb::Provider>>,
@@ -445,7 +447,8 @@ async fn run() -> anyhow::Result<()> {
                 PathBuf::from("jelly.db")
             }
         });
-    backup::apply_pending(&file, &root).await?;
+    let images = image_store::ImageStore::beside(&file);
+    backup::apply_pending(&file, &root, &images).await?;
     let options = SqliteConnectOptions::new()
         .filename(&file)
         .create_if_missing(true)
@@ -581,7 +584,7 @@ async fn run() -> anyhow::Result<()> {
     schema.commit().await?;
     auth::migrate(&db).await?;
     if let Some(source) = &mut source {
-        source.accounts(&db).await?;
+        source.accounts(&db, &images).await?;
     }
     let path = root.to_str().context("Use a UTF-8 media root")?;
     sqlx::query("INSERT OR IGNORE INTO settings VALUES ('root', ?), ('id', ?)")
@@ -633,6 +636,7 @@ async fn run() -> anyhow::Result<()> {
         auth_cache: auth::SessionCache::default(),
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         encoder: transcode_settings(&file)?,
+        images,
     };
     if let Some(source) = source {
         eprintln!("Scan: {:?}", scan::scan(&app).await?);
