@@ -739,6 +739,7 @@ pub struct Item {
     rating: Option<f64>,
     has_subtitles: bool,
     has_lyrics: bool,
+    lyrics_path: Option<String>,
     /// Known only by the tags that name it, so it has no directory.
     #[sqlx(skip)]
     by_name: bool,
@@ -896,9 +897,13 @@ impl Item {
                 .iter()
                 .filter_map(|stream| stream["Index"].as_i64())
                 .max();
+            let file = match &self.lyrics_path {
+                Some(file) => app.root.join(file),
+                None => std::path::Path::new(&path).with_extension("lrc"),
+            };
             let mut lyrics = json!({"Type":"Lyric", "Index":index.map_or(0, |index| index + 1),
                 "IsDefault":false, "IsForced":false, "IsHearingImpaired":false, "IsExternal":false,
-                "IsInterlaced":false, "Path":std::path::Path::new(&path).with_extension("lrc")});
+                "IsInterlaced":false, "Path":file});
             complete_stream(&mut lyrics);
             streams.push(lyrics);
         }
@@ -1911,7 +1916,9 @@ const COLUMNS: &str = concat!(
     coalesce(play_count,0) play_count,last_played,rating,
     (coalesce(items.has_embedded_subtitles,0)
         OR EXISTS(SELECT 1 FROM subtitles WHERE owner=entry.id)) has_subtitles,
-    EXISTS(SELECT 1 FROM lyrics WHERE owner=entry.id) has_lyrics,
+    (EXISTS(SELECT 1 FROM lyrics WHERE owner=entry.id)
+        OR EXISTS(SELECT 1 FROM lyric_files WHERE owner=entry.id)) has_lyrics,
+    (SELECT f.path FROM lyric_files f WHERE f.owner=entry.id) lyrics_path,
 
     CASE entry.kind
         WHEN 'Season' THEN (SELECT i.path FROM entries e JOIN items i ON i.id=e.id

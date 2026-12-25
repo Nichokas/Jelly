@@ -6,6 +6,7 @@ mod text;
 
 pub(crate) use edits::import;
 pub(crate) use remote::download_missing;
+pub(crate) use text::decode;
 
 pub fn routes() -> axum::Router<App> {
     edits::routes().merge(remote::routes())
@@ -31,7 +32,7 @@ use std::{collections::BTreeSet, fmt::Write};
 use text::{Format, Window};
 use tokio::{io::AsyncReadExt, task};
 
-pub fn fingerprint(paths: &BTreeSet<String>) -> String {
+pub fn fingerprint<'a>(paths: impl Iterator<Item = &'a String>) -> String {
     let mut hash = Sha256::new();
     // Raised when the names are read differently, so that existing libraries follow.
     hash.update(b"names-2");

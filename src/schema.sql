@@ -55,6 +55,11 @@ CREATE TABLE IF NOT EXISTS lyrics(
     owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     content TEXT NOT NULL
 );
+-- The lyrics file beside a song.
+CREATE TABLE IF NOT EXISTS lyric_files(
+    owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    path TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS music_tracks(
     item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     title TEXT,

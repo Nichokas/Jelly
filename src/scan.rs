@@ -41,6 +41,7 @@ struct Snapshot {
     pictures: crate::library::Sidecars,
     nfos: crate::library::Sidecars,
     subtitles: BTreeSet<String>,
+    lyrics: BTreeSet<String>,
     folders: crate::library::Folders,
     missing: HashMap<String, (i64, i64, bool)>,
     changes: crate::sessions::library::Changes,
@@ -153,6 +154,10 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             "nfo" => "Nfo",
             "srt" | "vtt" | "ass" | "ssa" if !pictures_only => {
                 snapshot.subtitles.insert(path.to_owned());
+                continue;
+            }
+            "lrc" | "elrc" | "txt" if !pictures_only => {
+                snapshot.lyrics.insert(path.to_owned());
                 continue;
             }
             _ => continue,
@@ -950,6 +955,7 @@ pub async fn scan_with_reset(
         pictures,
         nfos,
         subtitles,
+        lyrics,
         folders,
         changed,
         mut changes,
@@ -974,7 +980,7 @@ pub async fn scan_with_reset(
         || previous.as_ref().is_some_and(|old| old != &nfo_key)
         || (!nfos.is_empty() && (previous.is_none() || membership_changed));
     let mut sources = crate::metadata::Sources::new(nfos, new_nfos || new_artwork.is_some());
-    let subtitle_key = crate::subtitles::fingerprint(&subtitles);
+    let subtitle_key = crate::subtitles::fingerprint(subtitles.iter().chain(&lyrics));
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='subtitles'")
             .fetch_optional(&app.db)
@@ -1231,6 +1237,7 @@ pub async fn scan_with_reset(
     }
     if update_subtitles {
         crate::subtitles::sync(&mut tx, &subtitles).await?;
+        crate::lyrics::sync(&mut tx, &lyrics).await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('subtitles',?)")
             .bind(subtitle_key)
             .execute(&mut *tx)
