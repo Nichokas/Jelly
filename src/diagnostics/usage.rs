@@ -51,7 +51,7 @@ pub(crate) fn install() -> anyhow::Result<Option<Arc<Usage>>> {
     );
     let usage = Arc::new(Usage {
         path,
-        started: chrono::Utc::now().to_rfc3339(),
+        started: crate::dates::rfc3339(jiff::Timestamp::now()),
         state: Mutex::default(),
         writing: Mutex::default(),
     });
@@ -165,7 +165,7 @@ fn snapshot(started: &str, state: &State) -> Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "started": started,
-        "updated": chrono::Utc::now().to_rfc3339(),
+        "updated": crate::dates::rfc3339(jiff::Timestamp::now()),
         "peak_rss_kib": peak_rss_kib(),
         "last_scan_seconds": state.last_scan_seconds,
         "last_scan_failed": state.last_scan_failed,
