@@ -6,16 +6,34 @@
 //! which Jellyfin Web 12.4 calls to mark items, save settings and change passwords. Each one is
 //! rewritten to the current route with the account in `userId`, so the current handler applies
 //! its own access check. Official routes come from the operation inventory.
-use crate::routes::{self, Route};
+use crate::{
+    binding::{self, Rejection},
+    routes,
+};
 use axum::{
     extract::Request,
-    http::{Method, Uri},
+    http::{StatusCode, Uri, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
 };
-use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::sync::Arc;
 
 /// Obsolete Jellyfin 12.4 routes and the current routes that replace them.
 const LEGACY: &[(&str, &str)] = &[
+    ("/Users/{userId}/Images/{imageType}", "/UserImage"),
+    (
+        "/Users/{userId}/Images/{imageType}/{imageIndex}",
+        "/UserImage",
+    ),
+    ("/Users/{userId}/Images/{imageType}/{index}", "/UserImage"),
+    (
+        "/Users/{userId}/PlayingItems/{itemId}",
+        "/PlayingItems/{itemId}",
+    ),
+    (
+        "/Users/{userId}/PlayingItems/{itemId}/Progress",
+        "/PlayingItems/{itemId}/Progress",
+    ),
     (
         "/Users/{userId}/FavoriteItems/{itemId}",
         "/UserFavoriteItems/{itemId}",
@@ -59,108 +77,10 @@ const LEGACY: &[(&str, &str)] = &[
     ("/Users/{userId}/Password", "/Users/Password"),
 ];
 
-// Boolean query parameters from the 12.4 contract. Keep free text such as search terms intact.
-const BOOLEAN_KEYS: &str =
-    "addCurrentProgram addVttTimeMap allowAudioStreamCopy allowVideoStreamCopy
-alwaysBurnInSubtitleWhenTranscoding autoOpenLiveStream collapseBoxSetItems copyTimestamps
-deInterlace enableAudioVbrEncoding enableAutoStreamCopy enableDirectPlay enableDirectStream
-enableFavoriteSorting enableImages enableInMainMenu enableMpegtsM2TsMode enableRedirection
-enableRemoteMedia enableResumable enableRewatching enableTotalRecordCount enableTranscoding
-enableUserData excludeActiveSessions groupItems hasAired hasImdbId hasOfficialRating
-hasOverview hasParentalRating hasSpecialFeature hasSubtitles hasThemeSong hasThemeVideo
-hasTmdbId hasTrailer hasTvdbId hasUserId includeAllLanguages includeArtists includeDirectories
-includeExternalContent includeFiles includeGenres includeHidden includeMedia includePeople
-includeStudios inheritFromParent is3D is4K isActive isAiring isDisabled isDisliked isEnabled
-isFavorite isHd isHidden isInProgress isKids isLibraryItem isLiked isLocked isMissing isMovie
-isNewLibrary isNews isPerfectMatch isPlaceHolder isPlayed isScheduled isSeries isSpecialSeason
-isSports isUnaired likes newDevicesOnly recursive refreshLibrary regenerateTrickplay
-replaceAllImages replaceAllMetadata requireAvc requireNonAnamorphic static supportsLatestItems
-supportsMediaControl supportsMediaDeletion supportsPersistentIdentifier validateListings
-validateLogin";
-
-static BOOLEAN_KEY_SET: LazyLock<HashSet<String>> = LazyLock::new(|| {
-    BOOLEAN_KEYS
-        .split_ascii_whitespace()
-        .map(str::to_ascii_lowercase)
-        .collect()
-});
-
-fn is_boolean_key(key: &str) -> bool {
-    BOOLEAN_KEY_SET.contains(&key.to_ascii_lowercase())
-}
-
-/// Whether `normalized` may change `query`. Most requests skip that copy.
-fn needs_normalization(query: &str) -> bool {
-    query.split('&').any(|pair| {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        value.is_empty()
-            || !matches!(value, "true" | "false")
-                && (value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false"))
-                && is_boolean_key(key)
-    })
-}
-
-fn normalize_booleans(query: &mut str) {
-    let mut rest = query;
-    while !rest.is_empty() {
-        let end = rest.find('&').unwrap_or(rest.len());
-        let (pair, tail) = rest.split_at_mut(end);
-        rest = if tail.is_empty() {
-            tail
-        } else {
-            &mut tail[1..]
-        };
-        if let Some(index) = pair.find('=') {
-            let (key, rest) = pair.split_at_mut(index);
-            let value = &mut rest[1..];
-            if !matches!(&*value, "true" | "false")
-                && (value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("false"))
-                && is_boolean_key(key)
-            {
-                value.make_ascii_lowercase();
-            }
-        }
-    }
-}
-
-// Jellyfin 12.4 rejects an empty value for these flags, numbers and enums, which cannot be null.
-// The lists have their own rules for one. Handlers must see the empty value in both cases.
-const KEEP_EMPTY: &str =
-    "addCurrentProgram addVttTimeMap categoryLimit enableAudioVbrEncoding enableFavoriteSorting
-enableRedirection enableResumable enableRewatching enableTotalRecordCount excludeActiveSessions
-groupItems ids imageRefreshMode includeAllLanguages includeArtists includeDirectories
-includeFiles includeGenres includeHidden includeMedia includePeople includeSegmentTypes
-includeStudios inheritFromParent isNewLibrary itemIds itemLimit itemType metadataRefreshMode
-newDevicesOnly newIndex playCommand refreshLibrary regenerateTrickplay replaceAllImages
-replaceAllMetadata size sortBy sortOrder supportsMediaControl supportsPersistentIdentifier
-validateListings validateLogin";
-
-/// Drops the other parameters without a value. ASP.NET binds `limit=` like an absent `limit`,
-/// and clients such as Tsukimi send parameters they have no value for.
-fn without_empty(query: &str) -> Option<String> {
-    let kept: Vec<&str> = query
-        .split('&')
-        .filter(|pair| {
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            !value.is_empty()
-                || KEEP_EMPTY
-                    .split_ascii_whitespace()
-                    .any(|name| name.eq_ignore_ascii_case(key))
-        })
-        .collect();
-    (!kept.is_empty()).then(|| kept.join("&"))
-}
-
-fn normalized(query: &str) -> Option<String> {
-    let mut query = without_empty(query)?;
-    normalize_booleans(&mut query);
-    Some(query)
-}
-
 /// The query with the account of an obsolete path in `userId`, replacing any the client sent.
-fn with_account(query: Option<String>, user: &str) -> String {
-    let query = query.unwrap_or_default();
+fn with_account(query: Option<&str>, user: &str) -> String {
     let mut pairs: Vec<&str> = query
+        .unwrap_or_default()
         .split('&')
         .filter(|pair| {
             let key = pair.split('=').next().unwrap_or_default();
@@ -172,135 +92,155 @@ fn with_account(query: Option<String>, user: &str) -> String {
     pairs.join("&")
 }
 
-/// The official route of a request, and the target Jelly routes when it differs from `uri`.
-fn resolve(method: &Method, uri: &Uri) -> Option<(&'static Route, Option<Uri>)> {
-    let path = uri.path();
-    let trimmed = path.strip_suffix('/').filter(|rest| !rest.is_empty());
-    let parts: Vec<&str> = trimmed.unwrap_or(path).split('/').skip(1).collect();
-    let route = routes::find(method, &parts)?;
-    let raw = uri.query();
-    if let Some((_, current)) = LEGACY.iter().find(|(from, _)| *from == route.path) {
-        let target = routes::fill(current, route, &parts);
-        let current: Vec<&str> = target.split('/').skip(1).collect();
-        let query = with_account(raw.and_then(normalized), parts[1]);
-        return Some((
-            routes::find(method, &current)?,
-            format!("{target}?{query}").parse().ok(),
-        ));
-    }
-    if trimmed.is_none() && route.is_exact(&parts) && !raw.is_some_and(needs_normalization) {
-        return Some((route, None));
-    }
-    let query = raw.and_then(normalized);
-    let mut target = route.canonical(&parts);
-    if target == path && query.as_deref() == raw {
-        return Some((route, None));
-    }
-    if let Some(query) = query {
-        target = format!("{target}?{query}");
-    }
-    Some((route, target.parse().ok()))
-}
+/// The path exists, but no route of it accepts the method.
+#[derive(Clone)]
+struct NotAllowed(String);
 
-/// Rewrites the request target before routing, and attaches the `Route` it matched.
+/// Attaches the `Route` a request matched and rewrites its target to what the handlers read:
+/// the current path in its official case, and the parameters as `binding` spells them.
 pub async fn canonical(mut request: Request) -> Request {
-    if let Some((route, target)) = resolve(request.method(), request.uri()) {
-        request.extensions_mut().insert(route);
-        if let Some(uri) = target {
+    let path = request.uri().path().to_owned();
+    let trimmed = path.strip_suffix('/').filter(|rest| !rest.is_empty());
+    let parts: Vec<&str> = trimmed.unwrap_or(&path).split('/').skip(1).collect();
+    let Some(mut route) = routes::find(request.method(), &parts) else {
+        if let Some(methods) = routes::allowed(&parts) {
+            request.extensions_mut().insert(NotAllowed(methods));
+        }
+        return request;
+    };
+    let mut rejection = Rejection::default();
+    let mut bound = binding::path(route, &parts, &mut rejection);
+    binding::empty_item(route, &mut bound, &mut rejection);
+    let raw = request.uri().query();
+    let (mut target, query);
+    let current = match (route.method, route.path) {
+        ("POST", "/Users/{userId}") => Some("/Users"),
+        (_, path) => LEGACY
+            .iter()
+            .find(|(from, _)| *from == path)
+            .map(|(_, current)| *current),
+    };
+    if let Some(current) = current {
+        target = routes::fill(current, route, &bound);
+        let parts: Vec<&str> = target.split('/').skip(1).collect();
+        let Some(current) = routes::find(request.method(), &parts) else {
+            return request;
+        };
+        route = current;
+        query = binding::query(route, Some(&with_account(raw, &bound[1])), &mut rejection);
+    } else {
+        target = routes::fill(route.path, route, &bound);
+        query = binding::query(route, raw, &mut rejection);
+    }
+    if target != path || query.as_deref() != raw {
+        if let Some(query) = query {
+            target = format!("{target}?{query}");
+        }
+        if let Ok(uri) = target.parse::<Uri>() {
             *request.uri_mut() = uri;
         }
+    }
+    request.extensions_mut().insert(route);
+    if !rejection.is_empty() {
+        request.extensions_mut().insert(Arc::new(rejection));
     }
     request
 }
 
+/// ASP.NET answers 405 before it authorizes, and routes HEAD only where Jellyfin declares it.
+pub async fn methods(request: Request, next: Next) -> Response {
+    match request.extensions().get::<NotAllowed>() {
+        Some(NotAllowed(methods)) => (
+            StatusCode::METHOD_NOT_ALLOWED,
+            [(header::ALLOW, methods.clone())],
+        )
+            .into_response(),
+        None => next.run(request).await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::resolve;
-    use axum::http::Method;
+    use super::{NotAllowed, canonical};
+    use axum::{body::Body, extract::Request};
 
-    fn target(uri: &str) -> Option<String> {
-        let (_, target) = resolve(&Method::GET, &uri.parse().unwrap())?;
-        target.map(|uri| uri.to_string())
+    async fn sent(method: &str, uri: &str) -> Request {
+        let request = Request::builder().method(method).uri(uri);
+        canonical(request.body(Body::empty()).unwrap()).await
     }
 
-    #[test]
-    fn literal_case_and_trailing_slash_follow_the_official_route() {
-        assert_eq!(target("/GetUTCTime").as_deref(), Some("/GetUtcTime"));
-        assert_eq!(
-            target("/localization/cultures?x=1").as_deref(),
-            Some("/Localization/Cultures?x=1")
-        );
-        assert_eq!(target("/Items/abc/").as_deref(), Some("/Items/abc"));
-        assert_eq!(target("/items/LATEST").as_deref(), Some("/Items/Latest"));
-        assert_eq!(target("/Items/Latest"), None);
-        assert_eq!(target("/web/index.html"), None);
-        assert_eq!(target("/"), None);
+    async fn target(uri: &str) -> String {
+        sent("GET", uri).await.uri().to_string()
     }
 
-    #[test]
-    fn stream_routes_keep_the_format_and_fix_literal_case() {
-        assert_eq!(
-            target("/videos/A/A/subtitles/0/stream.vtt?copyTimestamps=True").as_deref(),
-            Some("/Videos/A/A/Subtitles/0/Stream.vtt?copyTimestamps=true")
-        );
-        assert_eq!(
-            target("/videos/A/A/subtitles/0/123/STREAM.SRT").as_deref(),
-            Some("/Videos/A/A/Subtitles/0/123/Stream.SRT")
-        );
-        assert_eq!(
-            target("/videos/A/STREAM.mp4").as_deref(),
-            Some("/Videos/A/stream.mp4")
-        );
-        assert_eq!(target("/videos/A/A/subtitles/0/wrong.vtt"), None);
+    #[tokio::test]
+    async fn literal_case_and_trailing_slash_follow_the_official_route() {
+        for (uri, expected) in [
+            ("/GetUTCTime", "/GetUtcTime"),
+            ("/localization/cultures?x=1", "/Localization/Cultures?x=1"),
+            ("/items/LATEST/", "/Items/Latest"),
+            ("/Items/Latest", "/Items/Latest"),
+            ("/web/index.html", "/web/index.html"),
+            ("/", "/"),
+            ("/emby/Items", "/emby/Items"),
+            ("//Items", "//Items"),
+            ("/videos/a/stream.mp4", "/Videos/a/stream.mp4"),
+            (
+                "/videos/a/b/subtitles/0/123/STREAM.SRT",
+                "/Videos/a/b/Subtitles/0/123/Stream.SRT",
+            ),
+            (
+                "/videos/a/b/subtitles/0/wrong.vtt",
+                "/videos/a/b/subtitles/0/wrong.vtt",
+            ),
+        ] {
+            assert_eq!(target(uri).await, expected);
+        }
     }
 
-    #[test]
-    fn query_case_only_changes_boolean_parameters() {
+    #[tokio::test]
+    async fn obsolete_user_routes_move_the_account_into_the_query() {
+        let (user, item) = ("a".repeat(32), "b".repeat(32));
+        for (uri, expected) in [
+            (
+                format!("/users/{user}/items/{item}?UserId=x&Fields=Path"),
+                format!("/Items/{item}?Fields=Path&userId={user}"),
+            ),
+            (
+                format!("/Users/{user}/Items/Resume?limit="),
+                format!("/UserItems/Resume?userId={user}"),
+            ),
+            (
+                format!("/Users/{user}/Items?Recursive=True"),
+                format!("/Items?recursive=true&userId={user}"),
+            ),
+            (format!("/Users/{user}"), format!("/Users/{user}")),
+        ] {
+            assert_eq!(target(&uri).await, expected);
+        }
+        let request = sent("POST", &format!("/Users/{user}/PlayedItems/{item}")).await;
         assert_eq!(
-            target("/Items?Recursive=True&searchTerm=TRUE&isPlayed=FALSE").as_deref(),
-            Some("/Items?Recursive=true&searchTerm=TRUE&isPlayed=false")
-        );
-        assert_eq!(target("/Items?searchTerm=False"), None);
-        assert_eq!(
-            target("/users/u/items?Recursive=True").as_deref(),
-            Some("/Items?Recursive=true&userId=u")
+            request.uri().to_string(),
+            format!("/UserPlayedItems/{item}?userId={user}")
         );
     }
 
-    #[test]
-    fn parameters_without_a_value_are_absent() {
-        assert_eq!(
-            target("/Items/a/PlaybackInfo?UserId=u&MediaSourceId=&SubtitleStreamIndex=").as_deref(),
-            Some("/Items/a/PlaybackInfo?UserId=u")
-        );
-        assert_eq!(target("/Items?limit=").as_deref(), Some("/Items"));
-        assert_eq!(
-            target("/Users/u1/Items/Resume?limit=&fields=Path").as_deref(),
-            Some("/UserItems/Resume?fields=Path&userId=u1")
-        );
-        assert_eq!(target("/Items?limit=0&searchTerm=a%3D"), None);
-        assert_eq!(target("/Items?EnableTotalRecordCount="), None);
-    }
-
-    #[test]
-    fn obsolete_user_routes_move_the_account_into_the_query() {
-        assert_eq!(
-            target("/Users/u1/PlayedItems/i1?datePlayed=x").as_deref(),
-            Some("/UserPlayedItems/i1?datePlayed=x&userId=u1")
-        );
-        assert_eq!(
-            target("/users/u1/items/i1/rating?likes=true&UserId=u2").as_deref(),
-            Some("/UserItems/i1/Rating?likes=true&userId=u1")
-        );
-        assert_eq!(
-            target("/Users/u1/Items/Resume").as_deref(),
-            Some("/UserItems/Resume?userId=u1")
-        );
-        assert_eq!(
-            target("/Users/u1/Configuration").as_deref(),
-            Some("/Users/Configuration?userId=u1")
-        );
-        assert_eq!(target("/Users/u1"), None);
-        assert_eq!(target("/Users/u1/Policy"), None);
+    #[tokio::test]
+    async fn only_declared_methods_are_allowed() {
+        for (method, uri, expected) in [
+            ("HEAD", "/Items", Some("DELETE, GET")),
+            ("HEAD", "/Videos/a/stream", None),
+            ("POST", "/System/Info", Some("GET")),
+            ("PUT", "/Items/Latest", Some("DELETE, GET, POST")),
+            ("PUT", "/web/index.html", None),
+        ] {
+            let request = sent(method, uri).await;
+            let found = request.extensions().get::<NotAllowed>();
+            assert_eq!(
+                found.map(|NotAllowed(methods)| methods.as_str()),
+                expected,
+                "{method} {uri}"
+            );
+        }
     }
 }

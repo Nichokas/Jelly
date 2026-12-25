@@ -1,4 +1,4 @@
-use super::{Browse, COLUMNS, Item, Page, STREAMS, browse, collections, playlists};
+use super::{Browse, COLUMNS, Item, Page, STREAMS, browse};
 use crate::{ApiError, ApiResult, App, artwork, auth::User};
 use axum::{
     Extension, Json, Router,
@@ -145,14 +145,7 @@ async fn related(
             }
             owners.push(series.clone());
         }
-    } else if parents.is_none()
-        && super::files::get(&app, &user, &id).await?.is_none()
-        && collections::detail(&app, &user, &id).await?.is_none()
-        && playlists::detail(&app, &user, &id).await?.is_none()
-        && super::music::detail(&app, &user, &id, false)
-            .await?
-            .is_none()
-    {
+    } else if parents.is_none() && super::item_kind(&app, &user, &id).await?.is_none() {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
     let order = query.ordering();

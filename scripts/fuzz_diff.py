@@ -681,6 +681,34 @@ class Spec:
                 return schema
 
 
+def undocumented(spec: Spec) -> list[dict[str, Any]]:
+    """The routes Jellyfin serves but leaves out of its OpenAPI document, in the form of `Spec.operations`."""
+    docs = ROOT / 'docs'
+    enums = {name: [member.split('=')[0] for member in members.split(',')] for name, members in
+             (line.split('\t') for line in (docs / 'enums.tsv').read_text().splitlines()[1:])}
+    kinds = {'bool': {'type': 'boolean'}, 'int': {'type': 'integer'}, 'long': {'type': 'integer'}, 'float': {'type': 'number'},
+             'double': {'type': 'number'}, 'guid': {'type': 'string', 'format': 'uuid'}, 'date': {'type': 'string', 'format': 'date-time'},
+             'legacydate': {'type': 'string', 'format': 'date-time'}, 'string': {'type': 'string'}}
+    known = {(op['method'], re.sub(r'\{[^}]*\}', '{}', op['route'])) for op in spec.operations}
+    rows = []
+    for line in (docs / 'routes.tsv').read_text().splitlines()[1:]:
+        method, route, _, _, body, parameters = line.split('\t')
+        if (method, re.sub(r'\{[^}]*\}', '{}', route)) in known:
+            continue
+        path, query = [], []
+        for text in parameters.split():
+            name, kind = text.split(':', 1)
+            base_kind = re.match(r'\w+', kind).group(0)
+            if base_kind in ('dictionary', 'version'):
+                continue
+            schema = kinds.get(base_kind) or {'type': 'string', 'enum': enums[base_kind]}
+            if kind[len(base_kind):len(base_kind) + 1] in tuple(',|*'):
+                schema = {'type': 'array', 'items': schema}
+            (path if name.startswith('/') else query).append({'name': name.lstrip('/'), 'schema': schema, 'required': '!' in kind})
+        rows.append(dict(method=method, route=route, name=f'{method} {route}', path=path, query=query, body=body))
+    return rows
+
+
 # Operations whose effect or cost reaches outside the comparison.
 SKIP = re.compile(r'^/(System/(Restart|Shutdown)|Startup|Backup|Packages|Repositories|socket|Playback/BitrateTest|Items/RemoteSearch|'
                   r'Items/\{itemId\}/Remote|LiveStreams|Videos/ActiveEncodings|Plugins)|/RemoteSearch|/Refresh$|/hls|/live\.m3u8|/universal|/stream')
@@ -869,6 +897,27 @@ class Generator:
             query = '&'.join('='.join(pair) for pair in pairs)
             yield Case(method, path + ('?' + query if query else ''), f'{case.operation} [{how}]', account=case.account, headers=headers)
 
+    def legacy(self, count: int) -> Iterable[Case]:
+        """Routes without documentation that clients still call, with their own account, another one and none."""
+        operations = [op for op in undocumented(self.spec) if not re.search(r'hls|m3u8|ActiveEncodings', op['route'])]
+        media = [key for kind in ('Movie', 'Episode', 'Audio', 'Series', 'MusicAlbum') for key in self.kinds[kind]]
+        for index, op in enumerate(operations):
+            reading = op['method'] in ('GET', 'HEAD')
+            # Each write keeps to its own item, so the order in which the requests arrive does not matter.
+            own = media[index % len(media)]
+            for _ in range(max(1, count // len(operations))):
+                item = self.pick() if reading else '@{' + own + '}'
+                account = self.random.choice(['viewer', 'viewer', 'kid', 'limited', None])
+                owner = self.random.choice([account or 'viewer'] * 4 + ['viewer', 'kid'])
+                ids = {'userId': '@{User|' + owner + '}', 'itemId': item, 'imageType': self.random.choice(['Primary', 'Profile', '3', 'x'])}
+                optional = [row for row in op['query'] if not row['required'] and self.random.random() < 0.15]
+                query = [(row['name'], self.value(op['route'], row)) for row in [*[row for row in op['query'] if row['required']], *optional]]
+                if op['route'].endswith('/Authenticate'):
+                    query = [('pw', self.random.choice([PASSWORD, 'wrong', '']))]
+                if not reading and op['route'].startswith('/Users/{userId}/Images'):
+                    ids['userId'] = UNKNOWN
+                yield Case(op['method'], self.target(op, query, **ids), op['name'], account=account)
+
     def credentials(self) -> Iterable[Case]:
         """Each operation without rights. Writes go to IDs that do not exist."""
         ways = [('none', None, {'Authorization': None}), ('bad', None, {'Authorization': 'MediaBrowser Token="bad"'}),
@@ -1036,7 +1085,7 @@ class Report:
         print(f'cases={self.cases} different={self.different} groups={len(rows)} jellyfin_errors={self.reference_errors} report={path}')
 
 
-FAMILIES = ('kinds', 'details', 'queries', 'weird', 'spelling', 'credentials', 'images', 'writes', 'replay')
+FAMILIES = ('kinds', 'details', 'queries', 'weird', 'spelling', 'credentials', 'images', 'legacy', 'writes', 'replay')
 
 
 def cases_for(family: str, gen: Generator, count: int, args: argparse.Namespace) -> Iterable[Case]:
@@ -1054,6 +1103,8 @@ def cases_for(family: str, gen: Generator, count: int, args: argparse.Namespace)
         return gen.credentials()
     if family == 'images':
         return gen.images(count)
+    if family == 'legacy':
+        return gen.legacy(count)
     raise SystemExit(f'unknown family {family}')
 
 

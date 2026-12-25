@@ -35,6 +35,11 @@ pub fn routes() -> Router<App> {
         });
     router
         .route("/Sessions/Playing/Ping", post(ping))
+        .route(
+            "/PlayingItems/{id}",
+            post(obsolete_report).delete(obsolete_report),
+        )
+        .route("/PlayingItems/{id}/Progress", post(obsolete_report))
         .route("/UserFavoriteItems/{id}", post(favorite).delete(favorite))
         .route("/UserPlayedItems/{id}", post(played).delete(played))
         .route("/UserItems/{id}/UserData", post(update).get(read))
@@ -437,6 +442,41 @@ impl Playback {
         };
         finished
     }
+}
+
+/// The obsolete `/PlayingItems` reports, which carry in the query what the body has now.
+async fn obsolete_report(
+    AppState(app): AppState<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+    request: axum::extract::Request,
+) -> ApiResult<StatusCode> {
+    let kind = if request.method() == Method::DELETE {
+        Report::Stop
+    } else if request.uri().path().ends_with("/Progress") {
+        Report::Progress
+    } else {
+        Report::Start
+    };
+    let mut event = json!({"ItemId":id});
+    for (key, value) in pairs {
+        let value = match key.as_str() {
+            "positionTicks" | "audioStreamIndex" | "subtitleStreamIndex" | "volumeLevel" => {
+                json!(value.parse::<i64>().ok())
+            }
+            "canSeek" | "isPaused" | "isMuted" => json!(value == "true"),
+            _ => json!(value),
+        };
+        event[format!("{}{}", key[..1].to_ascii_uppercase(), &key[1..])] = value;
+    }
+    self::report(
+        AppState(app),
+        Extension(user),
+        Extension(kind),
+        event.to_string().into(),
+    )
+    .await
 }
 
 async fn report(
