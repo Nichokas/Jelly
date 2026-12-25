@@ -814,7 +814,7 @@ pub async fn progressive(
     let plan = Plan::configured(app, &media, params, output).await?;
     let response = Response::builder()
         .header(header::CONTENT_TYPE, output.mime())
-        .header(header::CACHE_CONTROL, "no-store");
+        .header(header::ACCEPT_RANGES, "none");
     let failure = ApiError(StatusCode::INTERNAL_SERVER_ERROR);
     if method == Method::HEAD {
         return response.body(Body::empty()).map_err(|_| failure);

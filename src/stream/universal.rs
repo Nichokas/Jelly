@@ -158,10 +158,10 @@ pub(super) async fn stream(
             audio["Codec"].as_str().unwrap_or_default(),
         )
     } else {
-        limits
-            .transcoding_container
-            .as_deref()
-            .is_none_or(str::is_empty)
+        // A client that names no format, such as Home Assistant, gets MP3.
+        let named = limits.transcoding_container.as_deref();
+        named.is_none_or(str::is_empty)
+            && (track.container == "mp3" || app.encoder.is_none() || !user.audio_transcoding)
     };
     let exceeds = |field: &str, max: Option<u32>| {
         max.zip(audio[field].as_u64())
@@ -412,11 +412,16 @@ impl Plan {
                 .find(|r| *r <= ceiling)
                 .ok_or(UNSUPPORTED)?
         };
+        let most = if channels < 6 {
+            u64::from(channels) * 128_000
+        } else {
+            640_000
+        };
         let mut bitrate = limits
             .audio_bit_rate
-            .unwrap_or(192000)
-            .min(limits.max_streaming_bitrate.unwrap_or(320000))
-            .min(320000);
+            .or(limits.max_streaming_bitrate)
+            .unwrap_or(most)
+            .min(most);
         if format.codec == "mp3" {
             let max = if rate < 32000 { 160000 } else { 320000 };
             bitrate = [
@@ -529,7 +534,7 @@ async fn encode(
     use std::{io, process::Stdio, time::Duration};
     use tokio::{process::Command, time::timeout};
     use tokio_util::io::ReaderStream;
-    let response = Response::builder().header(header::CACHE_CONTROL, "no-store");
+    let response = Response::builder().header(header::ACCEPT_RANGES, "none");
     let response = if plan.format.mime == "video/mp4" {
         response
             .header(header::VARY, "Accept")

@@ -58,6 +58,10 @@ class Contract:
         if media_type in SUBTITLE_TYPES and re.fullmatch(r'/Videos/[^/]+/[^/]+/Subtitles/\d+/(\d+/)?[^/]+', path, re.IGNORECASE):
             self.seen.add(key)
             return
+        # The document knows only the audio of this route, and not its HLS answer.
+        if media_type == 'application/vnd.apple.mpegurl' and re.fullmatch(r'/Audio/[^/]+/universal', path, re.IGNORECASE):
+            self.seen.add(key)
+            return
         content = response.get('content', {})
         if content and media_type is not None:
             allowed = {key.partition(';')[0].lower() for key in content}
