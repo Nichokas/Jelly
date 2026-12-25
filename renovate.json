@@ -3,16 +3,28 @@
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "timezone": "Europe/Madrid",
   "schedule": ["before 6am on monday"],
+  "minimumReleaseAge": "3 days",
+  "platformAutomerge": false,
   "vulnerabilityAlerts": { "enabled": false },
   "packageRules": [
     {
+      "description": "Cargo treats a 0.x minor as breaking, so those get a pull request each and wait for a person",
       "matchManagers": ["cargo"],
-      "matchUpdateTypes": ["minor", "patch"],
-      "groupName": "Cargo minor and patch updates"
+      "matchUpdateTypes": ["minor"],
+      "matchCurrentVersion": "!/^0\\./",
+      "groupName": "Cargo compatible updates",
+      "automerge": true
     },
     {
       "matchManagers": ["cargo"],
       "matchUpdateTypes": ["patch"],
+      "groupName": "Cargo compatible updates",
+      "automerge": true
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
+      "groupName": "GitHub Actions updates",
       "automerge": true
     }
   ]
