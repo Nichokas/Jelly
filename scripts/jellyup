@@ -924,7 +924,7 @@ def install_method():
         return 'inside a container'
     try:
         # Only jellyup labels its container, so another container named jelly does not count.
-        if output('docker', 'inspect', '--type', 'container', '--format',
+        if output(*control('docker', False), 'inspect', '--type', 'container', '--format',
                   f'{{{{index .Config.Labels "{LABEL}"}}}}', CONTAINER):
             return 'Docker, with jellyup trial or beside'
     except (OSError, subprocess.SubprocessError):
@@ -934,7 +934,7 @@ def install_method():
 
 def container():
     """The image and limits of the Jelly container, without the registry host."""
-    text = output('docker', 'inspect', '--format', '{{.Config.Image}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}',
+    text = output(*control('docker', False), 'inspect', '--format', '{{.Config.Image}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}',
                   CONTAINER)
     if not text:
         return None
@@ -949,7 +949,7 @@ def host_media(path):
     """The host folders behind a path inside the Jelly container: the mount that covers it and the
     mounts below it."""
     path = path.rstrip('/') or '/'
-    text = output('docker', 'inspect', '--format', '{{json .Mounts}}', CONTAINER)
+    text = output(*control('docker', False), 'inspect', '--format', '{{json .Mounts}}', CONTAINER)
     mounts = [(item.get('Destination', '').rstrip('/') or '/', item.get('Source', ''))
               for item in (json.loads(text) if text else []) if item.get('Source')]
 
@@ -960,7 +960,7 @@ def host_media(path):
     folders = []
     if covering:
         target, source = max(covering, key=lambda mount: len(mount[0]))
-        folders.append(source + path[len(target):])
+        folders.append(source if path == target else os.path.join(source, os.path.relpath(path, target)))
     return folders + sorted(source for target, source in mounts if under(target, path) and target != path)
 
 
@@ -995,7 +995,7 @@ def report(args):
             media = host_media(args.media)
         except (OSError, ValueError, subprocess.SubprocessError):
             media = []
-    inside = ['docker', 'exec', CONTAINER] if docker else []
+    inside = [*control('docker', False), 'exec', CONTAINER] if docker else []
 
     def each(read):
         values = dict.fromkeys(str(probe(lambda folder=folder: read(folder))) for folder in media)
@@ -1029,7 +1029,7 @@ def report(args):
             ('rustc', probe(lambda: first_line('rustc', '--version'))),
             ('FFmpeg', probe(lambda: ffmpeg_version(inside))),
             ('Hardware acceleration', probe(lambda: hardware_acceleration(inside))),
-            ('Docker', probe(lambda: output('docker', 'version', '--format', '{{.Server.Version}}'))),
+            ('Docker', probe(lambda: output(*control('docker', False), 'version', '--format', '{{.Server.Version}}'))),
         ],
         'CPU': [
             ('Model', probe(cpu_model)),
