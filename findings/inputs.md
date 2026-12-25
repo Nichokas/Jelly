@@ -8,9 +8,9 @@ Branch scope: authorized local-only fuzzing of the Rust Jellyfin Server 12.4 rei
 - Release binary: `/scratch/cache/swe-input/target/release/jelly`
   - SHA-256: `04fc04be180176557f725233143f272c4a6e2458120d7cb3e25b629ef1f85842`
 - OpenAPI contract: Jellyfin 12.4, SHA-256 `02a6064916b7e08f1f1d8d7ffc1fb1c7623df0e378729fcd7fd353766868036e`
-- Harness: `scripts/fuzz_inputs.py`, seed `20261214`
+- Harness: `cargo e2e fuzz-inputs`, seed `20261214`
 - Bind address: loopback only, port 18111 in the validation run
-- Final validation command: `python3 scripts/fuzz_inputs.py --workers 4`
+- Final validation command: `cargo e2e fuzz-inputs --workers 4`
 - The harness exits 1 when regression checks find live bugs. That is expected for this build.
 
 The final run generated and executed 67,899 schema-derived cases across the 311 input-bearing OpenAPI operations, covering 7,068 named input fields and adding whole-body mutations for 81 body-bearing operations, plus the targeted cases below. Every query and path field received the wrong-type, empty, huge-integer, negative, NaN, long-string, unknown-enum, invalid UTF-8, invalid percent-encoding, and NUL mutations. Query fields also received duplicated-parameter cases, and path fields received traversal and absolute-path cases. Every JSON body leaf received the scalar mutation battery plus null and deep nesting. Bodies also received raw invalid-UTF-8, truncated-JSON, and deeply nested JSON cases. Case order was shuffled with seed 20261214. Schema-case statuses were 9,419x200, 7,304x204, 37,639x400, 27x401, 536x403, 11,062x404, 20x406, 3x413, 11x415, and 1,878x422. There were no schema-run transport errors, no schema-run responses over 499, no server death, and exactly one server-side panic (the XMLTV regression below). The final health check returned 200.
@@ -31,7 +31,7 @@ All five findings are fixed on `t3/jellyfin-spec-fuzzing-swarm`. The seeded run 
 
 ### 1. Medium — incomplete HTTP requests are never timed out
 
-**Regression:** `slowloris connections` in `scripts/fuzz_inputs.py`.
+**Regression:** `slowloris connections` in `cargo e2e fuzz-inputs`.
 
 **Exact reproduction:**
 
@@ -48,7 +48,7 @@ Authentication is irrelevant because the incomplete request never reaches a rout
 
 ### 2. Medium — transcoding a tiny high-dimensional video allocates more than 100 MiB in FFmpeg
 
-**Regression:** `video decompression bomb` in `scripts/fuzz_inputs.py`.
+**Regression:** `video decompression bomb` in `cargo e2e fuzz-inputs`.
 
 **Exact reproduction:** create a one-frame 5000x5000 H.264 MP4:
 
@@ -70,17 +70,12 @@ GET /Videos/{item-id}/stream.ts?static=false&videoCodec=h264&audioCodec=aac&maxH
 
 ### 3. Medium — concurrent profile-image uploads have no decode concurrency bound
 
-**Regression:** `concurrent image decompression` in `scripts/fuzz_inputs.py`.
+**Regression:** `concurrent image decompression` in `cargo e2e fuzz-inputs`.
 
-**Exact reproduction:** generate a solid 4000x3000 true-color PNG. With the harness generator it is 40,013 bytes despite containing exactly 12,000,000 pixels:
+**Exact reproduction:** generate a solid 4000x3000 true-color PNG. The one the harness generated was 40,013 bytes despite containing exactly 12,000,000 pixels:
 
 ```sh
-python3 - <<'PY'
-import sys
-sys.path.insert(0, 'scripts')
-import fuzz_inputs
-open('bomb.png', 'wb').write(fuzz_inputs.png_bytes(4000, 3000))
-PY
+ffmpeg -f lavfi -i color=s=4000x3000 -frames:v 1 -pix_fmt rgb24 bomb.png
 ```
 
 Then send four concurrent authenticated requests:
@@ -99,12 +94,12 @@ wait
 
 ### 4. Low — comma-separated catalog IDs can exceed SQLite's bind-variable limit and produce a 500
 
-**Regression:** `input cardinality` in `scripts/fuzz_inputs.py`.
+**Regression:** `input cardinality` in `cargo e2e fuzz-inputs`.
 
 **Exact reproduction:** as an authenticated user, request `/Items` with 32,766 empty comma-separated `ids` elements. For example:
 
 ```sh
-q=$(python3 -c 'print("," * 32765)')
+q=$(printf ',%.0s' {1..32765})
 curl -H "X-Emby-Token: $TOKEN" \
   "http://127.0.0.1:18111/Items?ids=$q"
 ```
@@ -121,7 +116,7 @@ The server stays alive and later requests succeed, so impact is limited to a noi
 
 ### 5. Low — non-ASCII XMLTV timezone text panics the guide parser
 
-**Regression:** `unicode timezone panic regression` in `scripts/fuzz_inputs.py`.
+**Regression:** `unicode timezone panic regression` in `cargo e2e fuzz-inputs`.
 
 **Exact reproduction:** put a program timestamp with a non-ASCII timezone suffix in `.jelly/LiveTv/guide.xml`, for example:
 
@@ -158,7 +153,7 @@ The next stderr line is `Live TV guide ignored: parser panicked`. The panic is c
 ## Reproducing the full pass
 
 ```sh
-python3 scripts/fuzz_inputs.py --workers 4
+JFRS_CONTRACT=target/openapi.json cargo e2e fuzz-inputs --workers 4
 ```
 
-The harness writes `fuzz-report.json` under its temporary `/scratch/cache/swe-input/fuzz-work/jelly-fuzz-<port>-*` fixture. Expected result on this build: five targeted findings, zero schema anomalies, one contained XMLTV panic, and a final healthy server. Exit status 1 means the regression tests found those live findings.
+The harness writes `fuzz-report.json` in a new folder under `$CARGO_TARGET_DIR/fuzz-inputs`. Expected result on this build: five targeted findings, zero schema anomalies, one contained XMLTV panic, and a final healthy server. Exit status 1 means the regression tests found those live findings.

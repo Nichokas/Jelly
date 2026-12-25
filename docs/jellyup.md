@@ -229,20 +229,20 @@ A value the platform does not expose prints as `unknown`. The report leaves out 
 
 ## Test jellyup
 
-`scripts/check_jellyup.py` runs every trial outcome, `beside` run and `install` refusal check against a fake `systemctl`, a fake `docker`, and a fake Jelly in a temporary directory. It does not touch real services.
+[`cargo e2e jellyup`](../tests/src/tools/jellyup.rs) runs every trial outcome, `beside` run and `install` refusal check against a fake `systemctl`, a fake `docker`, and a fake Jelly in a temporary directory. It does not touch real services.
 
 ```bash
-python3 scripts/check_jellyup.py
+cargo e2e jellyup
 ```
 
-`scripts/check_import.py` sets up accounts, limits, history, and artwork on an official Jellyfin and imports that server into Jelly. It then compares client responses across both servers using the same tokens and passwords.
+`cargo e2e import` sets up accounts, limits, history, and artwork on an official Jellyfin and imports that server into Jelly. It then compares client responses across both servers using the same tokens and passwords.
 
 ```bash
-python3 scripts/check_import.py /path/to/jellyfin "${CARGO_TARGET_DIR:-target}/release/jelly"
+cargo e2e import /path/to/jellyfin "${CARGO_TARGET_DIR:-target}/release/jelly"
 ```
 
 To exercise both real binaries with a simulated systemd unit, run the following check. It creates a disposable library, forces an HTTP 500 in Jelly, and checks that the original Jellyfin server ID returns on the same port.
 
 ```bash
-python3 scripts/check_jellyup_live.py /path/to/jellyfin "${CARGO_TARGET_DIR:-target}/release/jelly"
+cargo e2e jellyup-live /path/to/jellyfin "${CARGO_TARGET_DIR:-target}/release/jelly"
 ```

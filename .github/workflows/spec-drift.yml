@@ -1,5 +1,5 @@
 # Compares the pinned spec with the latest Jellyfin release every day. ci.yml runs the contract
-# check on pull requests, so this one runs there only when the pin or the drift scripts change.
+# check on pull requests, so this one runs there only when the pin or the drift check changes.
 name: Jellyfin spec drift
 
 on:
@@ -9,7 +9,7 @@ on:
   pull_request:
     paths:
       - 'spec/**'
-      - 'scripts/spec_drift*.py'
+      - 'tests/src/tools/spec_drift.rs'
       - '.github/workflows/spec-drift.yml'
 
 permissions: {}
@@ -30,26 +30,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Unit tests
-        run: python3 scripts/spec_drift_test.py
       - name: Install tools
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
           rustup toolchain install stable --profile minimal
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q openapi-schema-validator==0.9.0
-      - name: Test coverage accounting against the pinned specification
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        run: |
+          cargo build --release --locked
+          cargo build --locked --package jelly-tests
+      - name: Unit tests
         env:
           JFRS_CONTRACT: target/coverage-spec.json
         run: |
           mkdir -p target
           curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o "$JFRS_CONTRACT"
           echo "$(jq -r .sha256 spec/lock.json)  $JFRS_CONTRACT" | sha256sum -c -
-          "$RUNNER_TEMP/venv/bin/python" scripts/check_coverage_test.py
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build
-        run: cargo build --release --locked
+          cargo test --locked --package jelly-tests
       - name: Compare specs and run contract check
         id: drift
         env:
@@ -57,9 +55,8 @@ jobs:
           JFRS_JOBS: 8
         run: |
           code=0
-          python3 scripts/spec_drift.py check --python "$RUNNER_TEMP/venv/bin/python" \
-            --report target/spec-drift.json || code=$?
-          echo "spec_drift.py exited $code"
+          target/debug/jelly-tests spec-drift check --report target/spec-drift.json || code=$?
+          echo "spec-drift exited $code"
       - name: Check the operation inventory on pull requests
         if: github.event_name == 'pull_request' && steps.drift.outputs.status != 'infra'
         run: diff -u docs/operations.tsv target/operations.tsv
@@ -70,6 +67,13 @@ jobs:
           path: target/spec-drift.json
           if-no-files-found: warn
           retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: jelly-tests
+          path: target/debug/jelly-tests
+          if-no-files-found: error
+          retention-days: 1
       - name: Fail on infrastructure errors or PR regressions
         if: steps.drift.outputs.status == 'infra' || steps.drift.outputs.status == '' || (github.event_name == 'pull_request' && steps.drift.outputs.status == 'regression')
         run: exit 2
@@ -85,16 +89,13 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/spec_drift.py
-          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: spec-drift
           path: target
+          merge-multiple: true
       - name: Open, update or close the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/spec_drift.py issue --report target/spec-drift.json
+        run: |
+          chmod +x target/jelly-tests
+          target/jelly-tests spec-drift issue --report target/spec-drift.json

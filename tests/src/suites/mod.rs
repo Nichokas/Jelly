@@ -1,0 +1,212 @@
+//! The API suites. Each one runs Jelly on its own temporary media and database.
+
+use std::path::Path;
+
+use crate::ToolMain;
+
+mod api_keys;
+mod assets;
+mod attachments;
+mod audio_normalization;
+mod audio_progressive;
+mod backup;
+mod branding;
+mod catalog_pages;
+mod channels;
+mod chapter_images;
+mod client_compat;
+mod collections;
+mod configuration;
+mod cors;
+mod cue_timing;
+mod devices;
+mod diagnostics;
+mod discovery;
+mod download;
+mod dvr;
+mod editor;
+mod embedded;
+mod entity_images;
+mod environment;
+mod episode_images;
+mod extras;
+mod facet_favorites;
+mod file_libraries;
+mod filter_combinations;
+mod fonts;
+mod guide_providers;
+mod guide_times;
+mod hierarchy;
+mod hls;
+mod image_edits;
+mod image_store;
+mod images;
+mod intro_skipper;
+mod latest;
+mod library_access;
+mod library_names;
+mod library_notifications;
+mod lifecycle;
+mod live_playback;
+mod livetv;
+mod localization;
+mod lyrics;
+mod media_ranges;
+mod metadata;
+mod metadata_providers;
+mod missing_ids;
+mod music;
+mod music_order;
+mod next_up;
+mod packages;
+mod playback;
+mod playlist_sequences;
+mod playlists;
+mod plugins;
+mod poster_changes;
+mod profiles;
+mod quickconnect;
+mod recordings;
+mod refresh_people;
+mod remote_search;
+mod remote_subtitles;
+mod reports;
+mod resume_sequences;
+mod retained_progress;
+mod routing;
+mod segments;
+mod sessions;
+mod similar_types;
+mod startup;
+mod subtitle_edits;
+mod subtitle_formats;
+mod suggestions;
+mod syncplay;
+mod tasks;
+mod television;
+mod tmdb;
+mod tmdb_upcoming;
+mod track_preferences;
+mod transcoding_policy;
+mod trickplay;
+mod tuners;
+mod unicode_search;
+mod usage;
+mod users;
+mod versions;
+mod video_progressive;
+mod view_preferences;
+mod years;
+
+/// A suite runs in an empty directory of its own.
+pub type Suite = fn(&Path);
+
+/// Every suite. The slowest start first, so they do not run alone at the end.
+pub const SUITES: &[(&str, Suite)] = &[
+    ("dvr", dvr::run),
+    ("hls", hls::run),
+    ("intro_skipper", intro_skipper::run),
+    ("library_notifications", library_notifications::run),
+    ("filter_combinations", filter_combinations::run),
+    ("assets", assets::run),
+    ("playback", playback::run),
+    ("television", television::run),
+    ("metadata", metadata::run),
+    ("api_keys", api_keys::run),
+    ("attachments", attachments::run),
+    ("audio_normalization", audio_normalization::run),
+    ("audio_progressive", audio_progressive::run),
+    ("backup", backup::run),
+    ("branding", branding::run),
+    ("catalog_pages", catalog_pages::run),
+    ("channels", channels::run),
+    ("chapter_images", chapter_images::run),
+    ("client_compat", client_compat::run),
+    ("collections", collections::run),
+    ("configuration", configuration::run),
+    ("cors", cors::run),
+    ("cue_timing", cue_timing::run),
+    ("devices", devices::run),
+    ("diagnostics", diagnostics::run),
+    ("discovery", discovery::run),
+    ("download", download::run),
+    ("editor", editor::run),
+    ("embedded", embedded::run),
+    ("entity_images", entity_images::run),
+    ("environment", environment::run),
+    ("episode_images", episode_images::run),
+    ("extras", extras::run),
+    ("facet_favorites", facet_favorites::run),
+    ("file_libraries", file_libraries::run),
+    ("fonts", fonts::run),
+    ("guide_providers", guide_providers::run),
+    ("guide_times", guide_times::run),
+    ("hierarchy", hierarchy::run),
+    ("image_edits", image_edits::run),
+    ("image_store", image_store::run),
+    ("images", images::run),
+    ("latest", latest::run),
+    ("library_access", library_access::run),
+    ("library_names", library_names::run),
+    ("lifecycle", lifecycle::run),
+    ("live_playback", live_playback::run),
+    ("livetv", livetv::run),
+    ("localization", localization::run),
+    ("lyrics", lyrics::run),
+    ("media_ranges", media_ranges::run),
+    ("metadata_providers", metadata_providers::run),
+    ("missing_ids", missing_ids::run),
+    ("music", music::run),
+    ("music_order", music_order::run),
+    ("next_up", next_up::run),
+    ("packages", packages::run),
+    ("playlist_sequences", playlist_sequences::run),
+    ("playlists", playlists::run),
+    ("plugins", plugins::run),
+    ("poster_changes", poster_changes::run),
+    ("profiles", profiles::run),
+    ("quickconnect", quickconnect::run),
+    ("recordings", recordings::run),
+    ("refresh_people", refresh_people::run),
+    ("remote_search", remote_search::run),
+    ("remote_subtitles", remote_subtitles::run),
+    ("reports", reports::run),
+    ("resume_sequences", resume_sequences::run),
+    ("retained_progress", retained_progress::run),
+    ("routing", routing::run),
+    ("segments", segments::run),
+    ("sessions", sessions::run),
+    ("similar_types", similar_types::run),
+    ("startup", startup::run),
+    ("subtitle_edits", subtitle_edits::run),
+    ("subtitle_formats", subtitle_formats::run),
+    ("suggestions", suggestions::run),
+    ("syncplay", syncplay::run),
+    ("tasks", tasks::run),
+    ("tmdb", tmdb::run),
+    ("tmdb_upcoming", tmdb_upcoming::run),
+    ("track_preferences", track_preferences::run),
+    ("transcoding_policy", transcoding_policy::run),
+    ("trickplay", trickplay::run),
+    ("tuners", tuners::run),
+    ("unicode_search", unicode_search::run),
+    ("usage", usage::run),
+    ("users", users::run),
+    ("versions", versions::run),
+    ("video_progressive", video_progressive::run),
+    ("view_preferences", view_preferences::run),
+    ("years", years::run),
+];
+
+/// Suites that can also send the same requests to the Jellyfin server at `$JFRS_UPSTREAM`.
+pub const COMPARISONS: &[(&str, ToolMain)] = &[
+    ("hls", hls::compare),
+    ("library_access", library_access::compare),
+    ("library_names", library_names::compare),
+    ("music_order", music_order::compare),
+    ("next_up", next_up::compare),
+    ("profiles", profiles::compare),
+    ("remote_search", remote_search::compare),
+    ("subtitle_formats", subtitle_formats::compare),
+    ("track_preferences", track_preferences::compare),
+];

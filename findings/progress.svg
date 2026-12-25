@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 518.4 136.8" width="1036.8" height="273.6" font-family="'STIX Two Text', STIXGeneral, 'Times New Roman', Times, 'Liberation Serif', serif" fill="black">
+<defs><pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="black" stroke-width="1"/></pattern></defs>
+<rect width="100%" height="100%" fill="white"/>
+<text x="181.50" y="13.00" font-size="9" text-anchor="middle">(a)  Done (%)</text>
+<rect x="82.00" y="92.15" width="178.28" height="12.92" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<rect x="260.28" y="92.15" width="20.72" height="12.92" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="260.28" y="92.15" width="20.72" height="12.92" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<text x="77.00" y="101.22" font-size="8" text-anchor="end">Matching answers</text>
+<text x="284.50" y="101.22" font-size="7" text-anchor="start">3,175/3,544</text>
+<rect x="82.00" y="69.08" width="199.00" height="12.92" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<text x="77.00" y="78.14" font-size="8" text-anchor="end">Client replays</text>
+<text x="284.50" y="78.14" font-size="7" text-anchor="start">5/5</text>
+<rect x="82.00" y="46.00" width="199.00" height="12.92" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<text x="77.00" y="55.06" font-size="8" text-anchor="end">Web scenarios</text>
+<text x="284.50" y="55.06" font-size="7" text-anchor="start">45/45</text>
+<rect x="82.00" y="22.92" width="199.00" height="12.92" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<text x="77.00" y="31.98" font-size="8" text-anchor="end">API operations</text>
+<text x="284.50" y="31.98" font-size="7" text-anchor="start">364/364</text>
+<line x1="82.00" y1="19.00" x2="82.00" y2="109.00" stroke="black" stroke-width="0.7"/>
+<line x1="82.00" y1="109.00" x2="281.00" y2="109.00" stroke="black" stroke-width="0.7"/>
+<text x="82.00" y="118.50" font-size="8" text-anchor="middle">0</text>
+<text x="131.75" y="118.50" font-size="8" text-anchor="middle">25</text>
+<text x="181.50" y="118.50" font-size="8" text-anchor="middle">50</text>
+<text x="231.25" y="118.50" font-size="8" text-anchor="middle">75</text>
+<text x="281.00" y="118.50" font-size="8" text-anchor="middle">100</text>
+<text x="435.00" y="13.00" font-size="9" text-anchor="middle">(b)  Matching answers (%)</text>
+<line x1="356.50" y1="109.00" x2="513.50" y2="109.00" stroke="#dedede" stroke-width="0.5"/>
+<line x1="354.00" y1="109.00" x2="356.50" y2="109.00" stroke="black" stroke-width="0.6"/>
+<text x="351.50" y="111.60" font-size="8" text-anchor="end">0</text>
+<line x1="356.50" y1="92.33" x2="513.50" y2="92.33" stroke="#dedede" stroke-width="0.5"/>
+<line x1="354.00" y1="92.33" x2="356.50" y2="92.33" stroke="black" stroke-width="0.6"/>
+<text x="351.50" y="94.93" font-size="8" text-anchor="end">20</text>
+<line x1="356.50" y1="75.67" x2="513.50" y2="75.67" stroke="#dedede" stroke-width="0.5"/>
+<line x1="354.00" y1="75.67" x2="356.50" y2="75.67" stroke="black" stroke-width="0.6"/>
+<text x="351.50" y="78.27" font-size="8" text-anchor="end">40</text>
+<line x1="356.50" y1="59.00" x2="513.50" y2="59.00" stroke="#dedede" stroke-width="0.5"/>
+<line x1="354.00" y1="59.00" x2="356.50" y2="59.00" stroke="black" stroke-width="0.6"/>
+<text x="351.50" y="61.60" font-size="8" text-anchor="end">60</text>
+<line x1="356.50" y1="42.33" x2="513.50" y2="42.33" stroke="#dedede" stroke-width="0.5"/>
+<line x1="354.00" y1="42.33" x2="356.50" y2="42.33" stroke="black" stroke-width="0.6"/>
+<text x="351.50" y="44.93" font-size="8" text-anchor="end">80</text>
+<line x1="356.50" y1="25.67" x2="513.50" y2="25.67" stroke="#dedede" stroke-width="0.5"/>
+<line x1="354.00" y1="25.67" x2="356.50" y2="25.67" stroke="black" stroke-width="0.6"/>
+<text x="351.50" y="28.27" font-size="8" text-anchor="end">100</text>
+<line x1="356.50" y1="19.00" x2="356.50" y2="109.00" stroke="black" stroke-width="0.7"/>
+<line x1="356.50" y1="109.00" x2="513.50" y2="109.00" stroke="black" stroke-width="0.7"/>
+<path d="M356.50 25.67H513.50" stroke="black" stroke-width=".6" stroke-dasharray="3 1.5"/>
+<polyline points="363.98,83.91 371.45,49.99 378.93,49.42 386.40,49.39 393.88,49.09 401.36,45.43 408.83,40.26 416.31,39.36 423.79,38.29 431.26,38.23 438.74,37.70 446.21,37.53 453.69,36.00 461.17,35.93 468.64,35.90 476.12,35.73 483.60,35.70 491.07,35.73 498.55,34.56 506.02,34.34" fill="none" stroke="#D9581F" stroke-width="1.3"/>
+<circle cx="363.98" cy="83.91" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="371.45" cy="49.99" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="378.93" cy="49.42" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="386.40" cy="49.39" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="393.88" cy="49.09" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="401.36" cy="45.43" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="408.83" cy="40.26" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="416.31" cy="39.36" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="423.79" cy="38.29" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="431.26" cy="38.23" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="438.74" cy="37.70" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="446.21" cy="37.53" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="453.69" cy="36.00" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="461.17" cy="35.93" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="468.64" cy="35.90" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="476.12" cy="35.73" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="483.60" cy="35.70" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="491.07" cy="35.73" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="498.55" cy="34.56" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="506.02" cy="34.34" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<text x="363.98" y="118.50" font-size="8" text-anchor="middle">1</text>
+<text x="386.40" y="118.50" font-size="8" text-anchor="middle">4</text>
+<text x="408.83" y="118.50" font-size="8" text-anchor="middle">7</text>
+<text x="431.26" y="118.50" font-size="8" text-anchor="middle">10</text>
+<text x="453.69" y="118.50" font-size="8" text-anchor="middle">13</text>
+<text x="476.12" y="118.50" font-size="8" text-anchor="middle">16</text>
+<text x="498.55" y="118.50" font-size="8" text-anchor="middle">19</text>
+<text x="506.02" y="46.34" font-size="7" text-anchor="end">89.59%</text>
+<text x="435.00" y="129.00" font-size="8" text-anchor="middle">Run</text>
+</svg>

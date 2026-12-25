@@ -30,9 +30,9 @@ If you find a vulnerability or anything that could disrupt active instances of J
 
 CI runs the full suite on every PR, so run the focused checks for what you changed instead of everything:
 
-- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`
-- `cargo build --release --locked`, then `python3 scripts/check.py <suite>` for the HTTP suites you touched (`--list` prints their names)
-- `python3 scripts/check_jellyup.py` when you change `scripts/jellyup`; run it as a normal user, not root
+- `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace`
+- `cargo build --release --locked`, then `cargo e2e suites <suite>` for the HTTP suites you touched (`--list` prints their names)
+- `cargo e2e jellyup` when you change `scripts/jellyup`; run it as a normal user, not root
 
 [docs/testing.md](docs/testing.md) explains every suite, the contract audit and the comparisons with Jellyfin.
 

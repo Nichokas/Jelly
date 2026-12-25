@@ -1,0 +1,90 @@
+//! Browses books and photo albums in explicitly configured libraries.
+
+use std::path::Path;
+
+use crate::harness::media::{epub, picture};
+use crate::harness::*;
+use crate::json;
+
+pub fn run(directory: &Path) {
+    let media = directory.join("media");
+    let book = mkdir(media.join("Books")).join("Reading.epub");
+    let beach = mkdir(media.join("Photos/Trip")).join("Beach.png");
+    epub(&book, "Reading");
+    let image_bytes = picture(&beach, "blue", "96x64");
+    write(media.join("Outside.png"), &image_bytes);
+    let password = secret();
+    let launch = Launch::new(directory, &password).admin();
+
+    let server = launch.start();
+    let client = server.login("viewer", &password);
+    let get = |path: &str| client.get(path);
+    for (name, kind) in [("Books", "books"), ("Photos", "homevideos")] {
+        let path = media.join(name);
+        let query = query([("name", name), ("collectionType", kind), ("paths", path.to_str().unwrap())]);
+        client.post(format!("/Library/VirtualFolders?{query}"), json!({"LibraryOptions": {}}), 204);
+    }
+    client.refresh();
+    let views = get("/UserViews")["Items"].clone();
+    let view = |name: &str| views.find("Name", name)["Id"].str();
+    let (books, photos) = (view("Books"), view("Photos"));
+    let counts = get("/Items/Counts");
+    assert!(counts["BookCount"] == 1 && counts["ItemCount"] == 5, "{counts}");
+    let children = |parent: &str| get(&format!("/Items?parentId={parent}"))["Items"].clone();
+    let volume = children(books).only().clone();
+    let album = children(photos).only().clone();
+    let photo = children(album["Id"].str()).only().clone();
+    let photo_id = photo["Id"].str();
+    let inside = |query: &str| get(&format!("/Items?parentId={photos}&recursive=true&{query}"));
+    assert_eq!(inside(&format!("ids={photo_id}"))["Items"], [&photo]);
+    assert_eq!(inside(&format!("excludeItemIds={photo_id}"))["Items"], [&album]);
+    let page = inside("limit=1&startIndex=1");
+    assert!(page["TotalRecordCount"] == 2 && page["Items"] == [&album]);
+    assert!(album["Type"] == "PhotoAlbum" && album["Name"] == "Trip");
+    for (item, kind, path, media_type) in
+        [(&volume, "Book", &book, "application/epub+zip"), (&photo, "Photo", &beach, "image/png")]
+    {
+        assert!(item["Type"] == kind && item["Name"] == stem(path));
+        let only = get(&format!("/Items?recursive=true&includeItemTypes={kind}"));
+        assert_eq!(only["Items"].only()["Id"], item["Id"]);
+        let detail = format!("/Items/{}", item["Id"].str());
+        assert_eq!(get(&detail)["ParentId"], item["ParentId"]);
+        // OpenAPI declares only audio/* and video/* for Download, so this skips the contract check.
+        let download = client.request("GET", format!("{detail}/Download")).send().unwrap();
+        assert!(download.status == 200 && download.headers.media_type() == media_type);
+        assert_eq!(download.body, read(path));
+    }
+    let image = format!("/Items/{photo_id}");
+    assert_eq!(client.fetch(format!("{image}/Images/Primary")).body, image_bytes);
+
+    let reader_password = secret();
+    let reader = client.post("/Users/New", json!({"Name": "Reader", "Password": reader_password}), 200).json();
+    let reader_id = reader["Id"].str();
+    let changes = json!({"EnableAllFolders": false, "EnabledFolders": [books], "EnableContentDownloading": true});
+    client.post(format!("/Users/{reader_id}/Policy"), reader["Policy"].merged(changes), 204);
+    let limited = server.login("Reader", &reader_password);
+    assert_eq!(limited.get("/Items?includeItemTypes=Photo")["TotalRecordCount"], 0);
+    assert_eq!(limited.get("/Items?includeItemTypes=Book")["TotalRecordCount"], 1);
+    let counts = limited.get("/Items/Counts");
+    assert!(counts["BookCount"] == 1 && counts["ItemCount"] == 2, "{counts}");
+    assert_eq!(get(&format!("/Items/Counts?userId={reader_id}")), counts);
+    let favorites = get(&format!("/Items/Counts?userId={reader_id}&isFavorite=true"));
+    assert!(!favorites.obj().values().any(Json::truthy), "{favorites}");
+    for user in [get("/Users/Me")["Id"].str(), &"f".repeat(32)] {
+        limited.call("GET", format!("/Items/Counts?userId={user}"), 403);
+    }
+    for suffix in ["", "/Download", "/Images/Primary"] {
+        limited.call("GET", format!("{image}{suffix}"), 404);
+    }
+    server.stop();
+
+    let server = launch.start();
+    let client = server.login("viewer", &password);
+    assert_eq!(client.get(&image)["Name"], "Beach");
+    remove(book);
+    remove(beach);
+    client.refresh();
+    client.call("GET", &image, 404);
+    assert_eq!(client.get("/Items/Counts")["BookCount"], 0);
+    assert!(client.get(format!("/Items?parentId={photos}")).items().is_empty());
+}
