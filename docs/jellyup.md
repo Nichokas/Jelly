@@ -1,6 +1,6 @@
-# Try Jelly in place of Jellyfin with jellyup
+# Try Jelly alongside Jellyfin with jellyup
 
-`scripts/jellyup` stops one local Jellyfin, runs Jelly on the same port, and starts Jellyfin again when the trial ends. Jelly uses its own database, so the trial does not read or change Jellyfin's data. It can also [run Jelly beside Jellyfin](#run-jelly-beside-jellyfin) on another port. `jellyup` needs Linux, Python 3.9 or later, and no packages outside the standard library.
+Use `scripts/jellyup beside` to try Jelly while Jellyfin keeps serving. You need Linux and Python 3.9 or later. Run the commands from the repository root as a normal user. Only `trial` and `install` ask to stop Jellyfin.
 
 ## Find your Jellyfin
 
@@ -20,19 +20,73 @@ Each line shows an instance ID and its state.
 
 `jellyup` never runs a command line that it finds. It controls an instance only with `systemctl stop`, `systemctl start`, `docker stop`, or `docker start`, followed by the unit or container name. `--json` prints the same list as JSON.
 
+## Run Jelly beside Jellyfin
+
+Jelly reads a running Jellyfin 12.4 server and writes a separate database to `<state>/jelly.db`. Choose a private state directory outside your media and Jellyfin folders. Leave `JFRS_PASSWORD` unset. [Check what the import copies](#bring-your-accounts-and-history).
+
+### Choose how to run Jelly
+
+For Docker, build the image once. Rebuild it after updating the source. The image includes FFmpeg and serves the API without a web client. You need access to the local Docker socket. Building on a larger machine and transferring the image with `docker save` and `docker load` saves memory on a small server.
+
+```bash
+docker build -t jelly:local .
+```
+
+For the native binary, install stable Rust, a C compiler, and FFmpeg with `ffprobe`. Run `cargo build --release --locked`. In the commands below, replace `--docker` with `--jelly "${CARGO_TARGET_DIR:-target}/release/jelly"`. With a container source, this runs the binary in Jellyfin's image and uses its web client.
+
+### Copy from a Jellyfin container
+
+Use the name from `jellyup detect` without the `docker:` prefix.
+
+```bash
+scripts/jellyup beside --docker --container jellyfin --state ~/jelly-beside
+```
+
+Jelly inherits the container's volumes read-only. If Jellyfin sees a film at `/data/movies/Film.mkv`, Jelly reads the same file at that path. If detection fails, pass `--media /data` with the common parent inside the container. The image must set `JELLYFIN_DATA_DIR` and `JELLYFIN_CONFIG_DIR`. Jellyfin must store its data and configuration on mounted volumes.
+
+### Copy from a packaged Jellyfin
+
+Your account needs read access to the data, configuration, and media folders. Set the absolute path to the common parent of the libraries.
+
+```bash
+export JFRS_MEDIA=/path/to/media
+scripts/jellyup beside --docker --import-from /var/lib/jellyfin /etc/jellyfin \
+	--state ~/jelly-beside
+```
+
+Docker mounts those folders read-only at their original paths. After the import, only the media mount and Jelly's writable state remain.
+
+### Connect and stop
+
+Check `curl http://127.0.0.1:8097/health` for `Healthy`. Sign in with a Jellyfin client using the same address and your existing account. Press Ctrl-C to stop Jelly. Jellyfin stays on its own port throughout.
+
+Use `--bind 127.0.0.1:8098` if port 8097 is busy. The default startup timeout is 120 seconds. Use `--start-timeout` to allow more time. Docker runs the import without a network, then starts container `jelly` on the default bridge and publishes only the requested address and port.
+
+| What | How both servers share it |
+| --- | --- |
+| Media | Both read the same files. Jelly writes no NFO files beside them, even if the shell sets `JFRS_NFO_SAVER`. Docker mounts media read-only. Keep Live TV recordings on Jellyfin. |
+| Accounts, sign-ins, history, metadata and settings | Copied from Jellyfin when `beside` starts, as listed in [Bring your accounts and history](#bring-your-accounts-and-history). Jellyfin's database is opened read-only. Jelly keeps its own in `<state>/jelly.db`, so the two never write to the same database. |
+| Server ID | Jelly takes a new one. Apps that knew both servers under one ID would treat them as one server and switch between the two addresses. Each app signs in to Jelly once, with the same password. |
+
+The copy runs once, at start. Changes made in Jellyfin later reach Jelly the next time you run `beside` with the same `--state`, by the same rules as a trial: what changed in Jelly stays, and for a title watched in both, the later watch date wins. Nothing made in Jelly is copied back to Jellyfin.
+
+Both servers scan, build previews and convert video on the same machine and disks. On a small machine, run scheduled scans and conversions in one of them at a time.
+
+Keep the `beside` state apart from any trial or install. Jelly refuses a database that already answers with Jellyfin's server ID. A trial with a `beside` state would make every app sign in again. To copy without `jellyup`, run `jelly import DATA CONFIG` with `JFRS_IMPORT_OWN_ID=1`, `JFRS_MEDIA` and `JFRS_DB` set.
+
 ## Bring your accounts and history
 
 `--import-from DATA CONFIG` copies a Jellyfin 12.4 server into Jelly before clients reach it. `DATA` holds `data/jellyfin.db` and `metadata/`. `CONFIG` holds `system.xml`. A Debian package uses `/var/lib/jellyfin` and `/etc/jellyfin`. A container uses the mounted `/config` and `/config/config`.
 
 | Copied | Notes |
 | --- | --- |
-| Server ID, sign-ins and API keys | Clients stay signed in. Scripts keep their keys. |
+| Sign-ins and API keys | Scripts keep their keys. Only a replacement copies the server ID. With `beside`, add Jelly as a separate server. |
 | Accounts | Names, passwords, permissions, settings, home screen and profile pictures |
 | Watch history | Played titles, positions, favorites, ratings and chosen tracks |
 | Metadata and artwork | Titles, descriptions, cast, one picture per type, downloaded SRT and VTT subtitles |
 | Server settings | Name, language, resume limits, Quick Connect, trickplay, x264 settings and branding |
 
-Jellyfin's files are opened read-only. The first copy runs while Jellyfin still serves. If it fails, Jellyfin is never stopped. After the stop, a second copy adds what changed. An account that Jelly already has keeps its password and permissions, and gains the sign-ins made in Jellyfin since the last copy. Sessions that ended in Jelly stay ended. A watch state that nobody changed in Jelly follows Jellyfin. If both changed, the later watch date wins.
+Jellyfin's files are opened read-only. `beside` imports once while Jellyfin keeps serving. Only a replacement runs a second import after stopping Jellyfin. An account that Jelly already has keeps its password and permissions, and gains the sign-ins made in Jellyfin since the last copy. Sessions that ended in Jelly stay ended. A watch state that nobody changed in Jelly follows Jellyfin. If both changed, the later watch date wins.
 
 `JFRS_MEDIA` must be the folder that holds the Jellyfin libraries, at the same path. Do not set `JFRS_PASSWORD`. You sign in with the accounts you already have.
 
@@ -138,38 +192,6 @@ The next `jellyup trial` with the same `--state` also restores the original befo
 - `jellyup` cannot trial a `process:<pid>` instance outside systemd and Docker. It also refuses Docker containers started with `--rm`, network mode `none` or `container:...`, and bridged containers without a fixed host port on `8096/tcp`.
 - A restore can fail. The marker stays in place for a retry. Correct the service problem and run `jellyup restore` with the same state directory.
 
-## Run Jelly beside Jellyfin
-
-`jellyup beside` copies a running Jellyfin into Jelly and serves Jelly on another port. Jellyfin is never stopped, so both servers answer at the same time with the same accounts, passwords, watch history, metadata and media. Your account must be able to read Jellyfin's data and config folders and the media.
-
-```bash
-cargo build --release --locked
-export JFRS_MEDIA=/path/to/media
-scripts/jellyup beside --jelly "${CARGO_TARGET_DIR:-target}/release/jelly" --state ~/jelly-beside \
-	--import-from /var/lib/jellyfin /etc/jellyfin --bind 127.0.0.1:8097
-```
-
-For a Jellyfin container, pass `--container` in place of `--import-from` and `JFRS_MEDIA`. The container needs the same layout as for a trial.
-
-```bash
-scripts/jellyup beside --container jellyfin --jelly "${CARGO_TARGET_DIR:-target}/release/jelly" \
-	--state ~/jelly-beside --bind 127.0.0.1:8097
-```
-
-`--bind` defaults to `127.0.0.1:8097`. Use `0.0.0.0:8097` to reach Jelly from other devices. `jellyup` refuses a port that is already in use, copies Jellyfin while it serves, waits for `/health` for up to `--start-timeout` seconds, and runs Jelly until you press Ctrl-C. If the copy fails, Jelly does not start. In Docker, Jelly runs as container `jelly` in the original's image with its volumes read-only, on the default bridge network, and publishes `--bind` to its port 8096. It does not join the original's networks, so a reverse proxy that finds Jellyfin by name keeps reaching Jellyfin.
-
-| What | How both servers share it |
-| --- | --- |
-| Media | Both read the same files. Jelly writes no NFO files beside them, even if the shell sets `JFRS_NFO_SAVER`. Live TV recordings are written into the media folder, so schedule each recording in one server only. |
-| Accounts, sign-ins, history, metadata and settings | Copied from Jellyfin when `beside` starts, as listed in [Bring your accounts and history](#bring-your-accounts-and-history). Jellyfin's database is opened read-only. Jelly keeps its own in `<state>/jelly.db`, so the two never write to the same database. |
-| Server ID | Jelly takes a new one. Apps that knew both servers under one ID would treat them as one server and switch between the two addresses. Each app signs in to Jelly once, with the same password. |
-
-The copy runs once, at start. Changes made in Jellyfin later reach Jelly the next time you run `beside` with the same `--state`, by the same rules as a trial: what changed in Jelly stays, and for a title watched in both, the later watch date wins. Nothing made in Jelly is copied back to Jellyfin.
-
-Both servers scan, build previews and convert video on the same machine and disks. On a small machine, run scheduled scans and conversions in one of them at a time.
-
-Keep the `beside` state apart from any trial or install. Jelly refuses a database that already answers with Jellyfin's server ID. A trial with a `beside` state would make every app sign in again. To copy without `jellyup`, run `jelly import DATA CONFIG` with `JFRS_IMPORT_OWN_ID=1`, `JFRS_MEDIA` and `JFRS_DB` set.
-
 ## Install Jelly in place of Jellyfin
 
 `scripts/jellyup install` configures [`scripts/systemd`](../scripts/systemd) as `jelly.service` so Jelly keeps running across reboots while returning Jellyfin if Jelly fails. Run `install` as root with `--yes-replace-jellyfin`.
@@ -217,7 +239,7 @@ Both installs ran in disposable containers with real systemd and Docker. Rehears
 scripts/jellyup report --media /path/to/media
 ```
 
-For Docker, pass the media path inside the Jelly container, as for `install`: `report` counts the library and runs the FFmpeg probes inside the `jelly` container, and reads disk, filesystem and space from the host folders Docker mounts there. Outside Docker, a `trial` or `beside` run names its binary with `--jelly` so the report can ask it for its version; after `install` the report reads `/opt/jelly/jelly`. Add `--no-size` to skip walking a large or network library. `report` prints Markdown to paste into a GitHub issue. It changes nothing and sends nothing. With `--usage`, it also reads the file that Jelly writes when [`JELLY_USAGE_FILE`](guide.md#count-requests-jelly-cannot-serve) is set and adds the counted routes, running time, peak memory and last scan time. It lists:
+For Docker, pass the media path inside the Jelly container, as for `install`: `report` counts the library and runs the FFmpeg probes inside the `jelly` container, and reads disk, filesystem and space from the host folders Docker mounts there. For `beside`, pass `--db ~/jelly-beside/jelly.db` if you used the example state directory. Outside Docker, pass `--jelly` to report the binary version. After `install` the report reads `/opt/jelly/jelly`. Add `--no-size` to skip walking a large or network library. `report` prints Markdown to paste into a GitHub issue. It changes nothing and sends nothing. With `--usage`, it also reads the file that Jelly writes when [`JELLY_USAGE_FILE`](guide.md#count-requests-jelly-cannot-serve) is set and adds the counted routes, running time, peak memory and last scan time. It lists:
 
 - **Jelly:** version, the commit of the jellyup source tree, how Jelly is installed, the container image and its limits, running time, peak memory, last scan time, and database type and size (`--db`, default `/var/lib/jelly/jelly.db`).
 - **System:** OS release, kernel, uptime, Python, cargo, rustc, FFmpeg, FFmpeg hardware acceleration methods with render or NVIDIA devices, and Docker.

@@ -32,25 +32,31 @@ Jelly is a single-binary Rust media server backed by SQLite that targets the [Je
 Measured on 2026-12-24 against Jellyfin 12.4.0 on one eight-CPU Linux host with local clients and 24-title and 44-title libraries. The servers can return different metadata. Decoding dominates warm starts, so the first decoded frame took 33 ms on Jelly and 39 ms on Jellyfin. Encoders differ, so these numbers make no transcoding claim. See the [concurrent client report](benchmarks/clients.md) and [single-instance benchmarks](benchmarks/README.md).
 
 > [!WARNING]
-> **Jelly is in Alpha.** Run it on localhost with a test library and a separate database. Never expose it to the public internet or point it at Jellyfin's database. On Linux, use [`scripts/jellyup`](docs/jellyup.md) for a reversible trial in place of Jellyfin, or run Jelly on another port beside it.
+> **Jelly is in Alpha.** Run it on localhost with a test library and a separate database. Never expose it to the public internet or point it at Jellyfin's database. On Linux, try Jelly alongside Jellyfin with [`jellyup beside`](docs/jellyup.md#run-jelly-beside-jellyfin).
 
-## Install
+## Try Jelly alongside Jellyfin
 
-`scripts/jellyup install` brings accounts, sign-ins, history, and settings to Jelly, which then takes over Jellyfin's port. Clients stay signed in, and Jellyfin comes back by itself if Jelly fails.
+Keep Jellyfin running. Jelly imports accounts, watch history, and metadata into its own database and reads the same media at the same paths. It gets a separate server ID. Sign in with your Jellyfin account at `http://127.0.0.1:8097` in a Jellyfin client.
 
-Packaged Jellyfin needs stable Rust, a C compiler, `/var/lib/jellyfin`, and `/etc/jellyfin`:
-
-```bash
-git clone https://github.com/Nichokas/Jelly && cd Jelly && cargo build --release --locked && sudo scripts/jellyup install --media /path/to/media --yes-replace-jellyfin
-```
-
-Docker Jellyfin needs git, Python 3.9 or later, Docker, and systemd, and compiles in a container:
+For a Docker container named `jellyfin`, run these commands from the repository root as a normal user with Docker access and Python 3.9 or later.
 
 ```bash
-git clone https://github.com/Nichokas/Jelly && sudo Jelly/scripts/jellyup install --container jellyfin --yes-replace-jellyfin
+docker build -t jelly:local .
+scripts/jellyup beside --docker --container jellyfin --state ~/jelly-beside
 ```
 
-Run `sudo systemctl disable --now jelly` to restore Jellyfin. In Docker, Jelly is reachable from the same places as the container it replaces, so review the Alpha warning first.
+The image includes FFmpeg and serves the API without a web client. Press Ctrl-C to stop Jelly. Run the command again to import updates. Jelly never writes changes back to Jellyfin.
+
+For a packaged Jellyfin, set the folder that contains your libraries and choose the native binary or [the Docker image](docs/jellyup.md#run-jelly-beside-jellyfin).
+
+```bash
+cargo build --release --locked
+export JFRS_MEDIA=/path/to/media
+scripts/jellyup beside --jelly "${CARGO_TARGET_DIR:-target}/release/jelly" \
+	--import-from /var/lib/jellyfin /etc/jellyfin --state ~/jelly-beside
+```
+
+## Run Jelly with a new account
 
 To run by hand on Linux instead, install stable Rust, a C compiler, and FFmpeg with `ffprobe`. Start Jelly on loopback:
 
@@ -60,7 +66,7 @@ read -rsp 'Password: ' JFRS_PASSWORD; echo
 JFRS_MEDIA=/path/to/media JFRS_DB="$HOME/jelly.db" JFRS_BIND=127.0.0.1:8097 JFRS_PASSWORD="$JFRS_PASSWORD" ./target/release/jelly
 ```
 
-See the [setup guide](docs/guide.md) for variables and [the jellyup guide](docs/jellyup.md) for trials and for running Jelly beside Jellyfin.
+See the [setup guide](docs/guide.md) for variables and [the jellyup guide](docs/jellyup.md) for the import limits and other commands.
 
 ## What works and what does not
 
