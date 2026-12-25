@@ -186,6 +186,16 @@ impl Server {
                 .any(|task| task["Key"] == "RefreshLibrary" && task["State"] != "Idle" && task["State"] != "Cancelled");
             count("MovieCount") >= 4 && count("EpisodeCount") >= 3 && count("SongCount") >= 3 && !scanning
         });
+        // A first scan can look at an artist before its songs have a genre. A refresh of the artist
+        // gives it the genres that a second scan would.
+        for artist in server.rows("/Artists") {
+            let id = artist["Id"].str();
+            done(&server, "POST", &format!("/Items/{id}/Refresh?metadataRefreshMode=FullRefresh"), None);
+            wait_until(secs(30), "the genres of an artist", || {
+                let detail = decode(&server.request("GET", &format!("/Items/{id}"), None).unwrap());
+                detail["GenreItems"].truthy()
+            });
+        }
         server
     }
 

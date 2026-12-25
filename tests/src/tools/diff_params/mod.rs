@@ -178,6 +178,10 @@ pub fn main(arguments: Vec<String>) -> ExitCode {
         remove_dir(&root);
     }
     let media = media::library(&mkdir(&root));
+    // Jellyfin starts to list a music genre among the video genres once a case asks for it by name.
+    // A film of that genre gives both servers the same list from the start.
+    let film = media.join("movies/Beta Crossing (2020).nfo");
+    write(&film, read_text(&film).replace("<studio>", "<genre>Soundtrack</genre><studio>"));
     let started = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     let providers = servers::loopback_providers();
     servers::seed_poster(&root);
