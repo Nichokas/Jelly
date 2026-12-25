@@ -34,6 +34,11 @@ body:
     validations:
       required: true
   - type: textarea
+    id: error
+    attributes:
+      label: Error message shown by the client (if any)
+      render: text
+  - type: textarea
     id: report
     attributes:
       label: Output of `jellyup report`
