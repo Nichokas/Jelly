@@ -1,6 +1,6 @@
 # Jelly on a small server with a hard disk
 
-[`scripts/lowspec.py`](../scripts/lowspec.py) compares two Jelly builds on a simulated small server. Each build gets 256 MB of memory without swap, half a processor core, and its own [simulated 5400 rpm disk](../scripts/slow_disk.py). The disk charges every request for the seek, the wait for the platter and a transfer at 110 MB/s. It reads about 76 small files per second. The library, the database and new files are all on that disk.
+[`cargo e2e lowspec`](../tests/src/tools/lowspec.rs) compares two Jelly builds on a simulated small server. Each build gets 256 MB of memory without swap, half a processor core, and its own [simulated 5400 rpm disk](../tests/src/tools/slow_disk.rs). The disk charges every request for the seek, the wait for the platter and a transfer at 110 MB/s. It reads about 76 small files per second. The library, the database and new files are all on that disk.
 
 The library has 800 films, 1,200 episodes and 800 songs. Its files are scattered over the disk, as in a library that grew over the years. Nothing is cached when a run starts.
 
@@ -31,10 +31,10 @@ Medians and ranges of 5 rounds against [commit 2660502](https://github.com/Nicho
 You need Linux with the `nbd` driver and cgroup v2, FFmpeg, passwordless `sudo`, and 10 GB of free disk space.
 
 ```bash
-python3 scripts/lowspec.py up
-python3 scripts/lowspec.py seed /path/to/older/jelly
-python3 scripts/lowspec.py run --rounds 5 old=/path/to/older/jelly new=/path/to/newer/jelly
-python3 scripts/lowspec.py down
+cargo e2e lowspec up
+cargo e2e lowspec seed /path/to/older/jelly
+cargo e2e lowspec run --rounds 5 old=/path/to/older/jelly new=/path/to/newer/jelly
+cargo e2e lowspec down
 ```
 
 `up` attaches `/dev/nbd14` and `/dev/nbd15` and refuses a device that is in use. `seed` scans the library once, so that a run measures a restart and not a first start. A round takes about a minute. Both builds run at the same time and swap disks every round.

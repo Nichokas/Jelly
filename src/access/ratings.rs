@@ -1,6 +1,6 @@
 //! Parental rating scores as Jellyfin 12.4 computes them. `ratings.json` flattens the US catalog
 //! and then every country table embedded in the 12.4.0 server, in country code order, keeping the
-//! first score for each name. `scripts/extract_ratings.py` regenerates it.
+//! first score for each name. `cargo e2e extract-ratings` regenerates it.
 
 use std::{collections::HashMap, sync::LazyLock};
 

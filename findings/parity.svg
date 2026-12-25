@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460.8 154.8" width="921.6" height="309.6" font-family="'STIX Two Text', STIXGeneral, 'Times New Roman', Times, 'Liberation Serif', serif" fill="black">
+<defs><pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="black" stroke-width="1"/></pattern></defs>
+<rect width="100%" height="100%" fill="white"/>
+<text x="125.00" y="17.00" font-size="9" text-anchor="middle">(a)  Matching responses (%)</text>
+<line x1="28.00" y1="122.00" x2="222.00" y2="122.00" stroke="#dedede" stroke-width="0.5"/>
+<line x1="25.50" y1="122.00" x2="28.00" y2="122.00" stroke="black" stroke-width="0.6"/>
+<text x="23.00" y="124.60" font-size="8" text-anchor="end">0</text>
+<line x1="28.00" y1="102.20" x2="222.00" y2="102.20" stroke="#dedede" stroke-width="0.5"/>
+<line x1="25.50" y1="102.20" x2="28.00" y2="102.20" stroke="black" stroke-width="0.6"/>
+<text x="23.00" y="104.80" font-size="8" text-anchor="end">20</text>
+<line x1="28.00" y1="82.40" x2="222.00" y2="82.40" stroke="#dedede" stroke-width="0.5"/>
+<line x1="25.50" y1="82.40" x2="28.00" y2="82.40" stroke="black" stroke-width="0.6"/>
+<text x="23.00" y="85.00" font-size="8" text-anchor="end">40</text>
+<line x1="28.00" y1="62.60" x2="222.00" y2="62.60" stroke="#dedede" stroke-width="0.5"/>
+<line x1="25.50" y1="62.60" x2="28.00" y2="62.60" stroke="black" stroke-width="0.6"/>
+<text x="23.00" y="65.20" font-size="8" text-anchor="end">60</text>
+<line x1="28.00" y1="42.80" x2="222.00" y2="42.80" stroke="#dedede" stroke-width="0.5"/>
+<line x1="25.50" y1="42.80" x2="28.00" y2="42.80" stroke="black" stroke-width="0.6"/>
+<text x="23.00" y="45.40" font-size="8" text-anchor="end">80</text>
+<line x1="28.00" y1="23.00" x2="222.00" y2="23.00" stroke="#dedede" stroke-width="0.5"/>
+<line x1="25.50" y1="23.00" x2="28.00" y2="23.00" stroke="black" stroke-width="0.6"/>
+<text x="23.00" y="25.60" font-size="8" text-anchor="end">100</text>
+<line x1="28.00" y1="23.00" x2="28.00" y2="122.00" stroke="black" stroke-width="0.7"/>
+<line x1="28.00" y1="122.00" x2="222.00" y2="122.00" stroke="black" stroke-width="0.7"/>
+<polyline points="33.76,92.19 43.37,51.90 52.97,51.22 62.57,51.18 72.18,50.83 81.78,46.47 91.39,40.34 100.99,39.27 110.59,38.00 120.20,37.92 129.80,37.29 139.41,37.09 149.01,35.27 158.61,35.19 168.22,35.15 177.82,34.95 187.43,34.91 197.03,34.95 206.63,33.57 216.24,33.31" fill="none" stroke="#D9581F" stroke-width="1.3"/>
+<circle cx="33.76" cy="92.19" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="43.37" cy="51.90" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="52.97" cy="51.22" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="62.57" cy="51.18" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="72.18" cy="50.83" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="81.78" cy="46.47" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="91.39" cy="40.34" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="100.99" cy="39.27" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="110.59" cy="38.00" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="120.20" cy="37.92" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="129.80" cy="37.29" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="139.41" cy="37.09" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="149.01" cy="35.27" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="158.61" cy="35.19" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="168.22" cy="35.15" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="177.82" cy="34.95" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="187.43" cy="34.91" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="197.03" cy="34.95" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="206.63" cy="33.57" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<circle cx="216.24" cy="33.31" r="1.9" fill="#D9581F" stroke="black" stroke-width=".45"/>
+<text x="33.76" y="103.19" font-size="7" text-anchor="start">30.11%</text>
+<text x="216.24" y="28.31" font-size="7" text-anchor="end">89.59%</text>
+<text x="359.00" y="17.00" font-size="9" text-anchor="middle">(b)  Unexplained differences</text>
+<line x1="262.00" y1="122.00" x2="456.00" y2="122.00" stroke="#dedede" stroke-width="0.5"/>
+<line x1="259.50" y1="122.00" x2="262.00" y2="122.00" stroke="black" stroke-width="0.6"/>
+<text x="257.00" y="124.60" font-size="8" text-anchor="end">10</text>
+<line x1="262.00" y1="83.22" x2="456.00" y2="83.22" stroke="#dedede" stroke-width="0.5"/>
+<line x1="259.50" y1="83.22" x2="262.00" y2="83.22" stroke="black" stroke-width="0.6"/>
+<text x="257.00" y="85.82" font-size="8" text-anchor="end">100</text>
+<line x1="262.00" y1="44.44" x2="456.00" y2="44.44" stroke="#dedede" stroke-width="0.5"/>
+<line x1="259.50" y1="44.44" x2="262.00" y2="44.44" stroke="black" stroke-width="0.6"/>
+<text x="257.00" y="47.04" font-size="8" text-anchor="end">1,000</text>
+<line x1="262.00" y1="23.00" x2="262.00" y2="122.00" stroke="black" stroke-width="0.7"/>
+<line x1="262.00" y1="122.00" x2="456.00" y2="122.00" stroke="black" stroke-width="0.7"/>
+<text x="33.76" y="131.50" font-size="8" text-anchor="middle">1</text>
+<text x="267.76" y="131.50" font-size="8" text-anchor="middle">1</text>
+<rect x="264.50" y="37.74" width="6.53" height="84.26" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="264.50" y="37.74" width="6.53" height="84.26" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="274.10" y="62.71" width="6.53" height="59.29" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="274.10" y="62.71" width="6.53" height="59.29" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="283.70" y="63.58" width="6.53" height="58.42" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="283.70" y="63.58" width="6.53" height="58.42" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<text x="62.57" y="131.50" font-size="8" text-anchor="middle">4</text>
+<text x="296.57" y="131.50" font-size="8" text-anchor="middle">4</text>
+<rect x="293.31" y="63.63" width="6.53" height="58.37" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="293.31" y="63.63" width="6.53" height="58.37" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="302.91" y="64.11" width="6.53" height="57.89" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="302.91" y="64.11" width="6.53" height="57.89" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="312.52" y="71.46" width="6.53" height="50.54" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="312.52" y="71.46" width="6.53" height="50.54" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<text x="91.39" y="131.50" font-size="8" text-anchor="middle">7</text>
+<text x="325.39" y="131.50" font-size="8" text-anchor="middle">7</text>
+<rect x="322.12" y="80.01" width="6.53" height="41.99" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="322.12" y="80.01" width="6.53" height="41.99" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="331.72" y="84.26" width="6.53" height="37.74" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="331.72" y="84.26" width="6.53" height="37.74" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="341.33" y="90.74" width="6.53" height="31.26" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="341.33" y="90.74" width="6.53" height="31.26" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<text x="120.20" y="131.50" font-size="8" text-anchor="middle">10</text>
+<text x="354.20" y="131.50" font-size="8" text-anchor="middle">10</text>
+<rect x="350.93" y="91.27" width="6.53" height="30.73" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="350.93" y="91.27" width="6.53" height="30.73" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="360.54" y="84.26" width="6.53" height="37.74" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="360.54" y="84.26" width="6.53" height="37.74" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="370.14" y="85.18" width="6.53" height="36.82" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="370.14" y="85.18" width="6.53" height="36.82" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<text x="149.01" y="131.50" font-size="8" text-anchor="middle">13</text>
+<text x="383.01" y="131.50" font-size="8" text-anchor="middle">13</text>
+<rect x="379.74" y="96.67" width="6.53" height="25.33" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="379.74" y="96.67" width="6.53" height="25.33" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="389.35" y="97.43" width="6.53" height="24.57" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="389.35" y="97.43" width="6.53" height="24.57" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="398.95" y="97.43" width="6.53" height="24.57" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="398.95" y="97.43" width="6.53" height="24.57" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<text x="177.82" y="131.50" font-size="8" text-anchor="middle">16</text>
+<text x="411.82" y="131.50" font-size="8" text-anchor="middle">16</text>
+<rect x="408.56" y="99.52" width="6.53" height="22.48" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="408.56" y="99.52" width="6.53" height="22.48" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="418.16" y="99.52" width="6.53" height="22.48" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="418.16" y="99.52" width="6.53" height="22.48" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<rect x="427.76" y="99.52" width="6.53" height="22.48" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="427.76" y="99.52" width="6.53" height="22.48" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<text x="206.63" y="131.50" font-size="8" text-anchor="middle">19</text>
+<text x="440.63" y="131.50" font-size="8" text-anchor="middle">19</text>
+<text x="440.63" y="120.00" font-size="6.7" text-anchor="middle">0</text>
+<text x="450.24" y="120.00" font-size="6.7" text-anchor="middle">0</text>
+<text x="125.00" y="143.00" font-size="8" text-anchor="middle">Run</text>
+<text x="359.00" y="143.00" font-size="8" text-anchor="middle">Run</text>
+</svg>
