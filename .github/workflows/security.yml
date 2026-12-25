@@ -32,6 +32,10 @@ jobs:
         with:
           languages: rust
           build-mode: none
+          # The tests sign in to temporary local servers with made-up passwords, and print what failed.
+          config: |
+            paths-ignore:
+              - tests
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: rust
