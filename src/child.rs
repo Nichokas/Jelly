@@ -63,9 +63,15 @@ mod tests {
     #[tokio::test]
     async fn background_work_has_a_lower_priority() {
         // Without arguments, `nice` prints its own priority.
-        let mut command = Command::new("nice");
-        background(&mut command);
-        let output = command.output().await.unwrap();
-        assert_eq!(output.stdout.trim_ascii(), b"10");
+        async fn priority(mut command: Command) -> i32 {
+            let output = command.output().await.unwrap();
+            let text = String::from_utf8(output.stdout).unwrap();
+            text.trim().parse().unwrap()
+        }
+        let mut lowered = Command::new("nice");
+        background(&mut lowered);
+        // The tests themselves may run at a low priority, and 19 is the lowest.
+        let own = priority(Command::new("nice")).await;
+        assert_eq!(priority(lowered).await, (own + 10).min(19));
     }
 }
