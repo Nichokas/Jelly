@@ -567,7 +567,8 @@ def filter_rows(params):
             joined = search_key(row.name.replace('-', '').replace("'", '').replace('’', ''))
             if key not in search_key(row.name) and key not in joined:
                 continue
-        lowered = row.name.lower()
+        # Jellyfin 12.4 cuts the alphabet by sort name.
+        lowered = sort_value(row, 'SortName').lower()
         if starts_or_greater and lowered < starts_or_greater:
             continue
         if less_than and not lowered < less_than:

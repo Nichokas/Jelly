@@ -31,23 +31,24 @@ TITLES = [
     'A 星港',
 ]
 
+# Jellyfin 12.4 writes every script in Latin letters to sort it.
 SORTED_TITLES = [
+    '１２３４',
     'The Áncora',
     CAFE_NFD,
+    DESERET_UPPER,
     'An Éclair',
     'Éperdument',
     'İstanbul',
     'L’été',
     'Moon-Light',
     'Moonlight',
-    'Straße',
     'Σίσυφος',
-    'The 中文星海灯',
-    '星の海',
-    '星海灯塔',
+    'Straße',
     'A 星港',
-    '１２３４',
-    DESERET_UPPER,
+    '星海灯塔',
+    '星の海',
+    'The 中文星海灯',
 ]
 
 SEARCH_CASES = [
@@ -69,7 +70,7 @@ SEARCH_CASES = [
     (DESERET_LOWER, [DESERET_UPPER]),
     ('文星海', ['The 中文星海灯']),
     ('星海灯', ['星海灯塔', 'The 中文星海灯']),
-    ('海灯', ['The 中文星海灯', '星海灯塔']),
+    ('海灯', ['星海灯塔', 'The 中文星海灯']),
     ('２３４', ['１２３４']),
     ('xyzzy', []),
     ('***', SORTED_TITLES),
@@ -151,7 +152,7 @@ def run(check, directory):
         expect_page('first NFO ASCII search', ['The Ångström Reel'], searchTerm='angstrom reel')
         expect_page('first NFO decomposed search', ['The Ångström Reel'], searchTerm=ANGSTROM_NFD)
         expect_page('first NFO old search', [], searchTerm='nfo target')
-        expect('first NFO sort position', names(get_items())[:2], ['The Áncora', 'The Ångström Reel'])
+        expect('first NFO sort position', names(get_items())[1:3], ['The Áncora', 'The Ångström Reel'])
 
         nfo.write_text('<movie><title>' + CAFE_NIGHT_NFD + '</title></movie>', encoding='utf-8')
         refresh()
@@ -160,8 +161,8 @@ def run(check, directory):
         expect('second NFO edit name', detail['Name'], CAFE_NIGHT_NFD)
         expect_page('second NFO normalized search', [CAFE_NIGHT_NFD], searchTerm='cafe 星夜')
         expect_page('second NFO old search', [], searchTerm='angstrom')
-        expect('second NFO sort position', names(get_items())[:4],
-               ['The Áncora', CAFE_NFD, CAFE_NIGHT_NFD, 'An Éclair'])
+        expect('second NFO sort position', names(get_items())[1:5],
+               ['The Áncora', CAFE_NFD, CAFE_NIGHT_NFD, DESERET_UPPER])
 
         assert len(CAFE_NIGHT_NFD.encode()) == len(CAFE_DAY_NFD.encode())
         before = nfo.stat()
@@ -182,9 +183,8 @@ def run(check, directory):
         expect_page('removed NFO fallback search', ['NFO target'], searchTerm='nfo target')
         expect_page('removed NFO old search', [], searchTerm='cafe 星夜')
         fallback_order = [
-            'The Áncora', CAFE_NFD, 'An Éclair', 'Éperdument', 'İstanbul', 'L’été',
-            'Moon-Light', 'Moonlight', 'NFO target', 'Straße', 'Σίσυφος', 'The 中文星海灯',
-            '星の海', '星海灯塔', 'A 星港', '１２３４', DESERET_UPPER,
+            '１２３４', 'The Áncora', CAFE_NFD, DESERET_UPPER, 'An Éclair', 'Éperdument', 'İstanbul', 'L’été',
+            'Moon-Light', 'Moonlight', 'NFO target', 'Σίσυφος', 'Straße', 'A 星港', '星海灯塔', '星の海', 'The 中文星海灯',
         ]
         expect_page('removed NFO sort', fallback_order)
 

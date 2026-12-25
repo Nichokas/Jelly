@@ -86,20 +86,20 @@ def run(check, directory):
 
         by_name = {item['Name']: item for item in items}
         for name in EQUIVALENT:
-            assert by_name[name]['StartDate'] == '2099-01-12T18:00:00Z', by_name[name]
-            assert by_name[name]['EndDate'] == '2099-01-12T19:00:00Z', by_name[name]
+            assert by_name[name]['StartDate'] == '2099-01-12T18:00:00.0000000Z', by_name[name]
+            assert by_name[name]['EndDate'] == '2099-01-12T19:00:00.0000000Z', by_name[name]
 
         east = by_name['East Midnight']
         assert (east['StartDate'], east['EndDate']) == (
-            '2099-01-12T22:00:00Z', '2099-01-12T23:00:00Z'), east
+            '2099-01-12T22:00:00.0000000Z', '2099-01-12T23:00:00.0000000Z'), east
         west = by_name['West Midnight']
         assert (west['StartDate'], west['EndDate']) == (
-            '2099-01-13T03:30:00Z', '2099-01-13T04:30:00Z'), west
+            '2099-01-13T03:30:00.0000000Z', '2099-01-13T04:30:00.0000000Z'), west
         crossing = by_name['Cross Midnight']
         assert (crossing['StartDate'], crossing['EndDate']) == (
-            '2099-01-12T23:30:00Z', '2099-01-13T00:30:00Z'), crossing
+            '2099-01-12T23:30:00.0000000Z', '2099-01-13T00:30:00.0000000Z'), crossing
         midnight = by_name['UTC Midnight']
-        assert midnight['StartDate'] == '2099-01-13T00:00:00Z', midnight
+        assert midnight['StartDate'] == '2099-01-13T00:00:00.0000000Z', midnight
         unstopped = by_name['Unstopped Evening']
         assert unstopped['EndDate'] == midnight['StartDate'], unstopped
 

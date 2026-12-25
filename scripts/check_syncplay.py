@@ -76,7 +76,7 @@ def run(check, directory):
         expect(a, ['GroupDoesNotExist'])
         get(f'/SyncPlay/{uuid4()}', status=404)
         get('/SyncPlay/not-a-guid', status=404)
-        call(a, '/SyncPlay/Bogus', status=404)
+        call(a, '/SyncPlay/Bogus', status=405)
         call(a, '/SyncPlay/New', {'GroupName': 'x' * 201}, status=400)
         call(a, '/SyncPlay/Seek', {'PositionTicks': 'soon'}, status=400)
         call(a, '/SyncPlay/SetRepeatMode', {'Mode': 'Forever'}, status=400)

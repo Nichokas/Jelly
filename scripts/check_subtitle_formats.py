@@ -152,8 +152,9 @@ def run(check, directory):
         for path in (f'/Videos/{disc}/{disc}/Subtitles/2/Stream.vtt', f'/Videos/{sidecar}/{sidecar}/Subtitles/0/Stream.vtt'):
             text = fetch(path)[1].decode()
             assert '00:00:00.500 --> 00:00:01.500' in text and 'open, late' in text and '\\pos' not in text, text
-        for resource in ('2/Stream.pgssub', '3/Stream.ass', '3/Stream.vtt', '1/Stream.pgssub', '9/Stream.ass'):
-            fetch(f'/Videos/{disc}/{disc}/Subtitles/{resource}', status=404)
+        # Jellyfin 12.4 answers 400 to a conversion it cannot make.
+        for resource, status in (('2/Stream.pgssub', 400), ('3/Stream.ass', 400), ('3/Stream.vtt', 400), ('9/Stream.ass', 404)):
+            fetch(f'/Videos/{disc}/{disc}/Subtitles/{resource}', status=status)
     print('PASS: original ASS and PGS subtitles, ASS sidecars and text fallback')
 
 

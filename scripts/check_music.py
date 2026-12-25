@@ -335,7 +335,9 @@ def run(check, directory):
                 if codec == 'opus':
                     assert stream['sample_rate'] == '48000'
                     get(url + '&maxAudioSampleRate=24000', status=406)
-            for option in ['transcodingProtocol=hls', 'audioCodec=unavailable', 'maxStreamingBitrate=1000',
+            headers, _ = get(universal + '?container=mp3&transcodingProtocol=hls')
+            assert headers.get_content_type() == 'application/vnd.apple.mpegurl'
+            for option in ['audioCodec=unavailable', 'maxStreamingBitrate=1000',
                            'maxAudioChannels=0', 'maxAudioSampleRate=1000', 'startTimeTicks=20000000']:
                 get(universal + '?container=mp3&' + option, status=406)
         print('PASS: direct and transcoded audio, fallback formats, bitrate, sample rate and seeking')

@@ -15,7 +15,7 @@ use axum::{
     routing::get,
 };
 use cap_std::fs::Dir;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
@@ -176,9 +176,7 @@ struct Dvr {
 }
 
 fn iso(seconds: i64) -> String {
-    DateTime::from_timestamp(seconds, 0)
-        .unwrap_or_default()
-        .to_rfc3339_opts(SecondsFormat::Secs, true)
+    crate::catalog::dto::date(DateTime::from_timestamp(seconds, 0).unwrap_or_default())
 }
 
 fn stream_url(id: &str) -> String {

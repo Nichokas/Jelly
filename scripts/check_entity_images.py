@@ -111,7 +111,6 @@ def run(check, directory):
             url('Persons', 'Ada Lovelace', 'Primary', 1),       # index past the images
             url('Persons', 'Ada Lovelace', 'Backdrop', 2),
             url('Persons', 'Ada Lovelace', 'Disc'),             # unsupported type
-            url('Persons', 'Ada Lovelace', 'Unknown'),
             url('Persons', 'Ada Lovelace', 'Primary', -1),
             url('Studios', 'Acme Films', 'Primary'),
             url('Genres', 'Noir', 'Primary'),                   # symlinked folder
@@ -126,6 +125,7 @@ def run(check, directory):
         ]
         for path in missing:
             get(path, status=404)
+        get(url('Persons', 'Ada Lovelace', 'Unknown'), status=400)
         assert check.request(address, url('Persons', 'Ada Lovelace', 'Primary'))[1] == person
 
         # Replacing, adding and removing files takes effect without a library refresh.

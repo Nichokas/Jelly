@@ -36,10 +36,10 @@ def run(check, directory):
             assert view['UserData']['ItemId'] == views[name] and view['CanDelete'] is False and view['Tags'] == []
         counts = get('/Items/Counts')
         assert counts['BookCount'] == 1 and counts['ItemCount'] == 5, counts
-        volume, = get('/Items?parentId=' + views['Books'])['Items']
-        album, = get('/Items?parentId=' + views['Photos'])['Items']
-        photo, = get('/Items?parentId=' + album['Id'])['Items']
-        scope = '/Items?parentId=' + views['Photos'] + '&recursive=true'
+        volume, = get('/Items?fields=ParentId&parentId=' + views['Books'])['Items']
+        album, = get('/Items?fields=ParentId&parentId=' + views['Photos'])['Items']
+        photo, = get('/Items?fields=ParentId&parentId=' + album['Id'])['Items']
+        scope = '/Items?fields=ParentId&parentId=' + views['Photos'] + '&recursive=true'
         assert get(scope + '&ids=' + photo['Id'])['Items'] == [photo]
         assert get(scope + '&excludeItemIds=' + photo['Id'])['Items'] == [album]
         page = get(scope + '&limit=1&startIndex=1')

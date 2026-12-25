@@ -1691,6 +1691,10 @@ impl Browse {
                 .into();
             }
             "criticrating" => "metadata.summary->>'CriticRating'",
+            // Jellyfin puts folders first when it lists one folder and last everywhere else.
+            "isfolder" if !self.recursive && !self.parent_id.is_empty() && self.ids.is_empty() => {
+                "entry.kind IN ('Movie','Video','Trailer','Audio','Episode','Photo','Book')"
+            }
             "isfolder" => {
                 "entry.kind NOT IN ('Movie','Video','Trailer','Audio','Episode','Photo','Book')"
             }

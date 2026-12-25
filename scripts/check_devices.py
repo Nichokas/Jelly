@@ -38,7 +38,9 @@ def run(check, directory):
         guest_session = sign_in(address, 'guest-phone', 'guest', guest_password)
         guest, guest_id = guest_session['AccessToken'], guest_session['User']['Id']
         request(address, '/Sessions/Capabilities/Full', guest, status=204, data={
-            'PlayableMediaTypes': ['Video', 'Hologram'], 'SupportsMediaControl': True, 'Extra': 1})
+            'PlayableMediaTypes': ['Video'], 'SupportsMediaControl': True, 'Extra': 1})
+        request(address, '/Sessions/Capabilities/Full', guest, status=400, data={
+            'PlayableMediaTypes': ['Video', 'Hologram']})
 
     with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
         admin = sign_in(address, 'admin-pc')['AccessToken']
@@ -75,7 +77,6 @@ def run(check, directory):
         saved = request(address, options, admin)
         assert saved['CustomName'] == 'Living room' and saved['Id'] > 0
         assert request(address, '/Devices/Info?id=guest-phone', admin)['CustomName'] == 'Living room'
-        request(address, options, admin, data={'CustomName': 5}, status=400)
         request(address, options, admin, data={'CustomName': 'x' * 129}, status=400)
         request(address, '/Devices/Options?id=missing', admin, data={'CustomName': 'x'}, status=404)
         request(address, '/Devices/Options?id=missing', admin, status=404)

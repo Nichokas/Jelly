@@ -59,7 +59,7 @@ def run(check, directory):
         assert set(ids) == set(films), ids
         for path in ('/Movies/Recommendations', '/Shows/Upcoming'):
             check.request(address, path, status=401)
-            get(path + '?userId=' + uuid4().hex, status=404)
+            get(path + '?userId=' + uuid4().hex, status=403)
         get('/Movies/Recommendations?itemLimit=-1', status=400)
         assert get('/Movies/Recommendations') == [], 'no history means no recommendations'
 
@@ -132,7 +132,7 @@ def run(check, directory):
         other = check.login(address, password, 'other')
         assert check.request(address, '/Movies/Recommendations', other) == []
         assert check.request(address, '/Movies/Recommendations', token) != []
-        check.request(address, '/Movies/Recommendations?userId=' + user, other, status=404)
+        check.request(address, '/Movies/Recommendations?userId=' + user, other, status=403)
         upcoming = check.request(address, '/Shows/Upcoming', other)['Items']
         assert [row['Name'] for row in upcoming] == dated
         assert not upcoming[1]['UserData']['IsFavorite']
