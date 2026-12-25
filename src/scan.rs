@@ -772,9 +772,9 @@ pub async fn scan_with_reset(
 
 async fn timed(scan: impl Future<Output = anyhow::Result<Stats>>) -> anyhow::Result<Stats> {
     let started = std::time::Instant::now();
-    let stats = scan.await?;
-    crate::diagnostics::usage::scan_finished(started.elapsed());
-    Ok(stats)
+    let stats = scan.await;
+    crate::diagnostics::usage::scan_finished(started.elapsed(), stats.is_err());
+    stats
 }
 
 async fn scan_holding(

@@ -36,6 +36,7 @@ pub(crate) struct Usage {
 struct State {
     counts: BTreeMap<Key, u64>,
     last_scan_seconds: Option<f64>,
+    last_scan_failed: bool,
     dirty: bool,
 }
 
@@ -67,10 +68,11 @@ pub(crate) fn install() -> anyhow::Result<Option<Arc<Usage>>> {
     Ok(Some(usage))
 }
 
-pub(crate) fn scan_finished(elapsed: Duration) {
+pub(crate) fn scan_finished(elapsed: Duration, failed: bool) {
     if let Some(usage) = USAGE.get() {
         let mut state = usage.state.lock().unwrap_or_else(|e| e.into_inner());
         state.last_scan_seconds = Some((elapsed.as_secs_f64() * 10.0).round() / 10.0);
+        state.last_scan_failed = failed;
         state.dirty = true;
     }
 }
@@ -131,8 +133,13 @@ impl Usage {
     fn publish(&self, snapshot: &Value) -> io::Result<()> {
         use io::Write;
         let temporary = self.path.with_extension("tmp");
+        // A file left there, or a symlink planted there, would keep its own mode or target.
+        match fs::remove_file(&temporary) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
         let mut options = fs::File::options();
-        options.create(true).truncate(true).write(true);
+        options.create_new(true).write(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -163,6 +170,7 @@ fn snapshot(started: &str, state: &State) -> Value {
         "updated": chrono::Utc::now().to_rfc3339(),
         "peak_rss_kib": peak_rss_kib(),
         "last_scan_seconds": state.last_scan_seconds,
+        "last_scan_failed": state.last_scan_failed,
         "routes": routes,
     })
 }

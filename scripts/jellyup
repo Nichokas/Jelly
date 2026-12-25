@@ -938,9 +938,15 @@ def cell(value):
     return str(value).replace('|', '\\|').replace('\n', ' ')
 
 
+def code(value):
+    """Client names come from any request, so they print as code, where Markdown makes no links."""
+    return f"`{cell(value).replace('`', '')}`"
+
+
 def report(args):
     usage = json.loads(Path(args.usage).read_text())
     rss, scan = usage.get('peak_rss_kib'), usage.get('last_scan_seconds')
+    docker = probe(install_method).startswith('Docker')
     memory = probe(meminfo) if platform.system() == 'Linux' else {}
     memory = memory if isinstance(memory, dict) else {}
     try:
@@ -956,7 +962,8 @@ def report(args):
             ('Running since', usage.get('started', 'unknown')),
             ('Counted until', usage.get('updated', 'unknown')),
             ('Peak memory', 'unknown' if rss is None else size(rss * 1024)),
-            ('Last scan', 'unknown' if scan is None else f'{scan} s'),
+            ('Last scan', 'unknown' if scan is None else
+             f"{scan} s{', failed' if usage.get('last_scan_failed') else ''}"),
             ('Database', probe(lambda: database(args.db)) if args.db else 'unknown'),
         ],
         'System': [
@@ -976,7 +983,8 @@ def report(args):
             ('Level or features', probe(cpu_level)),
             ('Threads', f'{os.cpu_count()}, {usable} usable'),
             ('Load (1, 5, 15 min)', probe(lambda: ', '.join(f'{x:.2f}' for x in os.getloadavg()))),
-            ('cgroup CPU limit', probe(lambda: cgroup('cpu.max'))),
+            # In Docker this process runs on the host; the Container row holds Jelly's limits.
+            ('cgroup CPU limit', 'see Container' if docker else probe(lambda: cgroup('cpu.max'))),
         ],
         'Memory': [
             ('Total', probe(total_ram)),
@@ -985,13 +993,13 @@ def report(args):
             ('Swap', f"{size(memory['SwapFree'])} free of {size(memory['SwapTotal'])}"
                      if 'SwapTotal' in memory else 'unknown'),
             ('zram', probe(zram)),
-            ('cgroup memory limit', probe(lambda: size(int(cgroup('memory.max'))))),
+            ('cgroup memory limit', 'see Container' if docker else probe(lambda: size(int(cgroup('memory.max'))))),
         ],
         'Library storage': [
             ('Disk', probe(lambda: disk_kind(args.media))),
             ('Filesystem', probe(lambda: mount(args.media))),
             ('Network mount', probe(lambda: 'yes' if mount(args.media) in NETWORK_FILESYSTEMS else 'no')),
-            ('Size', probe(lambda: library_size(args.media))),
+            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(args.media))),
             ('Space', probe(lambda: free_space(args.media))),
         ],
     }
@@ -1003,7 +1011,7 @@ def report(args):
     routes = sorted(usage.get('routes', []), key=lambda r: -r['count'])
     if routes:
         lines += ['| Route | Client | Status | Count |', '| --- | --- | ---: | ---: |']
-        lines += [f'| `{cell(r["route"])}` | {cell(r["client"])} | {r["status"]} | {r["count"]} |' for r in routes]
+        lines += [f'| {code(r["route"])} | {code(r["client"])} | {r["status"]} | {r["count"]} |' for r in routes]
     else:
         lines.append('None.')
     print('\n'.join(lines))
@@ -1054,7 +1062,10 @@ def main():
     install_command.add_argument('--root', type=Path, default=Path('/'), help=argparse.SUPPRESS)
     report_command = commands.add_parser('report', help='print the usage report for a GitHub issue (read-only)')
     report_command.add_argument('--usage', required=True, help='the JELLY_USAGE_FILE that Jelly writes')
-    report_command.add_argument('--media', required=True, help='the media folder Jelly serves')
+    report_command.add_argument('--media', required=True,
+                                help='the media folder on this machine; for Docker, the host folder mounted into Jelly')
+    report_command.add_argument('--no-size', action='store_true',
+                                help='skip walking the library, which reads every file entry')
     report_command.add_argument('--db', help='the Jelly database, /var/lib/jelly/jelly.db after jellyup install',
                                 default='/var/lib/jelly/jelly.db')
     wait_command = commands.add_parser('wait')

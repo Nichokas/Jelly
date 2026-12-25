@@ -34,19 +34,21 @@ def run(check, directory):
             raise AssertionError('Server did not shut down')
     assert usage.stat().st_mode & 0o077 == 0
     text = usage.read_text()
-    for private in (missing, 'Private-Title', 'secret', 'private-name', 'private-device', '127.0.0.1'):
+    privates = (missing, 'Private-Title', 'secret', 'private-name', 'private-device', '127.0.0.1')
+    for private in privates:
         assert private not in text, private
     report = json.loads(text)
     assert report['version'] and report['started'] and report['updated']
-    assert report['last_scan_seconds'] is not None
+    assert report['last_scan_seconds'] is not None and report['last_scan_failed'] is False
     counts = {(r['route'], r['client'], r['status']): r['count'] for r in report['routes']}
     assert counts == {('/Items/{id}', 'unknown', 404): 1, ('unmatched', 'Android TV', 404): 1}, counts
     jellyup = Path(__file__).resolve().parent / 'jellyup'
     printed = subprocess.run([sys.executable, '-I', jellyup, 'report', '--usage', usage, '--media', media],
                              capture_output=True, text=True, check=True).stdout
-    assert '| `/Items/{id}` | unknown | 404 | 1 |' in printed, printed
-    assert '| `unmatched` | Android TV | 404 | 1 |' in printed, printed
+    assert '| `/Items/{id}` | `unknown` | 404 | 1 |' in printed, printed
+    assert '| `unmatched` | `Android TV` | 404 | 1 |' in printed, printed
     assert '| Size | 0 B in 0 files |' in printed, printed
     assert '| Network mount | no |' in printed, printed
-    assert str(directory) not in printed, printed
+    for private in (*privates, str(directory)):
+        assert private not in printed, private
     print('PASS: unserved requests counted by route template and client, with nothing private in the report')
