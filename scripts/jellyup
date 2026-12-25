@@ -785,6 +785,9 @@ def main():
     if os.geteuid() == 0:
         sys.exit('jellyup: use a normal account and --sudo for service control')
     args.state = Path(args.state).resolve()
+    # Host imports run inside the state directory. In a container, the folders are the container's.
+    if getattr(args, 'import_from', None) and not (getattr(args, 'in_container', False) or getattr(args, 'container', None)):
+        args.import_from = [os.path.abspath(folder) for folder in args.import_from]
     if args.command == 'restore' and not args.state.exists():
         return 0
     args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
