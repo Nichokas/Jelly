@@ -1,8 +1,8 @@
 use super::{mime, open_media, send_file};
-use crate::{ApiError, ApiResult, App};
+use crate::{ApiError, ApiResult, App, paths::ClientQuery};
 use axum::{
     Extension,
-    extract::{Path, Query, RawQuery, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
@@ -123,7 +123,7 @@ pub(super) async fn stream(
     Extension(user): Extension<crate::auth::User>,
     Path(id): Path<String>,
     Query(mut limits): Query<Limits>,
-    (Query(parameters), RawQuery(raw)): (Query<Vec<(String, String)>>, RawQuery),
+    (Query(parameters), ClientQuery(raw)): (Query<Vec<(String, String)>>, ClientQuery),
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
@@ -198,7 +198,7 @@ pub(super) async fn stream(
         };
         let mut query = parameters;
         query.push(("SegmentContainer".into(), container.into()));
-        let raw = format!("{}&SegmentContainer={container}", raw.unwrap_or_default());
+        let raw = format!("{raw}&SegmentContainer={container}");
         return crate::hls::variant(&app, &user, &id, query, &raw).await;
     }
     let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &track.path))

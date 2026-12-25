@@ -96,6 +96,22 @@ fn with_account(query: Option<&str>, user: &str) -> String {
 #[derive(Clone)]
 struct NotAllowed(String);
 
+/// The query as the client wrote it, which playlists repeat.
+#[derive(Clone)]
+pub struct ClientQuery(pub String);
+
+impl<S: Sync> axum::extract::FromRequestParts<S> for ClientQuery {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let written = parts.extensions.get::<Self>().cloned();
+        Ok(written.unwrap_or_else(|| Self(parts.uri.query().unwrap_or_default().to_owned())))
+    }
+}
+
 /// Attaches the `Route` a request matched and rewrites its target to what the handlers read:
 /// the current path in its official case, and the parameters as `binding` spells them.
 pub async fn canonical(mut request: Request) -> Request {
@@ -137,6 +153,8 @@ pub async fn canonical(mut request: Request) -> Request {
             target = format!("{target}?{query}");
         }
         if let Ok(uri) = target.parse::<Uri>() {
+            let written = ClientQuery(raw.unwrap_or_default().to_owned());
+            request.extensions_mut().insert(written);
             *request.uri_mut() = uri;
         }
     }

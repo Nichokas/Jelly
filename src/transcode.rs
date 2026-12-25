@@ -469,7 +469,12 @@ impl Plan {
             },
             range: if copy {
                 match track["VideoRange"].as_str() {
-                    Some("HDR") if track["VideoRangeType"] == "HLG" => "HLG",
+                    Some("HDR")
+                        if track["VideoRangeType"] == "HLG"
+                            || track["VideoRangeType"] == "DOVIWithHLG" =>
+                    {
+                        "HLG"
+                    }
                     Some("HDR") => "PQ",
                     _ => "SDR",
                 }
@@ -504,33 +509,6 @@ impl Plan {
             range: "SDR",
             ..video.clone()
         };
-    }
-
-    /// The `CODECS` attribute of an HLS variant.
-    pub fn codecs(&self) -> String {
-        let video = self.video.as_ref().map(|video| match video.codec.as_str() {
-            "hevc" => format!("hvc1.1.4.L{}.B0", video.level),
-            "av1" => "av01.0.08M.08".to_owned(),
-            _ => {
-                let profile = match video.profile.to_ascii_lowercase().as_str() {
-                    "baseline" | "constrained baseline" => "42E0",
-                    "main" => "4D40",
-                    "high 10" => "6E00",
-                    _ => "6400",
-                };
-                format!("avc1.{profile}{:02X}", video.level)
-            }
-        });
-        let audio = self.audio.as_ref().map(|audio| match audio.codec.as_str() {
-            "mp3" => "mp4a.40.34",
-            "ac3" => "ac-3",
-            "eac3" => "ec-3",
-            "flac" => "fLaC",
-            "opus" => "Opus",
-            _ => "mp4a.40.2",
-        });
-        let codecs: Vec<String> = video.into_iter().chain(audio.map(Into::into)).collect();
-        codecs.join(",")
     }
 
     /// Arguments after the input: track maps, codecs and filters.
@@ -924,7 +902,6 @@ mod tests {
         );
         let plan = plan.unwrap();
         assert!(plan.video.as_ref().unwrap().copy && plan.audio.as_ref().unwrap().copy);
-        assert_eq!(plan.codecs(), "avc1.640028,mp4a.40.2");
         let capped = Plan::new(
             &media(),
             &params("videoCodec=h264&maxHeight=400"),
