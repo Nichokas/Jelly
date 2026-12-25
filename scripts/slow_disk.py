@@ -5,9 +5,13 @@
 One head serves the requests in elevator order. A request that continues where the head is costs
 only its transfer. Any other one pays a seek that grows with the distance, plus the wait for the
 platter. Send `slow`, `fast`, `reset`, `stats` or `quit` to the control socket.
+
+Use it for measurements only. A flush costs its time but does not reach the real disk, so a crash
+of the machine can damage IMAGE.
 """
 
 import bisect
+import errno
 import fcntl
 import json
 import os
@@ -112,7 +116,8 @@ class Disk:
                     self.stats['reads'] += 1
                     self.stats['read_bytes'] += length
                 elif kind == WRITE:
-                    os.pwrite(self.fd, data, offset)
+                    if os.pwrite(self.fd, data, offset) != length:
+                        raise OSError(errno.ENOSPC, 'short write')
                     self.stats['writes'] += 1
                     self.stats['write_bytes'] += length
                 elif kind == FLUSH:
@@ -126,7 +131,9 @@ class Disk:
         Path(path).unlink(missing_ok=True)
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(path)
-            os.chmod(path, 0o666)
+            # Only root and the user behind sudo may connect.
+            os.chown(path, int(os.environ.get('SUDO_UID', 0)), -1)
+            os.chmod(path, 0o600)
             listener.listen()
             while True:
                 peer, _ = listener.accept()

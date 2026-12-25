@@ -767,24 +767,36 @@ impl Task {
     }
 
     fn start(&mut self, app: &App, job: Job, limit: Option<i64>) {
+        let owned = app.clone();
+        self.run(app, job, limit, async move { job.run(&owned).await });
+    }
+
+    /// Runs the work as this task, unless the task is already running.
+    fn run(
+        &mut self,
+        app: &App,
+        job: Job,
+        limit: Option<i64>,
+        work: impl Future<Output = ApiResult<()>> + Send + 'static,
+    ) -> Option<JoinHandle<()>> {
         if !matches!(self.execution, Execution::Idle) {
-            return;
+            return None;
         }
         let (cancel, stopped) = oneshot::channel();
         self.execution = Execution::Running(cancel);
         let app = app.clone();
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let start = Utc::now();
             let status = tokio::select! {
                 _ = stopped => "Cancelled",
                 _ = sleep(duration(limit.unwrap_or(i64::MAX))), if limit.is_some() => "Cancelled",
-                status = job_status(job.run(&app)) => status,
+                status = job_status(work) => status,
             };
             let result = record_result(&app, job, start, status).await;
             let mut task = app.tasks.task(job).await;
             task.last = Some(result);
             task.execution = Execution::Idle;
-        });
+        }))
     }
 
     fn info(&self, job: Job, description: String, hidden: bool) -> Value {
@@ -824,7 +836,16 @@ async fn record_result(app: &App, job: Job, start: DateTime<Utc>, status: &str) 
     result
 }
 
-/// Startup and administrator-initiated scans run synchronously. Report their real
+/// Runs the scan of a restart as the library task, so the dashboard shows it and can stop it.
+pub(crate) async fn startup_scan(
+    app: &App,
+    scan: impl Future<Output = ApiResult<()>> + Send + 'static,
+) -> Option<JoinHandle<()>> {
+    let mut task = app.tasks.task(Job::Scan).await;
+    task.run(app, Job::Scan, None, scan)
+}
+
+/// The first scan and administrator-initiated scans run synchronously. Report their real
 /// completion without scheduling a second scan or changing the caller's HTTP status.
 pub(crate) async fn scan_completed(app: &App, start: DateTime<Utc>) {
     let result = record_result(app, Job::Scan, start, "Completed").await;

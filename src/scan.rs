@@ -752,15 +752,30 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
     scan_with_reset(app, None, None).await
 }
 
+/// The scan of a start. A task that runs at startup can hold the lock, and this one waits for it.
+pub async fn scan_in_turn(app: &crate::App) -> anyhow::Result<Stats> {
+    let turn = app.scan_lock.lock().await;
+    scan_holding(app, turn, None, None).await
+}
+
 pub async fn scan_with_reset(
     app: &crate::App,
     reset: Option<&str>,
     reset_images: Option<&str>,
 ) -> anyhow::Result<Stats> {
-    let _guard = app
+    let turn = app
         .scan_lock
         .try_lock()
         .context("scan already in progress")?;
+    scan_holding(app, turn, reset, reset_images).await
+}
+
+async fn scan_holding(
+    app: &crate::App,
+    _turn: tokio::sync::MutexGuard<'_, ()>,
+    reset: Option<&str>,
+    reset_images: Option<&str>,
+) -> anyhow::Result<Stats> {
     let (upgrade, upgrade_video) = sqlx::query_as::<_, (bool, bool)>(
         "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE key='extras'),
                 NOT EXISTS(SELECT 1 FROM settings WHERE key='video_profiles')",

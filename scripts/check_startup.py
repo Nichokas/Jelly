@@ -12,9 +12,17 @@ def run(check, directory):
     check.fixture(media)
     password = secrets.token_urlsafe()
     listing = '/Items?recursive=true&mediaTypes=Video'
-    with check.server(directory, password) as (address, _):
+    settings = {'JFRS_ADMIN': '1'}
+
+    def library_task(address):
+        return next(task for task in check.request(address, '/ScheduledTasks', token) if task['Key'] == 'RefreshLibrary')
+
+    with check.server(directory, password, settings=settings) as (address, _):
         token = check.login(address, password)
         known = check.request(address, listing, token)['TotalRecordCount']
+        # This task takes the lock of the scan. The scan of the next start has to wait for it.
+        optimize = next(task for task in check.request(address, '/ScheduledTasks', token) if task['Key'] == 'OptimizeDatabaseTask')
+        check.request(address, f'/ScheduledTasks/{optimize["Id"]}/Triggers', token, data=[{'Type': 'StartupTrigger'}], status=204)
     film = next(media.rglob('*.mp4'))
     shutil.copy(film, film.with_name('Arrived later.mp4'))
 
@@ -32,17 +40,19 @@ def run(check, directory):
         deadline = time.monotonic() + 15
         while True:
             try:
-                return check.request(address, listing, token)['TotalRecordCount'], time.monotonic()
+                count = check.request(address, listing, token)['TotalRecordCount']
+                return count, library_task(address)['State'], time.monotonic()
             except OSError:
                 assert time.monotonic() < deadline
                 time.sleep(.02)
 
-    settings = {'JFRS_BIND': address, 'PATH': f'{tools}{os.pathsep}{os.environ["PATH"]}'}
+    settings |= {'JFRS_BIND': address, 'PATH': f'{tools}{os.pathsep}{os.environ["PATH"]}'}
     with ThreadPoolExecutor(1) as pool:
         visitor = pool.submit(visit)
         with check.server(directory, password, settings=settings):
             scanned = time.monotonic()
-            count, served = visitor.result()
+            count, state, served = visitor.result()
             assert count == known and scanned - served > 2, (count, known, scanned - served)
+            assert state == 'Running' and library_task(address)['State'] == 'Idle', state
             assert check.request(address, listing, token)['TotalRecordCount'] == known + 1
     print('PASS: the known library is served during the startup scan, and new files follow')

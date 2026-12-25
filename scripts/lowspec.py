@@ -13,6 +13,7 @@ A run starts with nothing cached. Nothing outside JFRS_LOWSPEC and the two devic
 
 import argparse
 import json
+import math
 import os
 import random
 import shutil
@@ -21,6 +22,7 @@ import sqlite3
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -258,11 +260,13 @@ def stages(slot: Slot, binary: Path, out: dict[str, float]) -> dict[str, float]:
     server.stop()
     # 1. A restart. Nothing changed on the disk since the last scan.
     begin()
+    failed = threading.Event()
 
     def home() -> str:
         """Someone opens the home page as soon as the server answers."""
         while not (server.process and server.healthy()):
-            time.sleep(0.05)
+            if failed.wait(0.05):
+                return ''
         out['serving_s'] = time.perf_counter() - server.started_at
         visitor = server.client(server.login('visitor')['AccessToken'], timeout=120)
         views = get(visitor, '/UserViews').json['Items']
@@ -276,7 +280,11 @@ def stages(slot: Slot, binary: Path, out: dict[str, float]) -> dict[str, float]:
         with ThreadPoolExecutor(1) as pool:
             visit = pool.submit(home)
             # Jelly prints its address once the scan is done.
-            out['scanned_s'] = server.start(timeout=None)
+            try:
+                out['scanned_s'] = server.start(timeout=None)
+            except BaseException:
+                failed.set()
+                raise
             out['scan_seeks'] = slot.disk('stats')['seeks']
             client = server.client(visit.result(), timeout=120)
         # 2. Two pages nobody has opened yet, and the first one again.
@@ -314,7 +322,7 @@ def stages(slot: Slot, binary: Path, out: dict[str, float]) -> dict[str, float]:
             sent = sum(pool.map(play, films)) / 1e6
         out['stream_mb'] = sent
         out['stream_mb_per_s'] = sent / (time.perf_counter() - started)
-        out['stream_cpu_ms_per_mb'] = (server.cpu_seconds() - cpu) * 1000 / sent
+        out['stream_cpu_ms_per_mb'] = (server.cpu_seconds() - cpu) * 1000 / sent if sent else math.nan
         out |= {f'{name}_mib': value for name, value in server.memory().items()}
         out['api_disk_writes'] = slot.disk('stats')['writes']
     finally:
@@ -364,7 +372,7 @@ def main() -> None:
     commands.add_parser('down')
     commands.add_parser('seed').add_argument('binary', type=Path)
     runner = commands.add_parser('run')
-    runner.add_argument('--rounds', type=int, default=1)
+    runner.add_argument('--rounds', type=int, choices=range(1, 100), metavar='N', default=1)
     runner.add_argument('--output', type=Path, default=ROOT / 'report.json')
     runner.add_argument('builds', nargs='+', metavar='NAME=BINARY')
     options = parser.parse_args()

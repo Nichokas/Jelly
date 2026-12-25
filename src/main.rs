@@ -396,13 +396,11 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
-/// The scan of every start, and what waits for its result.
+/// The scan of every start.
 async fn startup_scan(app: &App) -> anyhow::Result<()> {
-    let start = chrono::Utc::now();
-    let stats = scan::scan(app).await?;
+    let stats = scan::scan_in_turn(app).await?;
     eprintln!("Scan: {stats:?}");
     diagnostics::startup(app, &stats).await?;
-    tasks::scan_completed(app, start).await;
     Ok(())
 }
 
@@ -647,7 +645,9 @@ async fn run() -> anyhow::Result<()> {
             .fetch_one(&app.db)
             .await?;
     if !known {
+        let start = chrono::Utc::now();
         startup_scan(&app).await?;
+        tasks::scan_completed(&app, start).await;
     }
     tasks::init(&app).await?;
     livetv::recover(&app)
@@ -672,9 +672,21 @@ async fn run() -> anyhow::Result<()> {
     let routes = Router::new()
         .fallback_service(routes)
         .layer(middleware::map_request(paths::canonical));
+    let scan = if known {
+        let app = scanned.clone();
+        let scan = async move {
+            startup_scan(&app).await.map_err(|error| {
+                eprintln!("Scan failed: {error:#}");
+                ApiError(StatusCode::SERVICE_UNAVAILABLE)
+            })
+        };
+        tasks::startup_scan(&scanned, scan).await
+    } else {
+        None
+    };
     tokio::spawn(async move {
-        if known && let Err(error) = startup_scan(&scanned).await {
-            eprintln!("Scan failed: {error:#}");
+        if let Some(scan) = scan {
+            let _ = scan.await;
         }
         // These read media too, and would make a hard disk seek back and forth during the scan.
         plugins::intro_skipper::detect::queue_after_scan(&scanned);
