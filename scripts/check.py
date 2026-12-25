@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 
 # Jellyfin 12.4 names subtitle files by their own types, although its OpenAPI document promises
 # text/* for them and application/x-mpegURL for their playlist.
-SUBTITLE_TYPES = {'application/x-subrip', 'application/json', 'application/ttml+xml', 'application/vnd.apple.mpegurl'}
+SUBTITLE_TYPES = {'application/x-subrip', 'application/json', 'application/vnd.apple.mpegurl'}
 
 
 class Contract:

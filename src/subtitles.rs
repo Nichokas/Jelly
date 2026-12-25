@@ -405,7 +405,8 @@ pub async fn stream(
         loaded => loaded?,
     };
     // A track in its own format is sent as it is, whatever part of it was asked for.
-    if source != target && (source, target) != (Format::Ssa, Format::Ass) {
+    let styled = |format| matches!(format, Format::Ass | Format::Ssa);
+    if source != target && !(styled(source) && styled(target)) {
         let Some(converted) = text::convert(&text, source, target, window) else {
             return Ok(bad());
         };
@@ -424,7 +425,6 @@ pub async fn stream(
         "vtt" => "text/vtt",
         "srt" => "application/x-subrip",
         "ass" | "ssa" => "text/x-ssa",
-        "ttml" => "application/ttml+xml",
         "json" | "js" => "application/json",
         _ => "application/octet-stream",
     };
