@@ -1,8 +1,8 @@
 """Build the varied media library that scripts/fuzz_diff.py serves from both servers.
 
 The files cover the cases where servers tend to disagree: several versions and tracks, numbering
-gaps, double episodes, specials, articles and accents in names, missing metadata, local artwork,
-extras, multi-disc and tagless music, books and photos. Everything is generated with FFmpeg.
+gaps, double episodes, specials, articles and accents in names, missing metadata, broken and odd NFO
+files, local artwork, extras, stacks, ignored folders, multi-disc and tagless music, books and photos. Everything is generated with FFmpeg.
 """
 
 from __future__ import annotations
@@ -225,9 +225,118 @@ def files(b: Builder) -> None:
                                     '<dc:title>Reading</dc:title><dc:language>en</dc:language></metadata><manifest/><spine/></package>')
 
 
+def rare_movies(b: Builder) -> None:
+    """Names, stacks, versions and NFO files that a tidy library does not have."""
+    base, poster = b.parts / 'base.mp4', b.parts / 'poster.png'
+    for name in ('Two Cuts (2012)/Two Cuts (2012) - Directors Cut.mp4', 'Two Cuts (2012)/Two Cuts (2012).mp4',
+                 'Many Sizes (2013)/Many Sizes (2013) - 720p.mp4', 'Many Sizes (2013)/Many Sizes (2013) - 1080p.mp4',
+                 'Many Sizes (2013)/Many Sizes (2013) [Remux].mp4', 'Mixed Pair (2010)/One Film (2010).mp4',
+                 'Mixed Pair (2010)/Other Film (2011).mp4', 'Disc Stack (2009)/Disc Stack (2009) disc 1.mp4',
+                 'Disc Stack (2009)/Disc Stack (2009) disc 2.mp4', 'Letter Stack part a.mp4', 'Letter Stack part b.mp4',
+                 'Dots.And.Under_scores.2014.1080p.BluRay.x264-GRP.mp4', 'Cube [imdbid-tt7654321] (2013)/Cube (2013) 3D HSBS.mp4',
+                 'Braces {tmdb-777} (2008).mp4', 'Upper Ext (2003).MP4', 'Mixed Ext (2004).Mp4',
+                 'With Subs Dir (2002)/With Subs Dir (2002).mp4', 'With Other Dir (2002)/With Other Dir (2002) DVDRip.mp4',
+                 'Genre Shelf/Shelf One (1991).mp4', 'Genre Shelf/Deep/Shelf Two (1992)/Shelf Two (1992).mp4',
+                 'Ignored Dir/Ignored (1990).mp4', '2001 A Voyage (1968)/2001 A Voyage (1968).mp4', '1917 (2019).mp4',
+                 '[Group] Tagged Film - 07 [1080p][ABCD1234].mp4', 'Sample Size (2005)/Sample Size (2005).mp4',
+                 'Theme Film (2006)/Theme Film (2006).mp4', 'Theme Film (2006)/Theme Film (2006)-behindthescenes.mp4',
+                 'Theme Film (2006)/Theme Film (2006)-other.mp4', 'Theme Film (2006)/trailer2.mp4',
+                 'Theme Film (2006)/backdrops/Loop.mp4', 'Theme Film (2006)/extra/Bonus.mp4'):
+        b.copy(base, f'movies/{name}')
+    b.text('movies/With Subs Dir (2002)/Subs/English.srt', srt('Subs'))
+    b.text('movies/With Other Dir (2002)/Notes/readme.txt', 'notes')
+    b.text('movies/Ignored Dir/.ignore', '')
+    b.song('movies/Theme Film (2006)/theme-music/Tune.mp3', 520, {'title': 'Tune Title'}, codec='libmp3lame')
+    for number, (name, nfo) in enumerate((
+            ('Cut', '<movie><title>Cut Title</title><year>1971</year>'),
+            ('Ampersand', '<movie><title>Kept Title</title><plot>Salt & pepper</plot><year>1972</year></movie>'),
+            ('Foreign Root', '<tvshow><title>Foreign Title</title></tvshow>'),
+            ('Link Only', 'https://www.imdb.com/title/tt0111161/\n'),
+            ('Doctype', '<!DOCTYPE movie [<!ENTITY t "x">]><movie><title>&t;</title></movie>'),
+            ('Mixed Text', '<movie><title>Before</title><plot>Some <b>bold</b> text</plot><year>1973</year></movie>'),
+            ('Trailing Link', '<movie><title>Trailing</title></movie>\nhttps://www.themoviedb.org/movie/278-x'),
+            ('Repeated', '<movie><title>One</title><title>Two</title><genre>A / B</genre><genre>a</genre><country>X / Y</country>'
+                         '<country>Z</country><tagline>First</tagline><tagline>Last</tagline><year>1800</year>'
+                         '<premiered>1974-03-02</premiered><releasedate>1975-01-01</releasedate><credits>Ann / Bo</credits>'
+                         '<director>Cy, Di</director><writer>Ed; Flo</writer><style>Noir</style><tag> noir </tag></movie>'),
+            ('Odd Ratings', '<movie><title>Odd Ratings</title><rating>7,25</rating><ratings><rating name="imdb" max="10" default="true">'
+                            '<value>6.5</value></rating><rating name="tomatometerallcritics" max="100"><value>88</value></rating></ratings>'
+                            '<year> 1976 </year><premiered>1976-13-40</premiered><runtime>95 min</runtime><criticrating>x</criticrating></movie>'),
+            ('Odd People', '<movie><title>Odd People</title><actor><name>Ann Lee</name></actor><actor><name>ann lee</name><role>Queen</role>'
+                           '<order>5</order></actor><actor><name>Zed</name><type>Producer</type><order>1</order></actor><actor><role>Nobody</role></actor>'
+                           '<actor><name>Bo</name><type>Unheard</type></actor><producer>Skipped</producer></movie>'),
+            ('Odd Ids', '<movie><title>Odd Ids</title><id>tt0068646</id><uniqueid type="Tmdb">abc</uniqueid><uniqueid type="custom">c-1</uniqueid>'
+                        '<uniqueid type="imdb">nm1</uniqueid><tmdbid>0</tmdbid><tvdbid>55</tvdbid><tmdbcolid>12</tmdbcolid></movie>'),
+            ('Empty Values', '<movie><title></title><plot> </plot><genre/><year/><rating>0</rating><tagline/><originaltitle/></movie>'),
+            ('Entities', '<movie><title>Caf&#233; &lt;Noir&gt;</title><plot><![CDATA[Raw <b>&</b>]]></plot><trailer>'
+                         'plugin://plugin.video.youtube/play/?video_id=abcdefghijk</trailer><lockedfields>Name|Genres</lockedfields></movie>'),
+    )):
+        b.copy(base, f'movies/{name} NFO (19{80 + number})/{name} NFO (19{80 + number}).mp4')
+        b.text(f'movies/{name} NFO (19{80 + number})/{name} NFO (19{80 + number}).nfo', nfo)
+    b.copy(base, 'movies/Both NFO (1995)/Both NFO (1995).mp4')
+    b.text('movies/Both NFO (1995)/movie.nfo', '<movie><title>From movie.nfo</title></movie>')
+    b.text('movies/Both NFO (1995)/Both NFO (1995).nfo', '<movie><title>From the file name</title></movie>')
+    for folder, names in (('Folder Art (1996)', ('folder.jpg', 'background.jpg', 'clearlogo.png', 'cdart.png', 'thumb.jpg')),
+                          ('Prefix Art (1997)', ('Prefix Art (1997)-poster.jpg', 'Prefix Art (1997)-fanart.jpg', 'Prefix Art (1997)-banner.jpg')),
+                          ('Backdrop Art (1998)', ('cover.png', 'backdrop.jpg', 'backdrop1.jpg', 'backdrop2.jpg', 'fanart-1.jpg', 'extrafanart/a.jpg'))):
+        b.copy(base, f'movies/{folder}/{folder}.mp4')
+        b.copy(poster, *(f'movies/{folder}/{name}' for name in names))
+
+
+def rare_shows(b: Builder) -> None:
+    base, poster = b.parts / 'base.mp4', b.parts / 'poster.png'
+    for name in ('Absolute Anime/[Group] Absolute Anime - 05 [1080p].mp4', 'Absolute Anime/[Group] Absolute Anime - 12 [1080p].mp4',
+                 'Dates Show/Dates Show - 2019.03.04 - Guest.mp4', 'Dates Show/Dates Show 05-06-2018.mp4',
+                 'Multi Forms/Season 1/Multi Forms S01E01E02.mp4', 'Multi Forms/Season 1/Multi Forms S01E03-E04.mp4',
+                 'Multi Forms/Season 1/Multi Forms 1x05-06.mp4', 'Multi Forms/Season 1/Multi Forms S01E07-08.mp4',
+                 'Multi Forms/Season 1/Multi Forms S01E09-720p.mp4', 'Multi Forms/Season 1/Multi Forms Episode 10.mp4',
+                 'Nested/Season 1/Disc 1/Nested S01E01.mp4', 'Nested/Season 1/Disc 2/Nested S01E02.mp4',
+                 'Seasons/Season 1 - The Start/Seasons S01E01.mp4', 'Seasons/S02/Seasons S02E01.mp4', 'Seasons/3/01.mp4',
+                 'Seasons/Temporada 4/Seasons 4x01.mp4', 'Seasons/Season 5 [1080p]/Seasons S05E01.mp4', 'Seasons/Extras/Bonus.mp4',
+                 'Folder Episodes/Season 1/Folder Episodes S01E01/clip.mp4', 'Flat/Flat S01E01.mp4', 'Flat/Flat S02E01.mp4',
+                 'Versioned/Season 1/Versioned S01E01 - 720p.mp4', 'Versioned/Season 1/Versioned S01E01 - 1080p.mp4',
+                 'Versioned/Season 1/Versioned S01E02.mp4', 'Id Show [tvdbid-4321] (2011)/Season 1/Id Show S01E01 [tvdbid=99].mp4',
+                 'Dotted.Show.2012/Dotted.Show.S01E01.720p.WEB-DL.mp4', 'Blocks/Season 1/Blocks S01E01-E02.mp4',
+                 'Renumbered/Season 1/Renumbered S01E01.mp4'):
+        b.copy(base, f'tv/{name}')
+    b.text('tv/Blocks/Season 1/Blocks S01E01-E02.nfo',
+           '<episodedetails><title>Second</title><episode>2</episode><season>1</season><plot>Two</plot></episodedetails>\n'
+           '<episodedetails><title>First</title><episode>1</episode><season>1</season><plot>One</plot></episodedetails>')
+    b.text('tv/Renumbered/Season 1/Renumbered S01E01.nfo',
+           '<episodedetails><title>Moved</title><season>1</season><episode>7</episode><aired>2011-01-02</aired></episodedetails>')
+    b.text('tv/Renumbered/Season 1/season.nfo', '<season><seasonname>Named Season</seasonname><plot>Season plot</plot><year>2011</year></season>')
+    b.text('tv/Versioned/tvshow.nfo', '<tvshow><title>Versioned</title><status>Canceled</status><airs_dayofweek>Friday</airs_dayofweek>'
+                                      '<airs_time>20:00</airs_time><runtime>45</runtime><namedseason number="1">Opening Year</namedseason></tvshow>')
+    b.copy(poster, 'tv/Flat/season02-poster.png', 'tv/Flat/folder.jpg', 'tv/Seasons/S02/folder.png', 'tv/Seasons/season-specials-poster.png')
+
+
+def rare_music(b: Builder) -> None:
+    poster = b.parts / 'poster.png'
+    plain = b.parts / 'plain.mp3'
+    ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=610', '-t', 3, '-c:a', 'libmp3lame', '-map_metadata', '-1', plain)
+    b.copy(plain, 'music/No Tags Artist/No Tags Album/01 - Song.mp3', 'music/No Tags Artist/No Tags Album/02 - Other.mp3',
+           'music/Deep Artist/Deep Album/Disc 1/01.mp3', 'music/Deep Artist/Deep Album/Disk 2/01.mp3')
+    b.copy(poster, 'music/No Tags Artist/No Tags Album/folder.jpg', 'music/No Tags Artist/folder.jpg', 'music/No Tags Artist/backdrop.jpg')
+    for index, artist in enumerate(('Ann / Bo', 'Ann feat. Cy', 'AC/DC', 'Dee & Eve'), 1):
+        b.song(f'music/Splits/Splits/{index:02}.mp3', 600 + index,
+               {'title': f'Split {index}', 'artist': artist, 'album_artist': 'Splits', 'album': 'Splits', 'track': f'{index}/9',
+                'genre': ('Rock/Pop', 'Folk, Blues', 'Metal|Punk', 'Jazz')[index - 1], 'date': ('2001', '2002-03', '', '1999-12-31')[index - 1]},
+               codec='libmp3lame')
+    b.text('music/Splits/Splits/album.nfo', '<album><title>Splits Named</title><review>Album review</review><year>2003</year><genre>Named</genre></album>')
+    b.text('music/Splits/artist.nfo', '<artist><name>Splits</name><biography>Artist story</biography><genre>Story</genre></artist>')
+
+
+def rare_files(b: Builder) -> None:
+    photo = b.parts / 'Beach.jpg'
+    b.copy(photo, 'Photos/Trip/Day 2/Hill.JPG', 'Photos/Trip/Day 2/folder.jpg', 'Photos/Root Photo.jpg')
+    b.copy(b.parts / 'base.mp4', 'Photos/Trip/Day 2/Walk (2015).mp4', 'Photos/Clips/One-cd1.mp4', 'Photos/Clips/One-cd2.mp4')
+    b.text('Books/Loose Book (2001).pdf', '%PDF-1.4\n%%EOF\n')
+    b.text('Books/Series Name/01 - First Volume (1999).cbz', '')
+
+
 def build(media: Path, parts: Path) -> None:
     builder = Builder(media, parts)
-    for make in (movies, shows, music, files):
+    for make in (movies, shows, music, files, rare_movies, rare_shows, rare_music, rare_files):
         make(builder)
     # Fixed modification times, one per file, so both copies and every run agree on them.
     for index, path in enumerate(sorted(p for p in media.rglob('*') if p.is_file())):

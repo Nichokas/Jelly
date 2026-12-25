@@ -1,5 +1,9 @@
 use super::{Browse, contains};
-use crate::{ApiError, ApiResult, App, auth::User, library::search_key};
+use crate::{
+    ApiError, ApiResult, App,
+    auth::User,
+    library::{search_key, sort_name},
+};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -747,17 +751,6 @@ pub(super) async fn group(
     }
     query.grouped = Some(ids);
     Ok(())
-}
-
-/// Jellyfin's sort name for a title: the search key without a leading article.
-fn sort_name(name: &str) -> String {
-    let name = search_key(name);
-    for article in ["the ", "an ", "a "] {
-        if let Some(title) = name.strip_prefix(article) {
-            return title.to_owned();
-        }
-    }
-    name
 }
 
 pub(super) async fn delete(

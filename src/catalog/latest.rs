@@ -9,12 +9,10 @@ use std::collections::{HashMap, HashSet};
 /// Jellyfin sorts equal dates by descending sort name, including the season and episode prefix.
 /// Files imported in one scan often share the same added time, so the file time comes first.
 pub(super) const ORDER: &str = "added DESC, items.mtime_ns DESC,
-    CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)
-        || entry.sort_name ELSE entry.sort_name END DESC";
+    entry.sort_name DESC";
 
 const FAST_ORDER: &str = "items.added DESC, items.mtime_ns DESC,
-    CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)
-        || entry.sort_name ELSE entry.sort_name END DESC";
+    entry.sort_name DESC";
 
 /// A series shows what arrived within a day of its newest episode.
 const RECENT_SECONDS: i64 = 24 * 60 * 60;

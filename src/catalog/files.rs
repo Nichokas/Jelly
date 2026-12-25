@@ -159,7 +159,7 @@ impl File {
     pub(super) fn dto(&self, app: &App) -> Value {
         let folder = self.kind == "PhotoAlbum";
         let mut value = json!({
-            "Id":self.id,"ServerId":app.server_id,"Name":self.name,"SortName":self.name.to_lowercase(),
+            "Id":self.id,"ServerId":app.server_id,"Name":self.name,"SortName":crate::library::sort_name(&self.name),
             "ParentId":self.parent,"Type":self.kind,"MediaType":if folder {"Unknown"} else {&self.kind},
             "IsFolder":folder,"LocationType":"FileSystem","DisplayPreferencesId":self.id,
             "UserData":blank_user_data(&self.id),"Etag":self.tag,"ImageTags":{},"BackdropImageTags":[],

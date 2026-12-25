@@ -41,6 +41,7 @@ struct Snapshot {
     pictures: crate::library::Sidecars,
     nfos: crate::library::Sidecars,
     subtitles: BTreeSet<String>,
+    folders: crate::library::Folders,
     missing: HashMap<String, (i64, i64, bool)>,
     changes: crate::sessions::library::Changes,
     changed: Vec<MediaFile>,
@@ -107,10 +108,19 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             }
             entry => entry?,
         };
+        let relative = entry.path().strip_prefix(root)?;
+        if entry.file_type().is_dir()
+            && let Some(parent) = relative.parent()
+            && !entry
+                .file_name()
+                .to_str()
+                .is_some_and(crate::extras::is_folder)
+        {
+            snapshot.folders.insert(parent.to_owned());
+        }
         if !entry.file_type().is_file() {
             continue;
         }
-        let relative = entry.path().strip_prefix(root)?;
         if relative.starts_with(".jelly/LiveTv/Recordings") {
             continue;
         }
@@ -722,6 +732,7 @@ pub async fn scan_with_reset(
         pictures,
         nfos,
         subtitles,
+        folders,
         changed,
         mut changes,
         missing,
@@ -729,7 +740,7 @@ pub async fn scan_with_reset(
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
     library_files.save(app).await?;
     // Revisit existing entries once when the filename fallback changes.
-    let fingerprint = format!("jellyfin-names:{}", pictures.fingerprint());
+    let fingerprint = format!("jellyfin-names-2:{}", pictures.fingerprint());
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
             .fetch_optional(&app.db)
@@ -916,10 +927,13 @@ pub async fn scan_with_reset(
         }
         query.push(")").build().execute(&mut *tx).await?;
     }
-    if new_artwork.is_some() || stats.added > 0 || stats.removed > 0 || sources.is_some() {
-        crate::library::sync(
+    let mut roles = crate::library::Roles::default();
+    let synced = new_artwork.is_some() || stats.added > 0 || stats.removed > 0 || sources.is_some();
+    if synced {
+        roles = crate::library::sync(
             &mut tx,
             &pictures,
+            &folders,
             new_artwork,
             stats.removed > 0,
             sources.as_mut(),
@@ -956,7 +970,10 @@ pub async fn scan_with_reset(
     sqlx::query("DROP TABLE temp.scanned_music")
         .execute(&mut *tx)
         .await?;
-    if membership_changed {
+    if synced {
+        roles.save(&mut tx).await?;
+    }
+    if membership_changed || synced {
         extras.sync(&mut tx).await?;
         if upgrade {
             sqlx::query("INSERT INTO settings VALUES ('extras','1')")
@@ -980,6 +997,7 @@ pub async fn scan_with_reset(
             .execute(&mut *tx)
             .await?;
     }
+    crate::library::settle_sort_names(&mut tx).await?;
     sqlx::query("DROP TABLE temp.scanned")
         .execute(&mut *tx)
         .await?;

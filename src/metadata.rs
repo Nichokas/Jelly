@@ -1,5 +1,5 @@
 use crate::{
-    library::{Sidecar, Sidecars, title_keys},
+    library::{self, Sidecar, Sidecars, title_keys},
     nfo,
     stream::open_media,
 };
@@ -130,6 +130,12 @@ pub async fn store(
         "OfficialRating",
         "CommunityRating",
         "CriticRating",
+        "EndDate",
+        "Status",
+        "AirTime",
+        "AirDays",
+        "RunTimeTicks",
+        "DisplayOrder",
     ] {
         if let Some(value) = details.get(key) {
             summary[key] = value.clone();
@@ -151,7 +157,12 @@ pub async fn store(
         });
         insert.build().execute(&mut *db).await?;
     }
-    Ok(())
+    // The file or an edit can name its own sort title.
+    sqlx::query("UPDATE entries SET sort_name='' WHERE id=?")
+        .bind(owner)
+        .execute(&mut *db)
+        .await?;
+    library::settle_sort_names(db).await
 }
 
 async fn read(root: Arc<Dir>, path: String, kind: &'static str) -> anyhow::Result<Option<Value>> {
@@ -161,11 +172,29 @@ async fn read(root: Arc<Dir>, path: String, kind: &'static str) -> anyhow::Resul
     if size > MAX_NFO_BYTES {
         return Ok(None);
     }
-    let mut xml = String::new();
-    if file.take(size).read_to_string(&mut xml).await.is_err() {
+    let mut bytes = Vec::new();
+    if file.take(size).read_to_end(&mut bytes).await.is_err() {
         return Ok(None);
     }
+    let xml = decode(&bytes);
     Ok(task::spawn_blocking(move || nfo::parse(&xml, kind)).await?)
+}
+
+/// The text of a sidecar. A byte order mark names the encoding, and bad bytes do not reject it.
+fn decode(bytes: &[u8]) -> String {
+    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<_> = rest
+            .chunks_exact(2)
+            .map(|pair| unit([pair[0], pair[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => wide(rest, u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
 }
 
 async fn rename(db: &mut SqliteConnection, id: &str, name: &str) -> sqlx::Result<()> {

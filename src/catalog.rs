@@ -900,29 +900,6 @@ impl Item {
         Some(path.to_string_lossy().into_owned())
     }
 
-    /// The `SortName` Jellyfin derives for numbered items, such as `001 - 0002 - Pilot`. Jelly
-    /// sorts by the numbers themselves, so its stored name holds only the title.
-    fn numbered_sort_name(&self) -> String {
-        let number = |value: Option<i64>, width: usize| {
-            value.map_or(String::new(), |n| format!("{n:0width$} - "))
-        };
-        match self.kind.as_str() {
-            _ if self.extra_kind.is_some() => self.sort_name.clone(),
-            "Audio" => {
-                let tag = |key: &str| self.music.as_ref().and_then(|music| music[key].as_i64());
-                let (disc, track) = (tag("ParentIndexNumber"), tag("IndexNumber"));
-                number(disc, 4) + &number(track, 4) + &self.name
-            }
-            "Episode" => {
-                number(self.season_number, 3) + &number(self.episode_number, 4) + &self.name
-            }
-            "Season" => self
-                .season_number
-                .map_or_else(|| self.sort_name.clone(), |n| format!("{n:04}")),
-            _ => self.sort_name.clone(),
-        }
-    }
-
     /// A season whose episodes sit directly in the show's folder has no directory of its own.
     fn lacks_directory(&self) -> bool {
         self.kind == "Season"
@@ -948,8 +925,11 @@ impl Item {
                 .unwrap_or_else(|| "0001-01-01T00:00:00Z".to_owned());
             dto["DateCreated"] = json!(created);
         }
+        if wants("Settings") && dto["SortName"].is_string() {
+            dto["ForcedSortName"] = dto["SortName"].clone();
+        }
         if wants("SortName") {
-            dto["SortName"] = json!(self.numbered_sort_name());
+            dto["SortName"] = json!(self.sort_name);
         }
         if wants("ExternalUrls") && dto.get("ExternalUrls").is_none() {
             let imdb = dto["ProviderIds"]["Imdb"].as_str();
@@ -1055,7 +1035,14 @@ impl Item {
                             | "OfficialRating"
                             | "CommunityRating"
                             | "CriticRating"
+                            | "EndDate"
+                            | "Status"
+                            | "AirTime"
+                            | "AirDays"
+                            | "RunTimeTicks"
+                            | "DisplayOrder"
                     )
+                    || (key.starts_with("Airs") && contains(fields, "SpecialEpisodeNumbers"))
                     || contains(fields, &key)
                     || (key == "GenreItems" && contains(fields, "Genres"))
                 {
@@ -1524,7 +1511,7 @@ impl Browse {
         }
     }
 
-    fn sort_column(&self, key: &str, has_track_numbers: bool) -> &'static str {
+    fn sort_column(&self, key: &str) -> &'static str {
         match key.trim().to_ascii_lowercase().as_str() {
             "datecreated" => ADDED_EXPR,
             "dateplayed" => "last_played",
@@ -1564,66 +1551,11 @@ impl Browse {
             "indexnumber" => {
                 "coalesce(entry.episode_number,entry.season_number,(SELECT track FROM music_tracks WHERE item_id=entry.id))"
             }
-            "sortname" | ""
-                if self.include_item_types.eq_ignore_ascii_case("Audio")
-                    || (!self.albums.is_empty() || !self.album_ids.is_empty())
-                        && self.include_item_types.is_empty() =>
-            {
-                if !has_track_numbers {
-                    "entry.sort_name"
-                } else {
-                    "(SELECT CASE WHEN disc IS NULL AND track IS NULL THEN entry.sort_name ELSE
-                    CASE WHEN disc IS NULL THEN '' ELSE printf('%04d ',disc) END ||
-                    CASE WHEN track IS NULL THEN '' ELSE printf('%04d ',track) END ||
-                    entry.sort_name END FROM music_tracks WHERE item_id=entry.id)"
-                }
-            }
-            // Jellyfin sorts an episode as "season - episode - name", padded.
-            "sortname" | "" if !self.hierarchy.nodes.is_empty() || self.hierarchy.music => {
-                if self.parent_id.replace('-', "").eq_ignore_ascii_case(MOVIES) {
-                    "entry.sort_name"
-                } else if !has_track_numbers {
-                    "CASE entry.kind WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
-                    WHEN 'Season' THEN printf('%04d',entry.season_number)
-                    ELSE entry.sort_name END"
-                } else {
-                    "CASE entry.kind WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
-                    WHEN 'Season' THEN printf('%04d',entry.season_number)
-                    WHEN 'Audio' THEN coalesce((SELECT CASE WHEN disc IS NULL THEN '' ELSE printf('%04d - ',disc) END ||
-                    CASE WHEN track IS NULL THEN '' ELSE printf('%04d - ',track) END FROM music_tracks WHERE item_id=entry.id),'')||entry.sort_name
-                    ELSE entry.sort_name END"
-                }
-            }
-            _ if self.sort_by.is_empty() => {
-                if self.include_item_types.eq_ignore_ascii_case("Episode") {
-                    "printf('%03d - %04d - ', coalesce(entry.season_number,0), coalesce(entry.episode_number,0)) || entry.sort_name"
-                } else if !self.allows_type("Episode")
-                    || self.parent_id.replace('-', "").eq_ignore_ascii_case(MOVIES)
-                    || self.parent_id.replace('-', "").eq_ignore_ascii_case(MUSIC)
-                {
-                    "entry.sort_name"
-                } else {
-                    "CASE WHEN entry.kind='Episode' THEN printf('%03d - %04d - ',
-                    coalesce(entry.season_number,0),coalesce(entry.episode_number,0)) || entry.sort_name
-                    ELSE entry.sort_name END"
-                }
-            }
             _ => "entry.sort_name",
         }
     }
 
-    fn needs_track_number_check(&self) -> bool {
-        self.sort_by
-            .split(',')
-            .any(|k| matches!(k.trim().to_ascii_lowercase().as_str(), "sortname" | ""))
-            && (self.include_item_types.eq_ignore_ascii_case("Audio")
-                || (!self.albums.is_empty() || !self.album_ids.is_empty())
-                    && self.include_item_types.is_empty()
-                || ((!self.hierarchy.nodes.is_empty() || self.hierarchy.music)
-                    && !self.parent_id.replace('-', "").eq_ignore_ascii_case(MOVIES)))
-    }
-
-    fn ordering(&self, has_track_numbers: bool) -> String {
+    fn ordering(&self) -> String {
         let mut directions = self.sort_order.split(',');
         // Jellyfin 12.4 ignores sortOrder unless sortBy names an order.
         let first = if self.sort_by.is_empty() {
@@ -1638,7 +1570,7 @@ impl Browse {
             } else {
                 directions.next().unwrap_or(first)
             };
-            let column = self.sort_column(key, has_track_numbers);
+            let column = self.sort_column(key);
             order.push(if direction.trim().eq_ignore_ascii_case("Descending") {
                 format!("{column} DESC")
             } else {
@@ -1646,12 +1578,15 @@ impl Browse {
             });
         }
         if self.sort_by.is_empty()
-            || self.sort_column(
-                self.sort_by.split(',').next().unwrap_or_default(),
-                has_track_numbers,
-            ) == "entry.sort_name"
+            || self.sort_column(self.sort_by.split(',').next().unwrap_or_default())
+                == "entry.sort_name"
         {
-            order.push("entry.name".to_owned());
+            let tie = if first.trim().eq_ignore_ascii_case("Descending") {
+                "entry.name DESC"
+            } else {
+                "entry.name"
+            };
+            order.push(tie.to_owned());
         }
         order.join(", ")
     }
@@ -2250,7 +2185,7 @@ fn filtered(
         let range = if query.hierarchy.nodes.is_empty() {
             "entry.name"
         } else {
-            query.sort_column("sortname", true)
+            query.sort_column("sortname")
         };
         name_filters(&mut sql, query, range, "entry.name");
     }
@@ -2570,17 +2505,6 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             Vec::new()
         } else {
             let (needs_items, needs_metadata, needs_progress) = query.sort_join_needs(&page);
-            let has_track_numbers = if matches!(page, Page::Library)
-                && query.needs_track_number_check()
-            {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM music_tracks WHERE disc IS NOT NULL OR track IS NOT NULL)",
-                )
-                .fetch_one(&mut *tx)
-                .await?
-            } else {
-                true
-            };
             let projection = if anchored || two_phase {
                 Projection::PageIds {
                     needs_items,
@@ -2619,7 +2543,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
                     &order
                 }
                 Page::Library => {
-                    order = query.ordering(has_track_numbers);
+                    order = query.ordering();
                     &order
                 }
             };

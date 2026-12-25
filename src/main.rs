@@ -16,6 +16,7 @@ mod editor;
 mod environment;
 mod extras;
 mod fonts;
+mod grouping;
 mod hls;
 mod import;
 mod json;
@@ -438,6 +439,7 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     diagnostics::activity::migrate(&mut schema).await?;
     providers::migrate(&mut schema).await?;
+    library::migrate(&mut schema).await?;
     artwork::migrate(&mut schema).await?;
     plugins::migrate(&mut schema).await?;
     let has_rating: bool = sqlx::query_scalar(
@@ -467,6 +469,16 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     if !has_end {
         sqlx::query("ALTER TABLE entries ADD COLUMN episode_end INTEGER")
+            .execute(&mut *schema)
+            .await?;
+    }
+    let has_found: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('video_versions') WHERE name='found')",
+    )
+    .fetch_one(&mut *schema)
+    .await?;
+    if !has_found {
+        sqlx::query("ALTER TABLE video_versions ADD COLUMN found INTEGER NOT NULL DEFAULT 0")
             .execute(&mut *schema)
             .await?;
     }

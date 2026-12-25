@@ -23,6 +23,8 @@ CREATE INDEX IF NOT EXISTS items_latest ON items(added DESC, mtime_ns DESC, id);
 CREATE TABLE IF NOT EXISTS video_versions(
     alternate TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     main TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    -- Set by a scan that saw both files as one title. Clear for versions people merged.
+    found INTEGER NOT NULL DEFAULT 0,
     CHECK(main <> alternate)
 );
 CREATE INDEX IF NOT EXISTS video_versions_main ON video_versions(main);
@@ -149,34 +151,22 @@ CREATE TABLE IF NOT EXISTS entries(
     name TEXT NOT NULL COLLATE NOCASE,
     search_name TEXT NOT NULL,
     joined_name TEXT,
-    sort_name TEXT GENERATED ALWAYS AS (CASE
-        WHEN search_name GLOB 'the *' THEN substr(search_name,5)
-        WHEN search_name GLOB 'an *' THEN substr(search_name,4)
-        WHEN search_name GLOB 'a *' THEN substr(search_name,3)
-        ELSE search_name END) VIRTUAL,
     kind TEXT NOT NULL CHECK(kind IN ('Movie','Audio','Series','Season','Episode')),
     parent_id TEXT NOT NULL,
     series_id TEXT,
     season_number INTEGER,
     episode_number INTEGER,
     year INTEGER,
-    episode_end INTEGER
+    episode_end INTEGER,
+    -- Jellyfin's SortName. Empty until library::settle_sort_names fills it.
+    sort_name TEXT NOT NULL DEFAULT ''
 );
 -- Only placeholders created by the TMDb task. Physical episodes are never owned by this table.
 CREATE TABLE IF NOT EXISTS tmdb_virtual_episodes(
     id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
     air_date TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS entry_name ON entries(sort_name,name,id);
-CREATE INDEX IF NOT EXISTS entry_parent ON entries(parent_id,sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_series ON entries(series_id,kind,season_number,episode_number);
-CREATE INDEX IF NOT EXISTS entry_kind_sort ON entries(kind,sort_name,name,id);
-CREATE INDEX IF NOT EXISTS entry_episode_sort ON entries(
-    kind,
-    printf('%03d - %04d - ', coalesce(season_number,0), coalesce(episode_number,0)) || sort_name,
-    name,
-    id
-) WHERE kind='Episode';
 CREATE TABLE IF NOT EXISTS library_roots(
     kind TEXT PRIMARY KEY,
     name TEXT NOT NULL

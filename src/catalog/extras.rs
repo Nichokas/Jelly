@@ -177,7 +177,7 @@ async fn related(
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    let order = query.ordering(true);
+    let order = query.ordering();
     let condition = match group {
         Group::Themes => "kind IN ('ThemeSong','ThemeVideo','Soundtrack')",
         Group::Songs => "kind='ThemeSong'",
