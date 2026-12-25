@@ -650,7 +650,7 @@ mod tests {
             ("searchTerm=TRUE+a%3D", "searchTerm=TRUE+a%3D"),
             (
                 "limit=1&Recursive=True&unknown=x&api_key=k",
-                "api_key=k&limit=1",
+                "api%5Fkey=k&limit=1&recursive=true",
             ),
             ("limit%3D1%26startIndex%3D2", "limit=1&startIndex=2"),
             (

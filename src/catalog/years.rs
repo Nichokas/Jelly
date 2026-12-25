@@ -188,7 +188,7 @@ async fn list(
     let mut items: Vec<_> = years
         .into_iter()
         .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
+        .take(query.limit.unwrap_or(u32::MAX) as usize)
         .map(|year| {
             dto(
                 &app,

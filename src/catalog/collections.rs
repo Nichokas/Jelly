@@ -471,7 +471,7 @@ async fn rows(app: &App, user: &User, query: &Browse, rows: &[Summary]) -> ApiRe
     let mut items: Vec<_> = rows
         .iter()
         .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
+        .take(query.limit.unwrap_or(u32::MAX) as usize)
         .map(|row| row.dto(app, user))
         .collect();
     let mut db = app.db.acquire().await?;

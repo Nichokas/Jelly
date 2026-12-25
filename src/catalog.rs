@@ -24,8 +24,8 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     extract::{FromRequestParts, Path, Query, State},
-    http::StatusCode,
-    response::IntoResponse,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde::Deserialize;
@@ -2616,12 +2616,99 @@ async fn hydrate_ids(
     Ok(selected.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
-async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiResult<Json<Value>> {
+/// Items are loaded and written this many at a time, which bounds the memory of a long list.
+const BATCH: usize = 500;
+
+/// The matches of a list request, in order, before they become DTOs.
+enum Matches {
+    Rows(Vec<Item>),
+    Ids(Vec<String>),
+}
+
+struct Selection {
+    query: Browse,
+    matches: Matches,
+    total: i64,
+}
+
+impl Selection {
+    fn len(&self) -> usize {
+        match &self.matches {
+            Matches::Rows(rows) => rows.len(),
+            Matches::Ids(ids) => ids.len(),
+        }
+    }
+
+    /// The next items of the list, or none after the last.
+    async fn next(&mut self, app: &App, user: &User, page: &Page) -> ApiResult<Option<Vec<Value>>> {
+        if self.len() == 0 {
+            return Ok(None);
+        }
+        let count = self.len().min(BATCH);
+        let mut tx = app.db.begin().await?;
+        let rows = match &mut self.matches {
+            Matches::Rows(rows) => rows.drain(..count).collect(),
+            Matches::Ids(ids) => {
+                let ids: Vec<String> = ids.drain(..count).collect();
+                hydrate_ids(&mut tx, &self.query, page, user, &ids).await?
+            }
+        };
+        render(app, user, &self.query, page, tx, rows)
+            .await
+            .map(Some)
+    }
+}
+
+async fn browse(app: &App, user: &User, query: Browse, page: Page) -> ApiResult<Json<Value>> {
+    let mut list = match select(app, user, query, &page).await? {
+        Ok(list) => list,
+        Err(answer) => return Ok(answer),
+    };
+    let mut items = Vec::with_capacity(list.len());
+    while let Some(batch) = list.next(app, user, &page).await? {
+        items.extend(batch);
+    }
+    let (total, start) = (list.total, list.query.start_index);
+    Ok(Json(match page {
+        Page::Hints => json!({"SearchHints":items,"TotalRecordCount":total}),
+        Page::Latest => Value::Array(items),
+        _ => json!({"Items":items,"TotalRecordCount":total,"StartIndex":start}),
+    }))
+}
+
+/// Answers a list request of a client. A long list is written as text batch by batch.
+async fn respond(app: &App, user: &User, query: Browse, page: Page) -> ApiResult<Response> {
+    let mut list = match select(app, user, query, &page).await? {
+        Ok(list) => list,
+        Err(answer) => return Ok(answer.into_response()),
+    };
+    let mut body = b"{\"Items\":[".to_vec();
+    while let Some(batch) = list.next(app, user, &page).await? {
+        for item in batch {
+            if !body.ends_with(b"[") {
+                body.push(b',');
+            }
+            serde_json::to_writer(&mut body, &item)
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        }
+    }
+    let (total, start) = (list.total, list.query.start_index);
+    body.extend(format!("],\"TotalRecordCount\":{total},\"StartIndex\":{start}}}").bytes());
+    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
+/// Finds what a list request matches. Some requests have their whole answer elsewhere.
+async fn select(
+    app: &App,
+    user: &User,
+    mut query: Browse,
+    page: &Page,
+) -> ApiResult<Result<Selection, Json<Value>>> {
     // A list for an unknown account carries no user data.
     if user.unknown {
         query.enable_user_data = Some(false);
     }
-    files::prepare(app, user, &mut query, &page).await?;
+    files::prepare(app, user, &mut query, page).await?;
     if matches!(page, Page::Latest)
         && query
             .hierarchy
@@ -2629,7 +2716,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             .as_ref()
             .is_some_and(|files| files.inside)
     {
-        return files::latest(app, user, query).await;
+        return files::latest(app, user, query).await.map(Err);
     }
     if matches!(page, Page::Library) {
         facets::prepare(app, user, &mut query).await?;
@@ -2640,11 +2727,12 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     query.search_term = term;
     let mut tx = app.db.begin().await?;
     if matches!(page, Page::Library) {
-        collections::group(&mut tx, user, &mut query, &page).await?;
+        collections::group(&mut tx, user, &mut query, page).await?;
     }
+    // Like Jellyfin, a request without a limit gets every item. Only the latest titles stop at 20.
     let limit = query.limit.unwrap_or(match page {
-        Page::Seasons | Page::Episodes | Page::Library => u32::MAX,
-        _ => 20,
+        Page::Latest => 20,
+        _ => u32::MAX,
     });
     // Jellyfin 12.4 bounds movie search results before applying StartIndex.
     let window = query
@@ -2660,8 +2748,8 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
         limit.min(end.saturating_sub(query.start_index))
     });
     let mut known_total = None;
-    let mut rows = if matches!(page, Page::Latest) && query.group_items != Some(false) {
-        latest::load(&mut tx, user, &query, limit as usize).await?
+    let matches = if matches!(page, Page::Latest) && query.group_items != Some(false) {
+        Matches::Rows(latest::load(&mut tx, user, &query, limit as usize).await?)
     } else {
         let adjacent = matches!(page, Page::Episodes | Page::Seasons | Page::Library)
             .then_some(query.adjacent_to.as_str())
@@ -2676,9 +2764,9 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             && query.grouped.is_none()
             && !query.hierarchy.suggestion_facets;
         if two_phase && page_limit == 0 {
-            Vec::new()
+            Matches::Rows(Vec::new())
         } else {
-            let (needs_items, needs_metadata, needs_progress) = query.sort_join_needs(&page);
+            let (needs_items, needs_metadata, needs_progress) = query.sort_join_needs(page);
             let projection = if anchored || two_phase {
                 Projection::PageIds {
                     needs_items,
@@ -2688,7 +2776,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             } else {
                 Projection::Items
             };
-            let mut sql = filtered(&query, &page, user, projection);
+            let mut sql = filtered(&query, page, user, projection);
             let order;
             let sort = match page {
                 Page::Similar { .. } => "related.score DESC,entry.sort_name",
@@ -2747,48 +2835,65 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
                 let selected = anchored_slice(&ids, start, adjacent)?;
                 known_total = Some(selected.len() as i64);
                 let offset = (query.start_index as usize).min(selected.len());
-                let selected =
-                    &selected[offset..(offset + page_limit as usize).min(selected.len())];
-                hydrate_ids(&mut tx, &query, &page, user, selected).await?
+                let end = (offset + page_limit as usize).min(selected.len());
+                Matches::Ids(selected[offset..end].to_vec())
             } else if two_phase {
                 sql.push(" LIMIT ")
                     .push_bind(page_limit)
                     .push(" OFFSET ")
                     .push_bind(query.start_index);
-                let ids: Vec<String> = sql.build_query_scalar().fetch_all(&mut *tx).await?;
-                hydrate_ids(&mut tx, &query, &page, user, &ids).await?
+                Matches::Ids(sql.build_query_scalar().fetch_all(&mut *tx).await?)
             } else {
                 sql.push(" LIMIT ")
                     .push_bind(page_limit)
                     .push(" OFFSET ")
                     .push_bind(query.start_index);
-                sql.build_query_as::<Item>().fetch_all(&mut *tx).await?
+                Matches::Rows(sql.build_query_as::<Item>().fetch_all(&mut *tx).await?)
             }
         }
     };
+    let found = match &matches {
+        Matches::Rows(rows) => rows.len(),
+        Matches::Ids(ids) => ids.len(),
+    };
+    // Jellyfin reports the real count even when the client turns it off. A page that holds
+    // every match tells it for free; only the extra count query is skipped.
+    let total: i64 = if let Some(total) = known_total {
+        total
+    } else if matches!(page, Page::Latest) || (query.start_index == 0 && found < limit as usize) {
+        found as i64
+    } else if query.enable_total_record_count == Some(false) {
+        0
+    } else {
+        filtered(&query, page, user, Projection::Count)
+            .build_query_scalar()
+            .fetch_one(&mut *tx)
+            .await?
+    };
+    let total = window.map_or(total, |end| total.min(i64::from(end)));
+    tx.commit().await?;
+    Ok(Ok(Selection {
+        query,
+        matches,
+        total,
+    }))
+}
+
+/// Completes one batch of rows into the DTOs of a list.
+async fn render(
+    app: &App,
+    user: &User,
+    query: &Browse,
+    page: &Page,
+    mut tx: sqlx::Transaction<'_, Sqlite>,
+    mut rows: Vec<Item>,
+) -> ApiResult<Vec<Value>> {
     music::attach(&mut tx, user, rows.iter_mut(), query.performers_only).await?;
     attach_gains(&mut tx, rows.iter_mut()).await?;
     episode_counts(&mut tx, user, &mut rows).await?;
     if !query.hierarchy.nodes.is_empty() {
         hierarchy::hydrate(&mut tx, user, &mut rows).await?;
     }
-    // Jellyfin reports the real count even when the client turns it off. A page that holds
-    // every match tells it for free; only the extra count query is skipped.
-    let total: i64 = if let Some(total) = known_total {
-        total
-    } else if matches!(page, Page::Latest)
-        || (query.start_index == 0 && rows.len() < limit as usize)
-    {
-        rows.len() as i64
-    } else if query.enable_total_record_count == Some(false) {
-        0
-    } else {
-        filtered(&query, &page, user, Projection::Count)
-            .build_query_scalar()
-            .fetch_one(&mut *tx)
-            .await?
-    };
-    let total = window.map_or(total, |end| total.min(i64::from(end)));
     let mut items: Vec<Value> = rows
         .iter()
         .map(|item| item.dto(app, user, &query.fields))
@@ -2863,14 +2968,8 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             }
             *item = hint;
         }
-        return Ok(Json(json!({"SearchHints":items,"TotalRecordCount":total})));
     }
-    if matches!(page, Page::Latest) {
-        return Ok(Json(Value::Array(items)));
-    }
-    Ok(Json(
-        json!({"Items":items,"TotalRecordCount":total,"StartIndex":query.start_index}),
-    ))
+    Ok(items)
 }
 
 /// Query keys that leave a non-recursive `/Items` request at the user's root folder. Any
@@ -2998,15 +3097,15 @@ async fn list(
     Extension(user): Extension<User>,
     uri: axum::http::Uri,
     mut query: Browse,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Response> {
     if lists_root(&uri, &query) {
         let mut views = root_folders(&app, &user).await?;
         root_rows(&mut views, &query);
         // Jellyfin sorts the playlist folder after the libraries.
         views.sort_by_key(|view| view["Type"] == "ManualPlaylistsFolder");
-        return Ok(Json(
-            json!({"Items":views,"TotalRecordCount":views.len(),"StartIndex":0}),
-        ));
+        let total = views.len();
+        let page = json!({"Items":views,"TotalRecordCount":total,"StartIndex":0});
+        return Ok(Json(page).into_response());
     }
     let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
     // Asked for some types, a library looks for them in its folders unless told not to.
@@ -3027,11 +3126,11 @@ async fn list(
             let page: Vec<_> = items
                 .into_iter()
                 .skip(query.start_index as usize)
-                .take(query.limit.map_or(usize::MAX, |limit| limit as usize))
+                .take(query.limit.unwrap_or(u32::MAX) as usize)
                 .collect();
-            return Ok(Json(
-                json!({"Items":page,"TotalRecordCount":total,"StartIndex":query.start_index}),
-            ));
+            let page =
+                json!({"Items":page,"TotalRecordCount":total,"StartIndex":query.start_index});
+            return Ok(Json(page).into_response());
         }
         query.parent_id.clear();
     }
@@ -3046,17 +3145,19 @@ async fn list(
     if query.include_item_types.eq_ignore_ascii_case("Playlist")
         || query.parent_id.replace('-', "") == playlists::FOLDER
     {
-        return playlists::list(&app, &user, &query).await;
+        return Ok(playlists::list(&app, &user, &query).await?.into_response());
     }
     if query.include_item_types.eq_ignore_ascii_case("BoxSet")
         || query.parent_id.replace('-', "") == collections::FOLDER
     {
-        return collections::list(&app, &user, &query).await;
+        return Ok(collections::list(&app, &user, &query)
+            .await?
+            .into_response());
     }
     if let Some(found) = list_by_ids(&app, &user, &query).await? {
-        return Ok(found);
+        return Ok(found.into_response());
     }
-    browse(&app, &user, query, Page::Library).await
+    respond(&app, &user, query, Page::Library).await
 }
 
 async fn tv_item_exists(app: &App, id: &str, kind: &str) -> ApiResult<bool> {

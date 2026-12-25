@@ -425,7 +425,7 @@ async fn list(
     let items: Vec<_> = items
         .into_iter()
         .skip(q.start_index as usize)
-        .take(q.limit.unwrap_or(500).min(500) as usize)
+        .take(q.limit.unwrap_or(u32::MAX) as usize)
         .collect();
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":total,"StartIndex":q.start_index}),

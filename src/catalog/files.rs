@@ -528,7 +528,7 @@ pub(crate) async fn get(app: &App, user: &User, id: &str) -> ApiResult<Option<Fi
 /// The newest home videos, books and albums of a library or folder. An album stands in for the
 /// photos in it unless the client asks for each one.
 pub(super) async fn latest(app: &App, user: &User, mut q: Browse) -> ApiResult<Json<Value>> {
-    let limit = q.limit.unwrap_or(20).min(500) as usize;
+    let limit = q.limit.unwrap_or(20) as usize;
     let grouped = q.group_items != Some(false);
     q.exclude_item_types.push_str(",PhotoAlbum,Folder");
     q.recursive = true;
@@ -555,7 +555,6 @@ pub(super) async fn latest(app: &App, user: &User, mut q: Browse) -> ApiResult<J
     let chosen = Browse {
         ids: ids.join(","),
         fields,
-        limit: Some(500),
         enable_images: q.enable_images,
         enable_image_types: q.enable_image_types,
         image_type_limit: q.image_type_limit,

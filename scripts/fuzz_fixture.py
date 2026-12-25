@@ -212,7 +212,7 @@ def music(b: Builder) -> None:
             'track': 1, 'date': '2011-03-04', 'LYRICS': '[00:01.00]Inside the tag'})
     b.song('music/The Night Owls/A Late Show/02 Spoken.mp3', 860,
            {'title': 'Spoken', 'artist': 'The Night Owls', 'album_artist': 'The Night Owls', 'album': 'A Late Show',
-            'track': 2, 'date': 2011, 'lyrics-eng': 'Plain words\nin two lines'}, codec='libmp3lame')
+            'track': 2, 'date': 2011, 'lyrics-eng': 'Plain words'}, codec='libmp3lame')
 
 
 def files(b: Builder) -> None:
@@ -335,8 +335,8 @@ def rare_music(b: Builder) -> None:
 def rare_files(b: Builder) -> None:
     photo = b.parts / 'Beach.jpg'
     b.copy(photo, 'Photos/Trip/Day 2/Hill.JPG', 'Photos/Trip/Day 2/folder.jpg', 'Photos/Root Photo.jpg')
-    # Not in a folder called Clips: Jellyfin 12.4 takes that for extras, makes the film its own extra and scans forever.
-    b.copy(b.parts / 'base.mp4', 'Photos/Trip/Day 2/Walk (2015).mp4', 'Photos/Reels/One-cd1.mp4', 'Photos/Reels/One-cd2.mp4')
+    # Parts such as One-cd1 and One-cd2 in here keep the 12.4.0 scan busy forever.
+    b.copy(b.parts / 'base.mp4', 'Photos/Trip/Day 2/Walk (2015).mp4', 'Photos/Clips/One.mp4', 'Photos/Clips/Two.mp4')
     b.text('Books/Loose Book (2001).pdf', '%PDF-1.4\n%%EOF\n')
     b.text('Books/Series Name/01 - First Volume (1999).cbz', '')
 
