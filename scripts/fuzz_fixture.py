@@ -329,7 +329,8 @@ def rare_music(b: Builder) -> None:
 def rare_files(b: Builder) -> None:
     photo = b.parts / 'Beach.jpg'
     b.copy(photo, 'Photos/Trip/Day 2/Hill.JPG', 'Photos/Trip/Day 2/folder.jpg', 'Photos/Root Photo.jpg')
-    b.copy(b.parts / 'base.mp4', 'Photos/Trip/Day 2/Walk (2015).mp4', 'Photos/Clips/One-cd1.mp4', 'Photos/Clips/One-cd2.mp4')
+    # Not in a folder called Clips: Jellyfin 12.4 takes that for extras, makes the film its own extra and scans forever.
+    b.copy(b.parts / 'base.mp4', 'Photos/Trip/Day 2/Walk (2015).mp4', 'Photos/Reels/One-cd1.mp4', 'Photos/Reels/One-cd2.mp4')
     b.text('Books/Loose Book (2001).pdf', '%PDF-1.4\n%%EOF\n')
     b.text('Books/Series Name/01 - First Volume (1999).cbz', '')
 
