@@ -26,7 +26,7 @@ JFRS_SDK_CHECK=1 cargo e2e suites
 
 On every pull request and push to `main`, [the CI workflow](.github/workflows/ci.yml) runs six jobs:
 
-- `rust` runs the format, lint and unit test commands above, then `cargo e2e jellyup`.
+- `rust` runs the format, lint and unit test commands above, then `cargo e2e jellyup`. It sets `JFRS_CONTRACT` to the pinned schema, because the tests of the coverage accounting skip themselves without it.
 - `build` builds Jelly and the tests with `--config .cargo/ci.toml` and uploads both binaries for the downstream jobs. That profile leaves Jelly unoptimized with debug assertions while keeping dependencies optimized.
 - `contract` downloads the pinned Jellyfin 12.4.0 OpenAPI schema and installs FFmpeg, fonts, and `@jellyfin/sdk@1.0.2`. It runs `suites` with `JFRS_CONTRACT`, `JFRS_COVERAGE`, and `JFRS_SDK_CHECK=1`, then checks `diff -u docs/operations.tsv target/operations.tsv`.
 - `jellyfin` downloads the Jellyfin 12.4.0 archive and runs `import`, `jellyup-live`, and `diff-params --skip-build`.
