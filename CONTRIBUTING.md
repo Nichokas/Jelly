@@ -34,7 +34,7 @@ On every pull request and push to `main`, [the CI workflow](.github/workflows/ci
 - `web` runs in parallel beside `jellyfin` using the same archive for `jellyfin-web`. It installs Playwright `1.66.1` with Chromium, enables unprivileged user namespaces on the runner, and runs `scripts/web_smoke.py` and `scripts/web_e2e.py --targets jelly`.
 - `zap` starts Jelly with an administrator and a `viewer` account, then runs the [ZAP plan](.github/zap/plan.yaml) against the pinned schema, minus `/Sessions/Logout`, with the viewer's token. It fails on high-risk alerts and uploads the rest to code scanning.
 
-[The security workflow](.github/workflows/security.yml) runs CodeQL for Rust, `cargo deny check` with [`deny.toml`](deny.toml), and OSV-Scanner on `Cargo.lock` with [`osv-scanner.toml`](osv-scanner.toml), on every pull request, every push to `main` and every Monday. `deny.toml` also fails on unmaintained, unsound and yanked crates anywhere in the tree. Both files list the advisories they ignore, each with its reason.
+[The security workflow](.github/workflows/security.yml) runs CodeQL for Rust, `cargo deny check` with [`deny.toml`](deny.toml), and OSV-Scanner on `Cargo.lock`, on every pull request, every push to `main` and every Monday. `deny.toml` also fails on unmaintained, unsound and yanked crates anywhere in the tree. Neither ignores any advisory, so both fail until each one is fixed.
 
 Renovate opens one Monday pull request for minor and patch Cargo updates, merges it itself when it holds only patches and CI passes, and keeps the pinned GitHub Actions current. See [`renovate.json`](renovate.json).
 
