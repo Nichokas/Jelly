@@ -7,14 +7,13 @@
 //! `EnableContentDownloading` policy and answer 403 without it, before any
 //! lookup, so a denied account learns nothing about which ids exist.
 
-use super::{mime, open_media, send_file};
+use super::{get_only, mime, open_media, send_file};
 use crate::{ApiError, App, auth::User};
 use axum::{
     Extension, Router,
     extract::{Path, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::Response,
-    routing::get,
 };
 use tokio::task;
 use uuid::Uuid;
@@ -29,11 +28,11 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route(
             "/Items/{itemId}/Download",
-            get(serve).layer(Extension(Disposition::Attachment)),
+            get_only(serve).layer(Extension(Disposition::Attachment)),
         )
         .route(
             "/Items/{itemId}/File",
-            get(serve).layer(Extension(Disposition::Inline)),
+            get_only(serve).layer(Extension(Disposition::Inline)),
         )
 }
 
@@ -101,15 +100,22 @@ async fn serve(
     Ok(response)
 }
 
-/// RFC 6266 value with an ASCII fallback and an RFC 8187 UTF-8 name.
+/// RFC 6266 value with an ASCII fallback, quoted only when it has to be, and an RFC 8187 UTF-8 name.
 fn attachment(name: &str) -> String {
+    let name = &name.replace('"', "");
     let fallback: String = name
         .chars()
         .map(|c| match c {
-            ' '..='~' if c != '"' && c != '\\' => c,
+            ' '..='~' if c != '\\' => c,
             _ => '_',
         })
         .collect();
+    let token = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
+    let fallback = if !fallback.is_empty() && fallback.bytes().all(token) {
+        fallback
+    } else {
+        format!("\"{fallback}\"")
+    };
     let mut encoded = String::new();
     for byte in name.bytes() {
         if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
@@ -118,7 +124,7 @@ fn attachment(name: &str) -> String {
             encoded.push_str(&format!("%{byte:02X}"));
         }
     }
-    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+    format!("attachment; filename={fallback}; filename*=UTF-8''{encoded}")
 }
 
 #[cfg(test)]

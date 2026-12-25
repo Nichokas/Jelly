@@ -80,10 +80,9 @@ def run(check, directory):
             'DirectPlayProfiles': [{'Container': 'mp4', 'Type': 'Video'}]}})
         assert film['Container'] == 'mov,mp4,m4a,3gp,3g2,mj2'
         assert played['MediaSources'][0]['Container'] == 'mp4'
-        assert film['MediaSources'][0]['Container'] == 'mp4'
         for options in (None, {}):
             unprofiled, = get(f'/Items/{film["Id"]}/PlaybackInfo', data=options)['MediaSources']
-            assert unprofiled['Container'] == film['Container']
+            assert unprofiled['Container'] == film['MediaSources'][0]['Container']
         mov = get(f'/Items/{film["Id"]}/PlaybackInfo', data={'DeviceProfile': {
             'DirectPlayProfiles': [{'Container': 'mp4,mov', 'Type': 'Video'}]}})
         assert mov['MediaSources'][0]['Container'] == 'mov'

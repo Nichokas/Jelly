@@ -145,21 +145,24 @@ def run(check, directory):
         verify(request)
         item, = request('/Items?includeItemTypes=Movie')['Items']
         info = '/Items/' + item['Id'] + '/PlaybackInfo'
+        # A stream index only counts for the media source the request names.
+        convert = {'EnableDirectPlay': False, 'MediaSourceId': item['Id'], 'DeviceProfile': {'TranscodingProfiles': [
+            {'Type': 'Video', 'Container': 'ts', 'VideoCodec': 'h264', 'AudioCodec': 'aac', 'Protocol': 'http'}]}}
         source, = request(info + '?audioStreamIndex=4&subtitleStreamIndex=-1',
-                          {'EnableDirectPlay': False, 'AudioStreamIndex': 5})['MediaSources']
+                          dict(convert, AudioStreamIndex=5))['MediaSources']
         assert [(t['Type'], t['Index']) for t in source['MediaStreams']] == [
             ('Subtitle', 0), ('Subtitle', 1), ('Subtitle', 2), ('Video', 3), ('Audio', 4), ('Audio', 5)]
-        assert source['DefaultAudioStreamIndex'] == 4 and source.get('DefaultSubtitleStreamIndex') is None
-        assert 'audioStreamIndex=4' in source['TranscodingUrl']
+        assert source['DefaultAudioStreamIndex'] == 4 and source['DefaultSubtitleStreamIndex'] == -1
+        assert 'AudioStreamIndex=4' in source['TranscodingUrl']
         for index, frequency in [(4, 440), (5, 880)]:
-            source, = request(info, {'EnableDirectPlay': False, 'AudioStreamIndex': index})['MediaSources']
+            source, = request(info, dict(convert, AudioStreamIndex=index))['MediaSources']
             body = request(source['TranscodingUrl'])[1]
             pcm = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', 'pipe:0', '-map', '0:a:0',
                                            '-ac', '1', '-ar', '8000', '-f', 'u8', 'pipe:1'], input=body)
             crossings = sum(a < 128 <= b for a, b in zip(pcm, pcm[1:]))
             assert abs(crossings * 8000 / len(pcm) - frequency) < 25
         info, audio = remember(request)
-        assert request(info + '?audioStreamIndex=4', {})['MediaSources'][0]['DefaultAudioStreamIndex'] == 4
+        assert request(info + '?audioStreamIndex=4', convert)['MediaSources'][0]['DefaultAudioStreamIndex'] == 4
     with check.server(directory, password, settings={'JFRS_ADMIN': '1'}) as (address, _):
         token = check.login(address, password)
         saved, = request(info)['MediaSources']

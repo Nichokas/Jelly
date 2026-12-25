@@ -82,23 +82,9 @@ async fn prepare(
     })
 }
 
-pub(crate) async fn can_prepare(
-    app: &App,
-    user: &User,
-    id: &str,
-    query: Vec<(String, String)>,
-) -> ApiResult<bool> {
-    match prepare(app, user, id, query).await {
-        Ok(_) => Ok(true),
-        Err(ApiError(StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST)) => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 fn playlist(body: String) -> ApiResult<Response> {
     Response::builder()
         .header(header::CONTENT_TYPE, PLAYLIST)
-        .header(header::CACHE_CONTROL, "no-cache")
         .body(Body::from(body))
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
 }

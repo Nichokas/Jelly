@@ -101,15 +101,16 @@ async fn asset(
 /// The result of evaluating conditional request headers, ordered like ASP.NET's
 /// `PreconditionState` so the strictest answer wins when several headers apply.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Precondition {
+pub(crate) enum Precondition {
     NotModified,
     Process,
     Failed,
 }
 
-struct Validators {
+pub(crate) struct Validators {
     /// Modification time in whole seconds since the Unix epoch.
     seconds: i64,
+    /// Empty for media files, which Jellyfin identifies by date only.
     etag: String,
 }
 
@@ -126,22 +127,29 @@ impl Validators {
         Self { seconds, etag }
     }
 
-    fn last_modified(&self) -> String {
+    pub(crate) fn dated(modified: SystemTime) -> Self {
+        Self {
+            etag: String::new(),
+            ..Self::new(modified, 0)
+        }
+    }
+
+    pub(crate) fn last_modified(&self) -> String {
         DateTime::from_timestamp(self.seconds, 0)
             .unwrap_or_default()
             .format("%a, %d %b %Y %H:%M:%S GMT")
             .to_string()
     }
 
-    fn allows_range(&self, value: &str) -> bool {
+    pub(crate) fn allows_range(&self, value: &str) -> bool {
         if value.starts_with('"') || value.starts_with("W/") {
-            return value == self.etag;
+            return self.etag.is_empty() || value == self.etag;
         }
         // Jellyfin ignores an unparseable date and accepts dates after the file's mtime.
         DateTime::parse_from_rfc2822(value).map_or(true, |date| date.timestamp() >= self.seconds)
     }
 
-    fn precondition(&self, headers: &HeaderMap) -> Precondition {
+    pub(crate) fn precondition(&self, headers: &HeaderMap) -> Precondition {
         let tags = |name| {
             let values = headers
                 .get_all(name)
@@ -151,7 +159,7 @@ impl Validators {
                 .map(str::trim)
                 .filter(|tag| !tag.is_empty())
                 .collect::<Vec<_>>();
-            (!values.is_empty()).then_some(values)
+            (!values.is_empty() && !self.etag.is_empty()).then_some(values)
         };
         let matches = |tag: &&str| *tag == "*" || *tag == self.etag;
         let date = |name| {

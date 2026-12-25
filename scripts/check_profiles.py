@@ -86,6 +86,7 @@ def run(check, directory):
     with check.server(directory, password, transcode=True) as (address, _):
         token = check.login(address, password)
         items = check.request(address, '/Items?recursive=true&includeItemTypes=Movie,Audio', token)
+        ids = {item['Name']: item['Id'] for item in items['Items']}
         paths = {item['Name']: '/Items/' + item['Id'] + '/PlaybackInfo' for item in items['Items']}
 
         def play(title, profile, **options):
@@ -95,7 +96,7 @@ def run(check, directory):
             source, = play('Profile', video_profile(**changes))['MediaSources']
             assert source['SupportsDirectPlay'] is allowed, changes
             if not allowed:
-                assert source['SupportsTranscoding'] and source['TranscodingUrl'].startswith('/Videos/'), changes
+                assert source['SupportsTranscoding'] and source['TranscodingUrl'].startswith('/videos/'), changes
 
         for name, transfer, kind in [('HLG', 'arib-std-b67', 'HLG'), ('PQ', 'smpte2084', 'HDR10')]:
             for accepted in ['SDR', kind]:
@@ -107,16 +108,18 @@ def run(check, directory):
                 assert track['ColorTransfer'] == transfer and track['ColorPrimaries'] == 'bt2020'
                 assert track['ColorSpace'] == 'bt2020nc'
         limited = video_profile(MaxStreamingBitrate=1000)
-        assert play('Profile', limited)['ErrorCode'] == 'NoCompatibleStream'
+        # Jellyfin returns a source the device cannot play, with every way to play it switched off.
+        source, = play('Profile', limited)['MediaSources']
+        assert not source['SupportsDirectPlay'] and 'ContainerBitrateExceedsLimit' in source['TranscodingUrl']
         assert play('Profile', limited, MaxStreamingBitrate=10000000)['MediaSources'][0]['SupportsDirectPlay']
         for index, allowed in [(1, True), (2, False)]:
-            source, = play('Alternate', video_profile(), AudioStreamIndex=index)['MediaSources']
+            source, = play('Alternate', video_profile(), AudioStreamIndex=index, MediaSourceId=ids['Alternate'])['MediaSources']
             assert source['DefaultAudioStreamIndex'] == index and source['SupportsDirectPlay'] is allowed
         for channels, allowed in [(1, False), (2, True)]:
             profile = video_profile(CodecProfiles=[dict(Type='VideoAudio', Codec='ac3',
                                                         Conditions=[condition('AudioChannels', channels)])])
             profile['DirectPlayProfiles'][0]['AudioCodec'] = 'aac,ac3'
-            source, = play('Alternate', profile, AudioStreamIndex=2)['MediaSources']
+            source, = play('Alternate', profile, AudioStreamIndex=2, MediaSourceId=ids['Alternate'])['MediaSources']
             assert source['SupportsDirectPlay'] is allowed
 
         for channels, allowed in [(0, False), (1, True)]:
@@ -124,10 +127,8 @@ def run(check, directory):
                 'DirectPlayProfiles': [dict(Type='Audio', Container='flac', AudioCodec='flac')],
                 'CodecProfiles': [dict(Type='Audio', Codec='flac', Conditions=[condition('AudioChannels', channels)])],
             })
-            if allowed:
-                assert result['MediaSources'][0]['SupportsDirectPlay']
-            else:
-                assert result['ErrorCode'] == 'NoCompatibleStream' and not result['MediaSources']
+            source, = result['MediaSources']
+            assert source['SupportsDirectPlay'] is allowed and 'TranscodingUrl' not in source
     print('PASS: device codec and container conditions, selected audio, bitrate and transcoding fallback')
 
 

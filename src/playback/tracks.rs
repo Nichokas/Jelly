@@ -35,7 +35,7 @@ static CODES: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
     codes
 });
 
-fn languages(value: &Value) -> Vec<String> {
+pub(super) fn languages(value: &Value) -> Vec<String> {
     let Some(key) = value.as_str().filter(|s| !s.is_empty()) else {
         return Vec::new();
     };
@@ -67,12 +67,13 @@ fn score(track: &Value, language: Option<usize>) -> usize {
     })
 }
 
+/// Sets the default tracks of a source and scores its subtitles. A remembered subtitle, or -1 for
+/// none, replaces the preferences and leaves the scores out.
 pub(super) fn select(
     source: &mut Value,
     config: &Value,
     audio_index: Option<i32>,
-    subtitle_index: Option<i32>,
-    remembered: bool,
+    remembered: Option<i32>,
 ) {
     let Some(streams) = source["MediaStreams"].as_array_mut() else {
         return;
@@ -119,15 +120,11 @@ pub(super) fn select(
                 "Smart" => matches,
                 _ => false,
             };
-            if !remembered && eligible {
+            if remembered.is_none() && eligible {
                 t["Score"] = score(t, language).into();
             }
             let only_forced = forced_only || (mode == "Always" && !eligible);
-            if let Some(index) = subtitle_index {
-                if t["Index"] != index || t["SupportsExternalStream"] != true {
-                    return None;
-                }
-            } else if !(eligible || (mode == "Always" && fallback)) {
+            if !(eligible || (mode == "Always" && fallback)) {
                 return None;
             }
             // Ordinary sorting puts external and default tracks first. In
@@ -154,7 +151,7 @@ pub(super) fn select(
     if let Some(index) = audio {
         source["DefaultAudioStreamIndex"] = index;
     }
-    if let Some(i) = subtitle {
+    if let Some(i) = remembered.map(Value::from).or(subtitle) {
         source["DefaultSubtitleStreamIndex"] = i;
     }
 }
@@ -171,7 +168,7 @@ mod tests {
             {"Index":1,"Type":"Subtitle","Language":"fra","IsExternal":true}
         ]});
         let config = json!({"SubtitleLanguagePreference":"fr","SubtitleMode":"Always"});
-        select(&mut source, &config, None, None, false);
+        select(&mut source, &config, None, None);
         assert_eq!(source["MediaStreams"][0]["Score"], 10011112);
         assert_eq!(source["MediaStreams"][1]["Score"], 10111112);
     }
@@ -183,11 +180,11 @@ mod tests {
             {"Index":1,"Type":"Subtitle","Language":"und","IsForced":true}
         ]});
         let mut config = json!({"SubtitleLanguagePreference":"fr","SubtitleMode":"Always"});
-        select(&mut source, &config, None, None, false);
+        select(&mut source, &config, None, None);
         assert_eq!(source["DefaultSubtitleStreamIndex"], 1);
         assert!(source["MediaStreams"][1].get("Score").is_none());
         config["SubtitleMode"] = "OnlyForced".into();
-        select(&mut source, &config, None, None, false);
+        select(&mut source, &config, None, None);
         assert_eq!(source["MediaStreams"][1]["Score"], 121111);
     }
 }

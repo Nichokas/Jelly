@@ -531,11 +531,12 @@ def subtitles(address, token, movie, item, password):
     source = get(playback)['MediaSources'][0]
     # Jellyfin 12.4 prefers the full external subtitle, even without audio.
     assert source['DefaultSubtitleStreamIndex'] == 0
-    assert get(playback + '?subtitleStreamIndex=1')['MediaSources'][0]['DefaultSubtitleStreamIndex'] == 1
-    disabled = request(address, playback, token, data={'SubtitleStreamIndex': -1})
-    assert disabled['MediaSources'][0].get('DefaultSubtitleStreamIndex') is None
-    selected = request(address, playback, token, data={'SubtitleStreamIndex': '0'})
-    assert selected['MediaSources'][0]['DefaultSubtitleStreamIndex'] == 0
+    # A chosen track needs a device profile and the media source it belongs to.
+    choose = {'MediaSourceId': item, 'DeviceProfile': {}}
+    for index, query in ((1, '?subtitleStreamIndex=1'), (-1, ''), ('0', '')):
+        body = choose if query else dict(choose, SubtitleStreamIndex=index)
+        chosen, = request(address, playback + query, token, data=body)['MediaSources']
+        assert chosen['DefaultSubtitleStreamIndex'] == int(index)
     tracks = source['MediaStreams']
     assert tracks == get(f'/Items/{item}')['MediaStreams']
     assert [track['Index'] for track in tracks] == [0, 1, 2]
@@ -661,9 +662,10 @@ def check(directory):
         source = request(address, playback, token, data={})['MediaSources'][0]
         assert source['SupportsDirectPlay'] and not source['SupportsTranscoding']
         assert source['MediaStreams'][0]['Codec'] == 'h264' and source['RunTimeTicks'] == 60_000_000
-        assert request(address, playback, token, data={'EnableDirectPlay': False})['ErrorCode'] == 'NoCompatibleStream'
+        assert request(address, playback, token, data={'MediaSourceId': 'x'})['ErrorCode'] == 'NoCompatibleStream'
         profile = {'DirectPlayProfiles': [{'Type': 'Video', 'Container': 'mp4', 'VideoCodec': 'hevc'}]}
-        assert request(address, playback, token, data={'DeviceProfile': profile})['ErrorCode'] == 'NoCompatibleStream'
+        source, = request(address, playback, token, data={'DeviceProfile': profile})['MediaSources']
+        assert not (source['SupportsDirectPlay'] or source['SupportsDirectStream'] or source['SupportsTranscoding'])
         request(address, f'/Videos/{item}/stream.ts?static=false', token, status=403)
         url = f'/Videos/{item}/stream.mp4'
         raw = movie.read_bytes()
@@ -696,7 +698,8 @@ def check(directory):
         other = login(address, password, 'other')
         assert request(address, data, other).get('Rating') is None
         assert request(address, data, token)['Rating'] == 6.5
-        fallback = request(address, playback, other, data={'EnableDirectPlay': False})['MediaSources'][0]
+        fallback = request(address, playback, other, data={'EnableDirectPlay': False, 'DeviceProfile': {
+            'TranscodingProfiles': [{'Type': 'Video', 'Container': 'ts', 'VideoCodec': 'h264', 'AudioCodec': 'aac'}]}})['MediaSources'][0]
         assert not fallback['SupportsDirectPlay'] and fallback['SupportsTranscoding']
         converted = request(address, fallback['TranscodingUrl'] + '&maxHeight=64', other)[1]
         metadata = subprocess.check_output(['ffprobe', '-v', 'error', '-of', 'json', '-show_streams',

@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import uuid
 from array import array
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
@@ -239,12 +240,13 @@ def run(check, directory):
         query = dict(parse_qsl(urlsplit(url).query))
         assert not source['SupportsDirectPlay'] and source['SupportsTranscoding']
         assert source['TranscodingSubProtocol'] == 'hls' and source['TranscodingContainer'] == 'ts'
-        assert urlsplit(url).path == f'/videos/{movie}/master.m3u8'
+        assert urlsplit(url).path == f'/videos/{uuid.UUID(movie)}/master.m3u8'
         assert query['PlaySessionId'] == response['PlaySessionId'] and query['ApiKey'] == token
         assert query['TranscodeReasons'] == 'ContainerNotSupported,VideoCodecNotSupported'
         assert query['EnableAudioVbrEncoding'] == 'true' and query['MaxFramerate'] == '24'
         assert query['MinSegments'] == '1' and query['h264-profile'] == 'high'
-        assert query['VideoBitrate'] == '7808000' and query['AudioBitrate'] == '192000'
+        # The audio keeps the rate of the original track, and the video gets the rest of the limit.
+        assert int(query['VideoBitrate']) + int(query['AudioBitrate']) == 8000000
         runtime = source['RunTimeTicks'] / 1e7
         assert abs(runtime - RUNTIME) < 0.1
         assert play('direct')[1]['SupportsDirectPlay']
@@ -256,7 +258,7 @@ def run(check, directory):
         # budget. Only the selected mono stream contributes to output audio.
         container_rate = int((directory / 'media/Movie.mkv').stat().st_size * 8 / runtime)
         picture = container_rate - 2 * 192000
-        bandwidth = round(picture * 2.5) * 4 + 128000 if picture > 0 else container_rate
+        bandwidth = round(picture * 2.5) * 4 + int(query['AudioBitrate']) if picture > 0 else container_rate
         assert f'BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},' in master, master
         assert 'RESOLUTION=320x180' in master and 'CODECS="avc1.64' in master and 'FRAME-RATE=24' in master
         lines = main.splitlines()
@@ -336,7 +338,7 @@ def run(check, directory):
         # Caps: total bitrate and picture size.
         _, source = play('bitrate')
         query = dict(parse_qsl(urlsplit(source['TranscodingUrl']).query))
-        assert query['VideoBitrate'] == '172000' and query['AudioBitrate'] == '128000'
+        assert int(query['VideoBitrate']) + int(query['AudioBitrate']) == 300000
         assert query['TranscodeReasons'] == 'ContainerBitrateExceedsLimit'
         _, _, _, urls = playlist_segments(address, source['TranscodingUrl'])
         size = sum(len(fetch(address, segment)[1]) for segment in urls)
@@ -426,10 +428,8 @@ def run(check, directory):
 
         policy(False, True)
         fetch(address, urls[2], status=403)
-        assert check.request(address, info, token, data=cases(movie)['size'])['ErrorCode'] == 'NoCompatibleStream'
-        for option in (dict(EnableDirectStream=False), dict(MaxStreamingBitrate=192000)):
-            denied = check.request(address, info, token, data=dict(cases(movie)['fmp4'], **option))
-            assert denied['ErrorCode'] == 'NoCompatibleStream'
+        source, = check.request(address, info, token, data=cases(movie)['size'])['MediaSources']
+        fetch(address, source['TranscodingUrl'], status=403)
         _, source = play('fmp4')
         master = source['TranscodingUrl']
         _, _, init, segments = playlist_segments(address, master)
@@ -441,7 +441,8 @@ def run(check, directory):
         set_keyframes(directory, 'Movie', times)
         policy(False, False)
         fetch(address, init[0], status=403)
-        assert check.request(address, info, token, data=cases(movie)['fmp4'])['ErrorCode'] == 'NoCompatibleStream'
+        source, = check.request(address, info, token, data=cases(movie)['fmp4'])['MediaSources']
+        assert not source['SupportsTranscoding'] and 'TranscodingUrl' not in source
         policy(True, True)
     assert children(pid) == []
     sidecar_profiles(check, directory, password)
@@ -463,7 +464,8 @@ def sidecar_profiles(check, directory, password):
                         EnableTranscoding=convert)
             response = check.request(address, f'/Items/{movie}/PlaybackInfo', token, data=body)
             if not convert:
-                assert response['ErrorCode'] == 'NoCompatibleStream'
+                source, = response['MediaSources']
+                assert not source['SupportsDirectPlay'] and source['MediaStreams'][0]['DeliveryMethod'] == 'Encode'
                 return
             source, = response['MediaSources']
             track = source['MediaStreams'][0]

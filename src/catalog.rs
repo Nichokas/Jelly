@@ -712,7 +712,7 @@ pub(crate) const MP4_ALIASES: &str = "mov,mp4,m4a,3gp,3g2,mj2";
 impl Item {
     // FFmpeg identifies MP4 video by its demuxer names. Playback selects a single alias.
     pub fn container_names(&self) -> &str {
-        if self.container == "mp4" && self.media_type() == "Video" {
+        if matches!(self.container.as_str(), "mp4" | "m4a" | "m4b" | "m4v" | "mov" | "3gp") {
             MP4_ALIASES
         } else {
             &self.container
@@ -814,6 +814,16 @@ impl Item {
                     stream["BitRate"] = json!(bitrate);
                 }
             }
+        } else {
+            crate::streams::fill_bitrates(&mut streams, bitrate.map(i64::from));
+        }
+        if self.has_lyrics && let Some(path) = self.absolute_path(app) {
+            let index = streams.iter().filter_map(|stream| stream["Index"].as_i64()).max();
+            let mut lyrics = json!({"Type":"Lyric", "Index":index.map_or(0, |index| index + 1),
+                "IsDefault":false, "IsForced":false, "IsHearingImpaired":false, "IsExternal":false,
+                "IsInterlaced":false, "Path":std::path::Path::new(&path).with_extension("lrc")});
+            complete_stream(&mut lyrics);
+            streams.push(lyrics);
         }
         // Media source labels identify the file, independent of the edited title.
         let source_name = self
@@ -823,7 +833,7 @@ impl Item {
             .and_then(|stem| stem.to_str())
             .unwrap_or(&self.name);
         let mut source = json!({"Id":self.id, "Name":source_name, "Protocol":"File", "Type":"Default",
-            "Container":self.container, "Size":self.size, "RunTimeTicks":self.duration_ticks,
+            "Container":self.container_names(), "Size":self.size, "RunTimeTicks":self.duration_ticks,
             "Bitrate":bitrate, "IsRemote":false, "SupportsDirectPlay":true,
             "SupportsDirectStream":true, "SupportsTranscoding":true,
             "TranscodingSubProtocol":"http", "UseMostCompatibleTranscodingProfile":false,
@@ -1234,7 +1244,7 @@ fn complete_stream(stream: &mut Value) {
     if stream["AudioSpatialFormat"].is_null() {
         stream["AudioSpatialFormat"] = json!("None");
     }
-    if stream["Type"] == "Video" {
+    if matches!(stream["Type"].as_str(), Some("Video" | "EmbeddedImage")) {
         // FFprobe occasionally reports a nominal 1000 fps for variable-rate files.
         for key in ["AverageFrameRate", "RealFrameRate"] {
             if let Some(rate) = stream[key]

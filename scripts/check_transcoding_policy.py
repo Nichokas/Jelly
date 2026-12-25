@@ -1,4 +1,5 @@
 """Verify independent per-account permissions on both negotiated and explicit conversions."""
+import re
 import secrets
 
 
@@ -25,8 +26,16 @@ def run(check, directory):
         original = f"/Videos/{film['Id']}/stream.mp4"
         universal = f"/Audio/{track['Id']}/universal"
         mp3 = universal + '?container=mp3&transcodingContainer=mp3&audioCodec=mp3'
-        convert = {'EnableDirectPlay': False}
-        ts = get(info, data=convert)['MediaSources'][0]['TranscodingUrl']
+        convert = {'EnableDirectPlay': False, 'DeviceProfile': {'TranscodingProfiles': [
+            {'Type': 'Video', 'Container': 'ts', 'VideoCodec': 'h264', 'AudioCodec': 'aac', 'Protocol': 'http'}]}}
+
+        def offered():
+            source, = get(info, data=convert)['MediaSources']
+            assert not source['SupportsDirectPlay']
+            url = source.get('TranscodingUrl')
+            return source['SupportsTranscoding'], url and re.sub('PlaySessionId=[0-9a-f]+', '', url)
+
+        ts = offered()[1] + '&EnableAutoStreamCopy=false'
         for allow_audio, allow_video in [(False, True), (True, False), (False, False)]:
             changes = {audio: allow_audio, video: allow_video}
             check.request(address, path, admin, data=changes, status=204)
@@ -37,17 +46,15 @@ def run(check, directory):
             assert get(info)['MediaSources'][0]['SupportsTranscoding'] == allow_video
             direct, = get(info, data={'EnableTranscoding': False})['MediaSources']
             assert direct['SupportsTranscoding'] == allow_video and 'TranscodingUrl' not in direct
-            disabled = get(info, data={'EnableTranscoding': False, 'EnableDirectPlay': False})
-            assert disabled['ErrorCode'] == 'NoCompatibleStream'
-            # Jellyfin reports the permission for a file played as it is, whatever the profile.
+            # Without a conversion profile there is nothing to offer beside the file itself.
             profiled, = get(info, data={'DeviceProfile': {
                 'DirectPlayProfiles': [{'Container': 'mp4', 'Type': 'Video'}]}})['MediaSources']
-            assert profiled['SupportsDirectPlay'] and profiled['SupportsTranscoding'] == allow_video
+            assert profiled['SupportsDirectPlay'] and not profiled['SupportsTranscoding']
+            # Remuxing is still allowed, so the account gets a URL that must not encode.
+            assert offered()[0] and offered()[1] + '&EnableAutoStreamCopy=false' == ts
             if allow_video:
-                assert get(info, data=convert)['MediaSources'][0]['TranscodingUrl'] == ts
                 assert get(ts)[1]
             else:
-                assert get(info, data=convert)['ErrorCode'] == 'NoCompatibleStream'
                 get(ts, status=403)
             if allow_audio:
                 assert get(mp3)[1]

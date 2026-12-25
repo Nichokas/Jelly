@@ -172,7 +172,7 @@ def run(check, directory):
 
     # Simulate the old scan record without changing the file or its timestamps.
     with closing(sqlite3.connect(directory / 'test.db')) as db, db:
-        db.execute("DELETE FROM settings WHERE key='video_profiles'")
+        db.execute("DELETE FROM settings WHERE key='stream_details'")
         tracks = json.loads(db.execute('SELECT streams FROM items WHERE id=?', (mp4_id,)).fetchone()[0])
         del tracks[0]['Level']
         tracks[1]['SupportsExternalStream'] = False

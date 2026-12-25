@@ -67,6 +67,7 @@ OPAQUE = re.compile(r'\.(traceId|DisplayPreferencesId|PlaySessionId)$')
 TAGS = re.compile(r'(Etag|ETag|ImageTag|ImageTags|ImageTags\.\w+|BackdropImageTags|LogoImageTag|ThumbImageTag|PrimaryImageTag|'
                   r'ParentBackdropImageTags|SeriesPrimaryImageTag|AlbumPrimaryImageTag|ParentLogoImageTag|ParentThumbImageTag|'
                   r'ParentArtImageTag|ParentPrimaryImageTag|ChannelPrimaryImageTag|Tag|CacheTag)(\[\])?$')
+URLS = re.compile(r'\.(TranscodingUrl|DeliveryUrl)$')
 HEADERS = ('content-type', 'cache-control', 'content-disposition', 'accept-ranges', 'content-range', 'location',
            'www-authenticate', 'allow', 'vary', 'access-control-allow-origin')
 PRESENT = ('etag', 'last-modified', 'age', 'content-length')
@@ -444,6 +445,8 @@ def plain(value: Any, side: Side, path: str = '') -> Any:
         return '<tag>'
     if 'BlurHash' in path:
         return '<blurhash>'
+    if URLS.search(path):
+        return split_url(value, side, path)
     text = value.replace(side.media, '<media>').replace(str(Path(side.media).parent), '<home>').replace(side.address, '<address>')
     if side.server_id:
         text = text.replace(side.server_id, '<server>')
@@ -456,6 +459,37 @@ def plain(value: Any, side: Side, path: str = '') -> Any:
         form = '-' if '-' in found else ''
         return f'@{{{form}{name}}}' if name else f'<id{form}>'
     return HEX.sub(rename, text)
+
+
+def split_url(url: str, side: Side, path: str) -> dict[str, Any]:
+    """A URL as its path and named parameters, so that one parameter is one difference."""
+    address, _, query = url.partition('?')
+    pairs = [part.partition('=') for part in query.split('&') if part]
+    # An ETag names one installation's file, and a session one request.
+    named = {key: '<opaque>' if key.lower() in ('tag', 'playsessionid') and value else plain(value, side, f'{path}.query')
+             for key, _, value in pairs}
+    return {'path': plain(address, side, f'{path}.path'), 'query': named, 'repeated': len(pairs) - len(named)}
+
+
+def manifest(body: bytes, side: Side) -> dict[str, Any]:
+    """An HLS playlist by tag and by line, so that walk() can name what differs."""
+    found: dict[str, Any] = {'tags': [], 'urls': {}}
+    for number, line in enumerate(body.decode('utf-8', 'replace').splitlines()):
+        name, colon, value = line.partition(':')
+        if not line.startswith('#'):
+            found['urls'][f'@{number}'] = split_url(line, side, '$')
+            continue
+        found['tags'].append(name)
+        if name in ('#EXT-X-STREAM-INF', '#EXT-X-MEDIA', '#EXT-X-MAP', '#EXT-X-I-FRAME-STREAM-INF', '#EXT-X-IMAGE-STREAM-INF'):
+            fields = dict(re.findall(r'([A-Z-]+)=("[^"]*"|[^,]*)', value))
+            if 'URI' in fields:
+                fields['URI'] = split_url(fields['URI'].strip('"'), side, '$')
+            found[f'{name} {len([tag for tag in found["tags"] if tag == name])}'] = fields
+        elif name == '#EXTINF':
+            found.setdefault(name, {})[f'@{number}'] = value
+        elif colon:
+            found[name] = value
+    return found
 
 
 def identity(row: Any) -> str:
@@ -522,6 +556,10 @@ def compare(case: 'Case', left: base.Response, right: base.Response, lab: Lab) -
             found.append((f'header {name}', 'presence', left.headers.get(name), right.headers.get(name)))
     if left.json is not None or right.json is not None:
         found += walk(plain(left.json, a), plain(right.json, b), '$', case.unordered)
+    elif case.media:
+        pass
+    elif left.body[:7] == right.body[:7] == b'#EXTM3U':
+        found += walk(manifest(left.body, a), manifest(right.body, b), '$', False)
     elif left.body != right.body:
         forms = image_form(left.body), image_form(right.body)
         if any(forms):
@@ -546,6 +584,7 @@ class Case:
     account: str | None = 'viewer'
     headers: dict[str, str] | None = None
     raw: str | None = None
+    media: bool = False                 # converted output, of which only the status and headers can agree
 
     @property
     def unordered(self) -> bool:
@@ -906,6 +945,240 @@ def writes(lab: Lab, gen: Generator, count: int) -> Iterable[list[Case]]:
         yield steps
 
 
+# --------------------------------------------------------------------------------- playback
+
+VIDEO_CODECS = ['h264', 'hevc', 'vp9', 'av1', 'mpeg4', 'vp8', 'mpeg2video', 'H264', 'nope']
+AUDIO_CODECS = ['aac', 'mp3', 'ac3', 'eac3', 'opus', 'flac', 'alac', 'vorbis', 'dts', 'AAC']
+CONTAINERS = ['mp4', 'mkv', 'webm', 'avi', 'ts', 'mov', 'm4a', 'mp3', 'flac', 'mpegts', 'matroska', 'm4v', 'hls']
+SUBTITLES = ['srt', 'subrip', 'vtt', 'webvtt', 'ass', 'ssa', 'pgssub', 'dvdsub', 'sub', 'ttml', 'js', 'mov_text', 'SRT']
+NUMBERS = {'AudioChannels': [0, 1, 2, 5, 6, 8], 'AudioBitrate': [1, 64000, 128000, 640000], 'Width': [100, 160, 640, 1280, 1920, 3840],
+           'Height': [89, 90, 360, 720, 1080], 'PacketLength': [188], 'VideoBitDepth': [7, 8, 10], 'VideoBitrate': [1000, 200000, 5000000],
+           'VideoFramerate': [11, 12, 23.976, 24, 60], 'VideoLevel': [10, 11, 13, 30, 41, 51, 120, 153], 'RefFrames': [0, 1, 4, 16],
+           'NumAudioStreams': [1, 2], 'NumVideoStreams': [1, 2], 'AudioSampleRate': [22050, 44100, 48000], 'AudioBitDepth': [16, 24],
+           'NumStreams': [1, 2, 8], 'VideoRotation': [0, 90]}
+WORDS = {'VideoProfile': ['high', 'main', 'baseline', 'constrained baseline', 'high|main|baseline', 'main 10', 'Main|Main 10', 'none'],
+         'AudioProfile': ['LC', 'lc', 'HE-AAC', 'LC|HE-AAC'], 'VideoCodecTag': ['avc1', 'hvc1|dvh1', 'hev1', 'avc1|hvc1'],
+         'VideoRangeType': ['SDR', 'HDR10', 'SDR|HDR10|HLG', 'DOVI', 'HDR10|DOVIWithHDR10', 'nope']}
+FLAGS = ['IsAnamorphic', 'IsInterlaced', 'IsAvc', 'IsSecondaryAudio', 'Has64BitOffsets']
+AUDIO_ONLY = ['AudioChannels', 'AudioBitrate', 'AudioSampleRate', 'AudioBitDepth']
+
+
+class Player:
+    """Random device profiles and playback requests, seeded by the generator."""
+
+    def __init__(self, gen: Generator):
+        self.gen, self.random = gen, gen.random
+        self.clients = [profile for path in sorted((ROOT / 'scripts/fixtures/clients').glob('*.json'))
+                        if (profile := json.loads(path.read_text()).get('profile'))]
+        self.films = [key for kind in ('Movie', 'Episode', 'Video', 'Trailer') for key in gen.kinds.get(kind, [])]
+        self.songs = gen.kinds.get('Audio', [])
+
+    def chance(self, share: float) -> bool:
+        return self.random.random() < share
+
+    def some(self, values: list[str], share: float = 0.12) -> str | None:
+        """A comma list, or now and then the empty and negated forms a profile can hold."""
+        if self.chance(share):
+            return self.random.choice(['', None, '-' + self.random.choice(values)])
+        return ','.join(self.random.sample(values, min(len(values), self.random.choice([1, 1, 2, 3, 5]))))
+
+    def condition(self, kind: str) -> dict[str, Any]:
+        choose = self.random.choice
+        names = AUDIO_ONLY if kind == 'Audio' else [*AUDIO_ONLY, 'AudioProfile', 'IsSecondaryAudio'] if kind == 'VideoAudio' else \
+            [name for name in [*NUMBERS, *WORDS, *FLAGS] if not name.startswith('Audio') and name != 'IsSecondaryAudio']
+        name = choose(names)
+        if name in NUMBERS:
+            value = str(choose(NUMBERS[name]))
+            test = choose(['Equals', 'NotEquals', 'LessThanEqual', 'LessThanEqual', 'LessThanEqual', 'GreaterThanEqual', 'EqualsAny'])
+            if test == 'EqualsAny':
+                value = '|'.join(map(str, self.random.sample(NUMBERS[name], min(2, len(NUMBERS[name])))))
+        elif name in WORDS:
+            test, value = choose(['Equals', 'NotEquals', 'EqualsAny', 'EqualsAny']), choose(WORDS[name])
+        else:
+            test, value = choose(['Equals', 'NotEquals']), choose(['true', 'false'])
+        row = {'Condition': test, 'Property': name, 'Value': value}
+        if self.chance(0.6):
+            row['IsRequired'] = choose([True, False, False])
+        if self.chance(0.03):
+            row['Value'] = choose(['', None, 'x'])
+        return row
+
+    def conditions(self, kind: str, most: int = 3) -> list[dict[str, Any]]:
+        return [self.condition(kind) for _ in range(self.random.randint(0, most))]
+
+    def profile(self) -> dict[str, Any]:
+        choose = self.random.choice
+        rows: dict[str, Any] = {'DirectPlayProfiles': [], 'TranscodingProfiles': [], 'CodecProfiles': [], 'ContainerProfiles': [],
+                                'SubtitleProfiles': []}
+        for _ in range(choose([0, 1, 1, 2, 3])):
+            kind = choose(['Video', 'Video', 'Audio'])
+            row = {'Type': kind, 'Container': self.some(CONTAINERS), 'AudioCodec': self.some(AUDIO_CODECS)}
+            if kind == 'Video':
+                row['VideoCodec'] = self.some(VIDEO_CODECS)
+            rows['DirectPlayProfiles'].append({key: value for key, value in row.items() if value is not None or key != 'Container'})
+        for _ in range(choose([0, 1, 1, 2, 3])):
+            kind = choose(['Video', 'Video', 'Audio'])
+            protocol = choose(['hls', 'hls', 'http', None]) if kind == 'Video' else choose(['http', 'http', 'hls'])
+            row = {'Type': kind, 'Container': choose(['ts', 'mp4', 'mp4', 'mkv', 'webm'] if kind == 'Video' else ['mp3', 'aac', 'opus', 'ts', 'mp4', 'flac']),
+                   'AudioCodec': self.some(AUDIO_CODECS) or choose(['', 'aac'])}
+            if kind == 'Video':
+                row['VideoCodec'] = self.some(VIDEO_CODECS[:4]) or choose(['', 'h264'])
+            if protocol:
+                row['Protocol'] = protocol
+            for name, values in (('Context', ['Streaming', 'Streaming', 'Static']), ('MaxAudioChannels', ['1', '2', '6', '', 'x']),
+                                 ('MinSegments', [0, 1, 2]), ('SegmentLength', [0, 3, 6]), ('CopyTimestamps', [True, False]),
+                                 ('EnableSubtitlesInManifest', [True, False]), ('EnableMpegtsM2TsMode', [True, False]),
+                                 ('EstimateContentLength', [True, False]), ('TranscodeSeekInfo', ['Auto', 'Bytes']),
+                                 ('EnableAudioVbrEncoding', [True, False]), ('BreakOnNonKeyFrames', [True, False])):
+                if self.chance(0.2):
+                    row[name] = choose(values)
+            if self.chance(0.3):
+                row['Conditions'] = self.conditions('Video')
+            rows['TranscodingProfiles'].append(row)
+        for _ in range(choose([0, 0, 1, 2, 4])):
+            kind = choose(['Video', 'Video', 'VideoAudio', 'Audio'])
+            row = {'Type': kind, 'Conditions': self.conditions(kind), 'Codec': self.some(VIDEO_CODECS if kind == 'Video' else AUDIO_CODECS, 0.3)}
+            if self.chance(0.3):
+                row['ApplyConditions'] = self.conditions(kind, 2)
+            if self.chance(0.25):
+                row['Container'] = self.some(CONTAINERS)
+                row['SubContainer'] = choose(['ts', 'mp4', None])
+            rows['CodecProfiles'].append(row)
+        for _ in range(choose([0, 0, 0, 1])):
+            rows['ContainerProfiles'].append({'Type': 'Video', 'Container': self.some(CONTAINERS), 'Conditions': self.conditions('Video')})
+        for _ in range(choose([0, 1, 2, 4])):
+            row = {'Format': choose(SUBTITLES), 'Method': choose(['External', 'External', 'Embed', 'Encode', 'Hls', 'Drop'])}
+            for name, values in (('Language', ['eng', 'spa,eng', '-eng', '']), ('Container', ['mkv', 'mp4', 'mks', ''])):
+                if self.chance(0.15):
+                    row[name] = choose(values)
+            rows['SubtitleProfiles'].append(row)
+        for name, values in (('MaxStreamingBitrate', [1, 1000, 200_000, 700_000, 3_000_000, 120_000_000, None]), ('Name', ['Fuzz', '']),
+                             ('MusicStreamingTranscodingBitrate', [64_000, 320_000, None]), ('MaxStaticBitrate', [1000, 100_000_000]),
+                             ('Id', ['0' * 32, UNKNOWN])):
+            if self.chance(0.35):
+                rows[name] = choose(values)
+        for name in ('ContainerProfiles', 'CodecProfiles', 'SubtitleProfiles'):
+            if not rows[name] and self.chance(0.5):
+                del rows[name]
+        return rows
+
+    def request(self) -> Case:
+        """One PlaybackInfo call, its options spread over the query and the body as clients of different ages do."""
+        choose = self.random.choice
+        item = choose(self.films) if self.chance(0.75) else choose(self.songs) if self.chance(0.85) else choose(self.gen.items)
+        ids = ['@{' + item + '}'] * 6 + ['@{-' + item + '}', '@{^' + item + '}', UNKNOWN, '', 'x'] \
+            + ['@{' + key + '}' for key in self.gen.kinds.get('Version', [])]
+        values = {'MediaSourceId': ids, 'AudioStreamIndex': [-1, 0, 1, 2, 3, 4, 5, 9], 'SubtitleStreamIndex': [-1, 0, 1, 2, 3, 4, 5, 6, 9],
+                  'MaxStreamingBitrate': [0, 1, 1000, 100_000, 640_000, 2_500_000, 140_000_000], 'StartTimeTicks': [0, 10_000_000, 25_000_000],
+                  'MaxAudioChannels': [0, 1, 2, 6], 'EnableDirectPlay': [True, False, False], 'EnableDirectStream': [True, False],
+                  'EnableTranscoding': [True, False], 'AllowVideoStreamCopy': [True, False], 'AllowAudioStreamCopy': [True, False],
+                  'AutoOpenLiveStream': [True, False], 'UserId': ['@{User|viewer}', '@{User|viewer}', '@{User|kid}', UNKNOWN]}
+        # A stream index only counts beside the source it belongs to.
+        picked = {name: choose(options) for name, options in values.items()
+                  if self.chance(0.75 if name == 'MediaSourceId' else 0.05 if name == 'UserId' else 0.25)}
+        body: dict[str, Any] = {}
+        query = []
+        for name, value in picked.items():
+            if self.chance(0.3):
+                key = choose([name, name[:1].lower() + name[1:]])
+                query.append((key, '' if self.chance(0.08) else str(value).lower() if isinstance(value, bool) else str(value)))
+            if not query or query[-1][0].lower() != name.lower() or self.chance(0.2):
+                body[choose([name] * 6 + [name[:1].lower() + name[1:]])] = None if self.chance(0.06) else str(value) if self.chance(0.04) else value
+        if self.chance(0.15):
+            body['AlwaysBurnInSubtitleWhenTranscoding'] = choose([True, False])
+        if self.chance(0.93):
+            body['DeviceProfile'] = json.loads(json.dumps(choose(self.clients))) if self.chance(0.3) else self.profile()
+        account = choose(['viewer'] * 9 + ['limited'])
+        target = f'/Items/@{{{item}}}/PlaybackInfo' + ('?' + '&'.join('='.join(pair) for pair in query) if query else '')
+        return Case('POST', target, 'PlaybackInfo', body, account)
+
+    def templates(self, answer: base.Response, side: Side) -> Iterable[str]:
+        """The URLs an answer offers, with names in place of this server's IDs and token."""
+        def rename(match: re.Match[str]) -> str:
+            name = side.names.get(match.group(0).replace('-', '').lower())
+            return '@{' + ('-' if '-' in match.group(0) else '') + name + '}' if name else match.group(0)
+        for source in (answer.json or {}).get('MediaSources', []):
+            urls = [source.get('TranscodingUrl')] + [row.get('DeliveryUrl') for row in source['MediaStreams'] + source['MediaAttachments']]
+            for url in filter(None, urls):
+                for account, token in side.tokens.items():
+                    url = url.replace(token, f'@{{token|{account}}}')
+                yield re.sub(r'(?i)(?<=PlaySessionId=)[0-9a-f]+', 'SESSION', HEX.sub(rename, url))
+
+    def files(self) -> Iterable[Case]:
+        """Direct streams, downloads, subtitles and attachments, for items that have them and items that do not."""
+        choose = self.random.choice
+        ranges = [None, None, 'bytes=0-0', 'bytes=0-99', 'bytes=100-', 'bytes=-50', 'bytes=5-2', 'bytes=0-1,4-5', 'bytes=99999999-', 'items=0-5',
+                  'bytes=-0', 'bytes=0-99999999']
+        for key in [*self.films, *self.songs]:
+            root = '/Audio/' if key.startswith('Audio') else '/Videos/'
+            for resource in ('stream', 'stream.mp4', 'stream.mkv', f"stream.{choose(['mp3', 'flac', 'avi', 'webm', 'nope'])}"):
+                headers = {'Range': found} if (found := choose(ranges)) else None
+                query = choose(['?static=true', '?Static=true', f'?static=true&mediaSourceId=@{{{key}}}', '?static=true&mediaSourceId=' + UNKNOWN,
+                                '?static=true&container=mp4', '?static=true&tag=x', '?static=true&deviceId=a'])
+                yield Case(choose(['GET', 'GET', 'HEAD']), f'{root}@{{{key}}}/{resource}{query}', 'static stream', headers=headers)
+            for name in ('Download', 'File'):
+                yield Case('GET', f'/Items/@{{{key}}}/{name}', name, account=choose(['viewer', 'viewer', 'limited']),
+                           headers={'Range': found} if (found := choose(ranges)) else None)
+        for key in self.gen.items:
+            yield Case(choose(['GET', 'HEAD']), f'/Items/@{{{key}}}/' + choose(['Download', 'File']), 'download by kind')
+            yield Case('GET', f'/Videos/@{{{key}}}/' + choose(['stream', 'stream.mp4']) + '?static=true', 'static stream by kind')
+            yield Case('GET', f'/Audio/@{{{key}}}/' + choose(['stream', 'stream.mp3']) + '?static=true', 'static stream by kind')
+            yield Case('GET', f'/Videos/@{{{key}}}/@{{{key}}}/Attachments/' + choose(['0', '1', '7', '-1', 'x']), 'attachment by kind')
+            yield Case('GET', f'/Videos/@{{{key}}}/@{{{key}}}/Subtitles/' + choose(['0', '1', '9']) + '/' + choose(['', '0/']) + 'Stream.'
+                       + choose(['vtt', 'srt', 'js']), 'subtitle by kind')
+        for key in self.films:
+            for index in range(7):
+                for form in self.random.sample(['srt', 'subrip', 'vtt', 'webvtt', 'ass', 'ssa', 'ttml', 'js', 'json', 'sub', 'VTT', 'nope'], 5):
+                    options = [f'{name}={choose(values)}' for name, values in (
+                        ('startPositionTicks', ['0', '10000000', '15000000', '26000000']), ('endPositionTicks', ['0', '20000000', '30000000', '5']),
+                        ('copyTimestamps', ['true', 'false']), ('addVttTimeMap', ['true', 'false'])) if self.chance(0.25)]
+                    route = f'/Videos/@{{{key}}}/@{{{key}}}/Subtitles/{index}/' + choose(['', '', '0/', '15000000/']) + f'Stream.{form}'
+                    yield Case('GET', route + ('?' + '&'.join(options) if options else ''), 'subtitle')
+                yield Case('GET', f'/Videos/@{{{key}}}/@{{{key}}}/Subtitles/{index}/subtitles.m3u8?segmentLength=' + choose(['1', '3', '30', '0', '-1']),
+                           'subtitle playlist')
+                yield Case('GET', f'/Videos/@{{{key}}}/@{{{key}}}/Attachments/{index}', 'attachment')
+
+
+def playback(lab: Lab, gen: Generator, args: argparse.Namespace, one: Any) -> None:
+    """Negotiate, then ask both servers for what Jellyfin's answers point to."""
+    player = Player(gen)
+    keep = lambda case: not args.only or args.only.lower() in f'{case.operation} {case.text()}'.lower()
+    offered: dict[str, str] = {}
+
+    def negotiate(case: Case) -> None:
+        for url in player.templates(one(case)[0], lab.sides['upstream']):
+            # One example of each shape is enough to follow.
+            offered.setdefault(re.sub(r'=[^&,]*\d[^&]*', '=', url), url)
+
+    with ThreadPoolExecutor(args.workers) as pool:
+        list(pool.map(negotiate, filter(keep, [player.request() for _ in range(args.count)])))
+        list(pool.map(one, filter(keep, player.files())))
+    urls = [offered[shape] for shape in sorted(offered)]
+    gen.random.shuffle(urls)
+    streams = [url for url in urls if re.match(r'(?i)/(videos|audio)/[^/]+/(master|stream)', url)]
+    with ThreadPoolExecutor(args.workers) as pool:
+        list(pool.map(one, filter(keep, [Case('GET', url, 'offered file') for url in urls if url not in streams])))
+
+    def convert(numbered: tuple[int, str]) -> None:
+        number, url = numbered
+        session = f'fuzz{args.seed}x{number}'
+        url = url.replace('SESSION', session)
+        steps = [Case('GET', url, 'converted stream', media=True)]
+        if '/master.m3u8' in url:
+            steps = [Case('GET', url, 'master playlist'), Case('HEAD', url, 'master playlist'),
+                     Case('GET', url.replace('/master.m3u8', '/main.m3u8'), 'media playlist'),
+                     Case('GET', re.sub(r'/master\.m3u8\?', '/hls1/main/0.' + ('mp4' if 'SegmentContainer=mp4' in url else 'ts') + '?', url)
+                          + '&runtimeTicks=0&actualSegmentLengthTicks=30000000', 'segment', media=True)]
+        for step in filter(keep, steps):
+            one(step)
+        device = 'fuzz-viewer'
+        ask(lab, Case('DELETE', f'/Videos/ActiveEncodings?deviceId={device}&playSessionId={session}', 'stop'))
+
+    # Two conversions at most, so that the servers under comparison do not time out.
+    with ThreadPoolExecutor(1) as pool:
+        list(pool.map(convert, enumerate(streams[:args.streams])))
+
+
 # ---------------------------------------------------------------------------------- reporting
 
 def load_allow() -> list[dict[str, str]]:
@@ -954,7 +1227,7 @@ class Report:
         print(f'cases={self.cases} different={self.different} groups={len(rows)} jellyfin_errors={self.reference_errors} report={path}')
 
 
-FAMILIES = ('kinds', 'details', 'queries', 'weird', 'spelling', 'credentials', 'images', 'writes', 'replay')
+FAMILIES = ('kinds', 'details', 'queries', 'weird', 'spelling', 'credentials', 'images', 'writes', 'playback', 'replay')
 
 
 def cases_for(family: str, gen: Generator, count: int, args: argparse.Namespace) -> Iterable[Case]:
@@ -980,15 +1253,16 @@ def run(args: argparse.Namespace) -> int:
     spec = Spec(base.ensure_spec(args.upstream))
     report = Report()
 
-    def one(case: Case) -> None:
+    def one(case: Case) -> tuple[base.Response, base.Response]:
         left, right = ask(lab, case)
         found = compare(case, left, right, lab)
-        if found and not case.unordered and case.method in ('GET', 'HEAD'):
+        if found and not case.unordered and not case.media and case.method in ('GET', 'HEAD'):
             # Repeat once, so that a scan or a clock tick between the two requests is not reported.
             left, right = ask(lab, case)
             again = {row[:2] for row in compare(case, left, right, lab)}
             found = [row for row in found if row[:2] in again]
         report.add(case, left, right, found)
+        return left, right
 
     for family in args.family:
         gen = Generator(lab, spec, args.seed)
@@ -998,6 +1272,9 @@ def run(args: argparse.Namespace) -> int:
                     if not args.only or args.only in case.text() or case.operation.startswith('after'):
                         left, right = ask(lab, case)
                         report.add(case, left, right, compare(case, left, right, lab))
+            continue
+        if family == 'playback':
+            playback(lab, gen, args, one)
             continue
         if family == 'replay':
             cases: Iterable[Case] = [parse(line) for line in args.requests.read_text().splitlines() if line.strip() and not line.startswith('#')]
@@ -1077,6 +1354,7 @@ def main() -> int:
     sub.add_argument('--count', type=int, default=1000)
     sub.add_argument('--only', default='')
     sub.add_argument('--workers', type=int, default=4)
+    sub.add_argument('--streams', type=int, default=40, help='converted streams the playback family follows')
     sub.add_argument('--requests', type=Path, help='file with one request per line, for the replay family')
     sub.add_argument('--report', type=Path)
     sub.add_argument('--show', type=int, default=0)

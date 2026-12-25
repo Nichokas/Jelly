@@ -193,10 +193,110 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
     Ok(snapshot)
 }
 
-fn media_stream(track: &Value) -> Option<Value> {
+/// The common name of a picture shape, as Jellyfin labels it.
+fn aspect_ratio(width: f64, height: f64) -> String {
+    let ratio = width / height;
+    [
+        (1.777_777_778, 0.03, "16:9"),
+        (1.333_333_333_3, 0.05, "4:3"),
+        (1.41, 0.005, "1.41:1"),
+        (1.5, 0.005, "1.5:1"),
+        (1.6, 0.005, "1.6:1"),
+        (1.666_666_666_67, 0.005, "5:3"),
+        (1.85, 0.02, "1.85:1"),
+        (2.35, 0.025, "2.35:1"),
+        (2.4, 0.025, "2.40:1"),
+    ]
+    .into_iter()
+    .find(|(common, tolerance, _)| (ratio - common).abs() <= *tolerance)
+    .map_or_else(|| format!("{width}:{height}"), |(_, _, name)| name.to_owned())
+}
+
+fn ratio(text: &Value) -> Option<(f64, f64)> {
+    let (width, height) = text.as_str()?.split_once(':')?;
+    Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+/// The bitrate Matroska muxers write into the tags of a track.
+fn tagged_bitrate(tags: &Value) -> Option<i64> {
+    let tag = |name: &str| {
+        tags[format!("{name}-eng")].as_str().or(tags[name].as_str()).map(str::to_owned)
+    };
+    if let Some(rate) = tag("BPS").and_then(|rate| rate.parse().ok()).filter(|rate| *rate > 0) {
+        return Some(rate);
+    }
+    let bytes: f64 = tag("NUMBER_OF_BYTES")?.parse().ok()?;
+    let seconds = tag("DURATION")?
+        .split(':')
+        .try_fold(0.0, |total, part| Some(total * 60.0 + part.parse::<f64>().ok()?))?;
+    (seconds >= 1.0).then(|| (bytes * 8.0 / seconds).round_ties_even() as i64).filter(|rate| *rate > 0)
+}
+
+/// Dolby Vision and rotation, which FFprobe reports beside the stream.
+fn side_data(track: &Value, stream: &mut Value) {
+    for data in track["side_data_list"].as_array().into_iter().flatten() {
+        match data["side_data_type"].as_str() {
+            Some("DOVI configuration record") => {
+                for (key, name) in [
+                    ("DvVersionMajor", "dv_version_major"),
+                    ("DvVersionMinor", "dv_version_minor"),
+                    ("DvProfile", "dv_profile"),
+                    ("DvLevel", "dv_level"),
+                    ("RpuPresentFlag", "rpu_present_flag"),
+                    ("ElPresentFlag", "el_present_flag"),
+                    ("BlPresentFlag", "bl_present_flag"),
+                    ("DvBlSignalCompatibilityId", "dv_bl_signal_compatibility_id"),
+                ] {
+                    stream[key] = data[name].clone();
+                }
+            }
+            Some("Display Matrix") => stream["Rotation"] = data["rotation"].clone(),
+            Some("Frame Cropping") => stream["IsAnamorphic"] = json!(false),
+            _ => {}
+        }
+    }
+}
+
+/// `VideoRange` and `VideoRangeType` from the transfer curve and the Dolby Vision layers.
+fn video_range(stream: &Value) -> (&'static str, &'static str) {
+    let transfer = stream["ColorTransfer"].as_str().unwrap_or_default();
+    let base = match transfer {
+        "smpte2084" => ("HDR", "HDR10"),
+        "arib-std-b67" => ("HDR", "HLG"),
+        _ => ("SDR", "SDR"),
+    };
+    let profile = stream["DvProfile"].as_i64();
+    let compatible = stream["DvBlSignalCompatibilityId"].as_i64();
+    let layered = stream["RpuPresentFlag"] == 1
+        && stream["BlPresentFlag"] == 1
+        && matches!(profile, Some(5 | 7 | 8 | 10))
+        && matches!(compatible, Some(0 | 1 | 2 | 4 | 6));
+    let tagged = matches!(stream["CodecTag"].as_str(), Some("dovi" | "dvh1" | "dvhe" | "dav1"));
+    if !layered && !tagged {
+        return base;
+    }
+    let (range, kind, curve) = match (profile, compatible) {
+        (Some(5), _) | (Some(10), Some(0)) => ("HDR", "DOVI", None),
+        (Some(7), _) => ("HDR", "DOVIWithEL", Some("smpte2084")),
+        (Some(8 | 10), Some(1)) => ("HDR", "DOVIWithHDR10", Some("smpte2084")),
+        (Some(8 | 10), Some(4)) => ("HDR", "DOVIWithHLG", Some("arib-std-b67")),
+        (Some(8 | 10), Some(2)) => ("SDR", "DOVIWithSDR", None),
+        (Some(8 | 10), _) => (base.0, "DOVIInvalid", None),
+        _ => ("SDR", "SDR", None),
+    };
+    let consistent = curve.is_none_or(|curve| {
+        transfer == curve && stream["ColorSpace"] == "bt2020nc" && stream["ColorPrimaries"] == "bt2020"
+    });
+    if consistent { (range, kind) } else { (base.0, "DOVIInvalid") }
+}
+
+fn media_stream(track: &Value, music: bool) -> Option<Value> {
     let disposition = &track["disposition"];
     let kind = match track["codec_type"].as_str()? {
-        "video" if disposition["attached_pic"] == 1 => "EmbeddedImage",
+        "video" if music || disposition["attached_pic"] == 1 => "EmbeddedImage",
+        "video" if matches!(track["codec_name"].as_str(), Some("bmp" | "gif" | "png" | "webp")) => {
+            "EmbeddedImage"
+        }
         "video" => "Video",
         "audio" => "Audio",
         "subtitle" => "Subtitle",
@@ -210,16 +310,35 @@ fn media_stream(track: &Value) -> Option<Value> {
         let rate = frames.parse::<f64>().ok()? / seconds.parse::<f64>().ok()?;
         (rate.is_finite() && rate > 0.0).then_some(rate)
     };
+    let tags = &track["tags"];
+    let present = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    let title = [&tags["title"], &tags["name"], &tags["handler_name"]]
+        .into_iter()
+        .take(if matches!(kind, "Audio" | "Subtitle") { 3 } else { 1 })
+        .find(|title| present(title))
+        .filter(|title| {
+            kind != "EmbeddedImage"
+                && !["cc", "SoundHandler", "SubtitleHandler"]
+                    .iter()
+                    .any(|name| title.as_str().is_some_and(|title| title.eq_ignore_ascii_case(name)))
+        });
+    let layout = track["channel_layout"].as_str().and_then(|layout| layout.split('(').next());
+    let depth = ["bits_per_sample", "bits_per_raw_sample"]
+        .into_iter()
+        .find_map(|key| track[key].as_i64().map(|n| n as i32).or(number(key)).filter(|bits| *bits > 0));
+    let bitrate = number("bit_rate").filter(|rate| *rate > 0).map(i64::from);
+    let tagged = || matches!(kind, "Audio" | "Video").then(|| tagged_bitrate(tags)).flatten();
     let mut stream = json!({
         "Type": kind, "Index": track["index"].as_i64()?, "Codec": track["codec_name"],
-        "Title": track["tags"]["title"], "Language": track["tags"]["language"],
+        "Title": title, "Language": tags["language"], "Comment": tags["comment"],
         "IsDefault": disposition["default"] == 1, "IsForced": disposition["forced"] == 1,
         "IsHearingImpaired": disposition["hearing_impaired"] == 1, "IsExternal": false,
+        "IsOriginal": disposition["original"] == 1,
         "IsInterlaced": matches!(track["field_order"].as_str(), Some("tt" | "bb" | "tb" | "bt")),
         "Width": track["width"], "Height": track["height"], "PixelFormat": track["pix_fmt"],
-        "Profile": track["profile"], "BitRate": number("bit_rate"), "BitDepth": number("bits_per_raw_sample"),
+        "Profile": track["profile"], "BitRate": bitrate.or_else(tagged), "BitDepth": depth,
         "AverageFrameRate": rate("avg_frame_rate"), "RealFrameRate": rate("r_frame_rate"),
-        "Channels": track["channels"], "ChannelLayout": track["channel_layout"], "SampleRate": number("sample_rate"),
+        "Channels": track["channels"], "ChannelLayout": layout, "SampleRate": number("sample_rate"),
     });
     stream["TimeBase"] = track["time_base"].clone();
     if track["codec_tag_string"]
@@ -228,8 +347,12 @@ fn media_stream(track: &Value) -> Option<Value> {
     {
         stream["CodecTag"] = track["codec_tag_string"].clone();
     }
-    if kind == "Video" {
-        stream["AspectRatio"] = track["display_aspect_ratio"].clone();
+    if matches!(kind, "Video" | "EmbeddedImage") {
+        let size = || Some((track["width"].as_f64()?, track["height"].as_f64()?));
+        let shape = ratio(&track["display_aspect_ratio"]).filter(|(w, h)| *w > 0. && *h > 0.);
+        stream["AspectRatio"] = json!(
+            shape.or_else(size).filter(|(w, h)| *w > 0. && *h > 0.).map(|(w, h)| aspect_ratio(w, h))
+        );
         if number("nal_length_size").is_some_and(|size| size > 0) {
             stream["NalLengthSize"] = track["nal_length_size"].clone();
         }
@@ -237,26 +360,26 @@ fn media_stream(track: &Value) -> Option<Value> {
         stream["ColorSpace"] = track["color_space"].clone();
         stream["ColorTransfer"] = track["color_transfer"].clone();
         stream["ColorPrimaries"] = track["color_primaries"].clone();
-        let (range, kind) = match track["color_transfer"].as_str() {
-            Some("arib-std-b67") => ("HDR", "HLG"),
-            Some("smpte2084") => ("HDR", "HDR10"),
-            _ => ("SDR", "SDR"),
-        };
-        stream["VideoRange"] = json!(range);
-        stream["VideoRangeType"] = json!(kind);
-        stream["Level"] = json!(track["level"].as_u64());
+        stream["Level"] = json!(track["level"].as_i64());
         stream["RefFrames"] = track["refs"].clone();
         stream["IsAVC"] = json!(
             track["is_avc"]
                 .as_str()
                 .and_then(|s| s.parse::<bool>().ok())
         );
-        let anamorphic = track["sample_aspect_ratio"].as_str().and_then(|ratio| {
-            let (width, height) = ratio.split_once(':')?;
-            let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
-            (width > 0 && height > 0).then_some(width != height)
+        let pixel = ratio(&track["sample_aspect_ratio"]);
+        stream["IsAnamorphic"] = json!(match (pixel, shape) {
+            (Some((width, height)), _) if height > 0. => (width / height - 1.).abs() > 0.01,
+            // FFprobe writes 0:1 for a pixel shape it does not know.
+            (_, Some((w, h))) => size().is_some_and(|(x, y)| format!("{w}:{h}") != aspect_ratio(x, y)),
+            _ => false,
         });
-        stream["IsAnamorphic"] = json!(anamorphic);
+        side_data(track, &mut stream);
+        if kind == "Video" {
+            let (range, range_type) = video_range(&stream);
+            stream["VideoRange"] = json!(range);
+            stream["VideoRangeType"] = json!(range_type);
+        }
     }
     Some(stream)
 }
@@ -558,7 +681,7 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     let mut streams: Vec<_> = data["streams"]
         .as_array()?
         .iter()
-        .filter_map(media_stream)
+        .filter_map(|track| media_stream(track, file.kind == "Audio"))
         .collect();
     for track in streams
         .iter_mut()
@@ -663,7 +786,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,filename,mimetype,comment:stream_disposition=default,forced,hearing_impaired,attached_pic",
+            "format=duration:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data",
             "-of", "json", "-i"])
         .arg(path);
     let result = match timeout(Duration::from_secs(15), command.output()).await {
@@ -695,7 +818,7 @@ pub async fn scan_with_reset(
         .context("scan already in progress")?;
     let (upgrade, upgrade_video) = sqlx::query_as::<_, (bool, bool)>(
         "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE key='extras'),
-                NOT EXISTS(SELECT 1 FROM settings WHERE key='video_profiles')",
+                NOT EXISTS(SELECT 1 FROM settings WHERE key='stream_details')",
     )
     .fetch_one(&app.db)
     .await?;
@@ -878,7 +1001,7 @@ pub async fn scan_with_reset(
     use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
-    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('video_profiles','1'),('replay_gain','1')")
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('stream_details','1'),('replay_gain','1')")
         .execute(&mut *tx)
         .await?;
     if let Some(owner) = reset_images {

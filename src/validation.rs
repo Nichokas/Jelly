@@ -271,6 +271,8 @@ fn validate_query(path: &str, query: Option<&str>) -> Option<Response> {
         let canonical = UUID_QUERY_PARAMETERS
             .iter()
             .find_map(|(name, canonical)| key.eq_ignore_ascii_case(name).then_some(*canonical))
+            // Everywhere else a media source is named by text, which may match nothing.
+            .filter(|name| *name != "mediaSourceId" || path.contains("/Trickplay/"))
             .or((key.eq_ignore_ascii_case("id")
                 && path.eq_ignore_ascii_case("/MusicGenres/InstantMix"))
             .then_some("id"));

@@ -3,32 +3,6 @@
 use super::Prepared;
 use serde_json::Value;
 
-fn audio_estimate(track: &Value) -> Option<u64> {
-    let channels = track["Channels"]
-        .as_u64()
-        .filter(|n| (1..=256).contains(n))?;
-    let multi = channels > 2;
-    let pair = |stereo, surround| if multi { surround } else { stereo };
-    Some(match track["Codec"].as_str()? {
-        "aac" | "mp3" | "mp2" => pair(192_000, 320_000),
-        "ac3" | "eac3" => pair(192_000, 640_000),
-        "dts" | "dca"
-            if track["Profile"]
-                .as_str()
-                .is_some_and(|p| p.contains("HD MA")) =>
-        {
-            channels * 700_000
-        }
-        "dts" | "dca" => pair(768_000, 1_509_000),
-        "opus" => pair(128_000, 256_000),
-        "vorbis" => pair(160_000, 320_000),
-        "wmav1" | "wmav2" | "wmapro" => pair(192_000, 384_000),
-        "flac" | "alac" => channels * 480_000,
-        "truehd" | "mlp" => channels * 700_000,
-        _ => return None,
-    })
-}
-
 fn picture_rate(streams: &[Value], container: u64) -> Option<u64> {
     let mut video = false;
     let mut remaining = container;
@@ -40,7 +14,7 @@ fn picture_rate(streams: &[Value], container: u64) -> Option<u64> {
                 video = true;
                 continue;
             }
-            Some("Audio") => rate.or_else(|| audio_estimate(track))?,
+            Some("Audio") => rate.or_else(|| crate::streams::typical_audio_bitrate(track).map(|n| n as u64))?,
             _ => rate.unwrap_or_default(),
         };
         remaining = remaining.checked_sub(other)?;
