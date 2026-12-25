@@ -1325,7 +1325,8 @@ pub async fn scan_with_reset(
 
 #[cfg(test)]
 mod tests {
-    use super::probe_flac;
+    use super::{format_names, probe_flac};
+    use serde_json::json;
     use std::io::Cursor;
 
     /// One second of 44.1 kHz, 16-bit stereo with these vendor and comment lengths and bytes.
