@@ -1,0 +1,8 @@
+# The same advisories deny.toml ignores, for the same reasons.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0459"
+reason = "fixed by moving to sqlx 0.9"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "moving to jiff or time is a change of its own"

@@ -1,0 +1,30 @@
+# ZAP Automation Framework plan for the zap job in ci.yml. The job sets ZAP_AUTH_HEADER_VALUE to a
+# non-administrator's token, so every request runs as that user.
+env:
+  contexts:
+    - name: jelly
+      urls:
+        - http://127.0.0.1:8096
+  parameters:
+    failOnError: true
+    progressToStdout: true
+jobs:
+  - type: openapi
+    parameters:
+      apiFile: /zap/wrk/openapi.json
+      targetUrl: http://127.0.0.1:8096
+      context: jelly
+  - type: passiveScan-wait
+  - type: activeScan
+    parameters:
+      context: jelly
+      maxScanDurationInMins: 30
+  - type: passiveScan-wait
+  - type: report
+    parameters:
+      template: sarif-json
+      reportDir: /zap/wrk
+      reportFile: zap.sarif
+  - type: exitStatus
+    parameters:
+      errorLevel: High
