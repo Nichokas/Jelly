@@ -63,7 +63,7 @@ pub fn run(directory: &Path) {
     for path in ["/Years", "/Years/2004"] {
         client.anonymous().call("GET", path, 401);
         let unknown = Uuid::new_v4().simple();
-        client.call("GET", format!("{path}?userId={unknown}"), 404);
+        client.call("GET", format!("{path}?userId={unknown}"), 403);
     }
     client.call("GET", "/Years/unknown", 400);
     client.call("GET", "/Years/1999", 404);
@@ -103,7 +103,8 @@ pub fn run(directory: &Path) {
     assert!(years("includeItemTypes=MusicAlbum&excludeItemTypes=MusicAlbum").is_empty());
     assert!(years("includeItemTypes=MusicArtist&excludeItemTypes=Audio").is_empty());
     assert_eq!(years("includeItemTypes=MusicAlbum,Episode&excludeItemTypes=MusicAlbum"), [2019]);
-    assert_eq!(years("includeItemTypes=MusicArtist&years=2010,2019"), [2010]);
+    // Jellyfin 12.4 does not filter this list by its own `years`.
+    assert_eq!(years("includeItemTypes=MusicArtist&years=2010,2019"), [2001, 2004, 2010]);
     assert_eq!(
         get("/Years?includeItemTypes=MusicAlbum&sortOrder=Descending&startIndex=1&limit=1"),
         page(&[y2004], 1, 3)
@@ -122,7 +123,7 @@ pub fn run(directory: &Path) {
     let early = id(&albums, "Early");
     assert_eq!(years(&format!("includeItemTypes=MusicAlbum&parentId={early}")), [2001]);
     assert_eq!(years(&format!("parentId={}", id(&albums, "Late"))), [2004]);
-    assert_eq!(years(&format!("includeItemTypes=MusicArtist&years=2004&parentId={sky}")), [2004]);
+    assert_eq!(years(&format!("includeItemTypes=MusicArtist&parentId={sky}")), [2001, 2004]);
     let mut scored = get("/Items?includeItemTypes=Movie")["Items"].col("Id");
     scored.retain(|id| {
         let themes = get(&format!("/Items/{}/ThemeSongs", id.str()));
@@ -141,10 +142,14 @@ pub fn run(directory: &Path) {
 
     write(&sidecar, "<episodedetails><title>Changed</title><year>2022</year></episodedetails>");
     tag("Rain/Other/one.flac", "Rain", "Other", 2012);
+    // Only its file name dates this film.
+    link(&movie, media.join("Old Codec (1985).mp4"));
     client.refresh();
     client.call("GET", "/Years/2019", 404);
     client.call("GET", "/Years/2010", 404);
-    assert_eq!(years(""), [2001, 2004, 2012, 2022]);
+    assert_eq!(years(""), [1985, 2001, 2004, 2012, 2022]);
+    assert_eq!(get("/Items?years=1985")["Items"].col("Name"), ["Old Codec"]);
+    assert_eq!(get("/Years/1985")["Name"], "1985");
     assert_eq!(years("includeItemTypes=MusicArtist"), [2001, 2004, 2012]);
     assert_eq!(years(&format!("includeItemTypes=MusicAlbum&parentId={rain}")), [2012]);
     client.call("GET", "/Years/1999", 404);

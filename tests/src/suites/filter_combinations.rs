@@ -72,7 +72,7 @@ struct Row {
     audio: Option<&'static str>,
     subtitles: Option<&'static str>,
     seconds: Option<f64>,
-    /// Episode and season, or track and disc.
+    /// Episode and season, or track and disc. A season has only its own number.
     number: Option<u32>,
     group: Option<u32>,
     /// The `has...` filters that this title's extras satisfy.
@@ -211,6 +211,7 @@ fn titles() -> Vec<Row> {
         },
         Row {
             id: season_id(), kind: "Season", media_type: "Unknown", parent: series_id(), audio: None, seconds: None,
+            number: Some(1),
             ..film("First Season", "Program/Season 01", (0.0, ""), "2002-01-15T00:00:00Z", (7.2, "TV-14"),
                 &["Drama"], &["Award"], "North Studio", &ada_and_dana)
         },
@@ -299,6 +300,21 @@ fn ids(entities: &[Entity]) -> impl Iterator<Item = &str> {
 fn search_key(name: &str) -> String {
     let words = name.to_lowercase().replace(|letter: char| !letter.is_alphanumeric(), " ");
     words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Jellyfin 12.4 sorts songs, seasons and episodes by their numbers first, then by the name as it is written.
+fn sort_name(row: &Row) -> String {
+    let number = |value: Option<u32>| value.expect("a season or episode number");
+    match row.kind {
+        "Audio" => {
+            let numbers: String =
+                [row.group, row.number].iter().flatten().map(|number| format!("{number:04} - ")).collect();
+            numbers + &row.name
+        }
+        "Season" => format!("{:04}", number(row.number)),
+        "Episode" => format!("{:03} - {:04} - {}", number(row.group), number(row.number), row.name),
+        _ => search_key(&row.name),
+    }
 }
 
 impl Model {
@@ -446,7 +462,8 @@ impl Model {
                 && (!flagged("isresumable") || self.resumable(row))
         };
         let name = || {
-            let lowered = row.name.to_lowercase();
+            // Jellyfin 12.4 cuts the alphabet by sort name.
+            let lowered = sort_name(row).to_lowercase();
             query.text("searchTerm").is_none_or(|term| search_key(&row.name).contains(&search_key(&term)))
                 && query.text("nameStartsWithOrGreater").is_none_or(|bound| lowered >= bound)
                 && query.text("nameLessThan").is_none_or(|bound| lowered < bound)
@@ -484,8 +501,6 @@ impl Model {
             row.premiere.map(String::from).or_else(year)
         };
         let first = |entities: &[Entity]| names(entities).next().map(str::to_lowercase);
-        // The reference music fixture confirms disc and track precede the title.
-        let songs = query.text("includeItemTypes").as_deref() == Some("audio");
         let by_key = |key: &str| match key {
             "productionyear" => left.production_year.cmp(&right.production_year),
             "premieredate" => premiere(left).cmp(&premiere(right)),
@@ -494,14 +509,10 @@ impl Model {
             "dateplayed" => self.state(left).last_played.cmp(&self.state(right).last_played),
             "artist" => first(&left.artists).cmp(&first(&right.artists)),
             "albumartist" => first(&left.album_artists).cmp(&first(&right.album_artists)),
-            "album" => first(&left.albums).cmp(&first(&right.albums)),
+            "album" => names(&left.albums).next().cmp(&names(&right.albums).next()),
             "indexnumber" => left.number.cmp(&right.number),
             "parentindexnumber" => left.group.cmp(&right.group),
-            "sortname" => {
-                let numbers =
-                    if songs { (left.group, left.number).cmp(&(right.group, right.number)) } else { Ordering::Equal };
-                numbers.then_with(|| search_key(&left.name).cmp(&search_key(&right.name)))
-            }
+            "sortname" => sort_name(left).cmp(&sort_name(right)),
             other => panic!("the model cannot sort by {other}"),
         };
         // The first order also applies to the keys that have none.
@@ -513,7 +524,8 @@ impl Model {
             if keys[0] == "sortname" {
                 left.name.to_lowercase().cmp(&right.name.to_lowercase())
             } else {
-                Ordering::Equal
+                // Jellyfin 12.4 breaks the ties of the other orders by the sort name.
+                by_key("sortname")
             }
         };
         keys.iter()
