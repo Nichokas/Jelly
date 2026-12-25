@@ -28,14 +28,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: cargo fmt --check
-      - name: Offline script tests
-        run: |
-          python3 scripts/spec_drift_test.py
-          python3 scripts/check_jellyup.py
+      - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - name: Check jellyup against fake services
+        run: cargo e2e jellyup
 
   build:
     name: Build
@@ -48,10 +46,14 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked --config .cargo/ci.toml
+      # Built apart, so the tests' dependencies cannot change features of Jelly's.
+      - run: cargo build --release --locked --config .cargo/ci.toml --package jelly-tests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: jelly
-          path: target/release/jelly
+          path: |
+            target/release/jelly
+            target/release/jelly-tests
           if-no-files-found: error
           retention-days: 1
 
@@ -72,18 +74,10 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q openapi-schema-validator==0.9.0
           npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund @jellyfin/sdk@1.0.2
-          chmod +x target/release/jelly
+          chmod +x target/release/jelly target/release/jelly-tests
           curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o target/openapi.json
           echo "$(jq -r .sha256 spec/lock.json)  target/openapi.json" | sha256sum -c -
-      - name: Coverage accounting tests
-        env:
-          JFRS_CONTRACT: target/openapi.json
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" scripts/check_coverage_test.py
-          "$RUNNER_TEMP/venv/bin/python" scripts/response_contract_test.py
       - name: Contract suites
         env:
           JFRS_CONTRACT: target/openapi.json
@@ -91,7 +85,7 @@ jobs:
           JFRS_SDK_CHECK: 1
           JFRS_JOBS: 8
         run: |
-          "$RUNNER_TEMP/venv/bin/python" scripts/check.py
+          target/release/jelly-tests suites
           diff -u docs/operations.tsv target/operations.tsv
 
   jellyfin:
@@ -123,17 +117,17 @@ jobs:
           tar -xzf ~/jellyfin.tar.gz -C "$RUNNER_TEMP/upstream"
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
-          chmod +x target/release/jelly
+          chmod +x target/release/jelly target/release/jelly-tests
       - name: Import a Jellyfin server and roll back
         run: |
-          python3 scripts/check_import.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
-          python3 scripts/check_jellyup_live.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
+          target/release/jelly-tests import "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
+          target/release/jelly-tests jellyup-live "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
       - name: Compare parameters and errors with Jellyfin 12.4
         run: |
           mkdir -p "$RUNNER_TEMP/diff/target/release" "$RUNNER_TEMP/diff/jellyfin"
           cp ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin/jellyfin_12.4-amd64.tar.gz"
           cp target/release/jelly "$RUNNER_TEMP/diff/target/release/"
-          python3 scripts/diff_params.py --skip-build \
+          target/release/jelly-tests diff-params --skip-build \
             --scratch "$RUNNER_TEMP/diff" --report "$RUNNER_TEMP/params.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -172,11 +166,8 @@ jobs:
           tar -xzf ~/jellyfin.tar.gz -C "$RUNNER_TEMP/upstream"
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q playwright==1.66.1
-          "$RUNNER_TEMP/venv/bin/playwright" install --with-deps chromium
-          chmod +x target/release/jelly
-          # web_e2e.py isolates itself in a user and network namespace.
+          chmod +x target/release/jelly target/release/jelly-tests
+          # web-e2e isolates itself in a user and network namespace.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Drive Jellyfin Web in Chromium
         env:
@@ -184,8 +175,8 @@ jobs:
           JF_SCRATCH: ${{ runner.temp }}
           JF_E2E_OUT: ${{ runner.temp }}/web-e2e
         run: |
-          "$RUNNER_TEMP/venv/bin/python" scripts/web_smoke.py
-          "$RUNNER_TEMP/venv/bin/python" scripts/web_e2e.py --targets jelly
+          target/release/jelly-tests web-smoke
+          target/release/jelly-tests web-e2e --targets jelly
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
