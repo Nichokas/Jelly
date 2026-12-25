@@ -6,6 +6,7 @@ trial    stops one systemd or Docker instance, runs Jelly with its own state,
          and restarts the original when the trial ends for any reason.
 restore  restarts an original left stopped by a trial that was killed.
 install  keeps Jelly running as a service in place of a packaged or Docker Jellyfin.
+beside   runs Jelly on another port while Jellyfin keeps serving, with a copy of its accounts.
 """
 import argparse
 import fcntl
@@ -301,7 +302,7 @@ class Original:
                      'Mount the libraries under one folder, or name it with --media')
         return root
 
-    def command(self, jelly, state, env, *argv):
+    def command(self, jelly, state, env, *argv, network=None):
         """The docker command that runs Jelly, or `jelly import` without a network."""
         options = ['run', '--rm', '--init', '--name', CONTAINER, '--label', f'{LABEL}={state}', '--volumes-from', f'{self.name}:ro',
                    '--volume', f'{state}:{state}', '--volume', f'{jelly}:/usr/local/bin/jelly:ro',
@@ -309,7 +310,7 @@ class Original:
                    # Root without its powers, except to read files that belong to other accounts.
                    '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges',
                    '--no-healthcheck']
-        options += ['--network', 'none'] if argv else self.network
+        options += ['--network', 'none'] if argv else self.network if network is None else network
         inside = {'JFRS_MEDIA': self.media, 'JFRS_WEB': self.web, 'JFRS_BIND': '0.0.0.0:8096', 'LD_PRELOAD': '',
                   'PATH': '/usr/lib/jellyfin-ffmpeg:/usr/local/bin:/usr/bin:/bin'}
         if self.zone:
@@ -427,6 +428,8 @@ def trial(args):
     env.update(JFRS_DB=str(state / 'jelly.db'), JFRS_BIND=args.bind, JELLY_REPORT_DIR=str(reports))
     # A rollback restores the service, not writes beside the original media.
     env.pop('JFRS_NFO_SAVER', None)
+    # Clients stay signed in only if Jelly takes over Jellyfin's server id.
+    env.pop('JFRS_IMPORT_OWN_ID', None)
 
     def command(*argv):
         return original.command(jelly, state, env, *argv) if original else [str(jelly), *argv]
@@ -516,6 +519,94 @@ def trial(args):
         print(f'jellyup: wrote {path}', file=sys.stderr)
         return 1
     return 0
+
+
+def beside(args):
+    """Run Jelly on its own port next to a Jellyfin that keeps serving, with a copy of its accounts and library."""
+    jelly = Path(args.jelly).resolve()
+    if not jelly.is_file() or not os.access(jelly, os.X_OK):
+        sys.exit(f'jellyup: {jelly} is not executable')
+    state = args.state
+    original = Original(args.container, args.media) if args.container else None
+    folders = args.import_from or (original and [original.data, original.config])
+    if not folders:
+        sys.exit('jellyup: pass --import-from DATA CONFIG, or --container for a Jellyfin in Docker')
+    media = Path(os.environ.get('JFRS_MEDIA', ''))
+    if not original and (not media.is_absolute() or not media.is_dir()):
+        sys.exit('jellyup: set JFRS_MEDIA to the absolute folder that holds the Jellyfin libraries')
+    if not original and state.is_relative_to(media.resolve()):
+        sys.exit('jellyup: keep Jelly state outside the media directory')
+    if (state / 'jellyfin.db').exists() or (state / 'data' / 'jellyfin.db').exists():
+        sys.exit('jellyup: use a separate directory outside the Jellyfin installation')
+    if any((state / f).is_symlink() for f in ('jelly.db', 'reports')):
+        sys.exit('jellyup: refusing symlinks in the state directory')
+    if not math.isfinite(args.start_timeout) or args.start_timeout <= 0:
+        sys.exit('jellyup: invalid startup timeout')
+    host, _, port = args.bind.rpartition(':')
+    try:
+        host, port = host.strip('[]'), int(port)
+        ipaddress.ip_address(host)
+        if not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        sys.exit('jellyup: --bind must be an address and port')
+    bind = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
+    probe = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host)
+    if original:
+        remove_container(state)
+        if name_taken():
+            sys.exit(f'jellyup: a container named {CONTAINER} already exists. Rename it first')
+    else:
+        stop_orphans(str(jelly), state)
+    if port_open(probe, port):
+        sys.exit(f'jellyup: {bind} is in use. Jellyfin keeps its port, so give Jelly a free one with --bind')
+    reports = state / 'reports'
+    reports.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(reports, 0o700)
+    env = dict(os.environ)
+    # Imported accounts keep their own passwords. Setting one here would replace it.
+    env.pop('JFRS_PASSWORD', None)
+    # Jellyfin may write the same NFO files.
+    env.pop('JFRS_NFO_SAVER', None)
+    env.update(JFRS_DB=str(state / 'jelly.db'), JFRS_BIND=bind, JELLY_REPORT_DIR=str(reports),
+               JFRS_IMPORT_OWN_ID='1')
+
+    def command(*argv):
+        if original:
+            # Not on the original's networks: its name and aliases must keep reaching Jellyfin.
+            return original.command(jelly, state, env, *argv, network=['--publish', f'{bind}:{HTTP_PORT}'])
+        return [str(jelly), *argv]
+
+    if not import_original(command, folders, state, env):
+        sys.exit('jellyup: the import failed. Jellyfin was not touched.')
+
+    def interrupted(signum, _frame):
+        raise Interrupted(signal.Signals(signum).name)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, interrupted)
+    child = None
+    try:
+        child = subprocess.Popen(command(), cwd=state, env=env, start_new_session=True)
+        deadline = time.monotonic() + args.start_timeout
+        while not health(probe, port):
+            if child.poll() is not None:
+                sys.exit(f'jellyup: Jelly exited with {child.returncode} before it was healthy')
+            if time.monotonic() > deadline:
+                sys.exit(f'jellyup: Jelly was not healthy after {args.start_timeout}s')
+            time.sleep(.5)
+        print(f'jellyup: Jelly serves on {bind} beside Jellyfin. Press Ctrl-C to stop it.', file=sys.stderr)
+        print(f'jellyup: Jelly exited with {child.wait()}', file=sys.stderr)
+        return 1
+    except Interrupted as stop:
+        print(f'jellyup: {stop}, stopping Jelly.', file=sys.stderr)
+        return 0
+    finally:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        stop_jelly(child)
+        if original:
+            remove_container(state)
 
 
 def install(args):
@@ -654,6 +745,15 @@ def main():
     try_command.add_argument('--sudo', action='store_true', help='run systemctl or docker through sudo -n')
     restore_command = commands.add_parser('restore', help='restart an original left stopped by a killed trial')
     restore_command.add_argument('--state', required=True)
+    beside_command = commands.add_parser('beside', help='run Jelly on another port while Jellyfin keeps serving')
+    beside_command.add_argument('--jelly', required=True, help='path to the Jelly executable')
+    beside_command.add_argument('--state', required=True, help='private folder for Jelly state, apart from any trial')
+    beside_command.add_argument('--bind', default='127.0.0.1:8097', help='address Jelly listens on')
+    beside_command.add_argument('--import-from', nargs=2, metavar=('DATA', 'CONFIG'),
+                                help="Jellyfin's data and config folders, to copy accounts, history and metadata")
+    beside_command.add_argument('--container', help='copy from this Docker Jellyfin and run Jelly in its image')
+    beside_command.add_argument('--media', help='with --container, the media folder inside the container')
+    beside_command.add_argument('--start-timeout', type=float, default=120)
     install_command = commands.add_parser('install', help='keep Jelly running in place of Jellyfin')
     install_command.add_argument('--media', help='folder that holds the Jellyfin libraries, inside the container for Docker')
     install_command.add_argument('--container', help='replace this Docker container instead of a packaged Jellyfin')
@@ -699,6 +799,8 @@ def main():
             sys.exit('jellyup: another trial owns this directory')
         if args.command == 'restore':
             return 0 if restore(args.state) else 1
+        if args.command == 'beside':
+            return beside(args)
         return trial(args)
     finally:
         os.close(lock)
