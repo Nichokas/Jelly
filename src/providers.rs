@@ -380,7 +380,7 @@ pub(crate) async fn merge_entity(
     if details["LockData"] == true {
         return Ok(());
     }
-    let file = metadata::details(&mut *db, &[id]).await?;
+    let file = metadata::music(&mut *db, &[id]).await?;
     for (key, value) in update.as_object().into_iter().flatten() {
         // A file beside the music comes before what a provider says.
         let told = file.get(id).is_some_and(|file| !file[key].is_null());

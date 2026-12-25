@@ -679,7 +679,7 @@ pub(super) async fn attach<'a>(
         .map(|item| item.id.as_str())
         .collect();
     let stored = crate::providers::entity_details(db, &groups).await?;
-    let files = crate::metadata::details(db, &groups).await?;
+    let files = crate::metadata::music(db, &groups).await?;
     let by_id: std::collections::HashMap<_, _> = tags.iter().map(|t| (t.id.as_str(), t)).collect();
     for item in &mut items {
         let Some(t) = by_id.get(item.id.as_str()) else {

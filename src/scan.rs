@@ -1405,6 +1405,7 @@ async fn scan_holding(
     if synced || retagged {
         let pictures = crate::artwork::local::Pictures::new(&pictures);
         crate::library::albums::save(&mut tx, &pictures, &mut sources).await?;
+        sources.apply_music(&mut tx, &app.media_dir).await?;
     }
     if synced {
         roles.save(&mut tx).await?;

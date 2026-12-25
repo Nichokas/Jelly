@@ -218,6 +218,12 @@ CREATE TABLE IF NOT EXISTS metadata(
     summary TEXT NOT NULL,
     details TEXT NOT NULL
 );
+-- What the files beside albums and artists say about them. Tags name these, so they have no entry.
+CREATE TABLE IF NOT EXISTS music_files(
+    owner TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    details TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS facets(
     owner TEXT NOT NULL REFERENCES metadata(owner) ON DELETE CASCADE,
     kind TEXT NOT NULL,

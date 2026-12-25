@@ -47,6 +47,8 @@ pub struct Sources {
     /// Whether this pass sees every item, not only the new ones.
     full: bool,
     matched: HashMap<String, Source>,
+    /// The files of albums and artists.
+    music: HashMap<String, Source>,
     facts: HashMap<String, Facts>,
 }
 
@@ -56,6 +58,7 @@ impl Sources {
             files,
             full,
             matched: HashMap::new(),
+            music: HashMap::new(),
             facts: HashMap::new(),
         }
     }
@@ -99,7 +102,11 @@ impl Sources {
                 path: file.path.clone(),
                 tag: file.tag.clone(),
             };
-            self.matched.insert(id.to_owned(), source);
+            let list = match kind {
+                "MusicAlbum" | "MusicArtist" => &mut self.music,
+                _ => &mut self.matched,
+            };
+            list.entry(id.to_owned()).or_insert(source);
         }
     }
 
@@ -111,6 +118,15 @@ impl Sources {
             (Some(file), None) => Some(file.tag.clone()),
             (None, facts) => facts,
         }
+    }
+
+    /// Reads the files beside albums and artists, whose ids follow from the tags of their tracks.
+    pub async fn apply_music(
+        &mut self,
+        db: &mut SqliteConnection,
+        root: &Arc<Dir>,
+    ) -> anyhow::Result<()> {
+        store_music(db, root, std::mem::take(&mut self.music)).await
     }
 
     pub async fn apply(
@@ -159,10 +175,7 @@ impl Sources {
                 tag = format!("{tag}+{}", facts.tag());
                 underlay(&mut details, facts.details);
             }
-            if matches!(source.kind, "MusicAlbum" | "MusicArtist") {
-                store_music(db, &owner, &tag, &source.fallback, details).await?;
-                continue;
-            }
+
             store(db, &owner, &tag, &source.fallback, details).await?;
         }
         for (owner, facts) in self.facts {
@@ -282,13 +295,13 @@ pub async fn store(
     library::settle_sort_names(db).await
 }
 
-/// What files and edits say about these items, keyed by id.
-pub async fn details(
+/// What the files beside these albums and artists say, keyed by id.
+pub async fn music(
     db: &mut SqliteConnection,
     owners: &[&str],
 ) -> sqlx::Result<HashMap<String, Value>> {
     let rows = sqlx::query_as(
-        "SELECT owner,details FROM metadata WHERE owner IN (SELECT value FROM json_each(?))",
+        "SELECT owner,details FROM music_files WHERE owner IN (SELECT value FROM json_each(?))",
     )
     .bind(json!(owners).to_string())
     .fetch_all(db)
@@ -302,39 +315,55 @@ pub fn parsed(rows: Vec<(String, String)>) -> HashMap<String, Value> {
         .collect()
 }
 
-/// Keeps what a file says about an album or artist beyond its tags, which name it and decide
-/// what it is listed under.
+/// Reads the files beside albums and artists that changed, and forgets those that went.
 async fn store_music(
     db: &mut SqliteConnection,
-    owner: &str,
-    fingerprint: &str,
-    fallback: &str,
-    mut details: Value,
-) -> sqlx::Result<()> {
-    if let Some(fields) = details.as_object_mut() {
-        fields.retain(|key, _| {
-            matches!(
-                key.as_str(),
-                "Overview"
-                    | "ProductionYear"
-                    | "PremiereDate"
-                    | "EndDate"
-                    | "Genres"
-                    | "Tags"
-                    | "CommunityRating"
-                    | "CriticRating"
-                    | "ProductionLocations"
-                    | "ProviderIds"
-            )
-        });
-    }
-    sqlx::query("INSERT OR REPLACE INTO metadata(owner,fingerprint,fallback,summary,details) VALUES (?,?,?,'{}',?)")
-        .bind(owner)
-        .bind(fingerprint)
-        .bind(fallback)
-        .bind(details.to_string())
-        .execute(db)
+    root: &Arc<Dir>,
+    mut files: HashMap<String, Source>,
+) -> anyhow::Result<()> {
+    let known: Vec<(String, String)> = sqlx::query_as("SELECT owner,fingerprint FROM music_files")
+        .fetch_all(&mut *db)
         .await?;
+    for (owner, tag) in known {
+        if files.get(&owner).is_some_and(|file| file.tag == tag) {
+            files.remove(&owner);
+            continue;
+        }
+        sqlx::query("DELETE FROM music_files WHERE owner=?")
+            .bind(owner)
+            .execute(&mut *db)
+            .await?;
+    }
+    for (owner, file) in files {
+        let Some(mut details) = read(root.clone(), file.path, file.kind).await? else {
+            eprintln!("Ignoring invalid or unreadable NFO for {owner}");
+            continue;
+        };
+        // Tags name an album or artist and decide what it is listed under.
+        if let Some(fields) = details.as_object_mut() {
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "Overview"
+                        | "ProductionYear"
+                        | "PremiereDate"
+                        | "EndDate"
+                        | "Genres"
+                        | "Tags"
+                        | "CommunityRating"
+                        | "CriticRating"
+                        | "ProductionLocations"
+                        | "ProviderIds"
+                )
+            });
+        }
+        sqlx::query("INSERT INTO music_files VALUES (?,?,?)")
+            .bind(owner)
+            .bind(file.tag)
+            .bind(details.to_string())
+            .execute(&mut *db)
+            .await?;
+    }
     Ok(())
 }
 
