@@ -15,7 +15,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
-use tokio::task::spawn_blocking;
+use tokio::{
+    sync::{OwnedRwLockReadGuard, RwLock},
+    task::spawn_blocking,
+};
 use uuid::Uuid;
 
 /// A table with a `tag` and the `data` it names.
@@ -62,6 +65,9 @@ pub struct ImageStore {
     root: Arc<PathBuf>,
     /// Keeps `sweep` from deleting a file that a writer has just decided to reuse.
     files: Arc<Mutex<()>>,
+    /// Keeps `sweep` away while a copy of the database is made. The copy can name files that the
+    /// database itself has dropped since.
+    copies: Arc<RwLock<()>>,
 }
 
 impl ImageStore {
@@ -71,7 +77,13 @@ impl ImageStore {
         Self {
             root: Arc::new(root.into()),
             files: Arc::default(),
+            copies: Arc::default(),
         }
+    }
+
+    /// Until this is dropped, no picture file is deleted.
+    pub async fn hold(&self) -> OwnedRwLockReadGuard<()> {
+        self.copies.clone().read_owned().await
     }
 
     /// `None` for a tag that is not a plain file name. Jelly's own are 32 hexadecimal digits.
@@ -96,13 +108,29 @@ impl ImageStore {
 
     fn write(&self, tag: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.path(tag).ok_or(io::ErrorKind::InvalidInput)?;
+        let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let _files = self.files.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(file) = fs::File::options().append(true).open(&path)
             && file.metadata()?.len() == bytes.len() as u64
         {
-            return file.set_modified(SystemTime::now());
+            file.set_modified(SystemTime::now())?;
+            // Whoever wrote it may have stopped before this.
+            file.sync_all()?;
+        } else {
+            Self::create(folder, &path, bytes)?;
         }
-        let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        // The row loses its copy next, so every name on the way to the file must be on the disk.
+        #[cfg(unix)]
+        {
+            let beside = self.root.parent().filter(|path| *path != Path::new(""));
+            for folder in [folder, &self.root, beside.unwrap_or(Path::new("."))] {
+                fs::File::open(folder)?.sync_all()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn create(folder: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -111,12 +139,8 @@ impl ImageStore {
         let written = (|| {
             let mut file = fs::File::create_new(&partial)?;
             file.write_all(bytes)?;
-            // The row loses its copy next, so the file and its name must be on the disk first.
             file.sync_all()?;
-            fs::rename(&partial, &path)?;
-            #[cfg(unix)]
-            fs::File::open(folder)?.sync_all()?;
-            Ok(())
+            fs::rename(&partial, path)
         })();
         if written.is_err() {
             let _ = fs::remove_file(&partial);
@@ -183,7 +207,10 @@ impl ImageStore {
     }
 
     /// Puts the pictures back into the rows of a database copy, so it is complete on its own.
+    /// Fails if a file cannot be read. A file that no longer exists is only reported, because
+    /// failing would make every later backup impossible.
     pub async fn put_back(&self, copy: &mut SqliteConnection) -> sqlx::Result<()> {
+        let mut missing = 0;
         // One transaction, because a hard disk takes several turns to commit each.
         let mut copy = copy.begin().await?;
         for table in TABLES {
@@ -204,16 +231,29 @@ impl ImageStore {
             .fetch_all(&mut *copy)
             .await?;
             for (row, tag) in rows {
-                if let Ok(data) = self.load(&tag, Vec::new()).await {
-                    sqlx::query(&format!(
-                        "UPDATE {name} SET data=?2 WHERE ({key})=({values})"
-                    ))
-                    .bind(row)
-                    .bind(data)
-                    .execute(&mut *copy)
-                    .await?;
-                }
+                let file = match self.path(&tag) {
+                    Some(path) => tokio::fs::read(path).await,
+                    None => Err(io::ErrorKind::NotFound.into()),
+                };
+                let data = match file {
+                    Ok(data) => data,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        missing += 1;
+                        continue;
+                    }
+                    Err(error) => return Err(sqlx::Error::Io(error)),
+                };
+                sqlx::query(&format!(
+                    "UPDATE {name} SET data=?2 WHERE ({key})=({values})"
+                ))
+                .bind(row)
+                .bind(data)
+                .execute(&mut *copy)
+                .await?;
             }
+        }
+        if missing > 0 {
+            eprintln!("{missing} pictures have no file and are missing from the copy");
         }
         copy.commit().await
     }
@@ -221,6 +261,7 @@ impl ImageStore {
     /// Deletes the files no row has named for a day.
     pub async fn sweep(&self, app: &App) -> ApiResult<()> {
         let failed = |_| ApiError(StatusCode::INTERNAL_SERVER_ERROR);
+        let _no_copies = self.copies.write().await;
         let store = self.clone();
         let files = spawn_blocking(move || store.list()).await.map_err(failed)?;
         let tags =

@@ -78,6 +78,17 @@ def run(check, directory):
         assert rows(backup) == pictures
         assert backup.stat().st_mode & 0o077 == 0
 
+        # A picture that cannot be read fails the backup. One that is gone does not.
+        primary, aside = file(tags['Primary']), directory / 'aside'
+        primary.rename(aside)
+        primary.mkdir()
+        check.request(address, '/Backup/Create', token, data={'Database': True}, status=503)
+        primary.rmdir()
+        partial = Path(check.request(address, '/Backup/Create', token, data={'Database': True})['Path'])
+        assert rows(partial) == pictures | {'Primary': b''}
+        partial.unlink()
+        aside.rename(primary)
+
         # The daily cleanup deletes what no row has named for a day.
         old = time.time() - 2 * 86400
         orphan, recent, unfinished = (store / 'ab' / name for name in ('ab' + '0' * 30, 'ab' + '1' * 30, 'x.partial'))

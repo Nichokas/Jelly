@@ -139,7 +139,10 @@ pub async fn apply_pending(file: &Path, root: &Path, images: &ImageStore) -> any
         .await?;
     restored.close().await?;
     // Jelly deletes picture files that the restored database does not name.
-    images.put_back(&mut current).await?;
+    images
+        .put_back(&mut current)
+        .await
+        .context("Cannot add the pictures to the previous database")?;
     current.close().await?;
     let rollback = dir.join(format!("before-restore-{}.sqlite", Uuid::new_v4()));
     fs::hard_link(&file, &rollback)

@@ -123,6 +123,9 @@ async fn create(
     open.mode(0o600);
     open.open(&temp).await.map_err(|_| UNAVAILABLE)?;
     let snapshot = snapshot(&app, file).await;
+    if let Err(error) = &snapshot {
+        eprintln!("Backup failed: {error}");
+    }
     if snapshot.is_err() || fs::rename(&temp, &path).await.is_err() {
         let _ = fs::remove_file(&temp).await;
         return Err(UNAVAILABLE);
@@ -132,6 +135,7 @@ async fn create(
 
 /// Copies the database and puts the pictures into the copy, which then needs no other file.
 async fn snapshot(app: &App, file: &str) -> sqlx::Result<()> {
+    let _pictures = app.images.hold().await;
     sqlx::query("VACUUM INTO ?")
         .bind(file)
         .execute(&app.db)
