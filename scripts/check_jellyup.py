@@ -318,6 +318,13 @@ def check_beside(rig):
         _, err = proc.communicate(timeout=30)
     assert proc.returncode != 0 and 'in use' in err and rig.services()['log'] == [], err
 
+    # Relative folders name places next to the caller, not inside the state directory.
+    state = rig.reset()
+    proc = rig.beside(state, '--import-from', 'data', 'config', mode='import-breaks')
+    proc.communicate(timeout=30)
+    here = os.getcwd()
+    assert rig.services()['log'] == [f'import {here}/data {here}/config beside'], rig.services()
+
     for mode, extra, message in [('import-breaks', copy, 'import failed'), ('crash', copy, 'before it was healthy'),
                                  ('ok', (), '--import-from')]:
         state = rig.reset()
@@ -416,6 +423,10 @@ def main():
         state = rig.reset()
         code, err = rig.trial(state, *copy, mode='import-breaks')
         assert code != 0 and rig.services()['log'] == ['import /data /config beside'], err
+        state = rig.reset()
+        code, err = rig.trial(state, '--yes-stop-original', '--import-from', 'data', 'config', mode='import-breaks')
+        # rig.start runs jellyup from the state directory, as the service does.
+        assert code != 0 and rig.services()['log'] == [f'import {state}/data {state}/config beside'], (rig.services(), err)
         expect_failure(rig, 'import-failed', 'late-import-breaks', *copy)
 
         # Ctrl-C ends the trial and restores without a failure record.
