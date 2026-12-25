@@ -839,7 +839,8 @@ def disk_kind(folder):
 
 def library_size(*folders, skip=()):
     """Raises on any unreadable folder or file, so a partial total prints as unknown."""
-    if not all(Path(folder).is_dir() for folder in folders):
+    # A Docker file mount is a library entry too.
+    if not all(Path(folder).is_dir() or Path(folder).is_file() for folder in folders):
         return None
     total = files = 0
 
@@ -847,9 +848,16 @@ def library_size(*folders, skip=()):
         raise error
 
     for folder in folders:
+        if Path(folder).is_file():
+            total += os.lstat(folder).st_size
+            files += 1
+            continue
         for root, directories, names in os.walk(folder, onerror=fail):
             directories[:] = [d for d in directories if os.path.join(root, d) not in skip]
             for name in names:
+                # A file mounted over a file hides it, like a folder mount hides a folder.
+                if os.path.join(root, name) in skip:
+                    continue
                 total += os.lstat(os.path.join(root, name)).st_size
                 files += 1
     return f'{size(total)} in {files} files'
@@ -943,6 +951,7 @@ def host_media(path):
     The mount that covers the path gives one folder, and every mount below the path adds its own.
     A mount below hides what its parent source holds at that spot, so that spot is skipped.
     """
+    path = path.rstrip('/') or '/'
     text = output('docker', 'inspect', '--format', '{{json .Mounts}}', CONTAINER)
     mounts = [(item.get('Destination', '').rstrip('/') or '/', item.get('Source', ''))
               for item in (json.loads(text) if text else []) if item.get('Source')]
@@ -951,12 +960,12 @@ def host_media(path):
         return child == parent or child.startswith(parent.rstrip('/') + '/')
 
     covering = [mount for mount in mounts if under(path, mount[0])]
-    below = sorted(mount for mount in mounts if under(mount[0], path) and mount[0] != path.rstrip('/'))
+    below = sorted(mount for mount in mounts if under(mount[0], path) and mount[0] != path)
     # Each folder pairs its place in the container with its host source.
     places = []
     if covering:
         target, source = max(covering, key=lambda mount: len(mount[0]))
-        places.append((path.rstrip('/') or '/', source + path[len(target):]))
+        places.append((path, source + path[len(target):]))
     elif not below:
         return [path], []
     places += below
