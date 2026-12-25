@@ -34,7 +34,7 @@ struct Options {
 
 /// Seconds since 1970 of a server time.
 fn unix(time: &Json) -> f64 {
-    parse_time(time.str()).timestamp_micros() as f64 / 1e6
+    parse_time(time.str()).as_microsecond() as f64 / 1e6
 }
 
 /// A signed-in client with a socket. It keeps every message with its arrival time.

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use super::television::sdk;
 use crate::harness::media::{fixture, probe};
@@ -85,11 +85,11 @@ pub fn run(directory: &Path) {
 
     let server = Launch::new(directory, &password).set("JFRS_MIN_RESUME_SECONDS", "0").start();
     let guest = server.anonymous();
-    let before = Utc::now();
+    let before = Timestamp::now();
     let times = guest.get("/GetUtcTime");
     let [received, sent] = ["RequestReceptionTime", "ResponseTransmissionTime"].map(|key| parse_time(times[key].str()));
     // The server sends whole milliseconds or finer, so compare with the same precision it has.
-    assert!(before <= received && received <= sent && sent <= Utc::now(), "{before} {times}");
+    assert!(before <= received && received <= sent && sent <= Timestamp::now(), "{before} {times}");
     let info = guest.get("/System/Info/Public");
     assert!(info["StartupWizardCompleted"] == true && info["Id"].truthy());
     assert!(info["ProductName"] == "Jelly" && info["ServerName"] == "Jelly");

@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Utc;
 use indexmap::{IndexMap, IndexSet};
+use jiff::Timestamp;
 
 use super::record::{Report, Requests, Scenario};
 use crate::harness::Json;
@@ -134,7 +134,7 @@ fn compare(theirs: &Scenario, ours: &Scenario) -> Vec<String> {
 pub fn markdown(jelly: &Report, jellyfin: &Report) -> String {
     let mut lines = vec![
         "# Jellyfin Web differential run\n".to_string(),
-        format!("Generated {} UTC by `cargo e2e web-e2e`.\n", Utc::now().format("%Y-%m-%d %H:%M")),
+        format!("Generated {} UTC by `cargo e2e web-e2e`.\n", Timestamp::now().strftime("%Y-%m-%d %H:%M")),
         "| Scenario | Jellyfin 12.4 | Jelly | Notes |\n| --- | --- | --- | --- |".into(),
     ];
     let names: IndexSet<_> =

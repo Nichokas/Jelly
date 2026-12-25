@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use chrono::{TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::harness::media::{fixture, link};
 use crate::harness::*;
@@ -40,7 +40,8 @@ pub fn run(directory: &Path) {
         let path = link(&source, media.join(format!("{title}.mp4")));
         write(path.with_extension("nfo"), format!("<movie><title>{title}</title>{body}</movie>"));
     }
-    let day = |offset: i64| (Utc::now() + TimeDelta::days(offset)).format("%Y-%m-%d").to_string();
+    let day =
+        |offset: i64| (Timestamp::now() + SignedDuration::from_hours(24 * offset)).strftime("%Y-%m-%d").to_string();
     let soon_day = day(5);
     for (name, title, offset) in EPISODES {
         let path = link(&source, media.join(format!("{name} - {title}.mp4")));

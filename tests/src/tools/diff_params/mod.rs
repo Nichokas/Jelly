@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use chrono::{SecondsFormat, Utc};
 use clap::Parser;
+use jiff::Timestamp;
 
 use super::response_contract::audit;
 use crate::harness::*;
@@ -178,7 +178,7 @@ pub fn main(arguments: Vec<String>) -> ExitCode {
         remove_dir(&root);
     }
     let media = media::library(&mkdir(&root));
-    let started = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let started = Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let providers = servers::loopback_providers();
     servers::seed_poster(&root);
     let settings = servers::equal_settings(&providers, &upstream.with_file_name("jellyfin-web"));

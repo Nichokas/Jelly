@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, NaiveDate, SecondsFormat, Utc};
+use crate::dates;
 use regex_lite::Regex;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Map, Value, json};
@@ -33,19 +33,13 @@ fn field(node: Node<'_, '_>, tag: &str) -> Option<String> {
 
 fn premiere(value: &str) -> Option<String> {
     let date = if value.len() == 10 {
-        value
-            .parse::<NaiveDate>()
-            .ok()?
-            .and_hms_opt(0, 0, 0)?
-            .and_utc()
+        dates::midnight(dates::day(value)?)
     } else {
-        DateTime::parse_from_rfc3339(value)
-            .ok()?
-            .with_timezone(&Utc)
+        dates::parse_rfc3339(value)?.0
     };
     (1..=9999)
         .contains(&date.year())
-        .then(|| date.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+        .then(|| dates::zulu_auto(date))
 }
 
 fn rating(node: Node<'_, '_>) -> Option<f64> {

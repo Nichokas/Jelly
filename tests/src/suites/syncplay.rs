@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::time::Duration;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::harness::media::fixture;
@@ -137,7 +137,7 @@ pub fn run(directory: &Path) {
     assert_eq!(found[1]["Data"], json!({"State": "Waiting", "Reason": "Play"}));
     a.events();
     assert_eq!(state(), "Waiting");
-    let when = Utc::now().to_rfc3339();
+    let when = rfc3339(Timestamp::now());
     a.act("Ready", json!({"PlaylistItemId": playing, "PositionTicks": 0, "IsPlaying": false, "When": when}));
     assert_eq!(state(), "Waiting");
     b.ready(playing);
@@ -146,8 +146,8 @@ pub fn run(directory: &Path) {
         let command = player.events()[0].clone();
         assert!(command["Command"] == "Unpause" && command["PlaylistItemId"] == playing, "{command}");
         assert!(command["GroupId"] == gid && command["PositionTicks"] == 0);
-        let lead = parse_time(command["When"].str()) - parse_time(command["EmittedAt"].str());
-        assert!((401..2000).contains(&lead.num_milliseconds()), "{command}");
+        let lead = parse_time(command["When"].str()).duration_since(parse_time(command["EmittedAt"].str()));
+        assert!((401..2000).contains(&lead.as_millis()), "{command}");
     }
 
     // Pausing freezes the position the clock reached.

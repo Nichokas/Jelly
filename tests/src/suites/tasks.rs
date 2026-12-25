@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::harness::media::fixture;
 use crate::harness::*;
@@ -226,7 +226,7 @@ pub fn run(directory: &Path) {
     };
     let count = |sql: &str| -> i64 { open().query_row(sql, [], |row| row.get(0)).unwrap() };
     let seed_activity = |name: &str, days: i64| {
-        let created = (Utc::now() - Duration::days(days)).timestamp_millis();
+        let created = (Timestamp::now() - SignedDuration::from_hours(24 * days)).as_millisecond();
         open()
             .execute(
                 "INSERT INTO activity_log(created_ms, kind, name, overview, severity)
@@ -356,7 +356,7 @@ pub fn run(directory: &Path) {
         open().execute("UPDATE client_logs SET created=? WHERE name=?", [&created, &name]).unwrap();
         name
     };
-    let days_ago = |days| (Utc::now() - Duration::days(days)).to_rfc3339();
+    let days_ago = |days: i64| rfc3339(Timestamp::now() - SignedDuration::from_hours(24 * days));
     let [expired, recent, unreadable] = [days_ago(4), days_ago(2), "not a date".into()].map(upload);
     // A cancelled cleanup leaves every log.
     let previous = last_result(&client, LOGS);

@@ -8,11 +8,11 @@ description = "End-to-end tests for Jelly. They drive the release binary over HT
 
 [dependencies]
 base64 = "0.22.1"
-chrono = "0.4"
 clap = { version = "4", features = ["derive", "env"] }
 fancy-regex = "0.22"
 flate2 = "1"
 indexmap = { version = "2", features = ["serde"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 libc = "0.2"
 rand = "0.8"
 regex = "1"

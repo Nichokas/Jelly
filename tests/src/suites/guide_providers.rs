@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use chrono::{TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use super::livetv::{names, xmltv_time};
 use crate::harness::*;
@@ -30,8 +30,9 @@ pub fn run(directory: &Path) {
     let password = secret();
     let mirror = folder.join("SchedulesDirectCountries.json");
     let path = folder.join("extra.xml");
-    let now = Utc::now();
-    let (start, end) = (xmltv_time(now - TimeDelta::minutes(10)), xmltv_time(now + TimeDelta::hours(1)));
+    let now = Timestamp::now();
+    let (start, end) =
+        (xmltv_time(now - SignedDuration::from_mins(10)), xmltv_time(now + SignedDuration::from_hours(1)));
     let channel = |key: &str| {
         format!(
             "<channel id=\"{key}\"><display-name>{key}</display-name></channel>\

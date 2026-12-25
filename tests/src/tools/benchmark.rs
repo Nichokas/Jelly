@@ -1169,7 +1169,7 @@ fn environment(options: &Options, movie: &Movie) -> Json {
             json!({"memory": size.memory, "cpu": size.cpu, "cpu_max": size.cpu_max, "concurrency": CONCURRENCY}),
         )
     });
-    json!({"date_utc": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+    json!({"date_utc": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "kernel": first_line(Path::new("uname"), &["-r"]), "cpu": find("/proc/cpuinfo", "model name"),
         "host_cpus": std::thread::available_parallelism().unwrap().get(), "loadavg_start": load_average(),
         "host_mem_total": find("/proc/meminfo", "MemTotal"),

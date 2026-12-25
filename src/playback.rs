@@ -742,7 +742,7 @@ async fn progress(
                 ) THEN progress.last_played ELSE coalesce(excluded.last_played,progress.last_played) END,
                 play_count=progress.play_count+(?6 OR ?1 OR (excluded.played AND progress.play_count=0))")
             .bind(completed).bind(event.position_ticks).bind(app.min_resume_ticks).bind(&id)
-            .bind(&user.id).bind(started).bind(chrono::Utc::now().to_rfc3339())
+            .bind(&user.id).bind(started).bind(crate::dates::rfc3339(jiff::Timestamp::now()))
             .bind(crate::configuration::MIN_RESUME_PCT).bind(crate::configuration::MAX_RESUME_PCT)
             .execute(&app.db).await?;
         if changed.rows_affected() == 0 {
@@ -859,10 +859,12 @@ async fn mark(
         let requested = options
             .date_played
             .as_deref()
-            .map(str::parse::<chrono::DateTime<chrono::Utc>>)
-            .transpose()
-            .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
-        let date = set.then(|| requested.unwrap_or_else(chrono::Utc::now).to_rfc3339());
+            // Clients send looser forms here, such as an offset without a colon.
+            .map(|text| crate::dates::timestamp(text).or_else(|| text.trim().parse().ok()))
+            .map(|date| date.ok_or(ApiError(StatusCode::BAD_REQUEST)))
+            .transpose()?;
+        let date =
+            set.then(|| crate::dates::rfc3339(requested.unwrap_or_else(jiff::Timestamp::now)));
         update = update.bind(date).bind(requested.is_some());
     }
     let result = update.execute(&app.db).await?;

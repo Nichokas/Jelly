@@ -14,7 +14,6 @@ use axum::{
     routing::get,
 };
 use cap_std::fs::Dir;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use std::time::SystemTime;
 use tokio::{io::AsyncReadExt, task};
@@ -52,7 +51,7 @@ fn mime(name: &str) -> Option<&'static str> {
 
 fn timestamp(time: std::io::Result<cap_std::time::SystemTime>) -> String {
     let time = time.map_or(SystemTime::UNIX_EPOCH, |time| time.into_std());
-    DateTime::<Utc>::from(time).to_rfc3339_opts(SecondsFormat::Secs, true)
+    crate::dates::zulu(jiff::Timestamp::try_from(time).unwrap_or_default(), 0)
 }
 
 /// Only a missing font directory means the server has no fallback font configuration.

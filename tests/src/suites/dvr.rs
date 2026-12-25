@@ -7,19 +7,17 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use chrono::{DateTime, SubsecRound, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use super::livetv::{missing_timer, names, xmltv_time};
 use crate::harness::media::{fixture, make};
 use crate::harness::*;
 use crate::json;
 
-type Time = DateTime<Utc>;
-
 const OPTIONS: &str = "/System/Configuration/livetv";
 
-fn seconds(count: i64) -> TimeDelta {
-    TimeDelta::seconds(count)
+fn seconds(count: i64) -> SignedDuration {
+    SignedDuration::from_secs(count)
 }
 
 /// Serves `/<channel>.ts` as an endless real-time MPEG-TS stream.
@@ -41,7 +39,7 @@ fn broadcaster(clip: PathBuf) -> Fake {
     })
 }
 
-fn programme(channel: &str, start: Time, length: i64, title: &str, body: &str) -> String {
+fn programme(channel: &str, start: Timestamp, length: i64, title: &str, body: &str) -> String {
     let (start, stop) = (xmltv_time(start), xmltv_time(start + seconds(length)));
     format!(
         "<programme start=\"{start}\" stop=\"{stop}\" channel=\"{channel}\"><title>{title}</title>{body}</programme>"
@@ -66,8 +64,8 @@ fn length(path: &Path) -> f64 {
 }
 
 /// A whole second at least `lead` seconds away, since XMLTV times have no fractions.
-fn soon(lead: i64) -> Time {
-    (Utc::now() + seconds(lead)).trunc_subsecs(0) + seconds(1)
+fn soon(lead: i64) -> Timestamp {
+    Timestamp::from_second(Timestamp::now().as_second() + lead + 1).unwrap()
 }
 
 /// The finished transport streams in a folder, which may not exist yet.
@@ -122,9 +120,9 @@ impl Dvr {
     }
 
     /// Every status each timer goes through until a moment. A timer that is no longer listed is `Hidden`.
-    fn watch<const N: usize>(&self, timers: [&str; N], until: Time) -> [Vec<String>; N] {
+    fn watch<const N: usize>(&self, timers: [&str; N], until: Timestamp) -> [Vec<String>; N] {
         let mut seen = timers.map(|_| Vec::new());
-        while Utc::now() < until {
+        while Timestamp::now() < until {
             let listed = self.0.get("/LiveTv/Timers");
             for (id, history) in timers.iter().zip(&mut seen) {
                 let timer = listed.items().iter().find(|timer| timer["Id"] == *id);

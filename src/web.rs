@@ -12,7 +12,7 @@ use axum::{
     routing::get,
 };
 use cap_std::fs::Dir;
-use chrono::{DateTime, Utc};
+use jiff::{Timestamp, fmt::rfc2822};
 use std::{
     env,
     sync::Arc,
@@ -107,6 +107,12 @@ enum Precondition {
     Failed,
 }
 
+/// A date from a conditional request header, in seconds since the Unix epoch.
+fn http_date(value: &str) -> Option<i64> {
+    let date = rfc2822::DateTimeParser::new().parse_timestamp(value).ok()?;
+    Some(date.as_second())
+}
+
 struct Validators {
     /// Modification time in whole seconds since the Unix epoch.
     seconds: i64,
@@ -127,9 +133,8 @@ impl Validators {
     }
 
     fn last_modified(&self) -> String {
-        DateTime::from_timestamp(self.seconds, 0)
-            .unwrap_or_default()
-            .format("%a, %d %b %Y %H:%M:%S GMT")
+        crate::dates::utc(crate::dates::from_seconds(self.seconds))
+            .strftime("%a, %d %b %Y %H:%M:%S GMT")
             .to_string()
     }
 
@@ -138,7 +143,7 @@ impl Validators {
             return value == self.etag;
         }
         // Jellyfin ignores an unparseable date and accepts dates after the file's mtime.
-        DateTime::parse_from_rfc2822(value).map_or(true, |date| date.timestamp() >= self.seconds)
+        http_date(value).is_none_or(|date| date >= self.seconds)
     }
 
     fn precondition(&self, headers: &HeaderMap) -> Precondition {
@@ -156,8 +161,8 @@ impl Validators {
         let matches = |tag: &&str| *tag == "*" || *tag == self.etag;
         let date = |name| {
             let value = headers.get(name)?.to_str().ok()?;
-            let date = DateTime::parse_from_rfc2822(value).ok()?.timestamp();
-            (date <= Utc::now().timestamp()).then_some(date)
+            let date = http_date(value)?;
+            (date <= Timestamp::now().as_second()).then_some(date)
         };
         let if_match = tags(header::IF_MATCH).map(|tags| {
             if tags.iter().any(matches) {

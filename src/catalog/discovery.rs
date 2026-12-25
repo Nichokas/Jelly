@@ -1,12 +1,12 @@
 //! Movie recommendations and upcoming episodes, built from the caller's own history.
 use super::{Browse, Item, Page, Projection, check_legacy_user, filtered};
-use crate::{ApiResult, App, artwork};
+use crate::{ApiResult, App, artwork, dates};
 use axum::{
     Extension, Json, Router,
     extract::{Query, State},
     routing::get,
 };
-use chrono::{Days, SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Sqlite, Transaction};
@@ -230,11 +230,8 @@ async fn upcoming(
     }
     query.recursive = true;
     // Jellyfin counts anything that aired since the start of yesterday (UTC) as upcoming.
-    let cutoff = (Utc::now().date_naive() - Days::new(1))
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight exists")
-        .and_utc()
-        .to_rfc3339_opts(SecondsFormat::AutoSi, true);
+    let yesterday = dates::utc(Timestamp::now() - dates::DAY).date();
+    let cutoff = dates::zulu_auto(dates::midnight(yesterday));
     let restrict = |sql: &mut sqlx::QueryBuilder<'static, Sqlite>| {
         sql.push(" AND entry.season_number<>0 AND ")
             .push(PREMIERE)
