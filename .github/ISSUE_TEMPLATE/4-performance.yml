@@ -28,6 +28,8 @@ body:
   - type: textarea
     id: report
     attributes:
-      label: jellyup report
-      description: Run `scripts/jellyup report --usage <file> --media <folder>` and paste its output. It contains no titles, paths or user names; review it before posting.
+      label: Output of `jellyup report`
+      description: Run `scripts/jellyup report --usage <file> --media <folder>` and paste its output. It includes the Jelly version and commit, and contains no titles, paths or user names; review it before posting.
       render: markdown
+    validations:
+      required: true
