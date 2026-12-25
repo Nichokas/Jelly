@@ -824,6 +824,18 @@ mod tests {
     }
 
     #[test]
+    fn a_show_names_its_seasons() {
+        let found = parse(
+            "<tvshow><title>A</title><namedseason number=\"1\">Dawn</namedseason>
+             <namedseason number=\" 2 \">Dusk</namedseason><namedseason>Lost</namedseason>
+             <namedseason number=\"3\"></namedseason></tvshow>",
+            "Series",
+        )
+        .unwrap();
+        assert_eq!(found[NAMED_SEASONS], json!({"1": "Dawn", "2": "Dusk"}));
+    }
+
+    #[test]
     fn web_addresses_carry_ids() {
         let ids = |xml: &str, kind| parse(xml, kind).unwrap()["ProviderIds"].clone();
         assert_eq!(

@@ -542,6 +542,20 @@ mod tests {
     }
 
     #[test]
+    fn books_lose_their_number_year_and_series() {
+        for (name, title) in [
+            ("01 - The Tide (1999)", "The Tide"),
+            ("The Tide (Harbour, #2)", "The Tide"),
+            ("The Tide (Harbour, #2) (1999)", "The Tide"),
+            ("The Tide (1999)", "The Tide"),
+            ("1984", "1984"),
+            ("(1999)", "(1999)"),
+        ] {
+            assert_eq!(book(name), title, "{name}");
+        }
+    }
+
+    #[test]
     fn titles_lose_release_tags() {
         for (stem, name, year) in [
             (
