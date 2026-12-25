@@ -345,6 +345,17 @@ def configure(side: Side) -> None:
     expect(side.send('POST', '/UserItems/' + side.lookup('Movie|The Delta Tracks') + '/UserData',
                      {'PlaybackPositionTicks': 20_000_000, 'Played': False}), 'position')
     time.sleep(1)
+    fill(side, side.lookup('BoxSet|River Box'), films)
+
+
+def fill(side: Side, collection: str, films: str) -> None:
+    """Jellyfin can lose the titles of a collection that its own refresh saves again while it is created."""
+    for _ in range(10):
+        if (side.send('GET', f'/Items?parentId={collection}').json or {}).get('TotalRecordCount'):
+            return
+        expect(side.send('POST', f'/Collections/{collection}/Items?ids={films}'), 'collection titles')
+        time.sleep(1)
+    raise SystemExit(f'{side.name} keeps the collection empty')
 
 
 def discover(side: Side) -> None:
