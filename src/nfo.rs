@@ -53,6 +53,9 @@ const PROVIDERS: [&str; 17] = [
     "MusicBrainzRecording",
 ];
 
+/// Where `parse` leaves the names a show gives its seasons, by number.
+pub const NAMED_SEASONS: &str = "NamedSeasons";
+
 /// Markup where the file should hold plain text. Jellyfin stops reading there.
 struct Stop;
 
@@ -364,6 +367,17 @@ impl Item {
                 self.number("AirsBeforeSeasonNumber", node)?;
             }
             ("seasonnumber", "Season") => self.number("IndexNumber", node)?,
+            // Media managers name the seasons of a show in its own file.
+            ("namedseason", "Series") => {
+                let name = text(node)?;
+                if let Some(number) = node.attribute("number").and_then(|n| n.trim().parse().ok())
+                    && !name.is_empty()
+                {
+                    let number: i64 = number;
+                    let seasons = self.fields.entry(NAMED_SEASONS);
+                    seasons.or_insert_with(|| json!({}))[number.to_string()] = json!(name);
+                }
+            }
             ("seasonname", "Season") | ("name" | "title" | "localtitle", _) => {
                 self.string("Name", node)?;
             }

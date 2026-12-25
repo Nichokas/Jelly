@@ -483,10 +483,9 @@ pub fn book(name: &str) -> String {
     });
     (TITLES.iter())
         .find_map(|title| title.captures(name).ok()?)
-        .map(|parts| parts["name"].trim())
+        .map(|parts| parts["name"].trim().to_owned())
         .filter(|title| !title.is_empty())
-        .unwrap_or(name)
-        .to_owned()
+        .unwrap_or_else(|| name.to_owned())
 }
 
 /// Whether a directory outside a recognized library is clearly one season of a show.

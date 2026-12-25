@@ -6,7 +6,11 @@ use crate::{
 use cap_std::fs::Dir;
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, SqliteConnection};
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 use tokio::{io::AsyncReadExt, task};
 use uuid::Uuid;
 
@@ -35,6 +39,8 @@ impl Facts {
 /// Starts the fingerprint of a row that holds nothing but what the path of an item says. To
 /// providers such an item is still undescribed.
 pub const PATH: &str = "path:";
+/// Starts the fingerprint of a season that holds nothing but the name its show gives it.
+const NAMED: &str = "path:named:";
 
 pub struct Sources {
     files: Sidecars,
@@ -115,8 +121,17 @@ impl Sources {
             sqlx::query_as("SELECT owner,fingerprint,fallback FROM metadata")
                 .fetch_all(&mut *db)
                 .await?;
+        // The names a show gives its seasons last as long as the file of the show.
+        let shows: HashSet<String> = (self.matched.values())
+            .filter(|source| source.kind == "Series")
+            .map(|source| format!("{NAMED}{}", source.tag))
+            .collect();
+        let mut names = Vec::new();
         for (owner, tag, fallback) in previous {
             let wanted = self.tag(&owner);
+            if wanted.is_none() && shows.contains(&tag) && reset != Some(owner.as_str()) {
+                continue;
+            }
             if wanted.is_none() && !self.full {
                 continue;
             }
@@ -139,6 +154,12 @@ impl Sources {
                 continue;
             };
             let mut tag = source.tag;
+            if let Some(Value::Object(seasons)) = details
+                .as_object_mut()
+                .and_then(|details| details.remove(nfo::NAMED_SEASONS))
+            {
+                names.push((owner.clone(), format!("{NAMED}{tag}"), seasons));
+            }
             if let Some(facts) = self.facts.remove(&owner) {
                 tag = format!("{tag}+{}", facts.tag());
                 underlay(&mut details, facts.details);
@@ -147,6 +168,21 @@ impl Sources {
         }
         for (owner, facts) in self.facts {
             store(db, &owner, &facts.tag(), &facts.fallback, facts.details).await?;
+        }
+        for (show, tag, seasons) in names {
+            for (number, name) in seasons {
+                let season: Option<(String, String)> = sqlx::query_as(
+                    "SELECT id,name FROM entries WHERE kind='Season' AND series_id=? AND season_number=?
+                     AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id)",
+                )
+                .bind(&show)
+                .bind(number.parse::<i64>().unwrap_or(-1))
+                .fetch_optional(&mut *db)
+                .await?;
+                if let Some((id, fallback)) = season {
+                    store(db, &id, &tag, &fallback, json!({"Name": name})).await?;
+                }
+            }
         }
         Ok(())
     }

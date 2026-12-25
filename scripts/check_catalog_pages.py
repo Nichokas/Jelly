@@ -4,6 +4,7 @@ import secrets
 from urllib.parse import urlencode
 
 MOVIE_COUNT = 7
+SONG_COUNT = 620  # More than one batch of a long answer.
 
 
 def pagination_cases(total):
@@ -13,7 +14,11 @@ def pagination_cases(total):
 
 def run(check, directory):
     media = directory / 'media'
-    movie, _ = check.fixture(media)
+    movie, audio = check.fixture(media)
+    songs = media / 'Long list'
+    songs.mkdir()
+    for number in range(1, SONG_COUNT):
+        (songs / f'Song {number:03}.flac').hardlink_to(audio)
     first = media / 'Catalog 01.mp4'
     movie.rename(first)
     for number in range(2, MOVIE_COUNT + 1):
@@ -53,6 +58,15 @@ def run(check, directory):
                 page = get(path('Ascending', start, limit) + '&searchTerm=Catalog')
                 assert page['TotalRecordCount'] == len(window)
                 assert ids(page) == window[start:start + limit]
+
+        # Without a limit, or with a large one, clients get every item once and in order.
+        for query in ['sortBy=SortName', 'sortBy=Random', 'sortBy=SortName&limit=5000', 'fields=MediaSources']:
+            page = get('/Items?recursive=true&includeItemTypes=Audio&' + query)
+            assert page['TotalRecordCount'] == len(page['Items']) == len(set(ids(page))) == SONG_COUNT, query
+            names = [item['Name'] for item in page['Items']]
+            assert (names == sorted(names)) == ('Random' not in query), query
+        page = get('/Items?recursive=true&includeItemTypes=Audio&sortBy=SortName&startIndex=10&limit=600')
+        assert len(page['Items']) == 600 and page['TotalRecordCount'] == SONG_COUNT and page['StartIndex'] == 10
 
         cases = pagination_cases(MOVIE_COUNT)
         for order in ['Ascending', 'Descending']:
