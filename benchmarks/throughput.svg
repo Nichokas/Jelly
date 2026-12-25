@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460.8 176.4" width="921.6" height="352.8" font-family="'STIX Two Text', STIXGeneral, 'Times New Roman', Times, 'Liberation Serif', serif" fill="black">
+<defs><pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="black" stroke-width="1"/></pattern></defs>
+<rect width="100%" height="100%" fill="white"/>
+<text x="115.50" y="12.00" font-size="9" text-anchor="middle">1 client</text>
+<line x1="50.00" y1="141.00" x2="181.00" y2="141.00" stroke="#dedede" stroke-width="0.5"/>
+<line x1="47.50" y1="141.00" x2="50.00" y2="141.00" stroke="black" stroke-width="0.6"/>
+<text x="45.00" y="143.60" font-size="8" text-anchor="end">10</text>
+<line x1="50.00" y1="106.85" x2="181.00" y2="106.85" stroke="#dedede" stroke-width="0.5"/>
+<line x1="47.50" y1="106.85" x2="50.00" y2="106.85" stroke="black" stroke-width="0.6"/>
+<text x="45.00" y="109.45" font-size="8" text-anchor="end">100</text>
+<line x1="50.00" y1="72.71" x2="181.00" y2="72.71" stroke="#dedede" stroke-width="0.5"/>
+<line x1="47.50" y1="72.71" x2="50.00" y2="72.71" stroke="black" stroke-width="0.6"/>
+<text x="45.00" y="75.31" font-size="8" text-anchor="end">1,000</text>
+<line x1="50.00" y1="38.56" x2="181.00" y2="38.56" stroke="#dedede" stroke-width="0.5"/>
+<line x1="47.50" y1="38.56" x2="50.00" y2="38.56" stroke="black" stroke-width="0.6"/>
+<text x="45.00" y="41.16" font-size="8" text-anchor="end">10,000</text>
+<line x1="50.00" y1="18.00" x2="50.00" y2="141.00" stroke="black" stroke-width="0.7"/>
+<line x1="50.00" y1="141.00" x2="181.00" y2="141.00" stroke="black" stroke-width="0.7"/>
+<rect x="56.07" y="66.33" width="11.50" height="74.67" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="61.82" y1="68.23" x2="61.82" y2="64.99" stroke="black" stroke-width="0.6"/>
+<line x1="60.22" y1="68.23" x2="63.42" y2="68.23" stroke="black" stroke-width="0.6"/>
+<line x1="60.22" y1="64.99" x2="63.42" y2="64.99" stroke="black" stroke-width="0.6"/>
+<rect x="67.57" y="111.46" width="11.50" height="29.54" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="67.57" y="111.46" width="11.50" height="29.54" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="73.32" y1="113.76" x2="73.32" y2="109.49" stroke="black" stroke-width="0.6"/>
+<line x1="71.72" y1="113.76" x2="74.92" y2="113.76" stroke="black" stroke-width="0.6"/>
+<line x1="71.72" y1="109.49" x2="74.92" y2="109.49" stroke="black" stroke-width="0.6"/>
+<text x="67.57" y="150.50" font-size="7.5" text-anchor="middle">Title</text>
+<text x="67.57" y="157.50" font-size="7.5" text-anchor="middle">search</text>
+<rect x="88.02" y="63.51" width="11.50" height="77.49" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="93.77" y1="64.79" x2="93.77" y2="60.96" stroke="black" stroke-width="0.6"/>
+<line x1="92.17" y1="64.79" x2="95.37" y2="64.79" stroke="black" stroke-width="0.6"/>
+<line x1="92.17" y1="60.96" x2="95.37" y2="60.96" stroke="black" stroke-width="0.6"/>
+<rect x="99.52" y="107.16" width="11.50" height="33.84" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="99.52" y="107.16" width="11.50" height="33.84" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="105.28" y1="108.88" x2="105.28" y2="105.90" stroke="black" stroke-width="0.6"/>
+<line x1="103.68" y1="108.88" x2="106.88" y2="108.88" stroke="black" stroke-width="0.6"/>
+<line x1="103.68" y1="105.90" x2="106.88" y2="105.90" stroke="black" stroke-width="0.6"/>
+<text x="99.52" y="150.50" font-size="7.5" text-anchor="middle">Item</text>
+<text x="99.52" y="157.50" font-size="7.5" text-anchor="middle">details</text>
+<rect x="119.97" y="61.26" width="11.50" height="79.74" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="125.72" y1="62.48" x2="125.72" y2="59.34" stroke="black" stroke-width="0.6"/>
+<line x1="124.12" y1="62.48" x2="127.32" y2="62.48" stroke="black" stroke-width="0.6"/>
+<line x1="124.12" y1="59.34" x2="127.32" y2="59.34" stroke="black" stroke-width="0.6"/>
+<rect x="131.48" y="105.97" width="11.50" height="35.03" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="131.48" y="105.97" width="11.50" height="35.03" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="137.23" y1="106.69" x2="137.23" y2="105.39" stroke="black" stroke-width="0.6"/>
+<line x1="135.63" y1="106.69" x2="138.83" y2="106.69" stroke="black" stroke-width="0.6"/>
+<line x1="135.63" y1="105.39" x2="138.83" y2="105.39" stroke="black" stroke-width="0.6"/>
+<text x="131.48" y="150.50" font-size="7.5" text-anchor="middle">Playback</text>
+<text x="131.48" y="157.50" font-size="7.5" text-anchor="middle">info</text>
+<rect x="151.92" y="51.53" width="11.50" height="89.47" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="157.68" y1="57.55" x2="157.68" y2="43.94" stroke="black" stroke-width="0.6"/>
+<line x1="156.08" y1="57.55" x2="159.28" y2="57.55" stroke="black" stroke-width="0.6"/>
+<line x1="156.08" y1="43.94" x2="159.28" y2="43.94" stroke="black" stroke-width="0.6"/>
+<rect x="163.43" y="97.11" width="11.50" height="43.89" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="163.43" y="97.11" width="11.50" height="43.89" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="169.18" y1="98.17" x2="169.18" y2="95.94" stroke="black" stroke-width="0.6"/>
+<line x1="167.58" y1="98.17" x2="170.78" y2="98.17" stroke="black" stroke-width="0.6"/>
+<line x1="167.58" y1="95.94" x2="170.78" y2="95.94" stroke="black" stroke-width="0.6"/>
+<text x="163.43" y="150.50" font-size="7.5" text-anchor="middle">First</text>
+<text x="163.43" y="157.50" font-size="7.5" text-anchor="middle">64 KiB</text>
+<text x="253.50" y="12.00" font-size="9" text-anchor="middle">4 clients</text>
+<line x1="188.00" y1="141.00" x2="319.00" y2="141.00" stroke="#dedede" stroke-width="0.5"/>
+<line x1="185.50" y1="141.00" x2="188.00" y2="141.00" stroke="black" stroke-width="0.6"/>
+<line x1="188.00" y1="106.85" x2="319.00" y2="106.85" stroke="#dedede" stroke-width="0.5"/>
+<line x1="185.50" y1="106.85" x2="188.00" y2="106.85" stroke="black" stroke-width="0.6"/>
+<line x1="188.00" y1="72.71" x2="319.00" y2="72.71" stroke="#dedede" stroke-width="0.5"/>
+<line x1="185.50" y1="72.71" x2="188.00" y2="72.71" stroke="black" stroke-width="0.6"/>
+<line x1="188.00" y1="38.56" x2="319.00" y2="38.56" stroke="#dedede" stroke-width="0.5"/>
+<line x1="185.50" y1="38.56" x2="188.00" y2="38.56" stroke="black" stroke-width="0.6"/>
+<line x1="188.00" y1="18.00" x2="188.00" y2="141.00" stroke="black" stroke-width="0.7"/>
+<line x1="188.00" y1="141.00" x2="319.00" y2="141.00" stroke="black" stroke-width="0.7"/>
+<rect x="194.07" y="50.50" width="11.50" height="90.50" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="199.82" y1="51.52" x2="199.82" y2="49.47" stroke="black" stroke-width="0.6"/>
+<line x1="198.22" y1="51.52" x2="201.42" y2="51.52" stroke="black" stroke-width="0.6"/>
+<line x1="198.22" y1="49.47" x2="201.42" y2="49.47" stroke="black" stroke-width="0.6"/>
+<rect x="205.57" y="93.53" width="11.50" height="47.47" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="205.57" y="93.53" width="11.50" height="47.47" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="211.32" y1="93.82" x2="211.32" y2="93.24" stroke="black" stroke-width="0.6"/>
+<line x1="209.72" y1="93.82" x2="212.92" y2="93.82" stroke="black" stroke-width="0.6"/>
+<line x1="209.72" y1="93.24" x2="212.92" y2="93.24" stroke="black" stroke-width="0.6"/>
+<text x="205.57" y="150.50" font-size="7.5" text-anchor="middle">Title</text>
+<text x="205.57" y="157.50" font-size="7.5" text-anchor="middle">search</text>
+<rect x="226.02" y="47.79" width="11.50" height="93.21" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="231.77" y1="49.73" x2="231.77" y2="45.62" stroke="black" stroke-width="0.6"/>
+<line x1="230.17" y1="49.73" x2="233.37" y2="49.73" stroke="black" stroke-width="0.6"/>
+<line x1="230.17" y1="45.62" x2="233.37" y2="45.62" stroke="black" stroke-width="0.6"/>
+<rect x="237.52" y="90.54" width="11.50" height="50.46" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="237.52" y="90.54" width="11.50" height="50.46" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="243.28" y1="91.77" x2="243.28" y2="89.72" stroke="black" stroke-width="0.6"/>
+<line x1="241.68" y1="91.77" x2="244.88" y2="91.77" stroke="black" stroke-width="0.6"/>
+<line x1="241.68" y1="89.72" x2="244.88" y2="89.72" stroke="black" stroke-width="0.6"/>
+<text x="237.52" y="150.50" font-size="7.5" text-anchor="middle">Item</text>
+<text x="237.52" y="157.50" font-size="7.5" text-anchor="middle">details</text>
+<rect x="257.97" y="48.91" width="11.50" height="92.09" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="263.72" y1="50.78" x2="263.72" y2="46.88" stroke="black" stroke-width="0.6"/>
+<line x1="262.12" y1="50.78" x2="265.32" y2="50.78" stroke="black" stroke-width="0.6"/>
+<line x1="262.12" y1="46.88" x2="265.32" y2="46.88" stroke="black" stroke-width="0.6"/>
+<rect x="269.48" y="88.60" width="11.50" height="52.40" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="269.48" y="88.60" width="11.50" height="52.40" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="275.23" y1="89.48" x2="275.23" y2="87.59" stroke="black" stroke-width="0.6"/>
+<line x1="273.63" y1="89.48" x2="276.83" y2="89.48" stroke="black" stroke-width="0.6"/>
+<line x1="273.63" y1="87.59" x2="276.83" y2="87.59" stroke="black" stroke-width="0.6"/>
+<text x="269.48" y="150.50" font-size="7.5" text-anchor="middle">Playback</text>
+<text x="269.48" y="157.50" font-size="7.5" text-anchor="middle">info</text>
+<rect x="289.92" y="41.13" width="11.50" height="99.87" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="295.68" y1="42.82" x2="295.68" y2="39.65" stroke="black" stroke-width="0.6"/>
+<line x1="294.08" y1="42.82" x2="297.28" y2="42.82" stroke="black" stroke-width="0.6"/>
+<line x1="294.08" y1="39.65" x2="297.28" y2="39.65" stroke="black" stroke-width="0.6"/>
+<rect x="301.43" y="80.14" width="11.50" height="60.86" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="301.43" y="80.14" width="11.50" height="60.86" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="307.18" y1="81.14" x2="307.18" y2="78.97" stroke="black" stroke-width="0.6"/>
+<line x1="305.58" y1="81.14" x2="308.78" y2="81.14" stroke="black" stroke-width="0.6"/>
+<line x1="305.58" y1="78.97" x2="308.78" y2="78.97" stroke="black" stroke-width="0.6"/>
+<text x="301.43" y="150.50" font-size="7.5" text-anchor="middle">First</text>
+<text x="301.43" y="157.50" font-size="7.5" text-anchor="middle">64 KiB</text>
+<text x="391.50" y="12.00" font-size="9" text-anchor="middle">8 clients</text>
+<line x1="326.00" y1="141.00" x2="457.00" y2="141.00" stroke="#dedede" stroke-width="0.5"/>
+<line x1="323.50" y1="141.00" x2="326.00" y2="141.00" stroke="black" stroke-width="0.6"/>
+<line x1="326.00" y1="106.85" x2="457.00" y2="106.85" stroke="#dedede" stroke-width="0.5"/>
+<line x1="323.50" y1="106.85" x2="326.00" y2="106.85" stroke="black" stroke-width="0.6"/>
+<line x1="326.00" y1="72.71" x2="457.00" y2="72.71" stroke="#dedede" stroke-width="0.5"/>
+<line x1="323.50" y1="72.71" x2="326.00" y2="72.71" stroke="black" stroke-width="0.6"/>
+<line x1="326.00" y1="38.56" x2="457.00" y2="38.56" stroke="#dedede" stroke-width="0.5"/>
+<line x1="323.50" y1="38.56" x2="326.00" y2="38.56" stroke="black" stroke-width="0.6"/>
+<line x1="326.00" y1="18.00" x2="326.00" y2="141.00" stroke="black" stroke-width="0.7"/>
+<line x1="326.00" y1="141.00" x2="457.00" y2="141.00" stroke="black" stroke-width="0.7"/>
+<rect x="332.07" y="52.47" width="11.50" height="88.53" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="337.82" y1="53.67" x2="337.82" y2="49.96" stroke="black" stroke-width="0.6"/>
+<line x1="336.22" y1="53.67" x2="339.42" y2="53.67" stroke="black" stroke-width="0.6"/>
+<line x1="336.22" y1="49.96" x2="339.42" y2="49.96" stroke="black" stroke-width="0.6"/>
+<rect x="343.57" y="93.71" width="11.50" height="47.29" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="343.57" y="93.71" width="11.50" height="47.29" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="349.32" y1="95.06" x2="349.32" y2="92.85" stroke="black" stroke-width="0.6"/>
+<line x1="347.72" y1="95.06" x2="350.92" y2="95.06" stroke="black" stroke-width="0.6"/>
+<line x1="347.72" y1="92.85" x2="350.92" y2="92.85" stroke="black" stroke-width="0.6"/>
+<text x="343.57" y="150.50" font-size="7.5" text-anchor="middle">Title</text>
+<text x="343.57" y="157.50" font-size="7.5" text-anchor="middle">search</text>
+<rect x="364.02" y="47.68" width="11.50" height="93.32" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="369.77" y1="48.79" x2="369.77" y2="45.59" stroke="black" stroke-width="0.6"/>
+<line x1="368.17" y1="48.79" x2="371.37" y2="48.79" stroke="black" stroke-width="0.6"/>
+<line x1="368.17" y1="45.59" x2="371.37" y2="45.59" stroke="black" stroke-width="0.6"/>
+<rect x="375.52" y="89.55" width="11.50" height="51.45" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="375.52" y="89.55" width="11.50" height="51.45" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="381.28" y1="92.88" x2="381.28" y2="87.38" stroke="black" stroke-width="0.6"/>
+<line x1="379.68" y1="92.88" x2="382.88" y2="92.88" stroke="black" stroke-width="0.6"/>
+<line x1="379.68" y1="87.38" x2="382.88" y2="87.38" stroke="black" stroke-width="0.6"/>
+<text x="375.52" y="150.50" font-size="7.5" text-anchor="middle">Item</text>
+<text x="375.52" y="157.50" font-size="7.5" text-anchor="middle">details</text>
+<rect x="395.97" y="48.65" width="11.50" height="92.35" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="401.72" y1="50.66" x2="401.72" y2="46.96" stroke="black" stroke-width="0.6"/>
+<line x1="400.12" y1="50.66" x2="403.32" y2="50.66" stroke="black" stroke-width="0.6"/>
+<line x1="400.12" y1="46.96" x2="403.32" y2="46.96" stroke="black" stroke-width="0.6"/>
+<rect x="407.48" y="83.77" width="11.50" height="57.23" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="407.48" y="83.77" width="11.50" height="57.23" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="413.23" y1="84.31" x2="413.23" y2="82.94" stroke="black" stroke-width="0.6"/>
+<line x1="411.63" y1="84.31" x2="414.83" y2="84.31" stroke="black" stroke-width="0.6"/>
+<line x1="411.63" y1="82.94" x2="414.83" y2="82.94" stroke="black" stroke-width="0.6"/>
+<text x="407.48" y="150.50" font-size="7.5" text-anchor="middle">Playback</text>
+<text x="407.48" y="157.50" font-size="7.5" text-anchor="middle">info</text>
+<rect x="427.92" y="40.63" width="11.50" height="100.37" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<line x1="433.68" y1="41.02" x2="433.68" y2="40.28" stroke="black" stroke-width="0.6"/>
+<line x1="432.08" y1="41.02" x2="435.28" y2="41.02" stroke="black" stroke-width="0.6"/>
+<line x1="432.08" y1="40.28" x2="435.28" y2="40.28" stroke="black" stroke-width="0.6"/>
+<rect x="439.43" y="74.66" width="11.50" height="66.34" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="439.43" y="74.66" width="11.50" height="66.34" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<line x1="445.18" y1="77.79" x2="445.18" y2="71.36" stroke="black" stroke-width="0.6"/>
+<line x1="443.58" y1="77.79" x2="446.78" y2="77.79" stroke="black" stroke-width="0.6"/>
+<line x1="443.58" y1="71.36" x2="446.78" y2="71.36" stroke="black" stroke-width="0.6"/>
+<text x="439.43" y="150.50" font-size="7.5" text-anchor="middle">First</text>
+<text x="439.43" y="157.50" font-size="7.5" text-anchor="middle">64 KiB</text>
+<rect x="54.00" y="21.00" width="11.00" height="5.50" stroke="black" stroke-width=".5" fill="#D9581F"/>
+<text x="70.00" y="26.00" font-size="7" text-anchor="start">Jelly</text>
+<rect x="54.00" y="30.00" width="11.00" height="5.50" stroke="black" stroke-width=".5" fill="white"/>
+<rect x="54.00" y="30.00" width="11.00" height="5.50" stroke="black" stroke-width=".5" fill="url(#hatch)"/>
+<text x="70.00" y="35.00" font-size="7" text-anchor="start">Jellyfin</text>
+<text transform="translate(11 80) rotate(-90)" font-size="8" text-anchor="middle">Requests per second</text>
+</svg>

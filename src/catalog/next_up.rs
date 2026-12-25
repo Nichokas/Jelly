@@ -3,7 +3,7 @@
 //! Series with recent episode playback are candidates. Each offers the first unplayed episode
 //! after its highest-numbered played one, so a skipped episode is not offered again, and rows
 //! rank by that played episode's date. Rewatching adds the played episode that follows the most
-//! recently played one. Checked against a 12.4 server by `scripts/check_next_up.py`.
+//! recently played one. Checked against a 12.4 server by `tests/src/suites/next_up.rs`.
 use super::{Browse, Item, Page, Projection, configured_ids, filtered};
 use crate::{ApiError, ApiResult, App, artwork, auth::User, library::TV};
 use axum::{

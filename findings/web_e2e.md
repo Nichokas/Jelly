@@ -2,14 +2,13 @@
 
 Target: Jelly on branch `t3/jellyfin-spec-fuzzing-swarm`.
 Oracle: the official Linux amd64 Jellyfin Server 12.4.0 build. The tarball SHA-256 was `e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875`.
-Client: the Jellyfin Web 12.4.0 bundle from that tarball, unmodified, in Playwright's headless Chromium.
+Client: the Jellyfin Web 12.4.0 bundle from that tarball, unmodified, in headless Chromium.
 
-The rerunnable check is `scripts/web_e2e.py`. It runs 45 scenarios against each server on a fresh data directory and the same generated media, inside a network namespace that has only loopback. It writes one JSON report per server and `diff.md`, which lists outcome, status, JSON field, type, rendering, console and WebSocket differences per scenario.
+The rerunnable check is `cargo e2e web-e2e`. It runs 45 scenarios against each server on a fresh data directory and the same generated media, inside a network namespace that has only loopback. It writes one JSON report per server and `diff.md`, which lists outcome, status, JSON field, type, rendering, console and WebSocket differences per scenario.
 
 ```bash
 JF_SCRATCH=/scratch/cache JFRS_WEB=<tarball>/jellyfin-web JFRS_UPSTREAM=<tarball>/jellyfin \
-CARGO_TARGET_DIR=<target> PLAYWRIGHT_BROWSERS_PATH=/scratch/cache/playwright \
-uv run --no-project --python 3.12 --with playwright python scripts/web_e2e.py
+CARGO_TARGET_DIR=<target> CHROME=<chrome> cargo e2e web-e2e
 ```
 
 `--targets jelly` reruns one server and `--diff` rewrites `diff.md` from saved reports. Intro Skipper runs on Jelly only, because the upstream plugin cannot be installed offline.
@@ -118,22 +117,22 @@ Final run: Jellyfin passed 44 of 45 scenarios and skipped Intro Skipper. Jelly p
 
 ## Fixed on this branch
 
-Each fix has a regression assertion in a `scripts/check_*.py` suite.
+Each fix has a regression assertion in a suite in `tests/src/suites`.
 
 | Symptom in Jellyfin Web | Cause | Check |
 | --- | --- | --- |
-| SyncPlay time sync, language lists, marking played or favorite, saving preferences and changing a password failed with 404 | Jelly matched paths case-sensitively and had no obsolete `/Users/{userId}/...` routes that Jellyfin 12.4 still answers | `check_routing.py` |
-| Adding a library from the dashboard failed with 422 | Unknown `LibraryOptions` fields were rejected | `check_environment.py` |
-| Saving a user profile failed with 400 | The empty `PasswordResetProviderId` the page saves was rejected | `check_users.py` |
-| Saving the metadata editor and adding an M3U tuner failed with 400 | Numbers sent as strings were rejected | `check_editor.py`, `check_tuners.py` |
-| Saving Dashboard > General failed with 400 | The form's path, limit and Quick Connect fields were rejected | `check_configuration.py` |
-| Live TV program pages stayed empty and could not record | Guide programs and channels were not items | `check_livetv.py` |
-| Audio and subtitle menus showed blank entries or "eng" and "spa" | `DisplayTitle` was missing or a bare language code | unit test in `src/streams.rs`, `check_embedded.py` |
-| A music library added from the dashboard showed no albums or artists | Library membership held tracks only | `check_music.py` |
-| No song played | `/Audio/{id}/universal` did not accept the key in its URL | `check_music.py` |
-| The installed plugin's image was broken | Plugin images required credentials | `check_plugins.py` |
-| Album and artist pages logged theme media errors | ThemeMedia and Collections answered 404 for albums and artists | `check_music.py` |
-| Favoriting a movie listed its studio and cast under favorites | The favorite filter applied to the items behind each studio and person | `check.py` |
+| SyncPlay time sync, language lists, marking played or favorite, saving preferences and changing a password failed with 404 | Jelly matched paths case-sensitively and had no obsolete `/Users/{userId}/...` routes that Jellyfin 12.4 still answers | `routing` |
+| Adding a library from the dashboard failed with 422 | Unknown `LibraryOptions` fields were rejected | `environment` |
+| Saving a user profile failed with 400 | The empty `PasswordResetProviderId` the page saves was rejected | `users` |
+| Saving the metadata editor and adding an M3U tuner failed with 400 | Numbers sent as strings were rejected | `editor`, `tuners` |
+| Saving Dashboard > General failed with 400 | The form's path, limit and Quick Connect fields were rejected | `configuration` |
+| Live TV program pages stayed empty and could not record | Guide programs and channels were not items | `livetv` |
+| Audio and subtitle menus showed blank entries or "eng" and "spa" | `DisplayTitle` was missing or a bare language code | unit test in `src/streams.rs`, `embedded` |
+| A music library added from the dashboard showed no albums or artists | Library membership held tracks only | `music` |
+| No song played | `/Audio/{id}/universal` did not accept the key in its URL | `music` |
+| The installed plugin's image was broken | Plugin images required credentials | `plugins` |
+| Album and artist pages logged theme media errors | ThemeMedia and Collections answered 404 for albums and artists | `music` |
+| Favoriting a movie listed its studio and cast under favorites | The favorite filter applied to the items behind each studio and person | `metadata` |
 
 ## Remaining differences, by user impact
 

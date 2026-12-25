@@ -11,12 +11,12 @@ Jelly is a single-binary Rust media server backed by SQLite that targets the [Je
 
 <a href="benchmarks/clients.md">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="benchmarks/showcase-dark.png">
-    <img alt="Four bar charts with Jelly in solid orange and Jellyfin 12.4.0 in hatched bars. Jelly is 14x faster on title search, 162x faster to restart, 6.6x lower in idle memory, and 14x lower in API CPU time." src="benchmarks/showcase-light.png" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="benchmarks/showcase-dark.svg">
+    <img alt="Four bar charts with Jelly in solid orange and Jellyfin 12.4.0 in hatched bars. Jelly is 14x faster on title search, 162x faster to restart, 6.6x lower in idle memory, and 14x lower in API CPU time." src="benchmarks/showcase-light.svg" width="100%">
   </picture>
 </a>
 
-**Figure 1.** Solid orange bars show Jelly, hatched bars show Jellyfin 12.4.0, and each label gives the ratio. Panel (a) shows eight-client P95 title search on 24 titles. Panels (b) through (d) show restart time, idle anonymous memory, and API CPU time across 44 movies under 1 GB RAM and a quarter core. Rebuild with `uv run scripts/showcase_figure.py`.
+**Figure 1.** Solid orange bars show Jelly, hatched bars show Jellyfin 12.4.0, and each label gives the ratio. Panel (a) shows eight-client P95 title search on 24 titles. Panels (b) through (d) show restart time, idle anonymous memory, and API CPU time across 44 movies under 1 GB RAM and a quarter core. Rebuild with `cargo e2e figures`.
 
 | Measure | Jelly | Jellyfin | Ratio |
 | --- | --- | --- | --- |
@@ -77,9 +77,9 @@ Read [Work remaining](PORTING.md#work-remaining) before switching:
 
 ## Progress toward Jellyfin 12.4
 
-[![Completed shares show API operations 364/364, Web scenarios 45/45, Client replays 5/5, and Matching answers 3,175/3,544. Matching answers rise across 20 runs to 89.59%.](findings/progress.png)](findings/params.md)
+[![Completed shares show API operations 364/364, Web scenarios 45/45, Client replays 5/5, and Matching answers 3,175/3,544. Matching answers rise across 20 runs to 89.59%.](findings/progress.svg)](findings/params.md)
 
-**Figure 2.** Orange bars show completed shares and the hatched white bar shows remaining cases in panel (a). Panel (b) plots matching answers against Jellyfin 12.4.0 across 20 runs and reaches 89.59% on 3,544 cases. Rebuild with `uv run scripts/progress_figure.py`.
+**Figure 2.** Orange bars show completed shares and the hatched white bar shows remaining cases in panel (a). Panel (b) plots matching answers against Jellyfin 12.4.0 across 20 runs and reaches 89.59% on 3,544 cases. Rebuild with `cargo e2e figures`.
 
 | Measure | Done | Left |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ Client replays passed 19 playback paths on December 22. In the December 24 [para
 - [Setup guide](docs/guide.md) covers configuration, accounts, providers, conversion, Live TV, and backups.
 - [jellyup guide](docs/jellyup.md) covers detection, cutover, systemd, Docker, and recovery.
 - [Port status](PORTING.md) lists working paths, client test limits, and open work.
-- [Contributing guide](CONTRIBUTING.md) explains suites, contract audits, parity checks, and CI.
+- [Contributing guide](CONTRIBUTING.md) explains suites, contract audits, parity checks, and CI. All the code in `tests/` is Rust tests, benchmarks and tools, not part of the server.
 - [Concurrent benchmarks](benchmarks/clients.md) and [single-instance benchmarks](benchmarks/README.md) document methods and results.
 
 ## Credits

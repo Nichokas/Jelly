@@ -3,11 +3,11 @@
 Target: Jelly at commit `3ac20a7` on branch `t3/auth-access-fuzzing`.
 Oracle: the official Linux amd64 Jellyfin Server 12.4.0 build. The tarball SHA-256 was `e835e224571ac9186eed1d2239eeb0e972ab31eb61ade44594289afc94c15875`.
 
-The rerunnable check is `scripts/fuzz_auth.py`. Run it with:
+The rerunnable check is `cargo e2e fuzz-auth`. Run it with:
 
 ```bash
 export CARGO_TARGET_DIR=/scratch/cache/swe-auth/target
-python3 scripts/fuzz_auth.py
+cargo e2e fuzz-auth
 ```
 
 The script exercises all 364 documented operations with missing, malformed, revoked, and default non-administrator credentials. Process-control operations run last because a regression can stop the disposable server. `/Library/Media/Updated` is tested separately for the empty-update side effect. The script also checks cross-user isolation, account policies, Quick Connect, hidden users, disabled users, deleted users, and WebSocket revocation.
@@ -66,7 +66,7 @@ Suspected locations: `src/main.rs:89-98` runs the scan, and `src/main.rs:158-164
 
 Jelly removes the backing session row when an administrator resets a password, disables a user, deletes a device, or deletes a user. Existing WebSocket connections do not close promptly. They remain usable until the next 30-second session check.
 
-`scripts/fuzz_auth.py` opens a WebSocket and then performs each revocation. Jelly leaves the socket open for more than 1.5 seconds in all four cases. Jellyfin 12.4 closes the equivalent socket within that window. Explicit logout is the positive control and closes promptly on both servers.
+`cargo e2e fuzz-auth` opens a WebSocket and then performs each revocation. Jelly leaves the socket open for more than 1.5 seconds in all four cases. Jellyfin 12.4 closes the equivalent socket within that window. Explicit logout is the positive control and closes promptly on both servers.
 
 One parallel Jelly run measured close latencies of 29.91, 29.94, 29.97, and 30.00 seconds for password reset, user disable, device deletion, and user deletion. All four closed with code 1008. Those measurements match the implementation's 30-second tick. They are single-run samples, but the control socket closed immediately after logout.
 
@@ -79,7 +79,7 @@ curl -i -X POST -H "$ADMIN_AUTH" \
 	"$JELLY/Users/Password?userId=$VICTIM_ID"
 
 POLICY=$(curl -sS -H "$ADMIN_AUTH" "$JELLY/Users/$VICTIM_ID" | \
-	python3 -c 'import json,sys; p=json.load(sys.stdin)["Policy"]; p["IsDisabled"]=True; print(json.dumps(p))')
+	jq '.Policy | .IsDisabled = true')
 curl -i -X POST -H "$ADMIN_AUTH" \
 	-H 'Content-Type: application/json' \
 	-d "$POLICY" \
@@ -92,7 +92,7 @@ curl -i -X DELETE -H "$ADMIN_AUTH" \
 	"$JELLY/Users/$VICTIM_ID"
 ```
 
-The exact socket reproducer is the `expect_socket_close` block in `scripts/fuzz_auth.py`.
+The exact socket reproducer is the `expect_socket_close` block in `cargo e2e fuzz-auth`.
 
 Impact: a revoked client keeps receiving WebSocket traffic for up to about 30 seconds. That traffic can include remote-control commands and subscribed session data. HTTP requests fail immediately because the session row is gone, so the WebSocket lifetime is inconsistent with the revocation boundary.
 

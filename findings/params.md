@@ -1,10 +1,10 @@
 # Differential parameter findings
 
-Goal: measure functional parity between Jelly and the official Jellyfin Server 12.4.0 for parameter combinations, validation failures, and safe state-changing requests. The rerunnable harness is `scripts/diff_params.py`. Its accepted intentional differences are in `scripts/diff_params_allowlist.json`.
+Goal: measure functional parity between Jelly and the official Jellyfin Server 12.4.0 for parameter combinations, validation failures, and safe state-changing requests. The rerunnable harness is `cargo e2e diff-params`. Its accepted intentional differences are in `tests/diff_params_allowlist.json`.
 
 ## Integration runs
 
-The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` against the official Jellyfin Server 12.4.0 binary. Each case must match after normalization. An accepted exception still counts as a difference.
+The [parameter comparison](../tests/src/tools/diff_params/mod.rs) replayed seed `20261214` against the official Jellyfin Server 12.4.0 binary. Each case must match after normalization. An accepted exception still counts as a difference.
 
 | Revision | Matches | Match rate | Differences | Outside the allowlist |
 | --- | ---: | ---: | ---: | ---: |
@@ -29,17 +29,17 @@ The [parameter comparison](../scripts/diff_params.py) replayed seed `20261214` a
 | December 22 equal configuration, details and names | 2,234 | 89.32% | 267 | 0 |
 | December 24 with 1,043 more cases, most of them empty values | 3,175 | 89.59% | 369 | 0 |
 
-![Matching share in panel (a) rises in an orange line from 30.11% in run 1 to 89.59% in run 20. Unexplained differences in panel (b) fall in hatched white bars from 1,488 to 0.](parity.png)
+![Matching share in panel (a) rises in an orange line from 30.11% in run 1 to 89.59% in run 20. Unexplained differences in panel (b) fall in hatched white bars from 1,488 to 0.](parity.svg)
 
-*Figure 1. Each point and bar corresponds to one row above, in order. Panel (a) plots the matching share across 2,501 comparisons in runs 1 through 19 and 3,544 comparisons in run 20 as an orange line. Panel (b) plots unexplained differences as hatched white bars on a logarithmic scale and excludes accepted differences. Bars carry no printed counts, with 0 marked at the baseline for runs 19 and 20. Rebuild with `uv run scripts/parity_figure.py`.*
+*Figure 1. Each point and bar corresponds to one row above, in order. Panel (a) plots the matching share across 2,501 comparisons in runs 1 through 19 and 3,544 comparisons in run 20 as an orange line. Panel (b) plots unexplained differences as hatched white bars on a logarithmic scale and excludes accepted differences. Bars carry no printed counts, with 0 marked at the baseline for runs 19 and 20. Rebuild with `cargo e2e figures`.*
 
 ## December 24 comparison
 
-The release matched 3,175 of 3,544 cases, or 89.59%, with **zero differences outside the allowlist**. The corpus grew by 1,043 cases from December 22, mostly sending a parameter with an empty value. Of the 369 differences, Jellyfin answered 355 with HTTP 500, and the other 14 are in the allowlist. `scripts/diff_params_allowlist.json` now holds 23 entries, adding `GetChannelMappingOptions:empty:providerId` for a deterministic Jellyfin 500 response.
+The release matched 3,175 of 3,544 cases, or 89.59%, with **zero differences outside the allowlist**. The corpus grew by 1,043 cases from December 22, mostly sending a parameter with an empty value. Of the 369 differences, Jellyfin answered 355 with HTTP 500, and the other 14 are in the allowlist. `tests/diff_params_allowlist.json` now holds 23 entries, adding `GetChannelMappingOptions:empty:providerId` for a deterministic Jellyfin 500 response.
 
 An initial December 24 run surfaced 158 unexplained differences. Of those, 139 came from unexpected `PrimaryImageAspectRatio` values in movie and series lists, a regression from PR #5. Another 3 were error messages for empty parameter values. Commit `4895ca1` fixed both bugs, reclassified 16 cases where Jellyfin returns HTTP 500, and added the full parameter comparison to CI.
 
-Across all 3,544 cases, the OpenAPI [response audit](../scripts/response_contract.py) recorded 3,027 conforming responses. Both servers shared the same first validation problem on 509 cases. The remaining 8 violated the schema only on Jelly, where Jellyfin returned HTTP 500.
+Across all 3,544 cases, the OpenAPI [response audit](../tests/src/tools/response_contract.rs) recorded 3,027 conforming responses. Both servers shared the same first validation problem on 509 cases. The remaining 8 violated the schema only on Jelly, where Jellyfin returned HTTP 500.
 
 ## December 22 comparison
 
@@ -57,8 +57,8 @@ Part of the gain comes from the test, not from Jelly. The comparison used to run
 Three changes in the test exposed defects that it had hidden.
 
 - Suggestions are random, so the comparison stopped at their order. Ignoring the order showed that Jelly left out most fields. It now sends the full item, as Jellyfin does.
-- The fixture movies were hard links with one timestamp, which gave the latest row no correct order. Separate copies showed that Jelly grouped a full page differently. The [latest check](../scripts/check_latest.py) covers how Jellyfin chooses between an episode, a season and a series.
-- The corpus only opens the detail page of a movie. A [paired check](../scripts/check_parameter_outcomes.py) of 50 items of 22 types found missing fields on collections, playlists and folders, a 404 for years and wrong counts for music and genres. All 50 now match in fields, counts and sort names.
+- The fixture movies were hard links with one timestamp, which gave the latest row no correct order. Separate copies showed that Jelly grouped a full page differently. The [latest check](../tests/src/suites/latest.rs) covers how Jellyfin chooses between an episode, a season and a series.
+- The corpus only opens the detail page of a movie. A [paired check](../tests/src/tools/parameter_outcomes.rs) of 50 items of 22 types found missing fields on collections, playlists and folders, a 404 for years and wrong counts for music and genres. All 50 now match in fields, counts and sort names.
 
 These differences stay by design. The [saved report](params-open-12.4.json) has the details of each.
 
@@ -84,7 +84,7 @@ The same library showed that 37 videos with PGS subtitles would have needed conv
 
 The release matched 2,199 of 2,501 cases. Of the 302 differences, 255 had HTTP 500 on Jellyfin. The same 38 cases fell outside the allowlist as on December 20. One concurrent run also saw Jellyfin omit `LastPlayedDate` in the favorite and rating responses after playback. Both fields matched on two subsequent runs. We kept the comparison unchanged.
 
-The [paired tests](../scripts/check_parameter_outcomes.py) also cover ten types of favorites and a brief replay of a watched video. Opening a watched video and immediately closing it now preserves its playback date. The [resume test](../scripts/check_resume_sequences.py) checks the date again below and above the resume threshold after a restart. These extra cases are separate from the fixed corpus.
+The [paired tests](../tests/src/tools/parameter_outcomes.rs) also cover ten types of favorites and a brief replay of a watched video. Opening a watched video and immediately closing it now preserves its playback date. The [resume test](../tests/src/suites/resume_sequences.rs) checks the date again below and above the resume threshold after a restart. These extra cases are separate from the fixed corpus.
 
 ## December 20 comparison
 
@@ -92,24 +92,24 @@ That run matched 2,200 of 2,501 cases. The difference of one match from the prev
 
 The 38 differences outside the allowlist included these groups.
 
-- The comparison still checks random suggestion order and page membership. Separate comparisons of the indexed candidate sets matched for 45 global entries and 22 user entries. The [suggestion checks](../scripts/check_suggestions.py) cover folder identities, private playlists and user data.
-- The reference found a poster through OMDb in six queries where Jelly ran without credentials. The paired run also checks ten numeric image filters outside the original corpus. Jellyfin accepts signed integers, maps zero to Primary and returns no providers for undefined values such as 13 and -1. With both servers connected to identical loopback providers, [the remote search comparison](../scripts/check_remote_search.py) matched 83 of 83 answers.
+- The comparison still checks random suggestion order and page membership. Separate comparisons of the indexed candidate sets matched for 45 global entries and 22 user entries. The [suggestion checks](../tests/src/suites/suggestions.rs) cover folder identities, private playlists and user data.
+- The reference found a poster through OMDb in six queries where Jelly ran without credentials. The paired run also checks ten numeric image filters outside the original corpus. Jellyfin accepts signed integers, maps zero to Primary and returns no providers for undefined values such as 13 and -1. With both servers connected to identical loopback providers, [the remote search comparison](../tests/src/suites/remote_search.rs) matched 83 of 83 answers.
 - External subtitles now precede embedded tracks. Seven media response comparisons still differ. Jelly provides delivery URLs and keeps local subtitle paths private. The [client replays](clients.md#december-19-client-replays) verified 19 playback paths and final watched states.
-- The remaining administration differences include the installed plugins and their configuration pages, metadata writers, library paths and configuration. HDHomeRun playback requires network opt-in. Jelly does not advertise it by default. The [scheduler check](../scripts/check_tasks.py) runs database optimization and verifies SQLite statistics and integrity.
+- The remaining administration differences include the installed plugins and their configuration pages, metadata writers, library paths and configuration. HDHomeRun playback requires network opt-in. Jelly does not advertise it by default. The [scheduler check](../tests/src/suites/tasks.rs) runs database optimization and verifies SQLite statistics and integrity.
 
-The [paired run](../scripts/check_parameter_outcomes.py) checks results that the raw comparison cannot distinguish from configuration or timing differences. The same seven item and playback requests returned matching track indices, codecs, languages, default and forced flags and display titles. Both subtitle endpoints delivered the same cue and timestamps. Six plugin entries and their dashboard pages matched exactly with all six providers configured. Both servers listed the same tuner types, saved the same repository and returned the same package version and image URL. With local extraction and music NFO export implemented, 15 complete library option forms matched with the same providers and write permissions. These included new and existing movie, TV, music, mixed and playlist libraries. The saved options for all three indexed libraries also matched. The two WebSocket authorization modes agreed for each of `ApiKey`, `apiKey` and `api_key`. Both servers returned matching configured CORS origins and reported disk usage for the web bundle and both cache locations after resizing a poster. These checks do not change the raw score.
+The [paired run](../tests/src/tools/parameter_outcomes.rs) checks results that the raw comparison cannot distinguish from configuration or timing differences. The same seven item and playback requests returned matching track indices, codecs, languages, default and forced flags and display titles. Both subtitle endpoints delivered the same cue and timestamps. Six plugin entries and their dashboard pages matched exactly with all six providers configured. Both servers listed the same tuner types, saved the same repository and returned the same package version and image URL. With local extraction and music NFO export implemented, 15 complete library option forms matched with the same providers and write permissions. These included new and existing movie, TV, music, mixed and playlist libraries. The saved options for all three indexed libraries also matched. The two WebSocket authorization modes agreed for each of `ApiKey`, `apiKey` and `api_key`. Both servers returned matching configured CORS origins and reported disk usage for the web bundle and both cache locations after resizing a poster. These checks do not change the raw score.
 
 With the web bundle omitted from Jelly, the storage response lacks disk statistics for that folder. Jelly stores collections and playlists in SQLite, so its physical media directory list excludes two server-managed paths. The servers also use different default browser origin policies.
 
 ## Response audit
 
-The [audit](../scripts/response_contract.py) checked all 2,501 cases against the pinned OpenAPI 12.4 document. Jelly passed the response checks in 2,103 cases, including all 1,849 in which the reference passed. Both servers had the same status and first validation problem in 390 cases. These include undocumented 400 and 404 responses, a missing timer returned as JSON null, and media types used by the official server. Matching a diagnostic does not establish identical response bodies.
+The [audit](../tests/src/tools/response_contract.rs) checked all 2,501 cases against the pinned OpenAPI 12.4 document. Jelly passed the response checks in 2,103 cases, including all 1,849 in which the reference passed. Both servers had the same status and first validation problem in 390 cases. These include undocumented 400 and 404 responses, a missing timer returned as JSON null, and media types used by the official server. Matching a diagnostic does not establish identical response bodies.
 
 Eight cases had a different violation on Jelly. Jellyfin returned 500 in all eight. In an earlier run with `maxAudioSampleRate=1`, Jellyfin returned 200 but the FFmpeg log showed AAC encoding at 1 Hz failed and wrote no packets. The schema check only sees the status and content type for binary responses. Jelly returned 404 for five missing resources (a provider mapping, a recording user, a remote subtitle and two subtitle tracks), 406 for two impossible audio constraints, and 400 for a collection without a name. The audit retains all eight. The [run instructions](../CONTRIBUTING.md#check-the-contract) explain what it validates.
 
 The December 19 response audit recorded 2,191 matches and 310 differences, including 255 reference errors with status 500. The allowlist did not change. The 45 differences outside it include random suggestions, external artwork, scheduled jobs and stream indices. That build still exposed the internal FFmpeg indices when it found external subtitles.
 
-The year queries in this run matched after traversing library folders and linked collection members before deduplication and paging. Explicit year sorting remains available. The [hierarchy check](../scripts/check_hierarchy.py) exercises both paths with the collection present and checks the initial order before collection creation. Other scans can produce different orders in Jellyfin.
+The year queries in this run matched after traversing library folders and linked collection members before deduplication and paging. Explicit year sorting remains available. The [hierarchy check](../tests/src/suites/hierarchy.rs) exercises both paths with the collection present and checks the initial order before collection creation. Other scans can produce different orders in Jellyfin.
 
 ## Earlier runs
 
@@ -119,11 +119,11 @@ The integrated binary matched 2,145 cases. Three more matches came from default 
 
 Of the 356 differences, 254 involved a Jellyfin HTTP 500 in this run. Excluding those responses leaves 2,145 matches in 2,247 comparisons (95.46%). The number of reference errors varied between 254 and 255 across runs. This measures the sampled responses only. It does not cover transferring accounts, settings, or watch history.
 
-The December 17 runs added 34 matches with the same 2,501 cases and the same allowlist. All activity log cases now match. Playlist mixes report the full candidate count even at a limit of zero. An administrator querying a nonexistent user gets the mix without account data. Jelly records downloads with user and item IDs and keeps restart diagnostics in `startup.log`. The [audio check](../scripts/check_audio_progressive.py) uses ffprobe to verify that requesting a movie soundtrack returns a single audio stream. The [subtitle check](../scripts/check_subtitle_edits.py) verifies both the default HLS media type from the running server and the explicitly requested OpenAPI type.
+The December 17 runs added 34 matches with the same 2,501 cases and the same allowlist. All activity log cases now match. Playlist mixes report the full candidate count even at a limit of zero. An administrator querying a nonexistent user gets the mix without account data. Jelly records downloads with user and item IDs and keeps restart diagnostics in `startup.log`. The [audio check](../tests/src/suites/audio_progressive.rs) uses ffprobe to verify that requesting a movie soundtrack returns a single audio stream. The [subtitle check](../tests/src/suites/subtitle_edits.rs) verifies both the default HLS media type from the running server and the explicitly requested OpenAPI type.
 
 The [operation inventory](../docs/operations.tsv) separately counts successful calls by route and method. Progressive audio and video now negotiate output containers when an encoder is available. The regression checks inspect the resulting media with ffprobe.
 
-All 266 `GetItems` cases matched. The [hierarchy check](../scripts/check_hierarchy.py) covers recursive view scope, parental ratings, premiere dates and video resolution classes. For the same genre name, a playlist links to the general genre ID and its tracks link to the music genre ID. The [similarity check](../scripts/check_similar_types.py) compares 48 combinations of six routes and eight item IDs, including one missing ID. All six routes use the actual seed type.
+All 266 `GetItems` cases matched. The [hierarchy check](../tests/src/suites/hierarchy.rs) covers recursive view scope, parental ratings, premiere dates and video resolution classes. For the same genre name, a playlist links to the general genre ID and its tracks link to the music genre ID. The [similarity check](../tests/src/suites/similar_types.rs) compares 48 combinations of six routes and eight item IDs, including one missing ID. All six routes use the actual seed type.
 
 The December 18 run gained 16 matches and lost none. Fourteen were year queries, one requested a channel page beyond the last result and one requested a font without a configured font directory. Year counts now include visible catalog entries and linked items before the server groups them by year.
 
@@ -131,7 +131,7 @@ Removing 48 obsolete exceptions exposed 33 year ordering and pagination differen
 
 In the December 18 run, the other 267 differences included 255 cases where Jellyfin returned HTTP 500. These came from trailers (225), universal audio (20) and other operations (10). Jelly does not reproduce those failures. Excluding only those 255 cases gives 2,140 matches out of 2,246 (95.28%). The chart retains all 2,501 cases, including the 12 other accepted differences.
 
-The [suggestions check](../scripts/check_suggestions.py) separately checks the candidate set, private playlists, library restrictions and page counts. Random order can differ even when the sets match. The four latest-media cases returned the same movies in a different order. All four files are hard links with identical timestamps. Repeating the scan on clean 12.4 servers produced several different orders. Jelly breaks this tie by descending sort name. The comparison still checks exact order.
+The [suggestions check](../tests/src/suites/suggestions.rs) separately checks the candidate set, private playlists, library restrictions and page counts. Random order can differ even when the sets match. The four latest-media cases returned the same movies in a different order. All four files are hard links with identical timestamps. Repeating the scan on clean 12.4 servers produced several different orders. Jelly breaks this tie by descending sort name. The comparison still checks exact order.
 
 The reference server once reported successful collection creation but returned no members. That run matched 1,863 cases. The harness now waits up to 15 seconds for the reference collection to contain both requested movies before comparing responses. A timeout stops the run. This readiness check changes neither the 2,501 cases nor the allowlist.
 
@@ -139,7 +139,7 @@ Two consecutive runs produced the same set of 593 differing case IDs. The recurs
 
 Before the recursive browsing change, 91 of the 96 differences for `GetItems` first appeared in the total count. The report includes `page_types` for these differences. It counts the types on the returned page, which can be shorter than the full result.
 
-The [hierarchy regression test](../scripts/check_hierarchy.py) uses the same media layout. Both servers now return 22 rows for `GET /Items?recursive=true`, up from 13 on Jelly. The additional rows are four directories, one collection, one playlist, the manual playlists folder, one album and one artist. The test checks each page of four, including the shorter last page. With `hasSubtitles=true`, the result includes the movie, its collection and two directories. A separate account can see only the five rows in the Movies library after restrictions are applied.
+The [hierarchy regression test](../tests/src/suites/hierarchy.rs) uses the same media layout. Both servers now return 22 rows for `GET /Items?recursive=true`, up from 13 on Jelly. The additional rows are four directories, one collection, one playlist, the manual playlists folder, one album and one artist. The test checks each page of four, including the shorter last page. With `hasSubtitles=true`, the result includes the movie, its collection and two directories. A separate account can see only the five rows in the Movies library after restrictions are applied.
 
 For `/Items/Latest`, Jelly now ranks playable items and groups them before applying the page limit. The fixture yields one album, four movies and one series. Scoping to the Movies view still produces a different order for titles with equal timestamps. The comparison uses generated media and does not establish compatibility across all library layouts or clients.
 
@@ -160,13 +160,13 @@ The rest of this document records the original run and its investigation. Some f
 Reproduce the complete run:
 
 ```bash
-python3 scripts/diff_params.py --report /scratch/cache/swe-diff/params-report.json
+cargo e2e diff-params --report /scratch/cache/swe-diff/params-report.json
 ```
 
 Reproduce one row or route family while reusing the already built Jelly binary:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetItems:baseline:valid' \
+cargo e2e diff-params --skip-build --only 'GetItems:baseline:valid' \
   --report /scratch/cache/swe-diff/repro.json
 ```
 
@@ -228,8 +228,8 @@ Other manifestations:
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetArtists:baseline:valid' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'AuthenticateUserByName:post:valid' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetArtists:baseline:valid' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'AuthenticateUserByName:post:valid' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:337-412` (`Item::dto`), `src/catalog.rs:292-307` (`user_data`), `src/auth.rs:162-173` (authentication response), and `src/artwork.rs:142-169` (image info DTOs). The implementation builds sparse Jelly-specific JSON rather than reproducing Jellyfin's always-present nullable DTO properties and nested capability object.
@@ -247,8 +247,8 @@ Both servers return 404, but upstream emits ASP.NET-style problem details contai
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetInstantMixFromAlbum:unknown-path-guid' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'AuthenticateUserByName:post:wrong-password' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetInstantMixFromAlbum:unknown-path-guid' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'AuthenticateUserByName:post:wrong-password' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly location: `src/main.rs:71-84`. `ApiError` centralizes every error into the same JSON shape, while upstream errors vary among empty bodies, plain strings, validation problem details, and endpoint-specific JSON. Authentication failures are built in `src/auth.rs` and `src/auth/users.rs`.
@@ -278,7 +278,7 @@ This repeats the baseline result: upstream `TotalRecordCount=4`, Jelly `3`. The 
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetGenres:baseline' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetGenres:baseline' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Underlying locations are the same as the baseline roots: `src/catalog.rs:1086-1119` for root/list dispatch, `src/catalog/facets.rs:62-197` for facet selection, `src/catalog/years.rs:73-118` for year distincting/counts, and `src/catalog.rs:1158-1181` plus `src/catalog.rs:886-888` for Latest grouping. Key measured baseline facts are in the `default-list-scope` section below.
@@ -302,8 +302,8 @@ Upstream ASP.NET model binding rejects malformed GUIDs before endpoint logic. Je
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetInstantMixFromAlbum:garbage-path-guid' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetArtists:garbage-query-guid' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetInstantMixFromAlbum:garbage-path-guid' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetArtists:garbage-query-guid' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: route extraction as `String` throughout catalog/music/stream handlers, `src/catalog.rs:827-857` (`parentId` is normalized but never parsed as a UUID), `src/catalog.rs:1192-1216` (`find` and `check_legacy_user`), and equivalent string lookups in `src/catalog/music.rs:297-326`.
@@ -329,8 +329,8 @@ The two direct-play baseline rows are intentionally allowlisted. The remaining r
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetAudioStream:single:container=mp4' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetVideoStream:single:videoCodec=h264' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetAudioStream:single:container=mp4' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetVideoStream:single:videoCodec=h264' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/transcode.rs:12-47` (`StreamOptions` and `convert`), `src/transcode.rs:40-100` (the only ffmpeg encoder path), `src/stream.rs:127-180` (kind/container lookup and direct file response), and `src/subtitles.rs:257-288` (subtitle playlist MIME).
@@ -368,8 +368,8 @@ Several independent causes are visible:
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetArtists:single:includeItemTypes=Movie' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetItems:targeted:unknown-type' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetArtists:single:includeItemTypes=Movie' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItems:targeted:unknown-type' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Pairwise rows in this bucket are either exact single-parameter repetitions or residual interactions involving filter parameters.
@@ -395,8 +395,8 @@ Because status mismatches are classified before parameter families, valid option
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetGenreImage:baseline' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetSubtitle:single:format=png' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetGenreImage:baseline' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetSubtitle:single:format=png' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/artwork.rs` and `src/catalog/facets.rs` image attachment for missing inherited facet artwork, `src/catalog/music.rs:362-375` for instant-mix fallback, `src/subtitles.rs:118-127` and `src/subtitles.rs:290-349` for ignored/validated subtitle timing and format parameters, and `src/livetv.rs` for provider-less Live TV behavior.
@@ -422,8 +422,8 @@ Measured behavior:
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetItems:single:adjacentTo' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetGenres:single:enableTotalRecordCount=false' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItems:single:adjacentTo' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetGenres:single:enableTotalRecordCount=false' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:422-544` (`Browse` lacks many documented fields such as `adjacentTo`, index-number constraints, ratings, dimensions, HD/4K state, location types, and series-state filters), `src/catalog.rs:760-965` (`filtered` never applies them), and `src/catalog/facets.rs:144-197` (facet list paging/count code does not implement `enableTotalRecordCount=false`).
@@ -447,8 +447,8 @@ The status-pair distribution is mixed rather than one simple rule: 26 cases are 
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetArtists:unknown-query-guid' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetItems:targeted:unknown-parent-guid' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetArtists:unknown-query-guid' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItems:targeted:unknown-parent-guid' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:1211-1216` (`check_legacy_user` hard-fails missing users), `src/catalog.rs:827-857` (parent IDs are not existence-checked), and per-endpoint `find` lookups. Upstream distinguishes optional legacy user context from required object identity. Jelly currently uses a small number of uniform lookup rules.
@@ -472,9 +472,9 @@ The upstream `/Years` behavior is important evidence: the response contains five
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetItems:baseline' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetYears:baseline' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetLatestMedia:baseline' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItems:baseline' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetYears:baseline' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetLatestMedia:baseline' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:1086-1119` (no implicit root parent when `parentId` is empty), `src/catalog.rs:827-857` (scope construction), `src/catalog.rs:120-152` (`folders` and home-view DTO types), `src/catalog.rs:886-888` plus `src/catalog.rs:1158-1181` (Latest excludes series/season but not leaf audio/episodes), `src/catalog/facets.rs:144-197` (facet populations), and `src/catalog/years.rs:94-118` (deduplicated count).
@@ -498,8 +498,8 @@ Measured behavior:
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetItems:matrix:recursivexparentId' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetYears:single:recursive=false' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItems:matrix:recursivexparentId' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetYears:single:recursive=false' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:827-857` (parent recursive SQL includes members but not the parent folder row), `src/catalog.rs:1086-1119` (root/default parent handling), `src/catalog/years.rs:73-118` (year recursion default/override), and `src/environment.rs` member expansion used by `include_members`.
@@ -524,8 +524,8 @@ Measured behavior:
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetEpisodes:wrong-item-type' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetAudioStream:wrong-item-type' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetEpisodes:wrong-item-type' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetAudioStream:wrong-item-type' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog/music.rs:297-326` and `src/catalog/music.rs:362-375` (strict music member lookup), `src/catalog.rs:1122-1140` (`seasons`/`episodes` set `series_id` without validating that the path ID is a series), and `src/stream.rs:136-143` (exact item-kind SQL constraint).
@@ -545,8 +545,8 @@ A second shape example is episode projection: with `fields=Overview,Genres`, ups
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetArtists:single:fields=Overview-Genres' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetEpisodes:single:fields=Overview-Genres' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetArtists:single:fields=Overview-Genres' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetEpisodes:single:fields=Overview-Genres' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:337-412` (`Item::dto` copies selected metadata and music fields), `src/catalog.rs:359-412` (music fields are attached independently of upstream's exact `ItemFields` semantics), and music aggregate metadata construction in `src/catalog/music.rs`.
@@ -564,8 +564,8 @@ Both servers return one default file media source. Upstream names it `Alpha Rive
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetItem:baseline' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetPostedPlaybackInfo:post:empty-options' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItem:baseline' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetPostedPlaybackInfo:post:empty-options' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly location: `src/catalog.rs:309-335`, especially `source["Name"] = self.name` at `src/catalog.rs:326`. The implementation does not preserve the filename-derived media-source display name.
@@ -590,8 +590,8 @@ Measured behavior:
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetItems:targeted:negative-start-index' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetSuggestions:single:startIndex=1' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItems:targeted:negative-start-index' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetSuggestions:single:startIndex=1' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:473-477` (`u32` paging types), `src/catalog.rs:1005-1045` (limit/window/total computation), `src/catalog.rs:175-188` (`suggestions` forces `enable_total_record_count=false`), and playlist/instant-mix paging in `src/catalog/playlists.rs` and `src/catalog/music.rs`.
@@ -614,7 +614,7 @@ Measured behavior:
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetSearchHints:single:includeMedia=false' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetSearchHints:single:includeMedia=false' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:422-544` (`Browse` lacks the boolean search type flags and `includeMedia`), `src/catalog.rs:930-949` (search-term SQL), and `src/catalog.rs:1069-1077` (search-hint projection).
@@ -637,8 +637,8 @@ Measured behavior:
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetItems:targeted:track-order' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetItems:matrix:sortOrderxincludeItemTypes' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItems:targeted:track-order' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItems:matrix:sortOrderxincludeItemTypes' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:546-572` (`sort_column`), `src/catalog.rs:974-1004` (`ORDER BY` construction and descending flag), `src/catalog.rs:980-988` (album disc/track ordering only when `sortBy` is empty), and `src/schema.sql:92-96` (the generated `sort_name` does not include music disc or track numbers).
@@ -660,8 +660,8 @@ Measured behavior:
 Reproduction:
 
 ```bash
-python3 scripts/diff_params.py --skip-build --only 'GetSearchHints:missing-required' --report /scratch/cache/swe-diff/repro.json
-python3 scripts/diff_params.py --skip-build --only 'GetInstantMixFromMusicGenreById:missing-required' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetSearchHints:missing-required' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetInstantMixFromMusicGenreById:missing-required' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:1150-1156` (`hints` does not validate a nonempty term), `src/catalog.rs:473-479` (query deserialization defaults), and the `/MusicGenres/InstantMix` handler in `src/catalog/music.rs:388-395`, where absence becomes a lookup miss instead of model-binding validation.
@@ -673,9 +673,9 @@ The allowlist has 13 entries and suppresses 260 manifestations in the final repo
 - Direct-play baselines for `/Audio/{id}/stream` and `/Videos/{id}/stream`: Jelly intentionally serves original bytes by default. `docs/guide.md` and `PORTING.md` describe transcoding as limited/experimental.
 - `GetTrailers:*`: upstream 12.4.0 throws a `NullReferenceException` for valid `/Trailers` requests in this authenticated fixture. The upstream log points through `ClaimsPrincipalExtensions.GetIsApiKey` and `ItemsController.GetItems`.
 - `GetUniversalAudioStream:*`: upstream's generated ffmpeg command writes AAC data to an `.mp3` output path in this environment and exits with code 234. Depending on timing it returns 500 or fails after success headers, so valid default/MP3-output universal-audio comparisons are unreliable. Explicit MP4 transcode-output and invalid-ID rows are not allowlisted. Jelly returns playable audio for the baseline. The upstream log contains the exact command and failure.
-- Auth/password-reset provider lists and password reset results: Jelly intentionally has no password-reset provider and its existing `scripts/check_users.py` contract asserts empty-provider and `Success=false` behavior.
-- Branding CSS/default splashscreen and disabled Quick Connect statuses: existing `scripts/check_branding.py` and `scripts/check_quickconnect.py` assert Jelly's intentional default behavior.
-- `/Environment/Drives`: Jelly intentionally exposes the configured media root rather than host mount points. `scripts/check_environment.py` asserts that contract.
+- Auth/password-reset provider lists and password reset results: Jelly intentionally has no password-reset provider and its existing `tests/src/suites/users.rs` contract asserts empty-provider and `Success=false` behavior.
+- Branding CSS/default splashscreen and disabled Quick Connect statuses: existing `tests/src/suites/branding.rs` and `tests/src/suites/quickconnect.rs` assert Jelly's intentional default behavior.
+- `/Environment/Drives`: Jelly intentionally exposes the configured media root rather than host mount points. `tests/src/suites/environment.rs` asserts that contract.
 
 These entries are not evidence of parity. They are documented exceptions so new unreviewed differences remain visible.
 

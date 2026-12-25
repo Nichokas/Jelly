@@ -6,7 +6,7 @@ For a slow hard disk with 256 MB of memory, see [Jelly on a small server](lowspe
 
 ## Rerun on 2026-12-24 on the current build
 
-The [benchmark script](../scripts/benchmark.py) ran again on December 24, 2026 against `Jellyfin.Server 12.4.0.0` on clean current sources. The tested binary had SHA-256 `d608f3f6a0f3b52a4d0296658af1ff9254980ca96004a5826e26dc694c3f90bb`. It used the same host, 44-movie library, and cgroup caps described below. Small sets 1 GB RAM and 25% CPU, and big sets 8 GiB RAM and 400% CPU. See the [generated summary](2026-12-24/summary.md), [summary JSON](2026-12-24/summary.json), and [raw samples](2026-12-24/samples.jsonl).
+The [benchmark script](../tests/src/tools/benchmark.rs) ran again on December 24, 2026 against `Jellyfin.Server 12.4.0.0` on clean current sources. The tested binary had SHA-256 `d608f3f6a0f3b52a4d0296658af1ff9254980ca96004a5826e26dc694c3f90bb`. It used the same host, 44-movie library, and cgroup caps described below. Small sets 1 GB RAM and 25% CPU, and big sets 8 GiB RAM and 400% CPU. See the [generated summary](2026-12-24/summary.md), [summary JSON](2026-12-24/summary.json), and [raw samples](2026-12-24/samples.jsonl).
 
 Each cell is the median from [summary.json](2026-12-24/summary.json).
 
@@ -44,42 +44,42 @@ Both servers played the 1080p fixture within the 1 GB limit. Warm playback took 
 | | |
 |---|---|
 | Rust | Original binary `target/release/jellyfin-rs`, `JFRS_TRANSCODE=1`. The first run had clean sources. During the second run the checkout had edits, but the executable SHA-256 was identical in both runs: `c376161d28d310eaf73a55449cb30d30dde2b857abb76c4194c950147ef3fbe0`. |
-| Upstream | `Jellyfin.Server 12.4.0.0` from `jellyfin_12.4-amd64.tar.xz`, sha256 `29831bfd…80375f`, `--nowebclient`, provisioned by `scripts/upstream.py` |
+| Upstream | `Jellyfin.Server 12.4.0.0` from `jellyfin_12.4-amd64.tar.xz`, sha256 `29831bfd…80375f`, `--nowebclient`, provisioned by `tests/src/harness/upstream.rs` |
 | Caps | One transient systemd unit per server. Small: `MemoryMax=1000000000` (kernel rounds to 999997440), `MemorySwapMax=0`, `CPUQuota=25%`. Big: 8 GiB, no swap, `CPUQuota=400%`. Checked from `memory.max`, `memory.swap.max` and `cpu.max`. Server-side FFmpeg was seen inside the server's cgroup on every transcode. |
 | Network | Loopback only. `ss` showed exactly one TCP listener per unit, on 127.0.0.1. |
 | Host | AMD EPYC, 8 vCPU, 16 GB, kernel 7.1.4, FFmpeg 6.1.1, `PATH` includes `/usr/bin/ffmpeg` for both servers. Simulated sizes, not OCI shapes. |
 | Media | One 60 s 1920x1080 30 fps H.264 High 6 Mb/s + AAC stereo MP4 with faststart (46.2 MB). Three byte-identical copies for transcodes, because upstream caches transcode output per item. 40 small filler movies. 44 movies in total, the same directory for both servers. |
-| Client | This script outside the caps: Python HTTP, FFmpeg 6.1.1 decoders, forked download workers. A new connection per request. Same auth header form (`MediaBrowser … Token="…"`) for both servers. |
+| Client | The benchmark itself, outside the caps. It was a Python script then, with FFmpeg 6.1.1 decoders and forked download workers. A new connection per request. Same auth header form (`MediaBrowser … Token="…"`) for both servers. |
 | Repeats | Servers alternate A/B, B/A each rep. 7 warm reps, 5 cold restarts and 3 transcodes per cell, 5 reps of each concurrency level. 1884 samples, 0 errors. |
 
 ## Reproduce
 
-To recompute the [summary](summary.md) from the [raw observations](samples.jsonl), run `python3 scripts/benchmark.py --from-samples` at the repository root. This rechecks the recorded caps and aggregates the stored results. It cannot re-decode frames or recheck bytes that were not saved.
+To recompute the [summary](summary.md) from the [raw observations](samples.jsonl), run `cargo e2e benchmark --from-samples benchmarks` at the repository root. This rechecks the recorded caps and aggregates the stored results. It cannot re-decode frames or recheck bytes that were not saved.
 
-For a fresh comparison on Linux, install FFmpeg, ffprobe, iproute2, Rust, and Python 3.12. Use a regular account with passwordless sudo for `systemd-run` and `systemctl`, cgroup v2, and free loopback ports 18110, 18111, 18210, and 18211. Allow about ten minutes. Set `JFRS_UPSTREAM` to the extracted Jellyfin executable.
+For a fresh comparison on Linux, install FFmpeg, ffprobe, iproute2 and Rust. Use a regular account with passwordless sudo for `systemd-run` and `systemctl`, and cgroup v2. Allow about ten minutes. Set `JFRS_UPSTREAM` to the extracted Jellyfin executable.
 
 ```bash
 cargo build --release --locked
 export JFRS_UPSTREAM=/path/to/jellyfin/jellyfin
-python3 scripts/benchmark.py
+cargo e2e benchmark
 ```
 
-The default run measures your current build and writes to `target/benchmark/`. To rerun the historical comparison, use the same [upstream archive](https://repo.jellyfin.org/files/server/linux/latest-stable/amd64/jellyfin_12.4-amd64.tar.xz) and verify its full hash in [summary.json](summary.json). Build the earlier Rust revision separately:
+The default run measures your current build and writes to `$CARGO_TARGET_DIR/benchmark`, which is `target/benchmark` by default. To rerun the historical comparison, use the same [upstream archive](https://repo.jellyfin.org/files/server/linux/latest-stable/amd64/jellyfin_12.4-amd64.tar.xz) and verify its full hash in [summary.json](summary.json). Build the earlier Rust revision separately:
 
 ```bash
 mkdir -p target/baseline
 git archive ea115f2 | tar -x -C target/baseline
 cargo build --manifest-path target/baseline/Cargo.toml --target-dir target/baseline/target --release --locked
-JFRS_BINARY=target/baseline/target/release/jellyfin-rs python3 scripts/benchmark.py --out target/historical
+cargo e2e benchmark --jelly target/baseline/target/release/jellyfin-rs --out target/historical
 ```
 
 ## How "first decoded frame" is measured
 
-An FFmpeg decoder (`-threads 1`) starts and blocks on stdin before the clock starts. The script then connects, sends the GET, and pipes the body into it. TTFF ends when the first decoded frame (scaled to 64x36 gray) arrives on stdout. That frame's SHA-256 must match the frame decoded from the local file, or the sample counts as an error. The same pipeline fed from the local file gives the client floor. Single-threaded decode avoids FFmpeg frame threading, which buffers about 8 frames (about 800 KiB) before it outputs the first one and hides how fast the server delivers.
+An FFmpeg decoder (`-threads 1`) starts and blocks on stdin before the clock starts. The benchmark then connects, sends the GET, and pipes the body into it. TTFF ends when the first decoded frame (scaled to 64x36 gray) arrives on stdout. That frame's SHA-256 must match the frame decoded from the local file, or the sample counts as an error. The same pipeline fed from the local file gives the client floor. Single-threaded decode avoids FFmpeg frame threading, which buffers about 8 frames (about 800 KiB) before it outputs the first one and hides how fast the server delivers.
 
 `seek30_decode_s` uses FFmpeg's own HTTP client with `-ss 30`, so it issues real range requests. It includes FFmpeg process startup, and the local-file run shows that baseline.
 
-"Warm" repeats a stream with the movie in the page cache. "Cold" is the first stream after a unit restart. Before each restart the script asks the kernel to drop the movie's pages with `posix_fadvise(DONTNEED)`. It does not flush binaries or databases. Restart, login, browsing, and PlaybackInfo happen before timing starts. TTFF measures the stream request to a decoded frame, not a click to a displayed frame.
+"Warm" repeats a stream with the movie in the page cache. "Cold" is the first stream after a unit restart. Before each restart the benchmark asks the kernel to drop the movie's pages with `posix_fadvise(DONTNEED)`. It does not flush binaries or databases. Restart, login, browsing, and PlaybackInfo happen before timing starts. TTFF measures the stream request to a decoded frame, not a click to a displayed frame.
 
 ## Results
 
@@ -181,7 +181,7 @@ On small, both servers exhausted their CPU quota. Throttled time summed over thr
 
 ## Files
 
-- `scripts/benchmark.py`: the harness.
+- [`tests/src/tools/benchmark.rs`](../tests/src/tools/benchmark.rs): the harness.
 - `benchmarks/samples.jsonl`: every raw sample with status, validation result, and extras such as throttling, encoder settings, and response bytes.
 - `benchmarks/summary.json`: environment, then n, errors, median, min, max, p25 and p75 per size, server, phase and metric.
 - `benchmarks/summary.md`: the generated table of the same data.

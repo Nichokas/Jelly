@@ -11,7 +11,7 @@ The tests used loopback ports 18141 through 18145. No file under `src/` was chan
 | --- | --- |
 | 1. Zombie FFmpeg after an interrupted audio transcode | Fixed. `child::Reaped` kills and waits for the process when the stream is dropped. The reproduction recorded 0 zombie samples, and FFmpeg exited 0.38 s after the client closed. |
 | 2. One concurrent transcode | Fixed before this report landed. The default is two slots, set with `JFRS_TRANSCODE_LIMIT`. |
-| 3. Cold scan time | Probing now uses one worker per core, Jellyfin's default. On this 8-core machine, a 6,000-file cold scan (`stress_scale.py --movies 2000 --series 100 --episodes-per-series 10 --tracks 3000`) took 101.7 s with two workers and 27.7 s with eight. Peak RSS rose from 19.5 MiB to 25.1 MiB. The 110,000-file run was not repeated. |
+| 3. Cold scan time | Probing now uses one worker per core, Jellyfin's default. On this 8-core machine, a 6,000-file cold scan (`stress-scale --movies 2000 --series 100 --episodes-per-series 10 --tracks 3000`) took 101.7 s with two workers and 27.7 s with eight. Peak RSS rose from 19.5 MiB to 25.1 MiB. The 110,000-file run was not repeated. |
 | 4. Full-table work in large-library browse endpoints | Open. |
 | 5. Non-idempotent operations | Intentional, matches Jellyfin. |
 
@@ -46,10 +46,10 @@ A second transcode causes the first zombie to be reaped. In the repeated-burst p
 Reproduce:
 
 ```bash
-python3 scripts/stress_playback.py \
+cargo e2e stress-playback \
 	--duration 12 --direct-streams 1 --transcodes 1 \
 	--confirmation-seconds 0 --settle-seconds 20 \
-	--port 18145 --output /tmp/playback-zombie.json
+	--output /tmp/playback-zombie.json
 ```
 
 Read `resources.monitor.samples_with_zombie_ffmpeg`, `resources.ffmpeg_zero_confirmed`, and the final `monitor_samples[].ffmpeg_states` values. The supplemental raw probes are `benchmarks/stress_playback_reap_probe.json` and `benchmarks/stress_playback_reap_repeat_probe.json`.
@@ -67,8 +67,8 @@ This is not a race or a transient overload. `src/main.rs:275-276` constructs the
 Reproduce:
 
 ```bash
-python3 scripts/stress_playback.py --duration 30 --direct-streams 1 --transcodes 3 \
-	--confirmation-seconds 0 --port 18144 --output /tmp/transcodes.json
+cargo e2e stress-playback --duration 30 --direct-streams 1 --transcodes 3 \
+	--confirmation-seconds 0 --output /tmp/transcodes.json
 ```
 
 Read `statuses`. Expected result in the current implementation: `{"200": 2, "429": 2}`, because one direct stream and one transcode succeed.
@@ -117,7 +117,7 @@ Severity: low.
 
 These behaviors match the server's documented Jellyfin compatibility semantics, so they are not counted as implementation defects:
 
-- A positionless stop report is another completed play. Seven identical positionless stop reports produced `play_count=7`. `scripts/check_resume_sequences.py` explicitly documents this behavior.
+- A positionless stop report is another completed play. Seven identical positionless stop reports produced `play_count=7`. `tests/src/suites/resume_sequences.rs` explicitly documents this behavior.
 - Playback start increments play count. In the progress storm, 24 start reports among 240 playback reports produced `play_count=24`.
 - Playlist entries are entry-scoped, not item-scoped. Replaying the same playlist add creates a second entry for the same item. Playlists can contain duplicates.
 - `POST /Users/Configuration` replaces the whole configuration. Two concurrent partial updates do not merge. One field can be lost when writers race. `src/auth/users/configuration.rs` documents replacement semantics.
@@ -188,10 +188,10 @@ A four-client mixed browse probe completed 96 of 96 requests successfully in 4.6
 ## Rerun commands
 
 ```bash
-python3 scripts/stress_races.py --output benchmarks/stress_races.json --port 18141
-python3 scripts/stress_syncplay.py --output benchmarks/stress_syncplay.json --port 18142
-python3 scripts/stress_scale.py --output benchmarks/stress_scale.json --port 18143
-python3 scripts/stress_playback.py --output benchmarks/stress_playback.json --port 18144
+cargo e2e stress-races --output benchmarks/stress_races.json
+cargo e2e stress-syncplay --output benchmarks/stress_syncplay.json
+cargo e2e stress-scale --output benchmarks/stress_scale.json
+cargo e2e stress-playback --output benchmarks/stress_playback.json
 ```
 
-Use a fresh `--run-dir` for another cold scale scan. The default scale run directory intentionally reuses its database, so a repeated run measures a warm scan. Each script documents its parameters with `--help`.
+`stress-scale` uses a new folder for each run, so it measures a cold scan. To measure a warm scan, run it twice with the same `--work` folder. Each command documents its parameters with `--help`.

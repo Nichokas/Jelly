@@ -1,0 +1,190 @@
+//! Item image variants, and primary images extracted from videos and songs.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use crate::harness::media::{ffmpeg, fixture, pixel, png_size, poster};
+use crate::harness::*;
+use crate::json;
+
+pub fn run(directory: &Path) {
+    variants(directory);
+    local_extractors(&directory.join("extractors"));
+    super::episode_images::run(&directory.join("episodes"));
+}
+
+fn variants(directory: &Path) {
+    let (movie, _) = fixture(directory.join("media"));
+    let art = movie.with_extension("png");
+    let original = poster(&art);
+    let password = secret();
+    let server = Launch::new(directory, &password).start();
+    let guest = server.anonymous();
+    let session = guest.post("/Users/AuthenticateByName", json!({"Username": "viewer", "Pw": password}), 200);
+    let client = server.client(session.json()["AccessToken"].str());
+    let cookie = session.header("set-cookie").unwrap().split(';').next().unwrap();
+
+    let films = client.get("/Items?includeItemTypes=Movie");
+    let item = films["Items"].only();
+    let tag = item["ImageTags"]["Primary"].str();
+    let url = format!("/Items/{}/Images/Primary", item["Id"].str());
+    let raw = client.fetch(&url);
+    assert!(raw.body == original && raw.header("ETag") == Some(&format!("\"{tag}\"")));
+
+    // Requests a PNG variant, checks its size and returns its ETag.
+    let png = |query: &str, expected: (u32, u32)| {
+        let reply = client.fetch(format!("{url}{query}"));
+        assert_eq!(reply.header("Content-Type"), Some("image/png"), "{query}");
+        assert_eq!(png_size(&reply.body), expected, "{query}");
+        assert_eq!(reply.header("Content-Length"), Some(reply.body.len().to_string().as_str()));
+        reply.header("ETag").expect("an ETag").to_string()
+    };
+    let small = png("?maxWidth=32", (32, 48));
+    assert_ne!(raw.header("ETag"), Some(small.as_str()));
+    assert_eq!(png("/0?MaxWidth=32&tag=ignored", (32, 48)), small);
+    assert_ne!(png("?maxWidth=32&maxHeight=32", (21, 32)), small);
+    png("?width=31", (31, 46));
+    png("?Height=33", (22, 33));
+    png("?width=32&height=32", (32, 32));
+    png("?width=32&height=32&maxWidth=20", (20, 20));
+    png("?maxWidth=256&maxHeight=256", (64, 96));
+    png("?width=128&height=48", (64, 24));
+    png(&format!("/0/{tag}/Png/0/24/0/0"), (16, 24));
+
+    let long_path = format!("{url}/0/{tag}/Jpg/32/48/0/0");
+    assert_eq!(guest.fetch(&long_path).header("Content-Type"), Some("image/jpeg"));
+    let head = guest.call("HEAD", format!("{long_path}?api_key={}", client.token()), 200);
+    let long = guest.request("GET", &long_path).header("Cookie", cookie).expect(200);
+    let jpg = &long.body;
+    assert!(long.header("Content-Type") == Some("image/jpeg") && jpg.starts_with(b"\xff\xd8\xff"));
+    assert!(long.header("ETag") != Some(&small) && long.header("ETag") != raw.header("ETag"));
+    assert!(head.body.is_empty() && head.header("Content-Length") == Some(&jpg.len().to_string()));
+    for name in ["Content-Type", "ETag", "Cache-Control", "X-Content-Type-Options"] {
+        assert_eq!(head.header(name), long.header(name), "{name}");
+    }
+    let conditional =
+        |path: &str, etag: &str, status| client.request("GET", path).header("If-None-Match", etag).expect(status);
+    let short = format!("{url}?maxWidth=32&maxHeight=48&format=jpg");
+    let same = conditional(&short, raw.header("ETag").unwrap(), 200);
+    assert!(same.body == *jpg && same.header("ETag") == long.header("ETag"));
+    conditional(&long_path, &format!("W/{}", same.header("ETag").unwrap()), 304);
+    client.call("GET", format!("{url}/1/{tag}/Png/32/48/0/0"), 404);
+
+    // Simultaneous requests for a new variant all get the same picture.
+    let request = || client.fetch(format!("{url}?Format=Webp&width=24"));
+    let replies: Vec<Response> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4).map(|_| scope.spawn(|| [request(), request()])).collect();
+        workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+    });
+    let webp = &replies[0];
+    assert_eq!(webp.header("Content-Type"), Some("image/webp"));
+    assert!(webp.body.starts_with(b"RIFF") && &webp.body[8..12] == b"WEBP");
+    assert!(replies.iter().all(|reply| reply.header("ETag") == webp.header("ETag") && reply.body == webp.body));
+    assert_ne!(webp.header("ETag"), same.header("ETag"));
+
+    // Cached responses must still pass the source checks.
+    let mut oversized = original.clone();
+    oversized.resize(17 << 20, 0);
+    for contents in [jpg, &original[..32], &oversized] {
+        write(&art, contents);
+        client.refresh();
+        if contents.len() == oversized.len() {
+            let head = client.call("HEAD", &url, 200);
+            assert_eq!(head.header("Content-Length"), Some(oversized.len().to_string().as_str()));
+        }
+        client.call("GET", &short, 404);
+    }
+    remove(art);
+
+    for (extension, converted, size) in [("jpg", jpg, (32, 48)), ("webp", &webp.body, (24, 36))] {
+        let source = movie.with_extension(extension);
+        write(&source, converted);
+        client.refresh();
+        assert_ne!(png("?format=Png", size), small);
+        remove(source);
+        client.call("GET", format!("{url}?format=Png"), 404);
+    }
+}
+
+/// Explicit library fetchers override defaults. Changing them invalidates the cache.
+fn local_extractors(directory: &Path) {
+    let media = mkdir(directory.join("media"));
+    let cover = directory.join("cover.png");
+    poster(&cover);
+    for (file, source) in [("Movie.mp4", "color=red:s=160x90:r=8:d=2"), ("Track.mp3", "sine=d=2")] {
+        let mut command = ffmpeg();
+        command.args(["-f", "lavfi", "-i", source, "-i"]).arg(&cover);
+        command.args("-map 0 -map 1 -threads 1 -c:1 copy -disposition:1 attached_pic".split(' '));
+        crate::harness::run(command.arg(media.join(file)));
+    }
+    let season = mkdir(media.join("Series/Season 01"));
+    copy(media.join("Movie.mp4"), season.join("S01E01 - Pilot.mp4"));
+    let password = secret();
+    let server = Launch::new(directory, &password).admin().start();
+    let client = server.login("viewer", &password);
+
+    let items = || client.get("/Items?recursive=true")["Items"].clone();
+    let ids: HashMap<String, String> =
+        items().iter().map(|item| (item["Type"].str().into(), item["Id"].str().into())).collect();
+    let (movie, audio, episode) = (&ids["Movie"], &ids["Audio"], &ids["Episode"]);
+    let folders = client.get("/Library/VirtualFolders");
+    let save = |library: &str, kind: &str, fetchers: &[&str], limit: u32| {
+        let options = json!({"Type": kind, "ImageFetchers": fetchers, "ImageFetcherOrder": fetchers,
+            "ImageOptions": [{"Type": "Primary", "Limit": limit}]});
+        let id = &folders.find("Name", library)["ItemId"];
+        let body = json!({"Id": id, "LibraryOptions": {"TypeOptions": [options]}});
+        client.post("/Library/VirtualFolders/LibraryOptions", body, 204);
+    };
+    let has_images = |id: &str| client.get(format!("/Items/{id}"))["ImageTags"].truthy();
+    let image = |id: &str, expected: (usize, usize)| {
+        let path = format!("/Items/{id}");
+        wait_until(secs(10), &format!("the image of {path}"), || {
+            client.get(&path)["ImageTags"].get("Primary").is_some_and(Json::truthy)
+        });
+        let images = client.get(format!("{path}/Images"));
+        let info = images.only();
+        assert!(info["Width"] == expected.0 && info["Height"] == expected.1 && !info.has("Path"), "{info}");
+        let (width, height, _) = pixel(&client.fetch(format!("{path}/Images/Primary")).body);
+        assert_eq!((width, height), expected);
+    };
+
+    assert!(!has_images(movie) && !has_images(audio));
+    image(episode, (160, 90));
+    save("TV Shows", "Episode", &[], 1);
+    assert!(!has_images(episode));
+    save("Movies", "Movie", &["Embedded Image Extractor", "Screen Grabber"], 1);
+    save("Music", "Audio", &["Image Extractor"], 1);
+    save("TV Shows", "Episode", &["Screen Grabber"], 1);
+    client.refresh();
+    image(movie, (64, 96));
+    image(audio, (64, 96));
+    image(episode, (160, 90));
+    save("Movies", "Movie", &["Screen Grabber", "Embedded Image Extractor"], 1);
+    save("Music", "Audio", &[], 1);
+    client.refresh();
+    image(movie, (160, 90));
+    assert!(!has_images(audio));
+    save("Movies", "Movie", &["Screen Grabber"], 0);
+    client.refresh();
+    assert!(!has_images(movie));
+    // A video can have a library-specific type. A custom fetcher must never apply
+    // to other files in the built-in movie library.
+    let clips = mkdir(media.join("Other"));
+    copy(media.join("Movie.mp4"), clips.join("Concert.mp4"));
+    for (collection, kind) in [("music", "MusicVideo"), ("homevideos", "Video")] {
+        let library = query([
+            ("name", "Custom"),
+            ("paths", clips.to_str().unwrap()),
+            ("collectionType", collection),
+            ("refreshLibrary", "true"),
+        ]);
+        let options = json!({"TypeOptions": [{"Type": kind, "ImageFetchers": ["Screen Grabber"]}]});
+        client.post(format!("/Library/VirtualFolders?{library}"), json!({"LibraryOptions": options}), 204);
+        let clip = items().find("Name", "Concert")["Id"].str().to_string();
+        image(&clip, (160, 90));
+        assert!(!has_images(movie));
+        client.call("DELETE", "/Library/VirtualFolders?name=Custom", 204);
+        assert!(!has_images(&clip));
+    }
+    assert_eq!(listdir(&media), ["Movie.mp4", "Other", "Series", "Track.mp3"]);
+}

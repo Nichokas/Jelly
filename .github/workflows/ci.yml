@@ -28,14 +28,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: cargo fmt --check
-      - name: Offline script tests
-        run: |
-          python3 scripts/spec_drift_test.py
-          python3 scripts/check_jellyup.py
+      - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - name: Check jellyup against fake services
+        run: cargo e2e jellyup
 
   build:
     name: Build
@@ -48,10 +46,14 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked --config .cargo/ci.toml
+      # Built apart, so the tests' dependencies cannot change features of Jelly's.
+      - run: cargo build --release --locked --config .cargo/ci.toml --package jelly-tests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: jelly
-          path: target/release/jelly
+          path: |
+            target/release/jelly
+            target/release/jelly-tests
           if-no-files-found: error
           retention-days: 1
 
@@ -72,18 +74,10 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q openapi-schema-validator==0.9.0
           npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund @jellyfin/sdk@1.0.2
-          chmod +x target/release/jelly
+          chmod +x target/release/jelly target/release/jelly-tests
           curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o target/openapi.json
           echo "$(jq -r .sha256 spec/lock.json)  target/openapi.json" | sha256sum -c -
-      - name: Coverage accounting tests
-        env:
-          JFRS_CONTRACT: target/openapi.json
-        run: |
-          "$RUNNER_TEMP/venv/bin/python" scripts/check_coverage_test.py
-          "$RUNNER_TEMP/venv/bin/python" scripts/response_contract_test.py
       - name: Contract suites
         env:
           JFRS_CONTRACT: target/openapi.json
@@ -91,7 +85,7 @@ jobs:
           JFRS_SDK_CHECK: 1
           JFRS_JOBS: 8
         run: |
-          "$RUNNER_TEMP/venv/bin/python" scripts/check.py
+          target/release/jelly-tests suites
           diff -u docs/operations.tsv target/operations.tsv
 
   jellyfin:
@@ -123,17 +117,17 @@ jobs:
           tar -xzf ~/jellyfin.tar.gz -C "$RUNNER_TEMP/upstream"
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
-          chmod +x target/release/jelly
+          chmod +x target/release/jelly target/release/jelly-tests
       - name: Import a Jellyfin server and roll back
         run: |
-          python3 scripts/check_import.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
-          python3 scripts/check_jellyup_live.py "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
+          target/release/jelly-tests import "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
+          target/release/jelly-tests jellyup-live "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
       - name: Compare parameters and errors with Jellyfin 12.4
         run: |
           mkdir -p "$RUNNER_TEMP/diff/target/release" "$RUNNER_TEMP/diff/jellyfin"
           cp ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin/jellyfin_12.4-amd64.tar.gz"
           cp target/release/jelly "$RUNNER_TEMP/diff/target/release/"
-          python3 scripts/diff_params.py --skip-build \
+          target/release/jelly-tests diff-params --skip-build \
             --scratch "$RUNNER_TEMP/diff" --report "$RUNNER_TEMP/params.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -172,11 +166,8 @@ jobs:
           tar -xzf ~/jellyfin.tar.gz -C "$RUNNER_TEMP/upstream"
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q playwright==1.66.1
-          "$RUNNER_TEMP/venv/bin/playwright" install --with-deps chromium
-          chmod +x target/release/jelly
-          # web_e2e.py isolates itself in a user and network namespace.
+          chmod +x target/release/jelly target/release/jelly-tests
+          # web-e2e isolates itself in a user and network namespace.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Drive Jellyfin Web in Chromium
         env:
@@ -184,8 +175,8 @@ jobs:
           JF_SCRATCH: ${{ runner.temp }}
           JF_E2E_OUT: ${{ runner.temp }}/web-e2e
         run: |
-          "$RUNNER_TEMP/venv/bin/python" scripts/web_smoke.py
-          "$RUNNER_TEMP/venv/bin/python" scripts/web_e2e.py --targets jelly
+          target/release/jelly-tests web-smoke
+          target/release/jelly-tests web-e2e --targets jelly
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -196,3 +187,89 @@ jobs:
             ${{ runner.temp }}/web-e2e/jelly/*.txt
           if-no-files-found: ignore
           retention-days: 7
+
+  zap:
+    name: ZAP API scan as a non-administrator
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jelly
+          path: target/release
+      - name: Start Jelly with a viewer account
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+          chmod +x target/release/jelly
+          mkdir -p "$RUNNER_TEMP/zap/media"
+          chmod 777 "$RUNNER_TEMP/zap"
+          ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=160x90:rate=12 -t 4 \
+            -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/zap/media/A film.mp4"
+          # ZAP would log out its own session and scan the rest without a token.
+          curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o target/openapi.json
+          echo "$(jq -r .sha256 spec/lock.json)  target/openapi.json" | sha256sum -c -
+          jq 'del(.paths["/Sessions/Logout"])' target/openapi.json > "$RUNNER_TEMP/zap/openapi.json"
+          admin_password=$(openssl rand -hex 16)
+          JFRS_MEDIA="$RUNNER_TEMP/zap/media" JFRS_DB="$RUNNER_TEMP/jelly.db" JFRS_BIND=127.0.0.1:8096 \
+            JFRS_USER=admin JFRS_PASSWORD="$admin_password" JFRS_ADMIN=1 \
+            nohup target/release/jelly > "$RUNNER_TEMP/jelly.log" 2>&1 &
+          curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8096/System/Ping
+          login() {
+            curl -fsS http://127.0.0.1:8096/Users/AuthenticateByName -H 'Content-Type: application/json' \
+              -d "$(jq -n --arg u "$1" --arg p "$2" '{Username: $u, Pw: $p}')" | jq -er .AccessToken
+          }
+          admin=$(login admin "$admin_password")
+          viewer_password=$(openssl rand -hex 16)
+          curl -fsS http://127.0.0.1:8096/Users/New -H "X-Emby-Token: $admin" -H 'Content-Type: application/json' \
+            -d "$(jq -n --arg p "$viewer_password" '{Name: "viewer", Password: $p}')" | jq -e '.Policy.IsAdministrator == false'
+          viewer=$(login viewer "$viewer_password")
+          echo "::add-mask::$viewer"
+          echo "VIEWER_TOKEN=$viewer" >> "$GITHUB_ENV"
+      - name: Scan the API
+        shell: bash
+        run: |
+          docker run --rm --network host -v "$RUNNER_TEMP/zap:/zap/wrk" -v "$PWD/.github/zap:/zap/plan:ro" \
+            -e ZAP_AUTH_HEADER=X-Emby-Token -e ZAP_AUTH_HEADER_VALUE="$VIEWER_TOKEN" -e ZAP_AUTH_HEADER_SITE=127.0.0.1 \
+            ghcr.io/zaproxy/zaproxy:2.17.1 zap.sh -cmd -autorun /zap/plan/plan.yaml | tee "$RUNNER_TEMP/zap.log" ||
+            echo "ZAP exited with $?"
+          # ZAP can exit with 2 after a plan without warnings, so its own summary decides.
+          grep -qx 'Automation plan succeeded!' "$RUNNER_TEMP/zap.log"
+      - name: Check the viewer stayed signed in
+        run: |
+          curl -fsS -o /dev/null http://127.0.0.1:8096/Users/Me -H "X-Emby-Token: $VIEWER_TOKEN"
+      # Code scanning rejects http:// locations and shows only the message, so the path becomes the
+      # location and the message carries the request and the attack.
+      - name: Prepare the report for code scanning
+        if: ${{ !cancelled() }}
+        run: |
+          # A random traceId sometimes holds digits that look like a card number (rule 10062).
+          jq 'def in_trace_id:
+              .locations[0].physicalLocation.region.snippet.text as $number
+              | (.webResponse.body.text // "") as $body
+              | ($number // "" | test("^[0-9]+$"))
+                and ($body | test("\"traceId\":\"[0-9a-f-]*" + $number))
+                and ($body | gsub("\"traceId\":\"[0-9a-f-]*\""; "") | contains($number) | not);
+            .runs[].results |= map(select((.ruleId == "10062" and in_trace_id) | not))
+            | .runs[].results[] |= (
+            .message.text = "\(.webRequest.method) \(.webRequest.target)\nAttack: \(.locations[0].properties.attack // "")\nEvidence: \(.locations[0].physicalLocation.region.snippet.text // "")\n\n\(.message.text)"
+            | .locations[].physicalLocation.artifactLocation.uri |= (sub("^https?://[^/]+/?"; "") | sub("[?#].*"; "") | if . == "" then "root" else . end)
+            | del(.webRequest, .webResponse))' "$RUNNER_TEMP/zap/zap.sarif.json" > "$RUNNER_TEMP/zap.sarif"
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: ${{ !cancelled() }}
+        with:
+          sarif_file: ${{ runner.temp }}/zap.sarif
+          category: zap
+      - name: Fail on high-risk alerts
+        run: |
+          # ZAP writes high risk as "error". The log is public, so it gives only the count.
+          high=$(jq '[.runs[].results[] | select(.level == "error")] | length' "$RUNNER_TEMP/zap.sarif")
+          echo "$high high-risk alerts. Details are in the repository's code scanning alerts."
+          test "$high" -eq 0

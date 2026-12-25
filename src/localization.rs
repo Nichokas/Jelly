@@ -1,5 +1,5 @@
 //! Default en-US/US catalogs from Jellyfin 12.4.0 (GPL-2.0, https://github.com/jellyfin/jellyfin).
-//! Captured after scripts/upstream.py setup via GET /Localization/{filename stem}
+//! Captured after tests/src/harness/upstream.rs setup via GET /Localization/{filename stem}
 //! with the PascalCase JSON profile. Only whitespace and JSON escaping changed.
 
 use crate::App;
