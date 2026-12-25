@@ -1,11 +1,14 @@
-//! Every `/Items` page of a small catalog, in both orders.
+//! Every `/Items` page of a small catalog, in both orders, and long lists of songs.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::harness::media::{fixture, link};
 use crate::harness::*;
 
 const MOVIES: usize = 7;
+/// More than one batch of a long answer.
+const SONGS: usize = 620;
 
 fn path(order: &str, start: Option<usize>, limit: Option<usize>) -> String {
     let mut path = format!("/Items?includeItemTypes=Movie&sortBy=SortName&sortOrder={order}");
@@ -17,7 +20,10 @@ fn path(order: &str, start: Option<usize>, limit: Option<usize>) -> String {
 
 pub fn run(directory: &Path) {
     let media = directory.join("media");
-    let (movie, _) = fixture(&media);
+    let (movie, song) = fixture(&media);
+    for number in 1..SONGS {
+        link(&song, media.join(format!("Long list/Song {number:03}.flac")));
+    }
     for number in 1..=MOVIES {
         link(&movie, media.join(format!("Catalog {number:02}.mp4")));
     }
@@ -44,6 +50,18 @@ pub fn run(directory: &Path) {
             assert_eq!(ids(&page), window.iter().skip(start).take(limit).cloned().collect::<Vec<_>>());
         }
     }
+
+    // Without a limit, or with a large one, clients get every item once and in order.
+    let songs = |query: &str| client.get(format!("/Items?recursive=true&includeItemTypes=Audio&{query}"));
+    for query in ["sortBy=SortName", "sortBy=Random", "sortBy=SortName&limit=5000", "fields=MediaSources"] {
+        let page = songs(query);
+        let distinct: BTreeSet<_> = page.items().iter().map(|row| row["Id"].str()).collect();
+        assert!(page["TotalRecordCount"] == SONGS && page["Items"].len() == SONGS, "{query}");
+        assert_eq!(distinct.len(), SONGS, "{query}");
+        assert_eq!(page.items().is_sorted_by_key(|row| row["Name"].str()), !query.contains("Random"), "{query}");
+    }
+    let page = songs("sortBy=SortName&startIndex=10&limit=600");
+    assert!(page["Items"].len() == 600 && page["TotalRecordCount"] == SONGS && page["StartIndex"] == 10);
 
     let values: Vec<_> = std::iter::once(None).chain((0..MOVIES + 2).map(Some)).collect();
     for order in ["Ascending", "Descending"] {

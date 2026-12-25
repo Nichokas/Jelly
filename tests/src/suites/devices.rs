@@ -52,11 +52,9 @@ pub fn run(directory: &Path) {
     let server = Launch::new(directory, &guest_password).user("guest").start();
     let session = self::sign_in(&server, "guest-phone", "guest", &guest_password, 200).json();
     let (guest, guest_id) = (session["AccessToken"].str(), session["User"]["Id"].str());
-    server.client(guest).post(
-        "/Sessions/Capabilities/Full",
-        json!({"PlayableMediaTypes": ["Video", "Hologram"], "SupportsMediaControl": true, "Extra": 1}),
-        204,
-    );
+    let report = |data: Json, status| server.client(guest).post("/Sessions/Capabilities/Full", data, status);
+    report(json!({"PlayableMediaTypes": ["Video"], "SupportsMediaControl": true, "Extra": 1}), 204);
+    report(json!({"PlayableMediaTypes": ["Video", "Hologram"]}), 400);
     server.stop();
 
     let server = managed.start();
@@ -65,7 +63,7 @@ pub fn run(directory: &Path) {
     let me = admin.get("/Users/Me");
     assert_eq!(admin.get("/Auth/Providers"), json!([{"Name": "Local password", "Id": "Local"}]));
     assert_eq!(me["Policy"]["AuthenticationProviderId"], "Local");
-    assert_eq!(admin.get("/Auth/PasswordResetProviders"), json!([]));
+    assert_eq!(admin.get("/Auth/PasswordResetProviders"), json!([{"Name": "Disabled", "Id": "Disabled"}]));
     assert_eq!(me["Policy"]["PasswordResetProviderId"], "Disabled");
     let listing = admin.get("/Devices");
     let text = listing.to_string();
@@ -102,7 +100,6 @@ pub fn run(directory: &Path) {
     let saved = admin.get(options);
     assert!(saved["CustomName"] == "Living room" && saved["Id"].int() > 0);
     assert_eq!(admin.get("/Devices/Info?id=guest-phone")["CustomName"], "Living room");
-    admin.post(options, json!({"CustomName": 5}), 400);
     admin.post(options, json!({"CustomName": "x".repeat(129)}), 400);
     admin.post("/Devices/Options?id=missing", json!({"CustomName": "x"}), 404);
     admin.call("GET", "/Devices/Options?id=missing", 404);

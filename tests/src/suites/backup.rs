@@ -83,7 +83,7 @@ pub fn run(directory: &Path) {
     let server = managed.start();
     let client = server.login("viewer", &password);
     assert_eq!(client.get(&uri), manifest);
-    let another = client.call("POST", CREATE, 200).json();
+    let another = client.post(CREATE, json!({}), 200).json();
     assert_ne!(another["Path"], manifest["Path"]);
     assert_eq!(client.get("/Backup"), [&another, &manifest]);
     write(path, "Incomplete snapshot");

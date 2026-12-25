@@ -52,10 +52,11 @@ fn conversion(client: &Client, path: &str, compatible: &str, original: &[u8]) {
     assert!(head.body.is_empty() && head.headers.media_type() == "audio/mpeg");
     let reply = client.fetch(&mp3);
     assert_eq!(reply.headers.media_type(), "audio/mpeg");
-    assert_eq!(reply.header("Cache-Control"), Some("no-store"));
+    assert_eq!(reply.header("Accept-Ranges"), Some("none"));
     let info = stream(&reply.body);
     assert!(info["codec_name"] == "mp3" && info["channels"] == 1 && info["sample_rate"] == "22050", "{info}");
-    assert_eq!(info["bit_rate"], "64000");
+    // audioBitRate wins over maxStreamingBitrate.
+    assert_eq!(info["bit_rate"], "128000");
     // A 1 s seek into the 2 s fixture should leave about one second of audio.
     let mut command = std::process::Command::new("ffmpeg");
     command.args(["-v", "error", "-i", "pipe:0", "-f", "s16le", "pipe:1"]);
@@ -77,8 +78,19 @@ fn conversion(client: &Client, path: &str, compatible: &str, original: &[u8]) {
             client.call("GET", format!("{url}&maxAudioSampleRate=24000"), 406);
         }
     }
+    // Home Assistant names no format. The default is MP3 at up to 128 kbit/s per channel.
+    let reply = client.fetch(format!("{path}?maxStreamingBitrate=140000000"));
+    let info = stream(&reply.body);
+    assert!(reply.headers.media_type() == "audio/mpeg" && info["codec_name"] == "mp3", "{info}");
+    let bitrate: i64 = info["bit_rate"].str().parse().unwrap();
+    assert!(bitrate <= 128_000 * info["channels"].int(), "{info}");
+    // Wholphin asks for AC-3 in Matroska when a receiver decodes it.
+    let reply = client.fetch(format!("{path}?container=mka&audioCodec=ac3&transcodingContainer=mka"));
+    assert_eq!(reply.headers.media_type(), "audio/x-matroska");
+    assert_eq!(stream(&reply.body)["codec_name"], "ac3");
+    let reply = client.fetch(format!("{path}?container=mp3&transcodingProtocol=hls"));
+    assert_eq!(reply.headers.media_type(), "application/vnd.apple.mpegurl");
     for option in [
-        "transcodingProtocol=hls",
         "audioCodec=unavailable",
         "maxStreamingBitrate=1000",
         "maxAudioChannels=0",
@@ -174,6 +186,13 @@ pub fn run(directory: &Path) {
     assert!(song["ArtistItems"][0]["Id"] == guest && song["AlbumArtists"][0]["Id"] == lead, "{song}");
     assert!(song["IndexNumber"] == 2 && song["ParentIndexNumber"] == 1, "{song}");
     assert!(song["ProductionYear"] == 2021 && song["Genres"] == ["Dream Pop"], "{song}");
+    assert_eq!(song["UserData"]["Key"], "Blue Sky-Light-0001-0002Noon");
+    // An album credits everyone who performs on it, and an undated song is of the year one.
+    let light_album = get(&format!("/Items/{album}"));
+    assert_eq!(light_album["Artists"], ["Blue Sky", "Guest"]);
+    assert_eq!(light_album["AlbumArtist"], "Blue Sky");
+    assert_eq!(light_album["ArtistItems"].col("Id"), [lead, guest]);
+    assert_eq!(light_album["UserData"]["Key"], "Blue Sky-Light");
     let genre = get("/MusicGenres/Dream%20Pop");
     assert!(genre["Type"] == "MusicGenre" && genre["Name"] == "Dream Pop", "{genre}");
 
@@ -295,6 +314,13 @@ pub fn run(directory: &Path) {
     // Audio tag years join NFO years; the theme song's year stays hidden.
     let years = get("/Years")["Items"].clone();
     assert_eq!(years.col("Name"), ["2004", "2021"]);
+    // A request by ID finds years and genres next to titles, in the order it names them.
+    let drama = get("/Genres/Drama")["Id"].str().to_string();
+    let named = [years[0]["Id"].str(), film, &drama];
+    let page = get(&format!("/Items?ids={}", named.join(",")));
+    assert!(page["Items"].col("Id") == named && page["TotalRecordCount"] == 3, "{page}");
+    assert_eq!(page["Items"].col("Type"), ["Year", "Movie", "Genre"]);
+    assert!(get(&format!("/Items?ids={drama}&includeItemTypes=Movie")).items().is_empty());
     // Jellyfin 12.4 details a year with more fields than its list row.
     let year = get("/Years/2021");
     assert!(year["Id"] == years[1]["Id"] && year["Name"] == "2021" && year["Type"] == "Year", "{year}");
@@ -323,7 +349,17 @@ pub fn run(directory: &Path) {
         assert!(!mix.is_empty() && mix.iter().all(|(name, id)| songs.get(name) == Some(id)), "{path} {mix:?}");
     }
 
-    remove(media.join("Two/c.flac"));
+    // `/Artists` lists who performs a track, `/Artists/AlbumArtists` who an album is filed under.
+    let (dusk, retagged) = (media.join("Two/c.flac"), directory.join("retagged.flac"));
+    let mut command = ffmpeg();
+    command.arg("-i").arg(&dusk).args(["-c", "copy", "-metadata", "album_artist=Ensemble"]);
+    crate::harness::run(command.arg(&retagged));
+    rename(retagged, &dusk);
+    client.refresh();
+    assert_eq!(names(&items("/Artists", "MusicArtist")), ["Blue Sky", "Cloud", "Guest"]);
+    assert_eq!(names(&items("/Artists/AlbumArtists", "MusicArtist")), ["Blue Sky", "Ensemble"]);
+
+    remove(dusk);
     client.refresh();
     assert_eq!(items("/Items?includeItemTypes=MusicAlbum", "MusicAlbum"), pick(&albums, &["Light"]));
     assert_eq!(names(&items("/Artists", "MusicArtist")), ["Blue Sky", "Guest"]);

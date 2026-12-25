@@ -229,7 +229,7 @@ fn replay(directory: &Path, strict: bool) -> Answers {
     let server = Launch::new(directory, &password).start();
     let client = server.login("viewer", &password);
     server.anonymous().call("GET", "/Shows/NextUp", 401);
-    client.call("GET", format!("/Shows/NextUp?userId={}", uuid::Uuid::new_v4().simple()), 404);
+    client.call("GET", format!("/Shows/NextUp?userId={}", uuid::Uuid::new_v4().simple()), 403);
     assert_eq!(client.get("/Shows/NextUp"), json!({"Items": [], "TotalRecordCount": 0, "StartIndex": 0}));
     let answers = scenario(
         &Api {

@@ -64,7 +64,7 @@ pub fn run(directory: &Path) {
     assert!(FILMS.iter().all(|(title, _)| !id(title).is_empty()));
     for path in ["/Movies/Recommendations", "/Shows/Upcoming"] {
         server.anonymous().call("GET", path, 401);
-        client.call("GET", format!("{path}?userId={}", random_id()), 404);
+        client.call("GET", format!("{path}?userId={}", random_id()), 403);
     }
     client.call("GET", "/Movies/Recommendations?itemLimit=-1", 400);
     assert_eq!(get("/Movies/Recommendations"), json!([]), "no history means no recommendations");
@@ -150,7 +150,7 @@ pub fn run(directory: &Path) {
     let (other, client) = (server.login("other", &password), server.client(&token));
     assert_eq!(other.get("/Movies/Recommendations"), json!([]));
     assert_ne!(client.get("/Movies/Recommendations"), json!([]));
-    other.call("GET", format!("/Movies/Recommendations?userId={user}"), 404);
+    other.call("GET", format!("/Movies/Recommendations?userId={user}"), 403);
     let upcoming = other.get("/Shows/Upcoming");
     assert_eq!(Json::from(upcoming["Items"].col("Name")), dated);
     assert!(!upcoming["Items"][1]["UserData"]["IsFavorite"].truthy());

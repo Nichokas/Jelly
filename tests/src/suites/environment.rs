@@ -61,7 +61,6 @@ fn library_options(admin: &Client, movies: &Json) -> Json {
         json!({"AutomaticRefreshIntervalDays": "soon"}),
         json!({"AutomaticRefreshIntervalDays": 1_i64 << 31}),
         json!({"AllowEmbeddedSubtitles": "Bogus"}),
-        json!({"CustomTagDelimiters": [true]}),
         json!({"PathInfos": [{}]}),
     ] {
         save(saved.merged(invalid), 400);

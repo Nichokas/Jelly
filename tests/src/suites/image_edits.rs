@@ -11,6 +11,13 @@ use crate::harness::media::{fixture, picture, png_size, poster};
 use crate::harness::*;
 use crate::json;
 
+/// Browsers name WebP. Clients that do not get another format.
+const ACCEPT: &str = "image/webp,*/*";
+
+fn fetch(client: &Client, path: impl AsRef<str>) -> Response {
+    client.request("GET", path).header("Accept", ACCEPT).expect(200)
+}
+
 fn upload(client: &Client, path: &str, image: impl Into<Vec<u8>>, media_type: &str, status: u16) {
     client.request("POST", path).header("Content-Type", media_type).body(image).expect(status);
 }
@@ -38,7 +45,7 @@ pub fn run(directory: &Path) {
     let black = draw("black.png", "black", "20x30");
     let wide = draw("wide.png", "gray", "8200x4");
     let password = secret();
-    let image = |client: &Client, path: &str| client.fetch(path).body;
+    let image = |client: &Client, path: &str| fetch(client, path).body;
 
     // A non-administrator manages only their own profile image and cannot edit items.
     let launch = Launch::new(directory, &password);
@@ -105,21 +112,21 @@ pub fn run(directory: &Path) {
     viewer.call("GET", "/UserImage", 404);
 
     upload(&viewer, "/UserImage", encoded, "image/png", 204);
-    let avatar = viewer.fetch("/UserImage");
+    let avatar = fetch(&viewer, "/UserImage");
     let etag = avatar.header("ETag").expect("an ETag");
     assert!(avatar.body == yellow && avatar.header("Content-Type") == Some("image/png"));
     // Jellyfin Web requests this alias without credentials. Only /UserImage is in OpenAPI.
     let alias = format!("/Users/{viewer_id}/Images/Primary?tag=test");
     let reply = server.anonymous().request("GET", alias).send().unwrap();
     assert!(reply.status == 200 && reply.body == yellow, "{}", reply.status);
-    let head = viewer.call("HEAD", of_user(&viewer_id), 200);
+    let head = viewer.request("HEAD", of_user(&viewer_id)).header("Accept", ACCEPT).expect(200);
     assert!(head.body.is_empty() && head.header("ETag") == Some(etag));
     assert_eq!(head.header("Content-Length"), Some(yellow.len().to_string().as_str()));
-    viewer.request("GET", "/UserImage").header("If-None-Match", etag).expect(304);
-    let jpeg = viewer.fetch("/UserImage?format=Jpg&maxWidth=15");
+    viewer.request("GET", "/UserImage").header("Accept", ACCEPT).header("If-None-Match", etag).expect(304);
+    let jpeg = fetch(&viewer, "/UserImage?format=Jpg&maxWidth=15");
     assert!(jpeg.header("Content-Type") == Some("image/jpeg") && jpeg.body.starts_with(b"\xff\xd8\xff"));
     upload(&viewer, &of_user(&dashed(&viewer_id)), &*red, "image/jpeg", 204);
-    let replaced = viewer.fetch("/UserImage");
+    let replaced = fetch(&viewer, "/UserImage");
     assert!(replaced.body == red && replaced.header("ETag") != Some(etag));
     viewer.call("DELETE", "/UserImage", 204);
     viewer.call("GET", "/UserImage", 404);
@@ -152,7 +159,7 @@ pub fn run(directory: &Path) {
     }
 
     // Replacing the primary image changes its tag, its variants and validators.
-    let before = admin.fetch(format!("{url}/Primary"));
+    let before = fetch(&admin, format!("{url}/Primary"));
     put("/Primary", format!("{}\n", STANDARD.encode(&red)).as_bytes(), "image/jpeg", 204);
     let infos = admin.get(&url);
     assert_eq!(infos.len(), 2);
@@ -163,7 +170,7 @@ pub fn run(directory: &Path) {
     let item = film(&admin);
     let tag = &item["ImageTags"]["Primary"];
     assert!(!tag.is_null() && tag != poster_tag);
-    let request = admin.request("GET", format!("{url}/Primary"));
+    let request = admin.request("GET", format!("{url}/Primary")).header("Accept", ACCEPT);
     let reply = request.header("If-None-Match", before.header("ETag").expect("an ETag")).expect(200);
     assert!(reply.body == red && reply.header("Content-Type") == Some("image/jpeg"));
     assert_eq!(reply.header("ETag"), Some(format!("\"{}\"", tag.str()).as_str()));
@@ -234,7 +241,7 @@ pub fn run(directory: &Path) {
     admin.call("DELETE", "/UserImage", 204);
     admin.call("DELETE", of_user(&viewer_id), 204);
     upload(&admin, &format!("{url}/Primary"), STANDARD.encode(&changed), "image/png", 204);
-    admin.fetch(format!("{url}/Primary"));
+    fetch(&admin, format!("{url}/Primary"));
     write(&local_backdrop, &green);
     admin.refresh();
 

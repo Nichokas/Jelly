@@ -196,8 +196,10 @@ pub fn run(directory: &Path) {
     login(&server, "alice", &alice_password, "tablet").call("POST", "/Sessions/Logout", 204);
     sign_in(&server, "laptop", "alice", &alice_password, 200);
     set_policy(json!({"PasswordResetProviderId": "Default"}), 400);
-    // Jellyfin Web saves an empty provider when GET /Auth/PasswordResetProviders lists none.
-    set_policy(json!({"PasswordResetProviderId": ""}), 204);
+    // Jellyfin Web saves the first provider listed, and Jellyfin 12.4 refuses an empty one.
+    let reset_providers = admin.get("/Auth/PasswordResetProviders");
+    set_policy(json!({"PasswordResetProviderId": ""}), 400);
+    set_policy(json!({"PasswordResetProviderId": reset_providers.only()["Id"]}), 204);
     assert_eq!(admin.get(&alice_path)["Policy"]["PasswordResetProviderId"], "Disabled");
     set_policy(json!({"MaxActiveSessions": 0, "BlockedTags": [], "EnableLiveTvAccess": false}), 204);
     set_policy(json!({"EnableContentDownloading": true, "IsHidden": false}), 204);
@@ -250,7 +252,7 @@ pub fn run(directory: &Path) {
         "AudioLanguagePreference": "eng", "SubtitleLanguagePreference": "spa"});
     alice.post("/Users/Configuration", wanted, 204);
     let configuration = me(&alice)["Configuration"].clone();
-    assert!(configuration["SubtitleMode"] == "Always" && configuration["OrderedViews"] == [view]);
+    assert!(configuration["SubtitleMode"] == "Always" && configuration["OrderedViews"] == [view.replace('-', "")]);
     assert_eq!(configuration["CastReceiverId"], "F007D354");
     assert_eq!(configuration["AudioLanguagePreference"], "eng");
     assert_eq!(configuration["SubtitleLanguagePreference"], "spa");
@@ -305,13 +307,13 @@ pub fn run(directory: &Path) {
     assert_eq!(left, 0);
     drop(db);
 
-    // No reset provider exists, and the forgot-password flow says so.
+    // No password can be reset, and the forgot-password flow says so.
     let forgot = guest.post("/Users/ForgotPassword", json!({"EnteredUsername": "alicia"}), 200).json();
     assert_eq!(forgot["Action"], "ContactAdmin");
     guest.post("/Users/ForgotPassword", json!({}), 400);
     let pin = guest.post("/Users/ForgotPassword/Pin", json!({"Pin": "1234"}), 200).json();
     assert_eq!(pin, json!({"Success": false, "UsersReset": []}));
-    assert_eq!(admin.get("/Auth/PasswordResetProviders"), json!([]));
+    assert_eq!(admin.get("/Auth/PasswordResetProviders"), reset_providers);
     let last_login = me(&alice)["LastLoginDate"].clone();
     let dumped = admin.get("/Users").to_string();
     for secret in
