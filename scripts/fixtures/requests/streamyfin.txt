@@ -1,0 +1,210 @@
+# Streamyfin (React Native, @jellyfin/sdk 1.0.2, axios)
+# Source: github.com/streamyfin/streamyfin 8064a5b. The SDK repeats array parameters and signs in with Token=""
+headers={'Accept': 'application/json, text/plain, */*', 'User-Agent': 'okhttp/4.12.0', 'Accept-Language': 'en-US', 'Authorization': 'MediaBrowser Client="Streamyfin", Device="Pixel%209", DeviceId="5d2f1c3a-streamyfin-0001", Version="0.60.0", Token=""'}
+# providers/JellyfinProvider.tsx
+GET /System/Info/Public
+GET /Branding/Configuration
+# utils/jellyfin/quickConnect.ts:7
+GET /QuickConnect/Enabled
+# hooks/useQuickConnect.ts:108
+POST /QuickConnect/Initiate  save={"qc": "Secret"}
+GET /QuickConnect/Connect?Secret=@{saved|qc}
+POST /Users/AuthenticateByName  body={"Username": "viewer", "Pw": "diff-password"}  save={"token": "AccessToken"}
+headers={'Accept': 'application/json, text/plain, */*', 'User-Agent': 'okhttp/4.12.0', 'Accept-Language': 'en-US', 'Authorization': 'MediaBrowser Client="Streamyfin", Device="Pixel%209", DeviceId="5d2f1c3a-streamyfin-0001", Version="0.60.0", Token="@{saved|token}"'}
+GET /Users/Me
+GET /UserViews?userId=@{User|viewer}
+# hooks/useMediaPreferences.ts:137
+GET /Localization/Cultures
+# app/_layout.tsx:217
+GET /Sessions?activeWithinSeconds=360
+# hooks/useMenuLinks.ts:20
+GET /web/config.json
+# providers/WebSocketProvider.tsx:499
+POST /Sessions/Capabilities/Full  body={"PlayableMediaTypes": ["Audio", "Video"], "SupportedCommands": ["Play", "DisplayMessage", "SetRepeatMode", "SetShuffleQueue"], "SupportsMediaControl": true, "SupportsPersistentIdentifier": true, "AppStoreUrl": "https://apps.apple.com/us/app/streamyfin/id6593660679", "IconUrl": "https://raw.githubusercontent.com/streamyfin/streamyfin/refs/heads/develop/assets/images/icon.png"}
+
+# Home: components/home/Home.tsx:198-417, HomeHeroCarousel.tsx:367-404, Home.tv.tsx
+GET /Items/Latest?userId=@{User|viewer}&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=Path&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Thumb&limit=20
+GET /Items/Latest?userId=@{User|viewer}&parentId=@{CollectionFolder|TV Shows}&fields=PrimaryImageAspectRatio&fields=Path&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Thumb&limit=20
+GET /Items/Latest?userId=@{User|viewer}&parentId=@{CollectionFolder|Music}&fields=PrimaryImageAspectRatio&fields=Path&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Thumb&limit=20
+GET /UserItems/Resume?userId=@{User|viewer}&startIndex=0&limit=20&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Thumb&includeItemTypes=Movie&includeItemTypes=Episode
+GET /Shows/NextUp?userId=@{User|viewer}&startIndex=0&limit=20&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Thumb&enableResumable=false
+GET /Items/Suggestions?userId=@{User|viewer}&mediaType=Video&type=Movie&startIndex=0&limit=10
+GET /Items/Latest?userId=@{User|viewer}&fields=Overview&includeItemTypes=Movie&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Thumb&enableImageTypes=Logo&limit=10&groupItems=false
+GET /Items/Latest?userId=@{User|viewer}&fields=Overview&includeItemTypes=Series&includeItemTypes=Season&includeItemTypes=Episode&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Thumb&enableImageTypes=Logo&limit=10&groupItems=true
+# utils/upcomingEpisodes.ts:17
+GET /Shows/Upcoming?userId=@{User|viewer}&limit=20&fields=AirTime&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Thumb
+
+# Library: app/(auth)/(tabs)/(libraries)/[libraryId].tsx:622, utils/library/libraryItemsQuery.ts:97
+GET /Items/@{CollectionFolder|Movies}?userId=@{User|viewer}
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=Default&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=CommunityRating&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=CriticRating&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=DateCreated&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=DatePlayed&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=PlayCount&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=ProductionYear&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=Runtime&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=OfficialRating&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=PremiereDate&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=StartDate&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=AirTime&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=Studio&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=IndexNumber&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=Random&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|TV Shows}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Series&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|TV Shows}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Series&sortBy=DateLastContentAdded&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|TV Shows}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Series&sortBy=DatePlayed&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|TV Shows}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Series&sortBy=PremiereDate&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|TV Shows}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Series&sortBy=Studio&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&filters=IsFavoriteOrLikes&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&filters=IsUnplayed&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&filters=IsPlayed&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&filters=Likes&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&filters=IsResumable&filters=IsUnplayed&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&genres=Drama&genres=Comedy&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&officialRatings=PG&officialRatings=G&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&tags=Rain&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&years=2024&years=2020&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb&nameStartsWithOrGreater=R
+GET /Items?userId=@{User|viewer}&startIndex=36&limit=36&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Movies}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Movie&sortBy=SortName&sortBy=SortName&sortBy=ProductionYear&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb
+# hooks/useQueryFilterOptions.ts:16
+GET /Items/Filters?userId=@{User|viewer}&parentId=@{CollectionFolder|Movies}
+# utils/jellyfin/languageFilters.ts:72
+GET /Items/Filters2?userId=@{User|viewer}&parentId=@{CollectionFolder|Movies}&includeItemTypes=Movie
+# utils/library/officialRatings.ts:21
+GET /Items/Filters?userId=@{User|viewer}&parentId=@{CollectionFolder|Movies}&includeItemTypes=Movie
+# hooks/useLibraryTabs.ts:60
+GET /Items?userId=@{User|viewer}&limit=1&recursive=true&parentId=@{CollectionFolder|Movies}&includeItemTypes=Movie&enableUserData=false&enableTotalRecordCount=true&enableImages=false
+# hooks/useLibraryTabs.ts:60
+GET /Items?userId=@{User|viewer}&limit=1&recursive=true&parentId=@{CollectionFolder|TV Shows}&includeItemTypes=Series&enableUserData=false&enableTotalRecordCount=true&enableImages=false
+# hooks/useLibraryTabs.ts:60
+GET /Items?userId=@{User|viewer}&limit=1&recursive=true&parentId=@{CollectionFolder|Movies}&includeItemTypes=BoxSet&enableUserData=false&enableTotalRecordCount=true&enableImages=false
+# hooks/useLibraryTabs.ts:60
+GET /Items?userId=@{User|viewer}&limit=1&recursive=true&parentId=@{CollectionFolder|Movies}&includeItemTypes=Playlist&enableUserData=false&enableTotalRecordCount=true&enableImages=false
+# components/library/LibraryItemCard.tsx:122
+GET /Items?userId=@{User|viewer}&limit=0&recursive=true&parentId=@{CollectionFolder|Movies}&includeItemTypes=Movie
+# collections/[collectionId].tsx:156
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=18&recursive=false&sortOrder=Ascending&parentId=@{BoxSet|River Box}&fields=ItemCounts&fields=PrimaryImageAspectRatio&fields=CanDelete&fields=MediaSourceCount&sortBy=PremiereDate
+
+# Details: hooks/useItemQuery.ts:60, useItemPeopleQuery.ts:22, useItemCollections.ts:40, useSimilarItems.ts:30, components/series/*
+GET /Items/@{Movie|Alpha River}?userId=@{User|viewer}
+GET /Items/@{Movie|The Delta Tracks}?userId=@{User|viewer}
+GET /Items/@{Series|The Pilots}?userId=@{User|viewer}
+GET /Items/@{Season|Season 1|The Pilots}?userId=@{User|viewer}
+GET /Items/@{Episode|Pilot}?userId=@{User|viewer}
+GET /Items/@{Person|Alex Doe}?userId=@{User|viewer}
+GET /Items/@{MusicAlbum|Example Album}?userId=@{User|viewer}
+GET /Items/@{MusicArtist|Example Artist}?userId=@{User|viewer}
+GET /Items/@{Playlist|Mixed List}?userId=@{User|viewer}
+GET /Items/@{BoxSet|River Box}?userId=@{User|viewer}
+GET /Items?userId=@{User|viewer}&ids=@{Movie|Alpha River}
+GET /Items?userId=@{User|viewer}&fields=People&ids=@{Movie|Alpha River}
+GET /Items/@{Movie|Alpha River}/Similar?userId=@{User|viewer}&limit=10
+GET /Items?userId=@{User|viewer}&ids=@{Series|The Pilots}
+GET /Items?userId=@{User|viewer}&fields=People&ids=@{Series|The Pilots}
+GET /Items/@{Series|The Pilots}/Similar?userId=@{User|viewer}&limit=10
+GET /Items?userId=@{User|viewer}&ids=@{Episode|Pilot}
+GET /Items?userId=@{User|viewer}&fields=People&ids=@{Episode|Pilot}
+GET /Items/@{Episode|Pilot}/Similar?userId=@{User|viewer}&limit=10
+GET /Items/@{Movie|Alpha River}/Collections?userId=@{User|viewer}&fields=PrimaryImageAspectRatio
+GET /Shows/@{Series|The Pilots}/Seasons?userId=@{User|viewer}&fields=ItemCounts&fields=PrimaryImageAspectRatio&fields=CanDelete&fields=MediaSourceCount
+GET /Shows/@{Series|The Pilots}/Episodes?userId=@{User|viewer}&fields=MediaSources&fields=MediaStreams&fields=Overview&fields=Trickplay&seasonId=@{Season|Season 1|The Pilots}&enableUserData=true
+GET /Shows/@{Series|The Pilots}/Episodes?userId=@{User|viewer}&fields=MediaSources&fields=MediaStreams&fields=Overview&fields=Trickplay&enableUserData=true
+# hooks/usePlaybackManager.ts:160
+GET /Shows/@{Series|The Pilots}/Episodes?fields=MediaSources&fields=MediaStreams&fields=ParentId&adjacentTo=@{Episode|Second Pilot}&limit=3
+GET /Shows/NextUp?userId=@{User|viewer}&limit=10&fields=MediaSourceCount&seriesId=@{Series|The Pilots}
+# components/series/NextItemButton.tsx:38
+GET /Items?startIndex=1&limit=1&parentId=@{Season|Season 1|The Pilots}
+GET /Shows/@{Series|The Pilots}/Episodes?userId=@{User|viewer}&isMissing=false
+# persons/[personId].tsx:60
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=20&recursive=true&sortOrder=Descending&sortOrder=Descending&sortOrder=Ascending&fields=ParentId&fields=PrimaryImageAspectRatio&fields=ParentId&fields=PrimaryImageAspectRatio&includeItemTypes=Movie&includeItemTypes=Series&sortBy=PremiereDate&sortBy=ProductionYear&sortBy=SortName&personIds=@{Person|Alex Doe}&collapseBoxSetItems=false
+# components/MoreMoviesWithActor.tsx:31 sends an empty id for a movie without a series
+GET /Items?userId=@{User|viewer}&excludeItemIds=&excludeItemIds=@{Movie|Alpha River}&limit=20&recursive=true&sortOrder=Descending&fields=ParentId&fields=PrimaryImageAspectRatio&includeItemTypes=Movie&includeItemTypes=Series&sortBy=PremiereDate&personIds=@{Person|Alex Doe}&collapseBoxSetItems=false
+GET /Items/@{Series|The Pilots}/ThemeSongs?userId=@{User|viewer}&inheritFromParent=true
+
+# Search: app/(auth)/(tabs)/(search)/index.tsx:174, utils/jellyfin/search.ts:100-174
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=river&fields=DateCreated&includeItemTypes=Movie
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=river&fields=DateCreated&includeItemTypes=Series
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=river&fields=DateCreated&includeItemTypes=Episode
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=river&fields=DateCreated&includeItemTypes=BoxSet
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=river&fields=DateCreated&includeItemTypes=MusicArtist
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=river&fields=DateCreated&includeItemTypes=MusicAlbum
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=river&fields=DateCreated&includeItemTypes=Audio
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=river&fields=DateCreated&includeItemTypes=Playlist
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=pilot&fields=DateCreated&includeItemTypes=Movie
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=pilot&fields=DateCreated&includeItemTypes=Series
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=pilot&fields=DateCreated&includeItemTypes=Episode
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=pilot&fields=DateCreated&includeItemTypes=BoxSet
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=pilot&fields=DateCreated&includeItemTypes=MusicArtist
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=pilot&fields=DateCreated&includeItemTypes=MusicAlbum
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=pilot&fields=DateCreated&includeItemTypes=Audio
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&searchTerm=pilot&fields=DateCreated&includeItemTypes=Playlist
+GET /Persons?limit=10&searchTerm=doe&fields=DateCreated&excludePersonTypes=Artist&excludePersonTypes=AlbumArtist&excludePersonTypes=Composer&excludePersonTypes=Conductor&excludePersonTypes=Lyricist&userId=@{User|viewer}
+GET /Studios?limit=10&searchTerm=example&fields=DateCreated&includeItemTypes=Movie&includeItemTypes=Series&userId=@{User|viewer}&enableTotalRecordCount=false
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=20&recursive=true&sortOrder=Ascending&fields=PrimaryImageAspectRatio&includeItemTypes=Movie&includeItemTypes=Series&sortBy=SortName&collapseBoxSetItems=false&studioIds=@{Studio|Example Studios}
+
+# Favourites: components/home/Favorites.tsx:53
+GET /Items?userId=@{User|viewer}&excludeLocationTypes=Virtual&startIndex=0&limit=20&recursive=true&sortOrder=Ascending&fields=PrimaryImageAspectRatio&includeItemTypes=Series&filters=IsFavorite&sortBy=SeriesSortName&sortBy=SortName&collapseBoxSetItems=false&enableTotalRecordCount=false
+GET /Items?userId=@{User|viewer}&excludeLocationTypes=Virtual&startIndex=0&limit=20&recursive=true&sortOrder=Ascending&fields=PrimaryImageAspectRatio&includeItemTypes=Movie&filters=IsFavorite&sortBy=SeriesSortName&sortBy=SortName&collapseBoxSetItems=false&enableTotalRecordCount=false
+GET /Items?userId=@{User|viewer}&excludeLocationTypes=Virtual&startIndex=0&limit=20&recursive=true&sortOrder=Ascending&fields=PrimaryImageAspectRatio&includeItemTypes=Episode&filters=IsFavorite&sortBy=SeriesSortName&sortBy=SortName&collapseBoxSetItems=false&enableTotalRecordCount=false
+GET /Items?userId=@{User|viewer}&excludeLocationTypes=Virtual&startIndex=0&limit=20&recursive=true&sortOrder=Ascending&fields=PrimaryImageAspectRatio&includeItemTypes=Video&filters=IsFavorite&sortBy=SeriesSortName&sortBy=SortName&collapseBoxSetItems=false&enableTotalRecordCount=false
+GET /Items?userId=@{User|viewer}&excludeLocationTypes=Virtual&startIndex=0&limit=20&recursive=true&sortOrder=Ascending&fields=PrimaryImageAspectRatio&includeItemTypes=BoxSet&filters=IsFavorite&sortBy=SeriesSortName&sortBy=SortName&collapseBoxSetItems=false&enableTotalRecordCount=false
+GET /Items?userId=@{User|viewer}&excludeLocationTypes=Virtual&startIndex=0&limit=20&recursive=true&sortOrder=Ascending&fields=PrimaryImageAspectRatio&includeItemTypes=Playlist&filters=IsFavorite&sortBy=SeriesSortName&sortBy=SortName&collapseBoxSetItems=false&enableTotalRecordCount=false
+GET /Items?userId=@{User|viewer}&excludeLocationTypes=Virtual&startIndex=0&limit=20&recursive=true&sortOrder=Ascending&fields=PrimaryImageAspectRatio&includeItemTypes=MusicArtist&filters=IsFavorite&sortBy=SeriesSortName&sortBy=SortName&collapseBoxSetItems=false&enableTotalRecordCount=false
+
+# Music: (libraries)/music/[libraryId]/*.tsx, music/album, music/artist, music/playlist
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=40&recursive=true&sortOrder=Ascending&parentId=@{CollectionFolder|Music}&includeItemTypes=MusicAlbum&sortBy=SortName
+GET /Artists?startIndex=0&limit=40&parentId=@{CollectionFolder|Music}&fields=PrimaryImageAspectRatio&fields=SortName&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb&userId=@{User|viewer}&sortBy=SortName&sortOrder=Ascending
+GET /Items?userId=@{User|viewer}&startIndex=0&limit=40&recursive=true&sortOrder=Ascending&includeItemTypes=Playlist&mediaTypes=Audio&sortBy=SortName
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Music}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Audio&filters=IsPlayed&sortBy=DatePlayed&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb&enableTotalRecordCount=false
+GET /Items?userId=@{User|viewer}&limit=10&recursive=true&sortOrder=Descending&parentId=@{CollectionFolder|Music}&fields=PrimaryImageAspectRatio&fields=SortName&includeItemTypes=Audio&filters=IsPlayed&sortBy=PlayCount&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Backdrop&enableImageTypes=Banner&enableImageTypes=Thumb&enableTotalRecordCount=false
+GET /Items?userId=@{User|viewer}&sortOrder=Ascending&parentId=@{MusicAlbum|Example Album}&sortBy=IndexNumber
+GET /Items?userId=@{User|viewer}&recursive=true&sortOrder=Descending&sortOrder=Ascending&includeItemTypes=MusicAlbum&sortBy=ProductionYear&sortBy=SortName&artistIds=@{MusicArtist|Example Artist}
+GET /Items?userId=@{User|viewer}&parentId=@{Playlist|Mixed List}
+GET /Items?userId=@{User|viewer}&parentId=@{Playlist|Mixed List}&fields=MediaSources
+
+# Images: utils/jellyfin/image/itemImageUrl.ts, loaded by expo-image without credentials
+GET /Items/@{Movie|Alpha River}/Images/Primary?fillHeight=400&fillWidth=300&quality=90&tag=0123456789abcdef0123456789abcdef  headers={'Authorization': None, 'Accept': None}
+GET /Items/@{Movie|Alpha River}/Images/Backdrop?fillHeight=400&fillWidth=300&quality=90&tag=0123456789abcdef0123456789abcdef  headers={'Authorization': None, 'Accept': None}
+GET /Items/@{Movie|Alpha River}/Images/Logo?fillHeight=400&fillWidth=300&quality=90&tag=0123456789abcdef0123456789abcdef  headers={'Authorization': None, 'Accept': None}
+GET /Items/@{Series|The Pilots}/Images/Primary?fillHeight=400&fillWidth=300&quality=90&tag=0123456789abcdef0123456789abcdef  headers={'Authorization': None, 'Accept': None}
+GET /Items/@{Episode|Pilot}/Images/Primary?fillHeight=400&fillWidth=300&quality=90&tag=0123456789abcdef0123456789abcdef  headers={'Authorization': None, 'Accept': None}
+
+# Playback: utils/jellyfin/media/getStreamUrl.ts:87-465, utils/profiles/native.ts, utils/profiles/trackplayer.ts
+let mpv={"Name": "1. MPV", "MaxStaticBitrate": 999999999, "MaxStreamingBitrate": 999999999, "CodecProfiles": [{"Type": "Video", "Codec": "h264,mpeg4,divx,xvid,wmv,vc1,vp8,vp9"}, {"Type": "Video", "Codec": "hevc,h265", "Conditions": [{"Condition": "LessThanEqual", "Property": "VideoLevel", "Value": "153", "IsRequired": false}, {"Condition": "NotEquals", "Property": "VideoRangeType", "Value": "DOVI", "IsRequired": true}]}, {"Type": "Audio", "Codec": "aac,ac3,eac3,mp3,flac,vorbis,opus,pcm"}], "DirectPlayProfiles": [{"Type": "Video", "Container": "mp4,mkv,avi,mov,flv,ts,m2ts,webm,ogv,3gp,hls", "VideoCodec": "h264,hevc,mpeg4,divx,xvid,wmv,vc1,vp8,vp9,avi,mpeg,mpeg2video", "AudioCodec": "aac,mp3,flac,opus,vorbis,ac3,eac3,dts,truehd,wma"}, {"Type": "Audio", "Container": "mp3,m4a,aac,ogg,flac,wav,webm,mka", "AudioCodec": "mp3,aac,flac,vorbis,opus,pcm"}], "TranscodingProfiles": [{"Type": "Video", "Context": "Streaming", "Protocol": "hls", "Container": "ts", "VideoCodec": "h264,hevc", "AudioCodec": "aac,mp3,ac3,dts", "MaxAudioChannels": "6"}, {"Type": "Audio", "Context": "Streaming", "Protocol": "http", "Container": "mp3", "AudioCodec": "mp3", "MaxAudioChannels": "2"}], "SubtitleProfiles": [{"Format": "dvdsub", "Method": "Embed"}, {"Format": "dvdsub", "Method": "Encode"}, {"Format": "idx", "Method": "Embed"}, {"Format": "idx", "Method": "Encode"}, {"Format": "pgs", "Method": "Embed"}, {"Format": "pgs", "Method": "Encode"}, {"Format": "pgssub", "Method": "Embed"}, {"Format": "pgssub", "Method": "Encode"}, {"Format": "teletext", "Method": "Embed"}, {"Format": "teletext", "Method": "Encode"}, {"Format": "vobsub", "Method": "Embed"}, {"Format": "vobsub", "Method": "Encode"}, {"Format": "xsub", "Method": "Embed"}, {"Format": "xsub", "Method": "Encode"}, {"Format": "webvtt", "Method": "Embed"}, {"Format": "vtt", "Method": "Embed"}, {"Format": "vtt", "Method": "External"}, {"Format": "srt", "Method": "Embed"}, {"Format": "srt", "Method": "External"}, {"Format": "subrip", "Method": "Embed"}, {"Format": "subrip", "Method": "External"}, {"Format": "ttml", "Method": "Embed"}, {"Format": "ttml", "Method": "External"}, {"Format": "ass", "Method": "Embed"}, {"Format": "ass", "Method": "External"}, {"Format": "ssa", "Method": "Embed"}, {"Format": "ssa", "Method": "External"}, {"Format": "microdvd", "Method": "Embed"}, {"Format": "microdvd", "Method": "External"}, {"Format": "mov_text", "Method": "Embed"}, {"Format": "mov_text", "Method": "External"}, {"Format": "mpl2", "Method": "Embed"}, {"Format": "mpl2", "Method": "External"}, {"Format": "pjs", "Method": "Embed"}, {"Format": "pjs", "Method": "External"}, {"Format": "realtext", "Method": "Embed"}, {"Format": "realtext", "Method": "External"}, {"Format": "scc", "Method": "Embed"}, {"Format": "scc", "Method": "External"}, {"Format": "smi", "Method": "Embed"}, {"Format": "smi", "Method": "External"}, {"Format": "stl", "Method": "Embed"}, {"Format": "stl", "Method": "External"}, {"Format": "sub", "Method": "Embed"}, {"Format": "sub", "Method": "External"}, {"Format": "subviewer", "Method": "Embed"}, {"Format": "subviewer", "Method": "External"}, {"Format": "text", "Method": "Embed"}, {"Format": "text", "Method": "External"}, {"Format": "vplayer", "Method": "Embed"}, {"Format": "vplayer", "Method": "External"}]}
+let track={"Name": "Track Player", "MaxStaticBitrate": 320000000, "MaxStreamingBitrate": 320000000, "CodecProfiles": [{"Type": "Audio", "Codec": "aac,ac3,eac3,mp3,flac,vorbis,opus,pcm"}], "DirectPlayProfiles": [{"Type": "Audio", "Container": "mp3,m4a,aac,ogg,flac,wav,webm,mka", "AudioCodec": "mp3,aac,flac,vorbis,opus,pcm"}], "TranscodingProfiles": [{"Type": "Audio", "Context": "Streaming", "Protocol": "http", "Container": "mp3", "AudioCodec": "mp3", "MaxAudioChannels": "2"}], "SubtitleProfiles": []}
+POST /Items/@{Movie|The Delta Tracks}/PlaybackInfo  body={"UserId": "@{User|viewer}", "DeviceProfile": "$mpv", "SubtitleStreamIndex": -1, "StartTimeTicks": 0, "isPlayback": true, "AutoOpenLiveStream": true, "AudioStreamIndex": 1, "MediaSourceId": "@{Movie|The Delta Tracks}"}  save={"ps": "PlaySessionId", "ms": "MediaSources.0.Id", "sub": "MediaSources.0.MediaStreams.4.DeliveryUrl"}
+POST /Items/@{Movie|Alpha River}/PlaybackInfo  body={"UserId": "@{User|viewer}", "DeviceProfile": "$mpv", "SubtitleStreamIndex": 0, "StartTimeTicks": 0, "isPlayback": true, "AutoOpenLiveStream": true, "AudioStreamIndex": 1, "MediaSourceId": "@{Movie|Alpha River}"}
+POST /Items/@{Episode|Pilot}/PlaybackInfo  body={"UserId": "@{User|viewer}", "DeviceProfile": "$mpv", "StartTimeTicks": 0, "isPlayback": true, "AutoOpenLiveStream": true}
+POST /Items/@{Movie|Versions (2019) or Movie|Versions|Versions (2019) - 1080p HDR.mkv}/PlaybackInfo  body={"UserId": "@{User|viewer}", "DeviceProfile": "$mpv", "StartTimeTicks": 0, "isPlayback": true, "AutoOpenLiveStream": true}
+POST /Items/@{Movie|The Delta Tracks}/PlaybackInfo  body={"UserId": "@{User|viewer}", "DeviceProfile": "$mpv", "SubtitleStreamIndex": 4, "StartTimeTicks": 0, "isPlayback": true, "AutoOpenLiveStream": true, "MaxStreamingBitrate": 1000000, "AudioStreamIndex": 2, "MediaSourceId": "@{Movie|The Delta Tracks}"}  save={"hls": "MediaSources.0.TranscodingUrl"}
+GET @{saved|hls}  headers={'Authorization': None, 'Accept': None}
+# utils/jellyfin/media/getPlaybackUrl.ts:17
+GET /Items/@{Movie|The Delta Tracks}/PlaybackInfo?userId=@{User|viewer}
+GET /Videos/@{Movie|The Delta Tracks}/stream?static=true&container=mkv&mediaSourceId=@{saved|ms}&subtitleStreamIndex=-1&audioStreamIndex=1&deviceId=5d2f1c3a-streamyfin-0001&ApiKey=@{saved|token}&startTimeTicks=0&maxStreamingBitrate=&userId=@{User|viewer}&playSessionId=@{saved|ps}  headers={'Authorization': None, 'Accept': None}
+GET /Videos/@{Movie|Alpha River}/@{Movie|Alpha River}/Subtitles/0/0/Stream.srt?ApiKey=@{saved|token}  headers={'Authorization': None, 'Accept': None}
+POST /Items/@{Audio|First Song}/PlaybackInfo  body={"UserId": "@{User|viewer}", "DeviceProfile": "$track", "StartTimeTicks": 0, "isPlayback": true, "AutoOpenLiveStream": true}
+GET /Audio/@{Audio|First Song}/stream?static=true&container=flac&mediaSourceId=@{Audio|First Song}&deviceId=5d2f1c3a-streamyfin-0001&ApiKey=@{saved|token}&userId=@{User|viewer}  headers={'Authorization': None, 'Accept': None}
+# utils/segments.ts:123
+GET /MediaSegments/@{Episode|Pilot}?includeSegmentTypes=Intro&includeSegmentTypes=Outro&includeSegmentTypes=Recap&includeSegmentTypes=Commercial&includeSegmentTypes=Preview
+GET /Videos/@{Episode|Pilot}/Trickplay/320/0.jpg?ApiKey=@{saved|token}  headers={'Authorization': None, 'Accept': None}
+GET /Items/@{Movie|The Delta Tracks}/Download
+POST /Sessions/Playing  body={"ItemId": "@{Movie|The Delta Tracks}", "AudioStreamIndex": 1, "SubtitleStreamIndex": -1, "MediaSourceId": "@{Movie|The Delta Tracks}", "PositionTicks": 0, "IsPaused": false, "PlayMethod": "DirectPlay", "PlaySessionId": "@{saved|ps}", "IsMuted": false, "CanSeek": true, "RepeatMode": "RepeatNone", "PlaybackOrder": "Default"}
+POST /Sessions/Playing/Progress  body={"ItemId": "@{Movie|The Delta Tracks}", "AudioStreamIndex": 1, "SubtitleStreamIndex": -1, "MediaSourceId": "@{Movie|The Delta Tracks}", "PositionTicks": 15000000, "IsPaused": false, "PlayMethod": "DirectPlay", "PlaySessionId": "@{saved|ps}", "IsMuted": false, "CanSeek": true, "RepeatMode": "RepeatNone", "PlaybackOrder": "Default"}
+POST /Sessions/Playing/Stopped  body={"ItemId": "@{Movie|The Delta Tracks}", "MediaSourceId": "@{Movie|The Delta Tracks}", "PositionTicks": 20000000, "PlaySessionId": "@{saved|ps}"}
+
+# Marks and playlists: hooks/usePlaybackManager.ts:408, hooks/usePlaylistMutations.ts
+POST /UserPlayedItems/@{Episode|Pilot}?userId=@{User|viewer}
+DELETE /UserPlayedItems/@{Episode|Pilot}?userId=@{User|viewer}
+POST /UserFavoriteItems/@{Movie|Alpha River}?userId=@{User|viewer}
+DELETE /UserFavoriteItems/@{Movie|Alpha River}?userId=@{User|viewer}
+POST /Playlists  body={"Name": "Streamyfin mix", "Ids": ["@{Audio|First Song}"], "UserId": "@{User|viewer}", "MediaType": "Audio"}  save={"pl": "Id"}
+POST /Playlists/@{saved|pl}/Items?ids=@{Audio|Finale}&ids=@{Audio|Second Song}&userId=@{User|viewer}
+GET /Playlists/@{saved|pl}/Items?userId=@{User|viewer}&enableImages=false&enableUserData=false  save={"entry": "Items.1.PlaylistItemId"}
+DELETE /Playlists/@{saved|pl}/Items?entryIds=@{saved|entry}
+DELETE /Items/@{saved|pl}
+
+# Live TV
+GET /LiveTv/Channels?startIndex=0&userId=@{User|viewer}&limit=500&enableImageTypes=Primary&enableUserData=false&enableFavoriteSorting=true&addCurrentProgram=false
+GET /LiveTv/Programs/Recommended?userId=@{User|viewer}&limit=24&isAiring=true&imageTypeLimit=1&enableImageTypes=Primary&enableImageTypes=Thumb&enableImageTypes=Backdrop&fields=ChannelInfo&fields=PrimaryImageAspectRatio&enableTotalRecordCount=false

@@ -111,7 +111,7 @@ def smoke(page, origin, password, playlist, collection):
     page.wait_for_url('**/#/search*')
     page.locator('input:visible').first.fill('ilo')
     page.get_by_text('Episodes', exact=True).filter(visible=True).first.wait_for()
-    page.get_by_text('S1:E1 - Pilot', exact=True).filter(visible=True).first.wait_for()
+    page.get_by_text('S1:E1 - S01E01 - Pilot', exact=True).filter(visible=True).first.wait_for()
     page.goto(origin + '/web/', wait_until='domcontentloaded')
     page.get_by_text('Movies', exact=True).filter(visible=True).first.click()
     page.wait_for_url('**/#/movies?*')
@@ -126,7 +126,7 @@ def smoke(page, origin, password, playlist, collection):
     page.get_by_text('Featurette', exact=True).filter(visible=True).first.wait_for()
     page.get_by_role('button', name=re.compile('trailer', re.I)).first.wait_for()
     print('PASS: movie details showed a local featurette and a trailer button')
-    page.get_by_label('Subtitles', exact=True).filter(visible=True).first.select_option('1')
+    page.get_by_label('Subtitles', exact=True).filter(visible=True).first.select_option('0')
     movie = play(page, page.locator('.mainDetailButtons'), 'El jardín')
     page.wait_for_function('''() => Array.from(document.querySelectorAll('video')).some(video =>
         Array.from(video.textTracks).some(track =>

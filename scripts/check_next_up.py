@@ -208,7 +208,7 @@ def run(check, directory, strict=True):
                           status=204 if path.startswith('/Users/Configuration') else 200)
 
         check.request(address, '/Shows/NextUp', status=401)
-        get('/Shows/NextUp?userId=' + secrets.token_hex(16), status=404)
+        get('/Shows/NextUp?userId=' + secrets.token_hex(16), status=403)
         assert get('/Shows/NextUp') == {'Items': [], 'TotalRecordCount': 0, 'StartIndex': 0}
         answers = scenario(get, post, TV)
         if strict:

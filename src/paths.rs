@@ -6,11 +6,13 @@
 //! which Jellyfin Web 12.4 calls to mark items, save settings and change passwords. Each one is
 //! rewritten to the current route with the account in `userId`, so the current handler applies
 //! its own access check. Official routes come from the operation inventory.
-use axum::{extract::Request, http::Uri};
-use std::collections::{HashMap, HashSet};
+use crate::routes::{self, Route};
+use axum::{
+    extract::Request,
+    http::{Method, Uri},
+};
+use std::collections::HashSet;
 use std::sync::LazyLock;
-
-type Template = Vec<&'static str>;
 
 /// Obsolete Jellyfin 12.4 routes and the current routes that replace them.
 const LEGACY: &[(&str, &str)] = &[
@@ -30,9 +32,23 @@ const LEGACY: &[(&str, &str)] = &[
         "/Users/{userId}/Items/{itemId}/UserData",
         "/UserItems/{itemId}/UserData",
     ),
+    (
+        "/Users/{userId}/Items/{itemId}/Intros",
+        "/Items/{itemId}/Intros",
+    ),
+    (
+        "/Users/{userId}/Items/{itemId}/LocalTrailers",
+        "/Items/{itemId}/LocalTrailers",
+    ),
+    (
+        "/Users/{userId}/Items/{itemId}/SpecialFeatures",
+        "/Items/{itemId}/SpecialFeatures",
+    ),
+    ("/Users/{userId}/Items/{itemId}", "/Items/{itemId}"),
     ("/Users/{userId}/Items/Root", "/Items/Root"),
     ("/Users/{userId}/Items/Latest", "/Items/Latest"),
     ("/Users/{userId}/Items/Resume", "/UserItems/Resume"),
+    ("/Users/{userId}/Items", "/Items"),
     ("/Users/{userId}/Views", "/UserViews"),
     (
         "/Users/{userId}/GroupingOptions",
@@ -42,136 +58,6 @@ const LEGACY: &[(&str, &str)] = &[
     ("/Users/{userId}/Configuration", "/Users/Configuration"),
     ("/Users/{userId}/Password", "/Users/Password"),
 ];
-
-fn split(path: &'static str) -> Template {
-    path.split('/').skip(1).collect()
-}
-
-/// Templates by segment count and first literal, so a request is compared to a few of them.
-struct TemplateIndex<V> {
-    by_head: HashMap<(usize, String), Vec<(Template, V)>>,
-    wildcards: HashMap<usize, Vec<(Template, V)>>,
-}
-
-impl<V> TemplateIndex<V> {
-    fn build(entries: impl IntoIterator<Item = (Template, V)>) -> Self {
-        let mut by_head: HashMap<(usize, String), Vec<(Template, V)>> = HashMap::new();
-        let mut wildcards: HashMap<usize, Vec<(Template, V)>> = HashMap::new();
-        for (template, value) in entries {
-            let len = template.len();
-            if let Some(first) = template.first()
-                && parameter_prefix(first).is_none()
-            {
-                by_head
-                    .entry((len, first.to_ascii_lowercase()))
-                    .or_default()
-                    .push((template, value));
-            } else {
-                wildcards.entry(len).or_default().push((template, value));
-            }
-        }
-        Self { by_head, wildcards }
-    }
-
-    /// The template with the most literal segments, as ASP.NET prefers `/Items/Latest` to
-    /// `/Items/{itemId}`.
-    fn best(&self, parts: &[&str]) -> Option<(&Template, &V)> {
-        let head = parts.first()?.to_ascii_lowercase();
-        let by_head = self.by_head.get(&(parts.len(), head));
-        let wildcards = self.wildcards.get(&parts.len());
-        by_head
-            .into_iter()
-            .chain(wildcards)
-            .flatten()
-            .filter_map(|(template, value)| Some((literals(template, parts)?, template, value)))
-            .max_by_key(|(count, ..)| *count)
-            .map(|(_, template, value)| (template, value))
-    }
-}
-
-static OFFICIAL: LazyLock<TemplateIndex<()>> = LazyLock::new(|| {
-    let mut paths: Vec<_> = include_str!("../docs/operations.tsv")
-        .lines()
-        .skip(1)
-        .filter_map(|line| line.split('\t').nth(1))
-        .collect();
-    // These legacy routes still have their own handlers and need the same casing rules.
-    paths.extend([
-        // The HLS routes are absent from the OpenAPI inventory.
-        "/Videos/{itemId}/master.m3u8",
-        "/Videos/{itemId}/main.m3u8",
-        "/Videos/{itemId}/hls1/{playlistId}/{segment}",
-        "/Users/{userId}/Items",
-        "/Users/{userId}/Items/{itemId}",
-        "/Users/{userId}/Items/{itemId}/Intros",
-        "/Users/{userId}/Items/{itemId}/SpecialFeatures",
-        "/Users/{userId}/Items/{itemId}/LocalTrailers",
-    ]);
-    paths.sort_unstable();
-    paths.dedup();
-    TemplateIndex::build(paths.into_iter().map(|p| (split(p), ())))
-});
-
-static OBSOLETE: LazyLock<TemplateIndex<Template>> = LazyLock::new(|| {
-    TemplateIndex::build(LEGACY.iter().map(|(from, to)| (split(from), split(to))))
-});
-
-/// A parameter can occupy a whole segment or follow a prefix such as
-/// `Stream.` in a subtitle URL resolved relative to a lower-case HLS path.
-fn parameter_prefix(segment: &str) -> Option<&str> {
-    segment.split_once('{').map(|(prefix, _)| prefix)
-}
-
-/// The number of literal segments when `parts` matches `template`, ignoring case.
-fn literals(template: &[&str], parts: &[&str]) -> Option<usize> {
-    if template.len() != parts.len() {
-        return None;
-    }
-    let mut count = 0;
-    for (expected, actual) in template.iter().zip(parts) {
-        if let Some(prefix) = parameter_prefix(expected) {
-            if actual.len() <= prefix.len()
-                || !actual.get(..prefix.len())?.eq_ignore_ascii_case(prefix)
-            {
-                return None;
-            }
-            count += usize::from(!prefix.is_empty());
-        } else if expected.eq_ignore_ascii_case(actual) {
-            count += 1;
-        } else {
-            return None;
-        }
-    }
-    Some(count)
-}
-
-/// Whether `parts` already matches every literal and parameter prefix of `template` byte-for-byte.
-fn matches_exact(template: &[&str], parts: &[&str]) -> bool {
-    template.len() == parts.len()
-        && template.iter().zip(parts).all(|(expected, actual)| {
-            if let Some(prefix) = parameter_prefix(expected) {
-                actual.starts_with(prefix)
-            } else {
-                expected == actual
-            }
-        })
-}
-
-fn fill(template: &[&str], source: &[&str], parts: &[&str]) -> String {
-    let mut path = String::new();
-    for segment in template {
-        path.push('/');
-        if let Some(prefix) = parameter_prefix(segment) {
-            if let Some(index) = source.iter().position(|name| name == segment) {
-                path.push_str(prefix);
-                path.push_str(&parts[index][prefix.len()..]);
-            }
-        } else {
-            path.push_str(segment);
-        }
-    }
-    path
-}
 
 // Boolean query parameters from the 12.4 contract. Keep free text such as search terms intact.
 const BOOLEAN_KEYS: &str =
@@ -271,66 +157,70 @@ fn normalized(query: &str) -> Option<String> {
     Some(query)
 }
 
-/// The request target Jelly routes, when it differs from `uri`.
-fn rewrite(uri: &Uri) -> Option<Uri> {
+/// The query with the account of an obsolete path in `userId`, replacing any the client sent.
+fn with_account(query: Option<String>, user: &str) -> String {
+    let query = query.unwrap_or_default();
+    let mut pairs: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or_default();
+            !pair.is_empty() && !key.eq_ignore_ascii_case("userId")
+        })
+        .collect();
+    let user = format!("userId={user}");
+    pairs.push(&user);
+    pairs.join("&")
+}
+
+/// The official route of a request, and the target Jelly routes when it differs from `uri`.
+fn resolve(method: &Method, uri: &Uri) -> Option<(&'static Route, Option<Uri>)> {
     let path = uri.path();
     let trimmed = path.strip_suffix('/').filter(|rest| !rest.is_empty());
     let parts: Vec<&str> = trimmed.unwrap_or(path).split('/').skip(1).collect();
-    let raw_query = uri.query();
-    let (target, query) = if let Some((source, target)) = OBSOLETE.best(&parts) {
-        let query = raw_query.and_then(normalized);
-        let user = fill(&["{userId}"], source, &parts);
-        let mut pairs: Vec<&str> = query
-            .as_deref()
-            .unwrap_or("")
-            .split('&')
-            .filter(|pair| {
-                !pair.is_empty()
-                    && !pair
-                        .split('=')
-                        .next()
-                        .is_some_and(|key| key.eq_ignore_ascii_case("userId"))
-            })
-            .collect();
-        let user = format!("userId={}", &user[1..]);
-        pairs.push(&user);
-        (fill(target, source, &parts), Some(pairs.join("&")))
-    } else {
-        let (template, ()) = OFFICIAL.best(&parts)?;
-        if trimmed.is_none()
-            && matches_exact(template, &parts)
-            && !raw_query.is_some_and(needs_normalization)
-        {
-            return None;
-        }
-        let canonical = fill(template, template, &parts);
-        let query = raw_query.and_then(normalized);
-        if canonical == path && query.as_deref() == raw_query {
-            return None;
-        }
-        (canonical, query)
-    };
-    let target = match query {
-        Some(query) => format!("{target}?{query}"),
-        None => target,
-    };
-    target.parse().ok()
+    let route = routes::find(method, &parts)?;
+    let raw = uri.query();
+    if let Some((_, current)) = LEGACY.iter().find(|(from, _)| *from == route.path) {
+        let target = routes::fill(current, route, &parts);
+        let current: Vec<&str> = target.split('/').skip(1).collect();
+        let query = with_account(raw.and_then(normalized), parts[1]);
+        return Some((
+            routes::find(method, &current)?,
+            format!("{target}?{query}").parse().ok(),
+        ));
+    }
+    if trimmed.is_none() && route.is_exact(&parts) && !raw.is_some_and(needs_normalization) {
+        return Some((route, None));
+    }
+    let query = raw.and_then(normalized);
+    let mut target = route.canonical(&parts);
+    if target == path && query.as_deref() == raw {
+        return Some((route, None));
+    }
+    if let Some(query) = query {
+        target = format!("{target}?{query}");
+    }
+    Some((route, target.parse().ok()))
 }
 
-/// Rewrites the request path before routing; see the module documentation.
+/// Rewrites the request target before routing, and attaches the `Route` it matched.
 pub async fn canonical(mut request: Request) -> Request {
-    if let Some(uri) = rewrite(request.uri()) {
-        *request.uri_mut() = uri;
+    if let Some((route, target)) = resolve(request.method(), request.uri()) {
+        request.extensions_mut().insert(route);
+        if let Some(uri) = target {
+            *request.uri_mut() = uri;
+        }
     }
     request
 }
 
 #[cfg(test)]
 mod tests {
-    use super::rewrite;
+    use super::resolve;
+    use axum::http::Method;
 
     fn target(uri: &str) -> Option<String> {
-        rewrite(&uri.parse().unwrap()).map(|uri| uri.to_string())
+        let (_, target) = resolve(&Method::GET, &uri.parse().unwrap())?;
+        target.map(|uri| uri.to_string())
     }
 
     #[test]
@@ -373,7 +263,7 @@ mod tests {
         assert_eq!(target("/Items?searchTerm=False"), None);
         assert_eq!(
             target("/users/u/items?Recursive=True").as_deref(),
-            Some("/Users/u/Items?Recursive=true")
+            Some("/Items?Recursive=true&userId=u")
         );
     }
 

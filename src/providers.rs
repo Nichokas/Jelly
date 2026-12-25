@@ -238,8 +238,8 @@ async fn checked(
     Ok(())
 }
 
-/// A derived item: a person, studio or genre from item metadata, or an artist or album from
-/// music tags.
+/// An item without a file: a person, studio or genre from item metadata, an artist or album from
+/// music tags, or a playlist or collection.
 pub(crate) struct Entity {
     pub id: String,
     pub kind: String,
@@ -255,6 +255,8 @@ impl Entity {
                 WHERE artist_id=?1 OR album_artist_id=?1
              UNION ALL SELECT 'MusicAlbum',album FROM music_tracks WHERE album_id=?1
              UNION ALL SELECT 'MusicGenre',genre FROM music_tracks WHERE genre_id=?1
+             UNION ALL SELECT 'Playlist',name FROM playlists WHERE id=?1
+             UNION ALL SELECT 'BoxSet',name FROM collections WHERE id=?1
              LIMIT 1",
         )
         .bind(&id)
@@ -322,7 +324,9 @@ pub(crate) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             continue;
         };
         for (key, value) in found.as_object().into_iter().flatten() {
-            if key == "ProviderIds" {
+            if key == "Name" {
+                // Kept with the item, where another route may have changed it since.
+            } else if key == "ProviderIds" {
                 for (name, id) in value.as_object().into_iter().flatten() {
                     item["ProviderIds"][name] = id.clone();
                 }
