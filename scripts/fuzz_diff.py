@@ -14,6 +14,7 @@ field. Each server has its own copy of the media, so writes and deletions can be
 
 Requests name items as @{Type|Name}, and each server receives its own ID. A run groups the
 differences by operation and JSON path in DIR/report.json. Ports come from --port (two in a row).
+The files in scripts/fixtures/requests hold the requests of real clients for 'run replay --requests FILE'.
 """
 
 from __future__ import annotations
@@ -98,10 +99,10 @@ class Side:
         if body is not None:
             sent['Content-Type'] = 'application/json'
         for key, value in (headers or {}).items():
-            if value is None:
-                sent.pop(key, None)
-            else:
-                sent[key] = value.replace('{token}', self.tokens.get(account or '', ''))
+            for known in [name for name in sent if name.lower() == key.lower()]:
+                del sent[known]
+            if value is not None:
+                sent[key] = self.fill(value.replace('{token}', self.tokens.get(account or '', '')))
         connection = http.client.HTTPConnection(self.address, timeout=timeout)
         try:
             connection.putrequest(method, target, skip_accept_encoding=True)
@@ -138,7 +139,8 @@ class Side:
                 value = f'{value[:8]}-{value[8:12]}-{value[12:16]}-{value[16:20]}-{value[20:]}'
             if upper:
                 value = value.upper()
-            return urllib.parse.quote(value, safe='') if quote else value
+            # A saved address, such as a TranscodingUrl, is already encoded.
+            return urllib.parse.quote(value, safe='') if quote and not value.startswith('/') else value
         return NAME.sub(replace, text)
 
     def lookup(self, key: str) -> str:
@@ -146,7 +148,8 @@ class Side:
             return self.media
         if key.startswith('token|'):
             return self.tokens.get(key[6:], UNKNOWN)
-        return self.ids.get(key, UNKNOWN)
+        # A title that the two servers name differently is written with both names: @{A or B}.
+        return next((self.ids[name] for name in key.split(' or ') if name in self.ids), UNKNOWN)
 
     def body(self, value: Any) -> Any:
         if isinstance(value, str):
@@ -546,6 +549,7 @@ class Case:
     account: str | None = 'viewer'
     headers: dict[str, str] | None = None
     raw: str | None = None
+    save: dict[str, str] | None = None  # name -> path in the answer or 'header NAME', for @{saved|name} in later requests
 
     @property
     def unordered(self) -> bool:
@@ -562,6 +566,8 @@ class Case:
             parts.append(f'as={self.account}')
         if self.headers:
             parts.append(f'headers={self.headers}')
+        if self.save:
+            parts.append(f'save={json.dumps(self.save)}')
         return '  '.join(parts)
 
 
@@ -573,7 +579,27 @@ def ask(lab: Lab, case: Case) -> tuple[base.Response, base.Response]:
                          headers=case.headers, raw=side.fill(case.raw).encode() if case.raw is not None else None)
     with ThreadPoolExecutor(2) as pool:
         first, second = pool.map(one, lab.pair)
+    for side, answer in zip(lab.pair, (first, second)):
+        for name, path in (case.save or {}).items():
+            side.ids.pop(f'saved|{name}', None)
+            value = answer.headers.get(path[7:].lower()) if path.startswith('header ') else pick(answer.json, path)
+            if isinstance(value, (str, int)):
+                side.ids[f'saved|{name}'] = str(value)
+                if HEX.fullmatch(str(value)):
+                    side.names.setdefault(str(value).replace('-', '').lower(), f'saved|{name}')
     return first, second
+
+
+def pick(value: Any, path: str) -> Any:
+    """Follow a path such as MediaSources.0.TranscodingUrl or Items.-1.Id."""
+    for part in path.split('.'):
+        if isinstance(value, dict):
+            value = value.get(part)
+        elif isinstance(value, list) and re.fullmatch(r'-?\d+', part) and -len(value) <= int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return None
+    return value
 
 
 class Spec:
@@ -929,12 +955,16 @@ class Report:
         self.groups: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.cases = self.different = self.reference_errors = 0
         self.rows = load_allow()
+        self.requests: list[dict[str, Any]] | None = None
 
     def add(self, case: Case, left: base.Response, right: base.Response, found: list[Difference]) -> None:
         self.cases += 1
         self.reference_errors += left.status >= 500 or left.status == 0
         found = [row for row in found if not allowed(case.operation, row, self.rows)]
         self.different += bool(found)
+        if self.requests is not None:
+            self.requests.append({'request': case.text(), 'jellyfin': left.status, 'jelly': right.status,
+                                  'differences': [f'{path} {kind}: {shorten(one, 160)} -> {shorten(two, 160)}' for path, kind, one, two in found]})
         for path, kind, one, two in found:
             # A field of an item means the same in every list, so group by the field and not by where it appeared.
             place = path if path in ('status', 'body', 'image') or path.startswith('header') else re.sub(r'^\$(\[\]|\.(Items|SearchHints)\[\])?', '$', path)
@@ -949,8 +979,10 @@ class Report:
     def write(self, path: Path) -> None:
         rows = [{'operation': owner, 'path': place, 'detail': detail, **group, 'operations': dict(group['operations'].most_common(8))}
                 for (owner, place, detail), group in sorted(self.groups.items(), key=lambda item: -item[1]['count'])]
-        path.write_text(json.dumps({'cases': self.cases, 'different': self.different, 'reference_errors': self.reference_errors, 'groups': rows},
-                                   indent=1, ensure_ascii=False))
+        result = {'cases': self.cases, 'different': self.different, 'reference_errors': self.reference_errors, 'groups': rows}
+        if self.requests is not None:
+            result['requests'] = self.requests
+        path.write_text(json.dumps(result, indent=1, ensure_ascii=False))
         print(f'cases={self.cases} different={self.different} groups={len(rows)} jellyfin_errors={self.reference_errors} report={path}')
 
 
@@ -1000,11 +1032,13 @@ def run(args: argparse.Namespace) -> int:
                         report.add(case, left, right, compare(case, left, right, lab))
             continue
         if family == 'replay':
-            cases: Iterable[Case] = [parse(line) for line in args.requests.read_text().splitlines() if line.strip() and not line.startswith('#')]
+            report.requests = []
+            cases: Iterable[Case] = read_requests(args.requests.read_text())
         else:
             cases = cases_for(family, gen, args.count, args)
         chosen = [case for case in cases if not args.only or args.only.lower() in f'{case.operation} {case.text()}'.lower()]
-        with ThreadPoolExecutor(args.workers) as pool:
+        # A recorded client signs in, plays and marks titles in a fixed order.
+        with ThreadPoolExecutor(1 if family == 'replay' else args.workers) as pool:
             list(pool.map(one, chosen))
         for side in lab.pair:
             if side.send('GET', '/health', account=None).status != 200:
@@ -1019,8 +1053,8 @@ def run(args: argparse.Namespace) -> int:
 
 
 def parse(line: str) -> Case:
-    """Read 'METHOD target [as=account] [body=JSON]', the form a report prints."""
-    parts = re.split(r'  (?=body=|raw=|as=|headers=)', line.strip())
+    """Read 'METHOD target [as=account] [body=JSON] [headers=DICT] [save=JSON]', the form a report prints."""
+    parts = re.split(r'  (?=body=|raw=|as=|headers=|save=)', line.strip())
     method, target = parts[0].split(' ', 1)
     case = Case(method, target, target.split('?')[0])
     for part in parts[1:]:
@@ -1031,9 +1065,42 @@ def parse(line: str) -> Case:
             case.account = None if value == 'None' else value
         elif key == 'headers':
             case.headers = __import__('ast').literal_eval(value)
+        elif key == 'save':
+            case.save = json.loads(value)
         else:
             case.raw = __import__('ast').literal_eval(value)
     return case
+
+
+def read_requests(text: str) -> list[Case]:
+    """Read a file of requests. 'headers={…}' alone on a line applies to the requests below it, and
+    'let NAME=JSON' defines a value that bodies refer to as "$NAME"."""
+    cases: list[Case] = []
+    common: dict[str, str] = {}
+    values: dict[str, Any] = {}
+
+    def expand(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: expand(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [expand(item) for item in value]
+        return values.get(value[1:], value) if isinstance(value, str) and value.startswith('$') else value
+
+    for line in map(str.strip, text.splitlines()):
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('headers='):
+            common = __import__('ast').literal_eval(line[8:])
+        elif line.startswith('let '):
+            name, value = line[4:].split('=', 1)
+            values[name] = json.loads(value)
+        else:
+            case = parse(line)
+            case.headers = {**common, **(case.headers or {})} or None
+            if case.body is not NONE:
+                case.body = expand(case.body)
+            cases.append(case)
+    return cases
 
 
 def show(args: argparse.Namespace) -> int:

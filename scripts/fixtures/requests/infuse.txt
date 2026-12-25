@@ -1,0 +1,22 @@
+# Infuse 8 (closed source)
+# Source: scripts/fixtures/clients/infuse.json, which names the public captures. Requests marked inferred were not seen in a capture
+headers={'Accept': 'application/json', 'User-Agent': 'Infuse-Direct/8.5.12', 'Authorization': 'MediaBrowser Client="Infuse-Direct", Device="iPhone", DeviceId="flows-infuse-0001", Version="8.5.12"'}
+GET /System/Info/Public
+POST /Users/AuthenticateByName  body={"Username": "viewer", "Pw": "diff-password"}  save={"token": "AccessToken"}
+headers={'Accept': 'application/json', 'User-Agent': 'Infuse-Direct/8.5.12', 'Authorization': 'MediaBrowser Client="Infuse-Direct", Device="iPhone", DeviceId="flows-infuse-0001", Version="8.5.12", Token="@{saved|token}"'}
+GET /Users/Me
+GET /Users/@{User|viewer}/Views
+GET /Library/MediaFolders
+POST /InfuseSync/Checkpoint?deviceId=flows-infuse-0001&userId=@{User|viewer}
+GET /Users/@{User|viewer}/Items?Recursive=true&IncludeItemTypes=Movie&ParentId=@{CollectionFolder|Movies}&ExcludeLocationTypes=Virtual&Fields=Genres,SortName,Path,Overview,RunTimeTicks,ParentId,People,ProviderIds,OriginalTitle,Studios,ProductionLocations,MediaSources,DateCreated,VoteCount,RemoteTrailers,ProductionYear,CommunityRating,OfficialRating&startIndex=0&CollapseBoxSetItems=false&limit=500&UserId=@{User|viewer}
+# inferred
+GET /Users/@{User|viewer}/Items?Recursive=true&IncludeItemTypes=Series&ParentId=@{CollectionFolder|TV Shows}&ExcludeLocationTypes=Virtual&Fields=Genres,SortName,Path,Overview,RunTimeTicks,ParentId,People,ProviderIds,OriginalTitle,Studios,ProductionLocations,MediaSources,DateCreated,VoteCount,RemoteTrailers,ProductionYear,CommunityRating,OfficialRating&startIndex=0&CollapseBoxSetItems=false&limit=500&UserId=@{User|viewer}
+GET /Users/@{User|viewer}/Items?ExcludeLocationTypes=Virtual&Fields=DateCreated,Etag,Genres,MediaSources,Overview,ParentId,Path,People,ProviderIds,SortName&ParentId=@{CollectionFolder|TV Shows}&StartIndex=0&Limit=200&IncludeItemTypes=Episode&Recursive=true&CollapseBoxSetItems=false
+# inferred
+GET /Users/@{User|viewer}/Items/@{Movie|Alpha River}
+# jellyfin issue 7921
+GET /Videos/@{Movie|The Delta Tracks}/stream?MediaSourceId=@{Movie|The Delta Tracks}&Static=true
+# inferred
+POST /Sessions/Playing  body={"ItemId": "@{Movie|The Delta Tracks}", "MediaSourceId": "@{Movie|The Delta Tracks}", "PositionTicks": 0, "IsPaused": false, "PlayMethod": "DirectPlay", "CanSeek": true}
+POST /Sessions/Playing/Progress  body={"ItemId": "@{Movie|The Delta Tracks}", "MediaSourceId": "@{Movie|The Delta Tracks}", "PositionTicks": 15000000, "IsPaused": false, "PlayMethod": "DirectPlay", "CanSeek": true}
+POST /Sessions/Playing/Stopped  body={"ItemId": "@{Movie|The Delta Tracks}", "MediaSourceId": "@{Movie|The Delta Tracks}", "PositionTicks": 20000000}
