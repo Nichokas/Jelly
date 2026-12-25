@@ -119,7 +119,7 @@ pub fn run(directory: &Path) {
     let guest_password = secret();
     let guest = client.post("/Users/New", json!({"Name": "guest", "Password": guest_password}), 200).json();
     let policy = format!("/Users/{}/Policy", guest["Id"].str());
-    client.post(policy, json!({"EnableAudioPlaybackTranscoding": false}), 204);
+    client.post(policy, guest["Policy"].with("EnableAudioPlaybackTranscoding", false), 204);
     let guest = server.login("guest", &guest_password);
     guest.call("GET", stream("audioCodec=aac"), 403);
     for route in ["stream", "stream.flac", "universal"] {

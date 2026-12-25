@@ -120,7 +120,7 @@ pub fn run(directory: &Path) {
         assert_eq!(source["SupportsDirectPlay"], allowed, "{changes}");
         if !allowed {
             assert_eq!(source["SupportsTranscoding"], true, "{changes}");
-            assert!(source["TranscodingUrl"].str().starts_with("/Videos/"), "{changes}");
+            assert!(source["TranscodingUrl"].str().starts_with("/videos/"), "{changes}");
         }
     }
 
@@ -136,11 +136,16 @@ pub fn run(directory: &Path) {
         }
     }
     let limited = video_profile(json!({"MaxStreamingBitrate": 1000}));
-    assert_eq!(play("Profile", &limited, json!({}))["ErrorCode"], "NoCompatibleStream");
+    // Jellyfin returns a source the device cannot play, with every way to play it switched off.
+    let refused = source("Profile", &limited, json!({}));
+    assert_eq!(refused["SupportsDirectPlay"], false);
+    assert!(refused["TranscodingUrl"].str().contains("ContainerBitrateExceedsLimit"), "{refused}");
     let raised = play("Profile", &limited, json!({"MaxStreamingBitrate": 10_000_000}));
     assert_eq!(raised["MediaSources"][0]["SupportsDirectPlay"], true);
+    let alternate = &items.find("Name", "Alternate")["Id"];
+    let choose = |index: i64| json!({"AudioStreamIndex": index, "MediaSourceId": alternate});
     for (index, allowed) in [(1, true), (2, false)] {
-        let source = source("Alternate", &video_profile(json!({})), json!({"AudioStreamIndex": index}));
+        let source = source("Alternate", &video_profile(json!({})), choose(index));
         assert!(source["DefaultAudioStreamIndex"] == index && source["SupportsDirectPlay"] == allowed, "{source}");
     }
     for (channels, allowed) in [(1, false), (2, true)] {
@@ -148,7 +153,7 @@ pub fn run(directory: &Path) {
         let mut profile = video_profile(json!({"CodecProfiles": [rule]}));
         let direct = profile["DirectPlayProfiles"][0].with("AudioCodec", "aac,ac3");
         profile.set("DirectPlayProfiles", [direct]);
-        let source = source("Alternate", &profile, json!({"AudioStreamIndex": 2}));
+        let source = source("Alternate", &profile, choose(2));
         assert_eq!(source["SupportsDirectPlay"], allowed, "{channels}");
     }
 
@@ -156,12 +161,8 @@ pub fn run(directory: &Path) {
         let rule = json!({"Type": "Audio", "Codec": "flac", "Conditions": [at_most("AudioChannels", channels)]});
         let direct = json!({"Type": "Audio", "Container": "flac", "AudioCodec": "flac"});
         let profile = json!({"DirectPlayProfiles": [direct], "CodecProfiles": [rule]});
-        let result = play("Track", &profile, json!({}));
-        if allowed {
-            assert_eq!(result["MediaSources"][0]["SupportsDirectPlay"], true);
-        } else {
-            assert!(result["ErrorCode"] == "NoCompatibleStream" && !result["MediaSources"].truthy(), "{result}");
-        }
+        let source = source("Track", &profile, json!({}));
+        assert!(source["SupportsDirectPlay"] == allowed && !source.has("TranscodingUrl"), "{source}");
     }
 }
 
