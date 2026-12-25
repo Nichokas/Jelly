@@ -985,7 +985,7 @@ def code(value):
 
 
 def report(args):
-    usage = json.loads(Path(args.usage).read_text())
+    usage = json.loads(Path(args.usage).read_text()) if args.usage else {}
     rss, scan = usage.get('peak_rss_kib'), usage.get('last_scan_seconds')
     docker = probe(install_method).startswith('Docker')
     # For Docker, --media is the path inside the container, which names other folders on this host.
@@ -996,6 +996,15 @@ def report(args):
         except (OSError, ValueError, subprocess.SubprocessError):
             media = []
     inside = [*control('docker', False), 'exec', CONTAINER] if docker else []
+
+    def version():
+        # The usage file records the version that wrote it; without one, ask the binary.
+        if 'version' in usage:
+            return usage['version']
+        if docker:
+            return first_line(*inside, '/usr/local/bin/jelly', '--version')
+        installed = Path('/opt/jelly/jelly')
+        return first_line(str(installed) if installed.exists() else 'jelly', '--version')
 
     def each(read):
         values = dict.fromkeys(str(probe(lambda folder=folder: read(folder))) for folder in media)
@@ -1009,7 +1018,7 @@ def report(args):
         usable = os.cpu_count()
     sections = {
         'Jelly': [
-            ('Version', usage.get('version', 'unknown')),
+            ('Version', probe(version)),
             ('Source commit of jellyup', probe(source_commit)),
             ('Installed as', probe(install_method)),
             ('Container', probe(container)),
@@ -1062,13 +1071,14 @@ def report(args):
     for title, rows in sections.items():
         lines += ['', f'#### {title}', '', '| Field | Value |', '| --- | --- |']
         lines += [f'| {name} | {cell(value)} |' for name, value in rows]
-    lines += ['', '#### Requests Jelly could not serve', '']
-    routes = sorted(usage.get('routes', []), key=lambda r: -r['count'])
-    if routes:
-        lines += ['| Route | Client | Status | Count |', '| --- | --- | ---: | ---: |']
-        lines += [f'| {code(r["route"])} | {code(r["client"])} | {r["status"]} | {r["count"]} |' for r in routes]
-    else:
-        lines.append('None.')
+    if args.usage:
+        lines += ['', '#### Requests Jelly could not serve', '']
+        routes = sorted(usage.get('routes', []), key=lambda r: -r['count'])
+        if routes:
+            lines += ['| Route | Client | Status | Count |', '| --- | --- | ---: | ---: |']
+            lines += [f'| {code(r["route"])} | {code(r["client"])} | {r["status"]} | {r["count"]} |' for r in routes]
+        else:
+            lines.append('None.')
     print('\n'.join(lines))
     return 0
 
@@ -1116,7 +1126,8 @@ def main():
                                  help='confirm that Jelly may take over from Jellyfin')
     install_command.add_argument('--root', type=Path, default=Path('/'), help=argparse.SUPPRESS)
     report_command = commands.add_parser('report', help='print the usage report for a GitHub issue (read-only)')
-    report_command.add_argument('--usage', required=True, help='the JELLY_USAGE_FILE that Jelly writes')
+    report_command.add_argument('--usage', help='the JELLY_USAGE_FILE that Jelly writes; without it the report has no '
+                                'request counts, running time, peak memory or scan time')
     report_command.add_argument('--media', required=True,
                                 help='the media folder; for Docker, the path inside the Jelly container')
     report_command.add_argument('--no-size', action='store_true',

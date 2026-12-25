@@ -51,4 +51,11 @@ def run(check, directory):
     assert '| Network mount | no |' in printed, printed
     for private in (*privates, str(directory)):
         assert private not in printed, private
+    # Without a usage file, the report still runs and asks the binary for its version.
+    binary = (Path(os.environ.get('CARGO_TARGET_DIR', 'target')) / 'release').resolve()
+    version = subprocess.run([binary / 'jelly', '--version'], capture_output=True, text=True, check=True).stdout.strip()
+    plain = subprocess.run([sys.executable, '-I', jellyup, 'report', '--media', media], capture_output=True, text=True,
+                           check=True, env={**os.environ, 'PATH': f"{binary}:{os.environ['PATH']}"}).stdout
+    assert f'| Version | {version} |' in plain, plain
+    assert 'Requests Jelly could not serve' not in plain, plain
     print('PASS: unserved requests counted by route template and client, with nothing private in the report')

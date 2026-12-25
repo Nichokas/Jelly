@@ -387,6 +387,13 @@ fn limit_allocator() {
 }
 
 fn main() -> anyhow::Result<()> {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "--version")
+    {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     limit_allocator();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -421,7 +428,9 @@ async fn run() -> anyhow::Result<()> {
             Some(import::Source::open(data.into(), config.into()).await?)
         }
         _ => {
-            anyhow::bail!("Usage: jelly, or jelly import <jellyfin data dir> <jellyfin config dir>")
+            anyhow::bail!(
+                "Usage: jelly, jelly --version, or jelly import <jellyfin data dir> <jellyfin config dir>"
+            )
         }
     };
     let username = env::var("JFRS_USER").unwrap_or_else(|_| "viewer".into());
