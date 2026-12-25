@@ -41,7 +41,15 @@ fn variants(directory: &Path) {
     };
     let small = png("?maxWidth=32", (32, 48));
     assert_ne!(raw.header("ETag"), Some(small.as_str()));
-    assert_eq!(png("/0?MaxWidth=32&tag=ignored", (32, 48)), small);
+    // The tag in the address names the version, and lets a client keep the picture for good.
+    assert_eq!(png("/0?MaxWidth=32&tag=known", (32, 48)), "\"known\"");
+    assert!(raw.header("Cache-Control") == Some("public") && raw.header("Vary") == Some("Accept"));
+    assert_eq!(raw.header("Content-Disposition"), Some("attachment"));
+    let kept = client.fetch(format!("{url}?tag={tag}"));
+    assert_eq!(kept.header("Cache-Control"), Some("public, max-age=31536000, immutable"));
+    assert_eq!(kept.header("ETag"), raw.header("ETag"));
+    let modified = raw.header("Last-Modified").expect("a modification date");
+    client.request("GET", &url).header("If-Modified-Since", modified).expect(304);
     assert_ne!(png("?maxWidth=32&maxHeight=32", (21, 32)), small);
     png("?width=31", (31, 46));
     png("?Height=33", (22, 33));
@@ -49,6 +57,11 @@ fn variants(directory: &Path) {
     png("?width=32&height=32&maxWidth=20", (20, 20));
     png("?maxWidth=256&maxHeight=256", (64, 96));
     png("?width=128&height=48", (64, 24));
+    // Android TV, Roku and Streamyfin name the box that the picture has to cover.
+    png("?fillWidth=32&fillHeight=32&quality=96", (32, 48));
+    png("?fillWidth=16&fillHeight=48", (32, 48));
+    png("?fillHeight=24", (16, 24));
+    png("?fillWidth=640&fillHeight=960", (64, 96));
     png(&format!("/0/{tag}/Png/0/24/0/0"), (16, 24));
 
     let long_path = format!("{url}/0/{tag}/Jpg/32/48/0/0");
@@ -57,15 +70,15 @@ fn variants(directory: &Path) {
     let long = guest.request("GET", &long_path).header("Cookie", cookie).expect(200);
     let jpg = &long.body;
     assert!(long.header("Content-Type") == Some("image/jpeg") && jpg.starts_with(b"\xff\xd8\xff"));
-    assert!(long.header("ETag") != Some(&small) && long.header("ETag") != raw.header("ETag"));
+    assert_eq!(long.header("ETag"), raw.header("ETag"));
     assert!(head.body.is_empty() && head.header("Content-Length") == Some(&jpg.len().to_string()));
     for name in ["Content-Type", "ETag", "Cache-Control", "X-Content-Type-Options"] {
         assert_eq!(head.header(name), long.header(name), "{name}");
     }
     let conditional =
         |path: &str, etag: &str, status| client.request("GET", path).header("If-None-Match", etag).expect(status);
-    let short = format!("{url}?maxWidth=32&maxHeight=48&format=jpg");
-    let same = conditional(&short, raw.header("ETag").unwrap(), 200);
+    let short = format!("{url}?maxWidth=32&maxHeight=48&format=jpg&tag={tag}");
+    let same = conditional(&short, &small, 200);
     assert!(same.body == *jpg && same.header("ETag") == long.header("ETag"));
     conditional(&long_path, &format!("W/{}", same.header("ETag").unwrap()), 304);
     client.call("GET", format!("{url}/1/{tag}/Png/32/48/0/0"), 404);
@@ -83,17 +96,20 @@ fn variants(directory: &Path) {
     assert_ne!(webp.header("ETag"), same.header("ETag"));
 
     // Cached responses must still pass the source checks.
+    write(&art, jpg);
+    client.refresh();
+    // A picture is what its content says, whatever its name ends in.
+    assert_eq!(client.fetch(&url).header("Content-Type"), Some("image/jpeg"));
+    write(&art, &original[..32]);
+    client.refresh();
+    client.call("GET", &short, 404);
     let mut oversized = original.clone();
     oversized.resize(17 << 20, 0);
-    for contents in [jpg, &original[..32], &oversized] {
-        write(&art, contents);
-        client.refresh();
-        if contents.len() == oversized.len() {
-            let head = client.call("HEAD", &url, 200);
-            assert_eq!(head.header("Content-Length"), Some(oversized.len().to_string().as_str()));
-        }
-        client.call("GET", &short, 404);
-    }
+    write(&art, &oversized);
+    client.refresh();
+    let head = client.call("HEAD", &url, 200);
+    assert_eq!(head.header("Content-Length"), Some(oversized.len().to_string().as_str()));
+    client.call("GET", &short, 404);
     remove(art);
 
     for (extension, converted, size) in [("jpg", jpg, (32, 48)), ("webp", &webp.body, (24, 36))] {
@@ -101,6 +117,12 @@ fn variants(directory: &Path) {
         write(&source, converted);
         client.refresh();
         assert_ne!(png("?format=Png", size), small);
+        if extension == "webp" {
+            // Only clients that name WebP get it. Others get a picture they can read.
+            png("", size);
+            let named = client.request("GET", &url).header("Accept", "image/webp,*/*").expect(200);
+            assert!(named.body == *converted);
+        }
         remove(source);
         client.call("GET", format!("{url}?format=Png"), 404);
     }
