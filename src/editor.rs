@@ -151,21 +151,28 @@ fn external_ids(kind: &str) -> Vec<Value> {
 
 async fn external_ids_route(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Value>>> {
-    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
-    Ok(Json(external_ids(target.kind())))
+    let kind = crate::catalog::item_kind(&app, &user, &id).await?;
+    let kind = kind.ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    Ok(Json(external_ids(&kind)))
 }
 
-async fn editor(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+async fn editor(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let kind = crate::catalog::item_kind(&app, &user, &id).await?;
+    let kind = kind.ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let catalog = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
     // Library items inherit their library's content type, so Jellyfin offers no choice.
     Ok(Json(json!({
         "ParentalRatingOptions": catalog(include_str!("localization/ParentalRatings.json")),
         "Countries": catalog(include_str!("localization/Countries.json")),
         "Cultures": catalog(include_str!("localization/Cultures.json")),
-        "ExternalIdInfos": external_ids(target.kind()),
+        "ExternalIdInfos": external_ids(&kind),
         "ContentTypeOptions": [],
     })))
 }

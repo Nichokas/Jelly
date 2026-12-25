@@ -16,7 +16,7 @@ Columns of docs/routes.tsv:
 
 Types: bool int long float double guid date legacydate string dictionary version, or an enum name.
 `a,` is a comma list of a, `a|` a pipe list and `a*` a repeated parameter. Then `?` marks a value
-that may be null, `!` a required one, and `~container`, `~level` or `~library` a pattern to match.
+that may be null, `!` a required one, and `~container`, `~level`, `~library` or `~size` a rule to match.
 """
 
 from __future__ import annotations
@@ -91,6 +91,8 @@ def parameter(text: str, enums: set[str]) -> tuple[str, str] | None:
         kind += '?'
     if required or kind == 'string':
         kind = kind.removesuffix('?') + ('!!' if 'BindRequired' in joined else '!')
+    if 'Range(' in joined:
+        kind += '~size'
     if 'RegularExpression' in joined:
         kind += '~' + ('level' if '[0-9]+' in joined else 'library' if 'ErrorMessage' in joined else 'container')
     return ('/' if 'FromRoute' in joined else '') + name, kind

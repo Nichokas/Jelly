@@ -211,7 +211,10 @@ async fn detail(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(year): Path<i32>,
-) -> ApiResult<Json<Value>> {
+) -> crate::Reply<Json<Value>> {
+    if year <= 0 {
+        return Err(crate::exception(StatusCode::BAD_REQUEST));
+    }
     let found = lookup(&app, &user, |known| known == year).await?;
     let mut item = complete(&app, &user, found.ok_or(ApiError(StatusCode::NOT_FOUND))?).await?;
     if user.unknown {
@@ -239,6 +242,13 @@ async fn complete(app: &App, user: &User, year: i32) -> ApiResult<Value> {
 }
 
 /// Finds a year with at least one item the account may see.
+/// Whether a visible title is from the year this ID stands for.
+pub(super) async fn names(app: &App, user: &User, id: &str) -> ApiResult<bool> {
+    Ok(lookup(app, user, |year| year_id(year) == id)
+        .await?
+        .is_some())
+}
+
 async fn lookup(app: &App, user: &User, wanted: impl Fn(i32) -> bool) -> ApiResult<Option<i32>> {
     let years: Vec<i32> = sqlx::query_scalar(&format!(
         "SELECT CAST(name AS INTEGER) FROM facets WHERE kind='Year'{}

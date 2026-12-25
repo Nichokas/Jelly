@@ -37,6 +37,11 @@ pub fn routes() -> Router<App> {
         )
         .route("/Sessions/Playing/Ping", post(ping))
         .route(
+            "/PlayingItems/{id}",
+            post(obsolete_progress).delete(obsolete_progress),
+        )
+        .route("/PlayingItems/{id}/Progress", post(obsolete_progress))
+        .route(
             "/UserFavoriteItems/{id}",
             post(mark).delete(mark).layer(Extension(Flag::Favorite)),
         )
@@ -188,6 +193,11 @@ async fn info(
         .filter(|id| !id.is_empty());
     let item = match catalog::find(&app, &user, &id).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
+            // Jellyfin 12.4 fails to cast an item without media sources.
+            let kind = catalog::item_kind(&app, &user, &id).await?;
+            if kind.is_some_and(|kind| !matches!(kind.as_str(), "LiveTvChannel" | "Video")) {
+                return Err(crate::exception(StatusCode::BAD_REQUEST));
+            }
             if !user.watches_live_tv(&app) {
                 return Err(ApiError(StatusCode::NOT_FOUND).into());
             }
@@ -702,6 +712,41 @@ async fn negotiate(
     source["TranscodingSubProtocol"] = json!(if hls { "hls" } else { "http" });
     source["SupportsDirectStream"] = json!(false);
     Ok(Some(source))
+}
+
+/// The obsolete `/PlayingItems` reports, which carry in the query what the body has now.
+async fn obsolete_progress(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+    request: axum::extract::Request,
+) -> ApiResult<StatusCode> {
+    let kind = if request.method() == axum::http::Method::DELETE {
+        Report::Stop
+    } else if request.uri().path().ends_with("/Progress") {
+        Report::Progress
+    } else {
+        Report::Start
+    };
+    let mut report = json!({"ItemId":id});
+    for (key, value) in pairs {
+        let value = match key.as_str() {
+            "positionTicks" | "audioStreamIndex" | "subtitleStreamIndex" | "volumeLevel" => {
+                json!(value.parse::<i64>().ok())
+            }
+            "canSeek" | "isPaused" | "isMuted" => json!(value == "true"),
+            _ => json!(value),
+        };
+        report[format!("{}{}", key[..1].to_ascii_uppercase(), &key[1..])] = value;
+    }
+    progress(
+        State(app),
+        Extension(user),
+        Extension(kind),
+        report.to_string().into(),
+    )
+    .await
 }
 
 async fn progress(

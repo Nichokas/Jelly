@@ -483,6 +483,10 @@ async fn is_favorite(app: &App, user: &User, id: &str) -> ApiResult<bool> {
     .await?)
 }
 
+pub(super) async fn kind(app: &App, user: &User, id: &str) -> ApiResult<Option<String>> {
+    Ok(lookup(app, user, id).await?.map(|(kind, ..)| kind))
+}
+
 pub(super) async fn favorite_data(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> {
     let Some((kind, id, name)) = lookup(app, user, id).await? else {
         return Ok(None);
@@ -694,7 +698,13 @@ async fn similar(
             if let Some(found) = super::collections::similar(&app, &user, &id, &query).await? {
                 return Ok(found);
             }
-            return super::music::related(&app, &user, &id, query).await;
+            return match super::music::related(&app, &user, &id, query).await {
+                Err(ApiError(StatusCode::NOT_FOUND)) => super::item_kind(&app, &user, &id)
+                    .await?
+                    .map(|_| no_items())
+                    .ok_or(ApiError(StatusCode::NOT_FOUND)),
+                found => found,
+            };
         }
         Err(e) => return Err(e),
     };
