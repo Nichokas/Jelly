@@ -24,6 +24,8 @@ KEYWORD = {('MediaPathDto', 'Name'), ('CreatePlaylistDto', 'Name'), ('ForgotPass
 POLICIES = ('RequiresElevation', 'LiveTvManagement', 'SubtitleManagement')
 # Numbers that no name uses, where a number is not a position in the list.
 GAPS = {'ProfileConditionValue': [15], 'ImageOrientation': [0]}
+# Members without a setter, so that a null leaves the default in place.
+UNSET = {('GeneralCommand', 'Arguments')}
 LEGACY = {'/Users/{userId}/Password': '/Users/Password', '/Users/{userId}': '/Users', '/Users/{userId}/Configuration': '/Users/Configuration',
           '/Users/{userId}/Items/{itemId}/UserData': '/UserItems/{itemId}/UserData'}
 SCALARS = {('integer', 'int32'): 'int', ('integer', 'int64'): 'long', ('number', 'double'): 'double', ('number', 'float'): 'double',
@@ -81,7 +83,8 @@ def main() -> None:
         for key, row in schema.get('properties', {}).items():
             if not row.get('readOnly'):
                 kind = describe(row)
-                entry['properties'][key] = ('delimited' if (name, key) in DELIMITED else '') + kind
+                prefix = 'delimited' if (name, key) in DELIMITED else ''
+                entry['properties'][key] = prefix + kind + ('?' if (name, key) in UNSET else '')
         required = schema.get('required', [])
         for label, wanted in (('keyword', True), ('required', False)):
             keys = [key for key in required if ((name, key) in KEYWORD) == wanted and key in entry['properties']]

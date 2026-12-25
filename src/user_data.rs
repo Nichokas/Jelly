@@ -150,17 +150,19 @@ impl Subject {
         let root = id == catalog::ROOT || *id == *catalog::AGGREGATE;
         Ok(sqlx::query_scalar(&format!(
             "SELECT e.id FROM entries e JOIN items i ON i.id=e.id
+            LEFT JOIN music_tracks t ON t.item_id=e.id LEFT JOIN entries s ON s.id=e.series_id
             WHERE e.id NOT IN (SELECT alternate FROM video_versions)
               AND e.id NOT IN (SELECT child FROM extras)
               AND (?2 OR e.parent_id=?1 OR e.series_id=?1 OR (?1=?4 AND e.kind='Episode')
-                OR EXISTS(SELECT 1 FROM music_tracks m
-                    WHERE m.item_id=e.id AND ?1 IN (m.album_id,m.album_artist_id))
+                OR ?1 IN (t.album_id,t.album_artist_id)
                 OR EXISTS(SELECT 1 FROM playlist_entries p WHERE p.playlist_id=?1 AND p.item_id=e.id)
                 OR EXISTS(SELECT 1 FROM collection_items c
                     WHERE c.collection_id=?1 AND c.entry_id IN (e.id,e.parent_id,e.series_id))
                 OR EXISTS(SELECT 1 FROM virtual_folders f JOIN json_each(f.paths) path
                     WHERE f.id=?1 AND f.options->>'Enabled'=1 AND instr(i.path,path.value || '/')=1))
-              {}",
+              {}
+            ORDER BY t.album_artist, t.album, t.disc, t.track, s.sort_name,
+                e.season_number, e.episode_number, e.sort_name, e.id",
             user.visible("e.id", "?3")
         ))
         .bind(id)
@@ -170,6 +172,25 @@ impl Subject {
         .fetch_all(&app.db)
         .await?)
     }
+}
+
+/// The files an item stands for in a playlist, in playing order. Unlike a played mark, an artist
+/// brings every track they perform on, and a music genre its tracks.
+pub(crate) async fn files(app: &App, user: &User, id: &str) -> ApiResult<Vec<String>> {
+    let subject = Subject::find(app, user, id).await?;
+    let mut files: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT item_id FROM music_tracks WHERE (?1=artist_id OR ?1=genre_id){}
+        ORDER BY album_artist, album, disc, track, title",
+        user.visible("item_id", "?2")
+    ))
+    .bind(subject.id())
+    .bind(user.visibility())
+    .fetch_all(&app.db)
+    .await?;
+    if files.is_empty() {
+        files = subject.files(app, user).await?;
+    }
+    Ok(files)
 }
 
 /// Stored state of an item that is not a file, laid over the state its files add up to.

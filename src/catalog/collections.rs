@@ -468,7 +468,11 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
         .bind(id)
         .fetch_optional(&app.db)
         .await?;
-    Ok(row.map(|row| Json(row.dto(app, user))))
+    let Some(row) = row else { return Ok(None) };
+    let mut item = [row.dto(app, user)];
+    crate::providers::attach(app, &mut item).await?;
+    let [item] = item;
+    Ok(Some(Json(item)))
 }
 
 /// Rows of a collection list with the fields the request asks for.
@@ -766,6 +770,10 @@ pub(super) async fn delete(
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     }
     sqlx::query("DELETE FROM entity_preferences WHERE entity_id=?")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("DELETE FROM entity_metadata WHERE entity_id=?")
         .bind(id)
         .execute(&mut *db)
         .await?;
