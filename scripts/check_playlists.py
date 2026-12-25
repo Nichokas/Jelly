@@ -129,10 +129,12 @@ def run(check, directory):
         request(address, member, owner, data={'CanEdit': None}, status=204)
         assert not request(address, member, guest)['CanEdit']
         request(address, member, owner, data={'CanEdit': True}, status=204)
-        # In Jellyfin 12.4 whoever may edit a playlist may also share it.
-        request(address, path, guest, data={'IsPublic': True}, status=204)
-        assert request(address, path, owner)['OpenAccess']
-        request(address, path, guest, data={'IsPublic': False}, status=204)
+        # Unlike in Jellyfin 12.4, only the owner decides who sees a playlist.
+        request(address, path, guest, data={'IsPublic': True}, status=403)
+        request(address, path, guest, data={'Users': []}, status=403)
+        # Clients send the visibility along with a new name.
+        request(address, path, guest, data={'Name': 'Renamed by guest', 'IsPublic': False}, status=204)
+        assert request(address, detail, owner)['Name'] == 'Renamed by guest'
         request(address, detail, guest, method='DELETE', status=403)
         request(address, items + '?ids=' + film, guest, method='POST', status=204)
         saved = entries(guest)

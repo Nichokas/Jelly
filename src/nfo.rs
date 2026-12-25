@@ -154,10 +154,10 @@ fn provider_tag(tag: &str, kind: &str) -> Option<&'static str> {
         _ => (),
     }
     let known: &[&'static str] = match kind {
-        "Movie" => &["Imdb", "Tmdb", "TmdbCollection"],
-        "Series" => &["Imdb", "Tmdb", "Zap2It"],
-        "Episode" => &["Imdb", "Tmdb"],
-        "Season" => &["Tmdb"],
+        "Movie" => &["Imdb", "Tmdb", "Tvdb", "TmdbCollection"],
+        "Series" => &["Imdb", "Tmdb", "Tvdb", "Zap2It"],
+        "Episode" => &["Imdb", "Tmdb", "Tvdb"],
+        "Season" => &["Tmdb", "Tvdb"],
         "MusicAlbum" => &[
             "MusicBrainzReleaseGroup",
             "MusicBrainzAlbum",
@@ -598,8 +598,9 @@ impl Item {
                 .try_for_each(|node| item.read(node, kind))
                 .is_ok())
         };
-        let Err(error) = read(self, xml) else {
-            return true;
+        let error = match read(self, xml) {
+            Ok(whole) => return whole,
+            Err(error) => error,
         };
         // Close the root after the last element that is still whole, and read up to there.
         // Errors about the end of the file carry no useful position.

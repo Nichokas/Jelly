@@ -438,9 +438,13 @@ pub async fn bind(
     request: Request,
     next: Next,
 ) -> Response {
-    let route = path
+    // One handler can serve several of Jellyfin's routes, such as those of SyncPlay.
+    let declared = request.extensions().get::<&'static crate::routes::Route>();
+    let route = declared
+        .map(|route| route.path)
+        .or(path.as_ref().map(MatchedPath::as_str))
         .filter(|_| request.method() == Method::POST)
-        .and_then(|path| TABLE.routes.get(&template(path.as_str())));
+        .and_then(|path| TABLE.routes.get(&template(path)));
     let Some(route) = route else {
         return next.run(request).await;
     };

@@ -150,7 +150,9 @@ async fn read(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<
         || std::path::Path::new(&path).with_extension("lrc"),
         PathBuf::from,
     );
-    let synced = path.extension().is_none_or(|kind| kind != "txt");
+    let synced = path
+        .extension()
+        .is_none_or(|kind| !kind.eq_ignore_ascii_case("txt"));
     let (file, length) =
         task::spawn_blocking(move || open_media(&app.media_dir, path.to_str().ok_or(MISSING)?))
             .await

@@ -95,7 +95,8 @@ def parameter(text: str, enums: set[str]) -> tuple[str, str] | None:
         kind += '~size'
     if 'RegularExpression' in joined:
         kind += '~' + ('level' if '[0-9]+' in joined else 'library' if 'ErrorMessage' in joined else 'container')
-    return ('/' if 'FromRoute' in joined else '') + name, kind
+    # C# writes `@static` for a name that is also one of its words.
+    return ('/' if 'FromRoute' in joined else '') + name.removeprefix('@'), kind
 
 
 ACTION = re.compile(r'((?:\n\t\[[^\n]+\])*)\n\tp\w+ (?:static )?(?:async )?[^\n(]+? (\w+)\(([^\n]*)\)\n\t\{\n(.*?)\n\t\}', re.S)
@@ -168,6 +169,8 @@ def main() -> None:
     source = Path(sys.argv[1])
     enums: set[str] = set()
     rows = routes(source / 'Jellyfin.Api/Jellyfin.Api.Controllers', enums)
+    if not rows:
+        raise SystemExit(f'no controllers in {source}')
     header = 'method\tpath\tpolicy\taccount\tbody\tparameters'
     (ROOT / 'docs/routes.tsv').write_text('\n'.join([header, *('\t'.join((verb, path, *rest)) for path, verb, *rest in rows)]) + '\n')
     lines = [f'{name}\t{members(source, name)}' for name in sorted(enums)]

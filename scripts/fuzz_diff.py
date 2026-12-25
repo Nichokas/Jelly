@@ -608,7 +608,10 @@ def compare(case: 'Case', left: base.Response, right: base.Response, lab: Lab) -
         if (name in left.headers) != (name in right.headers) and not (name == 'content-length' and not image_form(left.body)):
             found.append((f'header {name}', 'presence', left.headers.get(name), right.headers.get(name)))
     if left.json is not None or right.json is not None:
-        found += walk(plain(left.json, a), plain(right.json, b), '$', case.unordered)
+        rows = walk(plain(left.json, a), plain(right.json, b), '$', case.unordered)
+        # Each server draws its own titles for a random page.
+        drawn = re.search(r'sortby=[^&]*random', case.target, re.I) and re.search(r'\blimit=', case.target, re.I)
+        found += [row for row in rows if not (drawn and row[1] == 'members')]
     elif case.media:
         pass
     elif left.body[:7] == right.body[:7] == b'#EXTM3U':
@@ -1416,6 +1419,8 @@ def run(args: argparse.Namespace) -> int:
             cases = cases_for(family, gen, args.count, args)
         chosen = [case for case in cases if not args.only or args.only.lower() in f'{case.operation} {case.text()}'.lower()]
         part, parts = map(int, args.shard.split('/'))
+        if family == 'replay' and parts > 1:
+            raise SystemExit('a replay runs whole: its requests use what earlier ones made')
         # A recorded client signs in, plays and marks titles in a fixed order.
         with ThreadPoolExecutor(1 if family == 'replay' else args.workers) as pool:
             list(pool.map(one, chosen[part - 1::parts]))

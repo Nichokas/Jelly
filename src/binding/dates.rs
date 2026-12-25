@@ -144,7 +144,9 @@ fn offset(zone: &str) -> Option<TimeDelta> {
     if zone.is_empty() || zone.eq_ignore_ascii_case("Z") || zone.eq_ignore_ascii_case("GMT") {
         return Some(TimeDelta::zero());
     }
-    let digits = zone.strip_prefix(['+', '-'])?;
+    let digits = zone
+        .strip_prefix(['+', '-'])
+        .filter(|text| text.is_ascii())?;
     let (hours, minutes) = match (digits.split_once(':'), digits.len()) {
         (Some(pair), _) => pair,
         (None, 4) => digits.split_at(2),

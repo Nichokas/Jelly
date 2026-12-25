@@ -1,5 +1,6 @@
 //! `.ignore` files, which hide a folder from the library. An empty one hides everything beside and
 //! below it. One with lines hides what they match, in the syntax of `.gitignore`.
+use regex_lite::Regex;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -10,7 +11,7 @@ use std::{
 const MAX_BYTES: u64 = 1024 * 1024;
 
 struct Rule {
-    pattern: String,
+    pattern: Regex,
     /// `!pattern` shows again what an earlier line hid.
     shows: bool,
     folders_only: bool,
@@ -67,18 +68,18 @@ impl Rules {
         let lines = lines
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .map(|line| {
+            .filter_map(|line| {
                 let (shows, line) = match line.strip_prefix('!') {
                     Some(rest) => (true, rest),
                     None => (false, line),
                 };
                 let pattern = line.trim_end_matches('/');
-                Rule {
+                Some(Rule {
                     shows,
                     folders_only: pattern.len() < line.len(),
                     anchored: pattern.contains('/'),
-                    pattern: pattern.trim_start_matches('/').to_owned(),
-                }
+                    pattern: compile(pattern.trim_start_matches('/'))?,
+                })
             });
         Self {
             folder: folder.to_owned(),
@@ -93,33 +94,66 @@ impl Rules {
         let Some(relative) = path.strip_prefix(&self.folder).ok().and_then(Path::to_str) else {
             return false;
         };
+        // The patterns are about what is inside the folder of the file.
+        if relative.is_empty() {
+            return false;
+        }
         let name = relative.rsplit('/').next().unwrap_or(relative);
         // The last line that matches decides.
         (self.lines.iter().rev())
             .filter(|rule| is_folder || !rule.folders_only)
             .find(|rule| {
                 let text = if rule.anchored { relative } else { name };
-                matches(rule.pattern.as_bytes(), text.as_bytes())
+                rule.pattern.is_match(text)
             })
             .is_some_and(|rule| !rule.shows)
     }
 }
 
-/// Matches `*` and `?` inside one name and `**` across folders.
-fn matches(pattern: &[u8], text: &[u8]) -> bool {
-    match pattern {
-        [] => text.is_empty(),
-        [b'*', b'*', b'/', rest @ ..] => {
-            matches(rest, text)
-                || (0..text.len()).any(|at| text[at] == b'/' && matches(rest, &text[at + 1..]))
+/// The pattern as a regular expression, which takes linear time whatever somebody wrote. `*` and
+/// `?` stay inside one name and `**` crosses folders. Nothing for a pattern that means nothing.
+fn compile(pattern: &str) -> Option<Regex> {
+    let mut text = String::from("^");
+    let mut rest = pattern;
+    while let Some(next) = rest.chars().next() {
+        let mut taken = next.len_utf8();
+        match next {
+            '*' if rest.starts_with("**/") => {
+                text.push_str("(?:.*/)?");
+                taken = 3;
+            }
+            '*' if rest.starts_with("**") => {
+                text.push_str(".*");
+                taken = 2;
+            }
+            '*' => text.push_str("[^/]*"),
+            '?' => text.push_str("[^/]"),
+            '[' => {
+                // A bracket that comes first is one of the letters.
+                let first = 1 + usize::from(rest[1..].starts_with(['!', '^']));
+                let end = rest.char_indices().skip(first + 1).find(|(_, c)| *c == ']');
+                let end = end.map(|(at, _)| at)?;
+                let letters = rest[first..end].replace('\\', "\\\\").replace('[', "\\[");
+                let letters = match letters.strip_prefix(']') {
+                    Some(more) => format!("\\]{more}"),
+                    None => letters,
+                };
+                text.push_str(if first > 1 { "[^" } else { "[" });
+                text.push_str(&letters);
+                text.push(']');
+                taken = end + 1;
+            }
+            '\\' => {
+                let letter = rest[1..].chars().next()?;
+                text.push_str(&regex_lite::escape(letter.encode_utf8(&mut [0; 4])));
+                taken += letter.len_utf8();
+            }
+            letter => text.push_str(&regex_lite::escape(letter.encode_utf8(&mut [0; 4]))),
         }
-        [b'*', b'*'] => true,
-        [b'*', rest @ ..] => (0..=text.len())
-            .take_while(|&at| at == 0 || text[at - 1] != b'/')
-            .any(|at| matches(rest, &text[at..])),
-        [b'?', rest @ ..] => text.first().is_some_and(|c| *c != b'/') && matches(rest, &text[1..]),
-        [letter, rest @ ..] => text.first() == Some(letter) && matches(rest, &text[1..]),
+        rest = &rest[taken..];
     }
+    text.push('$');
+    Regex::new(&text).ok()
 }
 
 #[cfg(test)]
@@ -145,8 +179,17 @@ mod tests {
             ("Deep/*.mkv", "Deep/More/Film.mkv", false, false),
             ("**/old/**", "a/b/old/Film.mkv", false, true),
             ("Film ?.mkv", "Film 1.mkv", false, true),
+            ("Film[0-9].mkv", "Film1.mkv", false, true),
+            ("Film[!0-9].mkv", "Film1.mkv", false, false),
+            ("\\#Private.mkv", "#Private.mkv", false, true),
+            ("*\n!Kept.mkv", "", true, false),
+            ("*\n!Kept.mkv", "Film.mkv", false, true),
+            ("*\n!Kept.mkv", "Kept.mkv", false, false),
         ] {
             assert_eq!(hidden(text, path, is_folder), expected, "{text} {path}");
         }
+        // Many stars must not take exponential time.
+        let stars = format!("{}b", "*a".repeat(30));
+        assert!(!hidden(&stars, &"a".repeat(200), false));
     }
 }

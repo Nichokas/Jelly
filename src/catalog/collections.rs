@@ -234,6 +234,7 @@ impl Summary {
 struct Membership {
     id: String,
     name: String,
+    is_locked: bool,
     created: i64,
     ratings: String,
     premiere: Option<String>,
@@ -315,6 +316,9 @@ impl Membership {
         if wants("SortName") {
             dto["SortName"] = json!(self.sort_name());
         }
+        if wants("Settings") {
+            dto["LockData"] = json!(self.is_locked);
+        }
         if wants("DateCreated")
             && let Some(date) = chrono::DateTime::from_timestamp_secs(self.created)
         {
@@ -335,7 +339,7 @@ async fn memberships(
     scope: Scope<'_>,
 ) -> ApiResult<Vec<Membership>> {
     let mut sql = sqlx::QueryBuilder::new(
-        "WITH visible AS (SELECT c.id,c.name,c.created,e.id member,
+        "WITH visible AS (SELECT c.id,c.name,c.is_locked,c.created,e.id member,
             m.summary->>'PremiereDate' premiere,coalesce(m.summary->>'ProductionYear',e.year) year,
             m.summary->>'OfficialRating' rating,
             count(*) OVER (PARTITION BY c.id) total,
@@ -360,7 +364,7 @@ async fn memberships(
     sql.push(")");
     crate::access::restrict(&mut sql, user.hidden(), "e.id");
     crate::access::restrict(&mut sql, user.hidden(), "e.id");
-    sql.push(") SELECT id,name,created,total,played,min(premiere) premiere,
+    sql.push(") SELECT id,name,is_locked,created,total,played,min(premiere) premiere,
         EXISTS(SELECT 1 FROM entity_favorites WHERE user_id=")
         .push_bind(&user.id)
         .push(" AND entity_id=visible.id) favorite,

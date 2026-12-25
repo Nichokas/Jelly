@@ -210,7 +210,13 @@ async fn next_up(
     }
     // Most recently watched first; series with only resumed episodes come last.
     rows.sort_by(|a, b| b.watched.total_cmp(&a.watched));
-    let picked: Vec<&Episode> = rows.into_iter().filter_map(|row| row.episode).collect();
+    // An unwatched special can come next both for the first time and for watching again.
+    let mut seen = std::collections::HashSet::new();
+    let picked: Vec<&Episode> = rows
+        .into_iter()
+        .filter_map(|row| row.episode)
+        .filter(|episode| seen.insert(episode.id.as_str()))
+        .collect();
     let total = if query.enable_total_record_count == Some(false) {
         0
     } else {

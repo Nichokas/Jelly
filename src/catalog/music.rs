@@ -797,7 +797,7 @@ async fn list(
     q.include_item_types = if q.album_artists_only { ARTIST } else { kind }.into();
     q.media_types.clear();
     // Unlike /Items, artist lists suppress the count even when all rows fit on one page.
-    if !requested.is_empty() {
+    if !requested.is_empty() && q.fields != "*" {
         q.fields.push_str(",ItemCounts");
     }
     let suppress_count = kind != GENRE && q.enable_total_record_count == Some(false);

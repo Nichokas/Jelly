@@ -126,7 +126,6 @@ impl Sources {
             .filter(|source| source.kind == "Series")
             .map(|source| format!("{NAMED}{}", source.tag))
             .collect();
-        let mut names = Vec::new();
         for (owner, tag, fallback) in previous {
             let wanted = self.tag(&owner);
             if wanted.is_none() && shows.contains(&tag) && reset != Some(owner.as_str()) {
@@ -154,12 +153,6 @@ impl Sources {
                 continue;
             };
             let mut tag = source.tag;
-            if let Some(Value::Object(seasons)) = details
-                .as_object_mut()
-                .and_then(|details| details.remove(nfo::NAMED_SEASONS))
-            {
-                names.push((owner.clone(), format!("{NAMED}{tag}"), seasons));
-            }
             if let Some(facts) = self.facts.remove(&owner) {
                 tag = format!("{tag}+{}", facts.tag());
                 underlay(&mut details, facts.details);
@@ -169,20 +162,21 @@ impl Sources {
         for (owner, facts) in self.facts {
             store(db, &owner, &facts.tag(), &facts.fallback, facts.details).await?;
         }
-        for (show, tag, seasons) in names {
-            for (number, name) in seasons {
-                let season: Option<(String, String)> = sqlx::query_as(
-                    "SELECT id,name FROM entries WHERE kind='Season' AND series_id=? AND season_number=?
-                     AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id)",
-                )
-                .bind(&show)
-                .bind(number.parse::<i64>().unwrap_or(-1))
-                .fetch_optional(&mut *db)
-                .await?;
-                if let Some((id, fallback)) = season {
-                    store(db, &id, &tag, &fallback, json!({"Name": name})).await?;
-                }
-            }
+        // Also the seasons that came after the show was read.
+        let named: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT s.id,s.name,show.fingerprint,names.value FROM metadata show
+             JOIN json_each(show.details,?) names
+             JOIN entries s ON s.series_id=show.owner AND s.kind='Season'
+                AND s.season_number=CAST(names.key AS INTEGER)
+             WHERE NOT EXISTS (SELECT 1 FROM metadata WHERE owner=s.id)",
+        )
+        .bind(format!("$.{}", nfo::NAMED_SEASONS))
+        .fetch_all(&mut *db)
+        .await?;
+        for (season, fallback, show, name) in named {
+            // The fingerprint of a show may go on with that of its folder.
+            let tag = format!("{NAMED}{}", show.split('+').next().unwrap_or_default());
+            store(db, &season, &tag, &fallback, json!({"Name": name})).await?;
         }
         Ok(())
     }

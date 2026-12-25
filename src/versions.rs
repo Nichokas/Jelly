@@ -163,8 +163,14 @@ pub async fn attach(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()
         item["MediaSourceCount"] = json!(1 + ids.len());
         if let Some(sources) = item.get_mut("MediaSources").and_then(Value::as_array_mut) {
             for id in ids {
-                sources.push(catalog::find(app, user, id).await?.source(app)?);
+                match catalog::find(app, user, id).await {
+                    Ok(version) => sources.push(version.source(app)?),
+                    // The account may see the title but not this version.
+                    Err(ApiError(StatusCode::NOT_FOUND)) => (),
+                    Err(error) => return Err(error),
+                }
             }
+            item["MediaSourceCount"] = json!(sources.len());
         }
     }
     Ok(())

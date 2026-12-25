@@ -475,6 +475,13 @@ impl Roles {
         .bind(json!(self.versions).to_string())
         .execute(&mut *db)
         .await?;
+        // A title someone merged into another brings the versions found beside it.
+        sqlx::query(
+            "UPDATE video_versions SET main=v.main FROM video_versions v
+             WHERE v.alternate=video_versions.main",
+        )
+        .execute(&mut *db)
+        .await?;
         sqlx::query(
             "INSERT OR REPLACE INTO extras(child,owner,kind,position)
              SELECT value->>0,value->>1,'Part',value->>2 FROM json_each(?)",
@@ -903,7 +910,8 @@ impl<'a> Batch<'a> {
         sqlx::query(
             "UPDATE entries SET name=value->>1,search_name=value->>2,joined_name=value->>3
              FROM json_each(?) WHERE entries.id=value->>0 AND name<>value->>1 COLLATE BINARY
-             AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id AND fingerprint NOT LIKE 'path:%')",
+             AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id
+                AND (fingerprint NOT LIKE 'path:%' OR fingerprint LIKE 'path:named:%'))",
         )
         .bind(json!(names).to_string())
         .execute(&mut *db)
