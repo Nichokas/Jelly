@@ -428,6 +428,7 @@ async fn main() -> anyhow::Result<()> {
     let fresh: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)")
         .fetch_one(&mut *schema)
         .await?;
+    library::discard_outdated(&mut schema).await?;
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *schema)
         .await?;

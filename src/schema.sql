@@ -206,14 +206,19 @@ CREATE TABLE IF NOT EXISTS facets(
 );
 CREATE INDEX IF NOT EXISTS facet_name ON facets(kind,name,owner);
 CREATE INDEX IF NOT EXISTS facet_id ON facets(entity_id,owner);
+-- Pictures beside media files, rebuilt whenever they change. An owner can be an album.
 CREATE TABLE IF NOT EXISTS artwork(
-    owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
     image_type TEXT NOT NULL,
     path TEXT NOT NULL,
     tag TEXT NOT NULL,
     size INTEGER NOT NULL,
-    PRIMARY KEY(owner,image_type)
+    position INTEGER NOT NULL,
+    PRIMARY KEY(owner,image_type,position)
 );
+CREATE TRIGGER IF NOT EXISTS artwork_delete AFTER DELETE ON entries BEGIN
+    DELETE FROM artwork WHERE owner=old.id;
+END;
 CREATE TABLE IF NOT EXISTS downloaded_images(
     owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
     image_type TEXT NOT NULL,

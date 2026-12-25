@@ -2,8 +2,8 @@
 //! artwork. Media files and `downloaded_images` are never written.
 //!
 //! An edited `(owner, image type)` stores its whole ordered image list in `image_edits.slots`
-//! as JSON, where `null` is the catalog image (a local file or a download) and a string is the
-//! tag of an uploaded blob. The `item_images` view resolves the list against `catalog_images`,
+//! as JSON, where a number is the position of a catalog image (a local file or a download) and a
+//! string is the tag of an uploaded blob. Older lists hold `null` for the first catalog image. The `item_images` view resolves the list against `catalog_images`,
 //! so a rescan or metadata refresh still updates the catalog image a list refers to. Blobs are
 //! content-addressed, so a changed image always gets a new tag and every cached variant and
 //! client copy of the old one goes stale.
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS user_images(
 );
 DROP VIEW IF EXISTS item_images;
 CREATE VIEW item_images AS
-    SELECT owner, image_type, 0 AS image_index, path, tag, size, downloaded AS origin
+    SELECT owner, image_type, position AS image_index, path, tag, size, downloaded AS origin
     FROM catalog_images c
     WHERE NOT EXISTS (SELECT 1 FROM image_edits e WHERE e.owner = c.owner AND e.image_type = c.image_type)
     UNION ALL
@@ -63,7 +63,8 @@ CREATE VIEW item_images AS
     FROM image_edits e
     JOIN json_each(e.slots) s
     LEFT JOIN image_blobs b ON s.type = 'text' AND b.tag = s.value
-    LEFT JOIN catalog_images c ON s.type = 'null' AND c.owner = e.owner AND c.image_type = e.image_type
+    LEFT JOIN catalog_images c ON s.type IN ('null','integer') AND c.position = coalesce(s.value,0)
+        AND c.owner = e.owner AND c.image_type = e.image_type
     WHERE b.tag IS NOT NULL OR c.tag IS NOT NULL;
 ";
 
@@ -91,8 +92,8 @@ pub(super) async fn collect_garbage(db: &mut SqliteConnection) -> sqlx::Result<(
 enum Slot {
     /// The uploaded blob with this tag.
     Upload(String),
-    /// Whatever `catalog_images` holds for the owner and type, encoded as JSON `null`.
-    Catalog,
+    /// The image `catalog_images` holds at this position for the owner and type.
+    Catalog(Option<usize>),
 }
 
 /// A validated upload, ready to store.
@@ -248,14 +249,16 @@ async fn change(
     edit: impl FnOnce(&mut Vec<Slot>) -> ApiResult<()>,
 ) -> ApiResult<StatusCode> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let catalog: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM catalog_images WHERE owner = ? AND image_type = ?)",
+    let catalog: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM catalog_images WHERE owner = ? AND image_type = ?",
     )
     .bind(owner)
     .bind(kind)
     .fetch_one(&mut *tx)
     .await?;
-    let natural = if catalog { vec![Slot::Catalog] } else { vec![] };
+    let natural: Vec<_> = (0..catalog as usize)
+        .map(|position| Slot::Catalog(Some(position)))
+        .collect();
     let stored: Option<String> =
         sqlx::query_scalar("SELECT slots FROM image_edits WHERE owner = ? AND image_type = ?")
             .bind(owner)
@@ -267,7 +270,11 @@ async fn change(
         Some(json) => serde_json::from_str::<Vec<Slot>>(&json)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
             .into_iter()
-            .filter(|slot| catalog || *slot != Slot::Catalog)
+            .map(|slot| match slot {
+                Slot::Catalog(None) => Slot::Catalog(Some(0)),
+                slot => slot,
+            })
+            .filter(|slot| !matches!(slot, Slot::Catalog(_)) || natural.contains(slot))
             .collect(),
         None => natural.clone(),
     };

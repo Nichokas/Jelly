@@ -1,5 +1,5 @@
 use crate::{
-    library::{self, Sidecar, Sidecars, title_keys},
+    library::{self, Sidecars, title_keys},
     nfo,
     stream::open_media,
 };
@@ -19,60 +19,89 @@ struct Source {
     tag: String,
 }
 
+/// What the names of an item's file and directories say about it.
+struct Facts {
+    fallback: String,
+    details: Value,
+}
+
+impl Facts {
+    fn tag(&self) -> String {
+        let hash = Uuid::new_v5(&Uuid::NAMESPACE_URL, self.details.to_string().as_bytes());
+        format!("{PATH}{}", hash.simple())
+    }
+}
+
+/// Starts the fingerprint of a row that holds nothing but what the path of an item says. To
+/// providers such an item is still undescribed.
+pub const PATH: &str = "path:";
+
 pub struct Sources {
     files: Sidecars,
+    /// Whether this pass sees every item, not only the new ones.
+    full: bool,
     matched: HashMap<String, Source>,
-    folder_defaults: HashMap<String, Option<(String, Source)>>,
+    facts: HashMap<String, Facts>,
 }
 
 impl Sources {
-    pub fn new(files: Sidecars) -> Self {
+    pub fn new(files: Sidecars, full: bool) -> Self {
         Self {
             files,
+            full,
             matched: HashMap::new(),
-            folder_defaults: HashMap::new(),
+            facts: HashMap::new(),
         }
     }
 
+    pub fn is_full(&self) -> bool {
+        self.full
+    }
+
+    /// Notes the sidecar and the facts of an item. `folder` says that the directory is its own.
     pub fn index(
         &mut self,
         id: &str,
         kind: &'static str,
         name: &str,
-        dir: &Path,
-        prefix: &str,
-        folder: bool,
+        (dir, stem, folder): (&Path, &str, bool),
+        facts: Value,
     ) {
+        if facts.as_object().is_some_and(|facts| !facts.is_empty()) {
+            self.facts.entry(id.to_owned()).or_insert_with(|| Facts {
+                fallback: name.to_owned(),
+                details: facts,
+            });
+        }
         if self.files.is_empty() || self.matched.contains_key(id) {
             return;
         }
         let lookup = |stem: &str| self.files.get(dir, stem, "nfo");
-        let source = |file: &Sidecar| Source {
-            kind,
-            fallback: name.to_owned(),
-            path: file.path.clone(),
-            tag: file.tag.clone(),
-        };
         let file = match kind {
             "Series" => lookup("tvshow"),
             "Season" if folder => lookup("season"),
-            "Movie" if folder => {
-                let exact = lookup(prefix);
-                if let Some(default) = lookup("movie") {
-                    self.folder_defaults
-                        .entry(default.tag.clone())
-                        .and_modify(|candidate| *candidate = None)
-                        .or_insert_with(|| {
-                            exact.is_none().then(|| (id.to_owned(), source(default)))
-                        });
-                }
-                exact
-            }
-            "Movie" | "Season" | "Episode" => lookup(prefix),
+            "Movie" if folder => lookup("movie").or_else(|| lookup(stem)),
+            "Movie" | "Episode" => lookup(stem),
             _ => None,
         };
         if let Some(file) = file {
-            self.matched.insert(id.to_owned(), source(file));
+            let source = Source {
+                kind,
+                fallback: name.to_owned(),
+                path: file.path.clone(),
+                tag: file.tag.clone(),
+            };
+            self.matched.insert(id.to_owned(), source);
+        }
+    }
+
+    /// The fingerprint `owner` should have after this pass.
+    fn tag(&self, owner: &str) -> Option<String> {
+        let facts = self.facts.get(owner).map(Facts::tag);
+        match (self.matched.get(owner), facts) {
+            (Some(file), Some(facts)) => Some(format!("{}+{facts}", file.tag)),
+            (Some(file), None) => Some(file.tag.clone()),
+            (None, facts) => facts,
         }
     }
 
@@ -82,18 +111,20 @@ impl Sources {
         root: &Arc<Dir>,
         reset: Option<&str>,
     ) -> anyhow::Result<()> {
-        self.matched
-            .extend(self.folder_defaults.into_values().flatten());
         let previous: Vec<(String, String, String)> =
             sqlx::query_as("SELECT owner,fingerprint,fallback FROM metadata")
                 .fetch_all(&mut *db)
                 .await?;
         for (owner, tag, fallback) in previous {
+            let wanted = self.tag(&owner);
+            if wanted.is_none() && !self.full {
+                continue;
+            }
             if reset != Some(owner.as_str())
-                && (matches!(tag.as_str(), "manual" | "tmdb")
-                    || self.matched.get(&owner).is_some_and(|file| file.tag == tag))
+                && (matches!(tag.as_str(), "manual" | "tmdb") || wanted.as_ref() == Some(&tag))
             {
                 self.matched.remove(&owner);
+                self.facts.remove(&owner);
                 continue;
             }
             sqlx::query("DELETE FROM metadata WHERE owner=?")
@@ -102,14 +133,38 @@ impl Sources {
                 .await?;
             rename(db, &owner, &fallback).await?;
         }
-        for (owner, source) in self.matched {
-            let Some(details) = read(root.clone(), source.path, source.kind).await? else {
+        for (owner, source) in std::mem::take(&mut self.matched) {
+            let Some(mut details) = read(root.clone(), source.path, source.kind).await? else {
                 eprintln!("Ignoring invalid or unreadable NFO for {owner}");
                 continue;
             };
-            store(db, &owner, &source.tag, &source.fallback, details).await?;
+            let mut tag = source.tag;
+            if let Some(facts) = self.facts.remove(&owner) {
+                tag = format!("{tag}+{}", facts.tag());
+                underlay(&mut details, facts.details);
+            }
+            store(db, &owner, &tag, &source.fallback, details).await?;
+        }
+        for (owner, facts) in self.facts {
+            store(db, &owner, &facts.tag(), &facts.fallback, facts.details).await?;
         }
         Ok(())
+    }
+}
+
+/// Adds the facts of a path to `details` where those say nothing, id by id.
+pub fn underlay(details: &mut Value, facts: Value) {
+    let Value::Object(facts) = facts else { return };
+    for (key, value) in facts {
+        match (&mut details[&key], value) {
+            (Value::Object(current), Value::Object(facts)) => {
+                for (key, value) in facts {
+                    current.entry(key).or_insert(value);
+                }
+            }
+            (current @ Value::Null, value) => *current = value,
+            _ => (),
+        }
     }
 }
 

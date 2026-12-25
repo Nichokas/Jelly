@@ -1,9 +1,14 @@
-use crate::naming::{self, Library};
+use crate::{
+    artwork::local::{Pictures, Subject},
+    naming::{self, Library},
+};
+use chrono::NaiveDate;
 use futures_util::TryStreamExt;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -98,6 +103,19 @@ pub fn sort_name(title: &str) -> String {
     key
 }
 
+/// Drops tables of an older shape that the next scan fills again. Run before `schema.sql`.
+pub async fn discard_outdated(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    let outdated: bool = sqlx::query_scalar(
+        "SELECT count(*)>0 AND NOT max(name='position') FROM pragma_table_info('artwork')",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    if outdated {
+        sqlx::query("DROP TABLE artwork").execute(db).await?;
+    }
+    Ok(())
+}
+
 /// Prepares `entries.sort_name` for a database of any age. Older ones computed it in SQL.
 pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
     let generated: bool = sqlx::query_scalar(
@@ -179,7 +197,7 @@ pub async fn settle_sort_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
         sqlx::query(
             "UPDATE entries SET sort_name=value->>1 FROM json_each(?) WHERE entries.rowid=value->>0",
         )
-        .bind(serde_json::json!(names).to_string())
+        .bind(json!(names).to_string())
         .execute(&mut *db)
         .await?;
     }
@@ -341,14 +359,14 @@ impl Roles {
             "INSERT OR IGNORE INTO video_versions(alternate,main,found)
              SELECT value->>0,value->>1,1 FROM json_each(?)",
         )
-        .bind(serde_json::json!(self.versions).to_string())
+        .bind(json!(self.versions).to_string())
         .execute(&mut *db)
         .await?;
         sqlx::query(
             "INSERT OR REPLACE INTO extras(child,owner,kind,position)
              SELECT value->>0,value->>1,'Part',value->>2 FROM json_each(?)",
         )
-        .bind(serde_json::json!(self.parts).to_string())
+        .bind(json!(self.parts).to_string())
         .execute(&mut *db)
         .await?;
         Ok(())
@@ -375,8 +393,6 @@ struct Entry {
     episode: Option<i64>,
     episode_end: Option<i64>,
     year: Option<i64>,
-    /// The name an earlier scan stored before the year moved out of it.
-    previous_name: Option<String>,
 }
 
 pub struct Sidecar {
@@ -430,68 +446,91 @@ impl Sidecars {
         self.0.get(path.to_str()?)
     }
 
-    fn find(&self, dir: &Path, stem: &str) -> Option<&Sidecar> {
-        ["jpg", "jpeg", "png", "webp"]
-            .iter()
-            .find_map(|ext| self.get(dir, stem, ext))
+    pub fn iter(&self) -> impl Iterator<Item = &Sidecar> {
+        self.0.values()
     }
+}
+
+/// The provider ids Jellyfin reads from the names of shows. Seasons lack the first, and
+/// episodes have only those before the fifth.
+const SERIES_IDS: [&str; 7] = [
+    "Imdb",
+    "Tvdb",
+    "TvMaze",
+    "Tmdb",
+    "AniDB",
+    "AniList",
+    "AniSearch",
+];
+
+fn subject<'a>(kind: &'static str, dir: &'a Path, stem: &'a str, mixed: bool) -> Subject<'a> {
+    Subject {
+        kind,
+        dir,
+        stem,
+        mixed,
+        show: None,
+    }
+}
+
+/// Item details that come from a path.
+fn facts(ids: Map<String, Value>, year: Option<i64>, date: Option<NaiveDate>) -> Value {
+    let mut facts = json!({});
+    if !ids.is_empty() {
+        facts["ProviderIds"] = Value::Object(ids);
+    }
+    if let Some(year) = year {
+        facts["ProductionYear"] = json!(year);
+    }
+    if let Some(date) = date {
+        facts["PremiereDate"] = json!(format!("{date}T00:00:00Z"));
+    }
+    facts
 }
 
 #[derive(Default)]
 struct Batch<'a> {
     roles: Option<&'a Roles>,
     entries: Vec<Entry>,
-    images: Vec<(String, &'static str, &'a Sidecar)>,
+    images: Vec<(String, &'static str, usize, &'a Sidecar)>,
+    /// Shows and seasons come up once for every episode.
+    seen: HashSet<String>,
     sources: Option<&'a mut crate::metadata::Sources>,
 }
 
 impl<'a> Batch<'a> {
-    fn index(
-        &mut self,
-        file: Entry,
-        dir: &Path,
-        prefix: &str,
-        folder_art: bool,
-        pictures: &'a Sidecars,
-    ) {
-        if let Some(sources) = &mut self.sources {
-            sources.index(&file.id, file.kind, &file.name, dir, prefix, folder_art);
+    /// Queues an item with the sidecar and pictures that belong to it.
+    fn index(&mut self, item: Entry, at: Subject, facts: Value, pictures: &Pictures<'a>) {
+        if !self.seen.insert(item.id.clone()) {
+            return;
         }
-        if !pictures.0.is_empty() {
-            let primary = if file.kind == "Episode" {
-                "thumb"
+        if let Some(sources) = &mut self.sources {
+            let place = (at.dir, at.stem, !at.mixed);
+            sources.index(&item.id, item.kind, &item.name, place, facts);
+        }
+        let mut found = Vec::new();
+        if let (Some(show), Some(number)) = (at.show, item.season) {
+            found = pictures.of_season(show, number);
+        }
+        found.extend(pictures.of(&at));
+        let mut backdrops = HashSet::new();
+        let mut kinds = HashSet::new();
+        for (kind, picture) in found {
+            let position = backdrops.len();
+            let wanted = if kind == "Backdrop" {
+                backdrops.insert(&picture.path)
             } else {
-                "poster"
+                kinds.insert(kind)
             };
-            for (kind, suffix) in [
-                ("Primary", primary),
-                ("Backdrop", "backdrop"),
-                ("Thumb", "thumb"),
-                ("Logo", "logo"),
-                ("Banner", "banner"),
-            ] {
-                if file.kind == "Episode" && kind != "Primary" {
-                    continue;
-                }
-                let mut picture = None;
-                if !prefix.is_empty() {
-                    picture = pictures.find(dir, &format!("{prefix}-{suffix}"));
-                    if kind == "Primary" && picture.is_none() {
-                        picture = pictures.find(dir, prefix);
-                    }
-                }
-                if folder_art && picture.is_none() {
-                    picture = pictures.find(dir, suffix);
-                }
-                if let Some(picture) = picture {
-                    self.images.push((file.id.clone(), kind, picture));
-                }
+            if wanted {
+                let position = if kind == "Backdrop" { position } else { 0 };
+                self.images.push((item.id.clone(), kind, position, picture));
             }
         }
-        self.entries.push(file);
+        self.entries.push(item);
     }
 
-    fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &'a Sidecars) {
+    fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &Pictures<'a>) {
         let dir = path.parent().unwrap_or(Path::new(""));
         let extra = crate::extras::is_candidate(path, audio);
         let place = place(dir);
@@ -529,6 +568,22 @@ impl<'a> Batch<'a> {
                     name: given.unwrap_or(found.name),
                 }
             };
+            let facts = if audio || extra {
+                Value::Null
+            } else {
+                let mut ids = naming::ids(&path.to_string_lossy(), &["Imdb"]);
+                let folder = name_of(dir);
+                let names = [
+                    Some(folder.as_ref()).filter(|_| !mixed),
+                    Some(name.as_str()),
+                ];
+                for name in names.into_iter().flatten() {
+                    for (key, id) in naming::ids(name, &["Tmdb", "Tvdb"]) {
+                        ids.entry(key).or_insert(id);
+                    }
+                }
+                facts(ids, title.year, None)
+            };
             let file = Entry {
                 id,
                 name: title.name,
@@ -539,19 +594,15 @@ impl<'a> Batch<'a> {
                 episode: None,
                 episode_end: None,
                 year: title.year,
-                previous_name: Some(name.clone()),
             };
-            self.index(
-                file,
+            let place = Subject {
+                kind: file.kind,
                 dir,
-                &name,
-                if audio {
-                    dir.file_name().is_some()
-                } else {
-                    !mixed
-                },
-                pictures,
-            );
+                stem: &name,
+                mixed,
+                show: None,
+            };
+            self.index(file, place, facts, pictures);
             return;
         }
         let file = path.to_string_lossy();
@@ -581,7 +632,7 @@ impl<'a> Batch<'a> {
             .simple()
             .to_string();
         let series_id = series.simple().to_string();
-        let folder = name_of(place.show).into_owned();
+        let folder = name_of(place.show);
         let show = naming::series(&folder);
         let mut title = naming::title(&name);
         if let Some(Role::Main {
@@ -600,9 +651,15 @@ impl<'a> Batch<'a> {
             episode: None,
             episode_end: None,
             year: show.year,
-            previous_name: Some(folder),
         };
-        self.index(entry, place.show, "", true, pictures);
+        let ids = naming::ids(&folder, &SERIES_IDS);
+        let known = facts(ids, show.year, None);
+        self.index(
+            entry,
+            subject("Series", place.show, &folder, false),
+            known,
+            pictures,
+        );
         let entry = Entry {
             id: season_id.clone(),
             name: season_name(season),
@@ -613,18 +670,26 @@ impl<'a> Batch<'a> {
             episode: None,
             episode_end: None,
             year: None,
-            previous_name: None,
         };
         if let Some(dir) = place.season.filter(|_| place.number == Some(season)) {
-            self.index(entry, dir, "", true, pictures);
+            let name = name_of(dir);
+            let ids = naming::ids(&name, &SERIES_IDS[1..]);
+            let place = Subject {
+                show: Some(place.show),
+                ..subject("Season", dir, &name, false)
+            };
+            self.index(entry, place, facts(ids, None, None), pictures);
         } else {
-            let prefix = format!("season{season:02}");
-            self.index(entry, place.show, &prefix, false, pictures);
+            let place = Subject {
+                show: Some(place.show),
+                // Nothing in the directory of the show is the season's own.
+                ..subject("Season", Path::new(""), "", true)
+            };
+            self.index(entry, place, Value::Null, pictures);
         }
         let entry = Entry {
             id,
             name: title.name,
-            previous_name: Some(name.clone()),
             kind: "Episode",
             parent: season_id,
             series: Some(series_id),
@@ -637,7 +702,9 @@ impl<'a> Batch<'a> {
                     .map(|date| i64::from(chrono::Datelike::year(&date)))
             }),
         };
-        self.index(entry, dir, &name, false, pictures);
+        let ids = naming::ids(&name, &SERIES_IDS[..4]);
+        let known = facts(ids, entry.year, numbers.date);
+        self.index(entry, subject("Episode", dir, &name, true), known, pictures);
     }
 
     async fn save(&self, db: &mut SqliteConnection) -> sqlx::Result<()> {
@@ -670,34 +737,33 @@ impl<'a> Batch<'a> {
             .build()
             .execute(&mut *db)
             .await?;
-        for entry in &self.entries {
-            // Older indexes used the raw file or folder name.
-            if let Some(previous) = entry
-                .previous_name
-                .as_ref()
-                .filter(|previous| **previous != entry.name)
-            {
+        // Files that came or went can give an item another name. Metadata keeps its own.
+        let names: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.kind != "Audio")
+            .map(|entry| {
                 let (key, joined) = title_keys(&entry.name);
-                sqlx::query(
-                    "UPDATE entries SET name=?,search_name=?,joined_name=? WHERE id=? AND name=? COLLATE BINARY AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id)",
-                )
-                .bind(&entry.name)
-                .bind(key)
-                .bind(joined)
-                .bind(&entry.id)
-                .bind(previous)
-                .execute(&mut *db)
-                .await?;
-            }
-        }
+                (&entry.id, &entry.name, key, joined)
+            })
+            .collect();
+        sqlx::query(
+            "UPDATE entries SET name=value->>1,search_name=value->>2,joined_name=value->>3
+             FROM json_each(?) WHERE entries.id=value->>0 AND name<>value->>1 COLLATE BINARY
+             AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id AND fingerprint NOT LIKE 'path:%')",
+        )
+        .bind(json!(names).to_string())
+        .execute(&mut *db)
+        .await?;
         if !self.images.is_empty() {
             let mut images = QueryBuilder::new("INSERT OR IGNORE INTO artwork ");
-            images.push_values(&self.images, |mut row, (owner, kind, picture)| {
+            images.push_values(&self.images, |mut row, (owner, kind, position, picture)| {
                 row.push_bind(owner)
                     .push_bind(kind)
                     .push_bind(&picture.path)
                     .push_bind(&picture.tag)
-                    .push_bind(picture.size);
+                    .push_bind(picture.size)
+                    .push_bind(*position as i64);
             });
             images.build().execute(&mut *db).await?;
         }
@@ -711,24 +777,27 @@ pub async fn sync(
     folders: &Folders,
     new_artwork: Option<String>,
     removed: bool,
-    mut sources: Option<&mut crate::metadata::Sources>,
+    sources: &mut crate::metadata::Sources,
 ) -> sqlx::Result<Roles> {
     // The rules for names changed. Entries can move between movies and shows.
     let renamed = new_artwork.is_some()
         && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names-2:%')",
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names-3:%')",
         )
         .fetch_one(&mut *db)
         .await?;
     let roles = Roles::load(db, folders).await?;
-    let source = if let Some(fingerprint) = new_artwork {
+    let pictures = &Pictures::new(pictures);
+    if new_artwork.is_some() || sources.is_full() {
         sqlx::query("DELETE FROM artwork").execute(&mut *db).await?;
+    }
+    let source = if let Some(fingerprint) = new_artwork {
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('artwork',?)")
             .bind(fingerprint)
             .execute(&mut *db)
             .await?;
         "items"
-    } else if sources.is_some() {
+    } else if sources.is_full() {
         "items"
     } else {
         "temp.scanned"
@@ -747,7 +816,7 @@ pub async fn sync(
         }
         let mut batch = Batch {
             roles: Some(&roles),
-            sources: sources.as_deref_mut(),
+            sources: Some(&mut *sources),
             ..Default::default()
         };
         for (rowid, id, path, name, audio) in files {

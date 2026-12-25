@@ -193,6 +193,54 @@ pub fn series(directory: &str) -> Title {
     }
 }
 
+/// The provider ids in a name, as in `[tmdbid=1]`, `{tvdb-2}` or a bare `tt0000003`, for the
+/// `providers` that count for this type of item.
+pub fn ids(name: &str, providers: &[&'static str]) -> serde_json::Map<String, serde_json::Value> {
+    /// The key of a provider and the word that names it in brackets.
+    static WORDS: LazyLock<[(&str, Regex); 7]> = LazyLock::new(|| {
+        [
+            ("Imdb", "imdb(?:id)?"),
+            ("Tmdb", "tmdb(?:id)?"),
+            ("Tvdb", "tvdb(?:id)?"),
+            ("TvMaze", "tvmazeid"),
+            ("AniDB", "anidbid"),
+            ("AniList", "anilistid"),
+            ("AniSearch", "anisearchid"),
+        ]
+        .map(|(key, word)| {
+            let pattern = [(r"\[", r"\]"), (r"\(", r"\)"), (r"\{", r"\}")]
+                .map(|(open, close)| {
+                    format!(r"{open}{word}[-=]\s*([^{close}\s][^{close}]*){close}")
+                })
+                .join("|");
+            (key, compile(&pattern))
+        })
+    });
+    static BARE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"tt[0-9]{7,8}").expect("valid pattern"));
+    let bracketed = name.contains(['[', '(', '{']);
+    let mut found = serde_json::Map::new();
+    for key in providers {
+        let mut id = None;
+        if bracketed
+            && let Some((_, pattern)) = WORDS.iter().find(|(name, _)| name == key)
+            && let Ok(Some(parts)) = pattern.captures(name)
+        {
+            id = (1..4).find_map(|n| Some(parts.get(n)?.as_str().trim().to_owned()));
+        }
+        if id.is_none()
+            && *key == "Imdb"
+            && let Ok(Some(bare)) = BARE.find(name)
+        {
+            id = Some(bare.as_str().to_owned());
+        }
+        if let Some(id) = id {
+            found.insert((*key).to_owned(), id.into());
+        }
+    }
+    found
+}
+
 /// Rejects a year or a resolution read as a season.
 fn plausible(season: Option<i64>) -> bool {
     season.is_none_or(|n| !(200..1928).contains(&n) && n <= 2500)

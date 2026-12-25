@@ -265,7 +265,7 @@ mod tests {
             &Default::default(),
             Some(String::new()),
             false,
-            None,
+            &mut crate::metadata::Sources::new(Default::default(), true),
         )
         .await?;
         roles.save(&mut db).await?;
@@ -319,7 +319,7 @@ mod tests {
         ])
         .await?;
         let links: Vec<String> = sqlx::query_scalar(
-            "SELECT extras.kind FROM extras JOIN entries ON owner=id WHERE name='One - Part 1' ORDER BY extras.kind"
+            "SELECT extras.kind FROM extras JOIN entries ON owner=id WHERE name='One' ORDER BY extras.kind"
         ).fetch_all(&mut db).await?;
         assert_eq!(links, ["Part", "Trailer"]);
         Ok(())

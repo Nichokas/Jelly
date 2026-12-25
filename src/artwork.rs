@@ -32,6 +32,7 @@ pub(crate) mod cards;
 pub(crate) mod chapters;
 mod edits;
 mod entities;
+pub(crate) mod local;
 mod users;
 mod variants;
 
@@ -460,7 +461,7 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             params.push_bind(owner);
         }
         query
-            .push(") ORDER BY owner, image_type")
+            .push(") ORDER BY owner, image_type, position")
             .build_query_as::<(String, String, String, String, i64)>()
             .fetch_all(&app.db)
             .await?
@@ -844,15 +845,13 @@ async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> Api
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?
     } else {
-        if index != 0 {
-            return Err(ApiError(StatusCode::NOT_FOUND));
-        }
         sqlx::query_as(
             "SELECT path, tag, size, downloaded FROM catalog_images
-             WHERE owner = ? AND image_type = ?",
+             WHERE owner = ? AND image_type = ? AND position = ?",
         )
         .bind(&owner)
         .bind(kind)
+        .bind(index)
         .fetch_optional(&app.db)
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?

@@ -856,11 +856,11 @@ mod tests {
             people,
             [
                 ("Ann", "GuestStar"),
-                ("Bo", "Unknown"),
                 ("Cy", "Director"),
                 ("Di", "Director"),
                 ("Cy", "Writer"),
-                ("Ed", "Writer")
+                ("Ed", "Writer"),
+                ("Bo", "Unknown")
             ]
         );
     }

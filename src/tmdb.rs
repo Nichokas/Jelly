@@ -165,6 +165,10 @@ pub(crate) async fn identify(
     let mut details = lookup::details(&data)?;
     let current = item.data()?;
     metadata::keep_locked(&current, &mut details);
+    if !replace {
+        let ids = json!({"ProviderIds": current["ProviderIds"]});
+        metadata::underlay(&mut details, ids);
+    }
     // These are item settings, not provider data.
     for key in ["PreferredMetadataLanguage", "PreferredMetadataCountryCode"] {
         if let Some(value) = current.get(key) {
@@ -281,10 +285,11 @@ pub fn start(app: &App) {
 async fn fill_gaps(app: &App) -> ApiResult<()> {
     let mut cursor = 0_i64;
     loop {
-        let batch: Vec<(i64, String, String, String, Option<i32>)> = sqlx::query_as(
-            "SELECT rowid,id,kind,name,year FROM entries WHERE rowid>? AND kind IN ('Movie','Series')
+        let batch: Vec<(i64, String, String, String, Option<i32>, String)> = sqlx::query_as(
+            "SELECT rowid,id,kind,name,year,coalesce((SELECT details FROM metadata WHERE owner=entries.id),'{}')
+            FROM entries WHERE rowid>? AND kind IN ('Movie','Series')
             AND id NOT IN (SELECT child FROM extras)
-            AND NOT EXISTS(SELECT 1 FROM metadata WHERE owner=entries.id) ORDER BY rowid LIMIT 100",
+            AND NOT EXISTS(SELECT 1 FROM metadata WHERE owner=entries.id AND fingerprint NOT LIKE 'path:%') ORDER BY rowid LIMIT 100",
         )
         .bind(cursor)
         .fetch_all(&app.db)
@@ -292,15 +297,35 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
         if batch.is_empty() {
             return television::fill_gaps(app).await;
         }
-        for (row, id, kind, name, year) in batch {
+        for (row, id, kind, name, year, details) in batch {
             cursor = row;
+            let record = Record {
+                id,
+                kind,
+                fallback: name,
+                details,
+            };
+            // The path can name the TMDb record.
+            if let Some(known) = record.data().ok().as_ref().and_then(tmdb_id) {
+                match identify(app, &record, Some(known), false).await {
+                    Err(error)
+                        if !matches!(error.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT) =>
+                    {
+                        return Err(error);
+                    }
+                    _ => (),
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            let name = &record.fallback;
             // The year can be in a folder name that also names the movie.
-            let found = crate::naming::title(&name);
-            let title = lookup::title_year(&name).map_or(found.name.as_str(), |(title, _)| title);
+            let found = crate::naming::title(name);
+            let title = lookup::title_year(name).map_or(found.name.as_str(), |(title, _)| title);
             let year = year.or(found.year.and_then(|year| year.try_into().ok()));
             let client = provider(app)?;
             let hits = client
-                .by_name(resource(&kind)?, title, year, &client.language)
+                .by_name(resource(&record.kind)?, title, year, &client.language)
                 .await?;
             let mut matches = hits.iter().filter(|hit| {
                 year.is_none_or(|year| hit["ProductionYear"] == year)
@@ -313,12 +338,6 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
                 && (year.is_none() || matches.next().is_none())
                 && let Some(provider_id) = tmdb_id(hit)
             {
-                let record = Record {
-                    id,
-                    kind,
-                    fallback: name,
-                    details: "{}".into(),
-                };
                 if let Err(error) = identify(app, &record, Some(provider_id), false).await
                     && !matches!(error.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT)
                 {
