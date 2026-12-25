@@ -1,3 +1,4 @@
+pub(crate) mod named;
 use crate::{ApiError, ApiResult, App, auth::Setup, diagnostics::Admin};
 use axum::{
     Extension, Json, Router,
@@ -94,6 +95,7 @@ pub fn routes() -> Router<App> {
             get(network).post(set_network),
         )
         .route("/Libraries/AvailableOptions", get(library_options))
+        .merge(named::routes())
 }
 
 pub async fn init(db: &sqlx::SqlitePool, setup: bool) -> sqlx::Result<()> {

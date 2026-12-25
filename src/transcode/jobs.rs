@@ -265,7 +265,7 @@ impl Encodings {
         length: f64,
     ) -> ApiResult<(Arc<[f64]>, f64)> {
         let duration = media.seconds().ok_or(ApiError(StatusCode::BAD_REQUEST))?;
-        if plan.video.copy {
+        if plan.copies_video() {
             let starts = keyframes(app, &media.id, media.open(app).await?, PLAYBACK_PROBE).await?;
             let mut starts: Vec<f64> = starts
                 .iter()
@@ -444,17 +444,27 @@ impl State {
 }
 
 impl Plan {
+    /// Whether segments can only start at the keyframes of the original video.
+    pub(crate) fn copies_video(&self) -> bool {
+        self.video.as_ref().is_some_and(|video| video.copy)
+    }
+
     /// Keep the remux cadence for bitrate-only conversions. Burning captions,
     /// resizing, or changing the video codec uses shorter encoded segments.
     pub(crate) fn default_segment_length(&self, media: &Media) -> f64 {
-        if self.video.copy
-            || (self.burn.is_none()
-                && self.video.fps.is_none()
+        let same = |video: &super::Video| {
+            self.burn.is_none()
+                && video.fps.is_none()
                 && media.video().is_some_and(|track| {
-                    track["Codec"] == self.video.codec
-                        && track["Width"] == self.video.width
-                        && track["Height"] == self.video.height
-                }))
+                    track["Codec"] == video.codec
+                        && track["Width"] == video.width
+                        && track["Height"] == video.height
+                })
+        };
+        if self
+            .video
+            .as_ref()
+            .is_some_and(|video| video.copy || same(video))
         {
             6.0
         } else {
@@ -489,7 +499,7 @@ fn remux_segments(starts: Vec<f64>, length: f64) -> (Arc<[f64]>, f64) {
 
 impl Job {
     fn restart_index(&self, requested: usize) -> usize {
-        if !self.plan.video.copy || self.length == EVERY_KEYFRAME {
+        if !self.plan.copies_video() || self.length == EVERY_KEYFRAME {
             return requested;
         }
         // FFmpeg counts deadlines from its first packet. Starting on an
@@ -585,7 +595,7 @@ impl Job {
                 .map_err(|_| failure())?;
         }
         let file = self.media.open(app).await?;
-        let copy = self.plan.video.copy;
+        let copy = self.plan.copies_video();
         // Demuxers may land on an earlier keyframe; `-copypriorss 0` drops what precedes the seek,
         // and the margin absorbs rounding in the probed keyframe time.
         let seek = self.boundaries[index] - if copy { 0.0005 } else { 0.0 };
@@ -601,10 +611,16 @@ impl Job {
                 "0",
             ])
             .args(["-max_muxing_queue_size", "2048", "-f", "hls"])
-            // Encoded keyframes are already forced at the requested cadence.
+            // Encoded keyframes are already forced at the requested cadence. Audio can be cut
+            // anywhere, so it needs the length.
             .args([
                 "-hls_time",
-                &if copy { self.length } else { EVERY_KEYFRAME }.to_string(),
+                &if copy || self.plan.video.is_none() {
+                    self.length
+                } else {
+                    EVERY_KEYFRAME
+                }
+                .to_string(),
                 "-hls_list_size",
                 "0",
             ])

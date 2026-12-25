@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Default)]
 pub(super) struct Hierarchy {
+    pub files: Option<super::files::Files>,
     pub nodes: Vec<Value>,
     pub music: bool,
     pub global_suggestions: bool,

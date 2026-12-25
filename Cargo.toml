@@ -6,6 +6,7 @@ license = "MIT AND GPL-2.0-only"
 publish = false
 
 [dependencies]
+any_ascii = "0.3.3"
 anyhow = "1"
 argon2 = { version = "0.5", features = ["std"] }
 base64 = "0.22.1"

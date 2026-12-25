@@ -256,7 +256,7 @@ async fn analyze_artwork(
                 .await?
         }
         4 => {
-            sqlx::query_scalar("SELECT data FROM extracted_images WHERE owner=? AND tag=?")
+            sqlx::query_scalar(EXTRACTED)
                 .bind(owner)
                 .bind(tag)
                 .fetch_optional(&app.db)
@@ -415,6 +415,10 @@ struct Tags {
     images: Map<String, Value>,
     backdrops: Vec<String>,
 }
+
+/// A picture taken from a file. An album shows that of one of its tracks.
+const EXTRACTED: &str = "SELECT data FROM extracted_images WHERE tag=?2
+    AND owner IN (SELECT ?1 UNION ALL SELECT item_id FROM music_tracks WHERE album_id=?1)";
 
 /// The images a request wants, Jellyfin's `DtoOptions.GetImageLimit`.
 #[derive(Clone, Copy)]
@@ -904,10 +908,10 @@ async fn image(
             if kind == "Primary"
                 && index == 0
                 && let Some(file) = crate::catalog::files::get(&app, &user, &owner).await?
-                && file.kind == "Photo"
+                && let Some(path) = file.picture()
             {
                 let picture = Picture {
-                    origin: Origin::Local(file.path),
+                    origin: Origin::Local(path.to_owned()),
                     tag: file.tag,
                     size: file.size as u64,
                     name: None,
@@ -1110,10 +1114,7 @@ async fn serve(
             Origin::Uploaded(_) => {
                 sqlx::query_scalar::<_, Vec<u8>>("SELECT data FROM image_blobs WHERE tag=?")
             }
-            Origin::Extracted(owner) => sqlx::query_scalar::<_, Vec<u8>>(
-                "SELECT data FROM extracted_images WHERE owner=? AND tag=?",
-            )
-            .bind(owner),
+            Origin::Extracted(owner) => sqlx::query_scalar::<_, Vec<u8>>(EXTRACTED).bind(owner),
             Origin::Chapter { owner, index } => sqlx::query_scalar::<_, Vec<u8>>(
                 "SELECT data FROM chapter_images WHERE item_id=? AND idx=? AND tag=?",
             )

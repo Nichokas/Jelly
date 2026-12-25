@@ -295,6 +295,14 @@ async fn stream(
                 .iter()
                 .any(|name| params.get(name).is_some())
         });
+    // `stream.mp3` of a FLAC file asks for that format.
+    let converts = extension.is_some_and(|ext| {
+        kind == "Audio" && (requested == Some(true) || !ext.eq_ignore_ascii_case(&container))
+    });
+    if let Some(ext) = extension.filter(|_| converts && can_convert) {
+        params.0.insert(0, ("Container".into(), ext.into()));
+        return Ok(universal::progressive(&app, &user, &id, &params, method, &headers).await?);
+    }
     if negotiate && kind == "Audio" {
         return Ok(universal::progressive(&app, &user, &id, &params, method, &headers).await?);
     }

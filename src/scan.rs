@@ -166,8 +166,8 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             Ok(age) => i64::try_from(age.as_nanos())?,
             Err(before) => -i64::try_from(before.duration().as_nanos())?,
         };
-        if matches!(kind, "Image" | "Book") && !pictures_only {
-            snapshot.library_files.add(relative, kind, size, mtime_ns);
+        if matches!(kind, "Image" | "Book" | "Movie") && !pictures_only {
+            snapshot.library_files.add(path, kind, size, mtime_ns);
             if kind == "Book" {
                 continue;
             }
@@ -470,6 +470,8 @@ struct MusicTags {
     track: Option<i32>,
     disc: Option<i32>,
     year: Option<i32>,
+    /// The full date, when the tag has one.
+    day: Option<chrono::NaiveDate>,
     track_gain: Option<f32>,
     /// MusicBrainz ids by Jellyfin provider key.
     ids: serde_json::Map<String, Value>,
@@ -492,6 +494,14 @@ const MUSICBRAINZ_TAGS: [(&str, &str); 12] = [
 ];
 
 impl MusicTags {
+    fn released(&self) -> String {
+        match (self.day, self.year) {
+            (Some(day), _) => day.to_string(),
+            (None, Some(year)) => format!("{year:04}-01-01"),
+            (None, None) => String::new(),
+        }
+    }
+
     fn parse(tags: &Value) -> Self {
         let mut music = Self::default();
         let number = |value: &str| value.split('/').next()?.trim().parse::<i32>().ok();
@@ -529,7 +539,11 @@ impl MusicTags {
                     music.year = value
                         .get(..4)
                         .and_then(|year| year.parse().ok())
-                        .or(music.year)
+                        .or(music.year);
+                    music.day = value
+                        .get(..10)
+                        .and_then(|day| day.parse().ok())
+                        .or(music.day);
                 }
                 _ => {}
             }
@@ -541,7 +555,7 @@ impl MusicTags {
     }
 }
 
-fn music_id(kind: &str, name: &str) -> String {
+pub(crate) fn music_id(kind: &str, name: &str) -> String {
     let key = format!("jelly:{kind}:{}", name.to_lowercase());
     Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
         .simple()
@@ -898,6 +912,21 @@ pub async fn scan_with_reset(
     )
     .fetch_one(&app.db)
     .await?;
+    let from_files = crate::configuration::named::dates_from_files(app)
+        .await
+        .map_err(|_| anyhow::anyhow!("cannot read the metadata configuration"))?;
+    if from_files {
+        // Older versions dated everything by the scan that found it.
+        sqlx::query(
+            "UPDATE items SET added=mtime_ns/1000000000 WHERE added>mtime_ns/1000000000
+             AND NOT EXISTS(SELECT 1 FROM settings WHERE key='dated_by_file')",
+        )
+        .execute(&app.db)
+        .await?;
+    }
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('dated_by_file','1')")
+        .execute(&app.db)
+        .await?;
     let mut snapshot = Snapshot {
         library_files: crate::catalog::files::Index::new(app).await?,
         ..Snapshot::default()
@@ -905,7 +934,7 @@ pub async fn scan_with_reset(
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
         "SELECT path,size,mtime_ns,CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM settings WHERE key='replay_gain')
-                AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND provider_ids IS NOT NULL)
+                AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND released IS NOT NULL)
             ELSE NOT ? END FROM items",
     )
     .bind(upgrade_video)
@@ -929,7 +958,8 @@ pub async fn scan_with_reset(
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
     library_files.save(app).await?;
     // Revisit existing entries once when the filename fallback changes.
-    let fingerprint = format!("jellyfin-names-3:{}", pictures.fingerprint());
+    let homes = crate::library::home_videos_fingerprint(&mut *app.db.acquire().await?).await?;
+    let fingerprint = format!("jellyfin-names-5:{}:{homes}", pictures.fingerprint());
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
             .fetch_optional(&app.db)
@@ -1039,7 +1069,7 @@ pub async fn scan_with_reset(
         let mut music = QueryBuilder::new(
             "INSERT INTO scanned_music(
             item_id,title,artist,album_artist,album,genre,track,disc,year,
-            artist_id,album_artist_id,album_id,genre_id,provider_ids,name,search_name,joined_name,track_gain) ",
+            artist_id,album_artist_id,album_id,genre_id,provider_ids,released,name,search_name,joined_name,track_gain) ",
         );
         music.push_values(audio, |mut row, (file, result)| {
             let tags = result.as_ref().map_or(&empty, |probe| &probe.music);
@@ -1068,6 +1098,7 @@ pub async fn scan_with_reset(
                         .map(|name| music_id("MusicGenre", name)),
                 )
                 .push_bind(Value::Object(tags.ids.clone()).to_string())
+                .push_bind(tags.released())
                 .push_bind(name)
                 .push_bind(key)
                 .push_bind(joined)
@@ -1094,6 +1125,15 @@ pub async fn scan_with_reset(
         has_embedded_subtitles=excluded.has_embedded_subtitles,video_streams=excluded.video_streams,
         video_width=excluded.video_width,video_height=excluded.video_height")
         .execute(&mut *tx).await?;
+    if from_files {
+        // The files read just now, new or changed. Nothing is newer than the scan.
+        sqlx::query(
+            "UPDATE items SET added=min(mtime_ns/1000000000,unixepoch())
+             WHERE id IN (SELECT id FROM scanned)",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query("DELETE FROM item_languages WHERE owner IN (SELECT id FROM scanned)")
         .execute(&mut *tx)
         .await?;
@@ -1130,9 +1170,10 @@ pub async fn scan_with_reset(
         .await?;
     }
     sqlx::query(
-        "INSERT OR REPLACE INTO music_tracks
+        "INSERT OR REPLACE INTO music_tracks(item_id,title,artist,album_artist,album,genre,track,disc,year,
+                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released)
             SELECT item_id,title,artist,album_artist,album,genre,track,disc,year,
-                   artist_id,album_artist_id,album_id,genre_id,provider_ids FROM scanned_music",
+                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released FROM scanned_music",
     )
     .execute(&mut *tx)
     .await?;
@@ -1160,6 +1201,8 @@ pub async fn scan_with_reset(
         .execute(&mut *tx)
         .await?;
     if synced {
+        crate::library::albums::save(&mut tx, &crate::artwork::local::Pictures::new(&pictures))
+            .await?;
         roles.save(&mut tx).await?;
     }
     if membership_changed || synced {
@@ -1174,6 +1217,13 @@ pub async fn scan_with_reset(
     crate::catalog::refresh_library_roots(&mut tx).await?;
     if synced {
         sources.apply(&mut tx, &app.media_dir, reset).await?;
+        // An NFO file knows better when its title was added.
+        sqlx::query(
+            "UPDATE items SET added=unixepoch(details->>'DateCreated') FROM metadata
+             WHERE owner=items.id AND unixepoch(details->>'DateCreated')>0",
+        )
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
             .bind(nfo_key)
             .execute(&mut *tx)

@@ -1458,6 +1458,12 @@ struct Browse {
     max_official_rating: String,
     #[serde(skip)]
     excluded_ratings: Vec<String>,
+    /// The age behind each rating label, as a JSON object, when the list is sorted by it.
+    #[serde(skip)]
+    rating_scores: String,
+    /// The account whose favorites and history sort the list.
+    #[serde(skip)]
+    sorted_for: String,
     #[serde(alias = "VideoTypes")]
     video_types: String,
     #[serde(alias = "MinCommunityRating")]
@@ -1642,9 +1648,11 @@ impl Browse {
                 let (mut items, mut metadata, mut progress) = (false, false, false);
                 for key in self.sort_by.split(',') {
                     match key.trim().to_ascii_lowercase().as_str() {
-                        "datecreated" | "runtime" => items = true,
-                        "productionyear" | "communityrating" | "premieredate" => metadata = true,
-                        "dateplayed" | "playcount" | "isplayed" | "isunplayed" => progress = true,
+                        "datecreated" | "runtime" | "videobitrate" => items = true,
+                        "productionyear" | "communityrating" | "criticrating"
+                        | "officialrating" | "premieredate" => metadata = true,
+                        "dateplayed" | "playcount" | "isplayed" | "isunplayed"
+                        | "isfavoriteorliked" => progress = true,
                         _ => {}
                     }
                 }
@@ -1654,12 +1662,56 @@ impl Browse {
         }
     }
 
-    fn sort_column(&self, key: &str) -> &'static str {
-        match key.trim().to_ascii_lowercase().as_str() {
+    fn sort_column(&self, key: &str) -> std::borrow::Cow<'static, str> {
+        let quoted = |text: &str| text.replace('\'', "''");
+        let column = match key.trim().to_ascii_lowercase().as_str() {
+            "officialrating" => {
+                return format!(
+                    "(SELECT value FROM json_each('{}') WHERE key=coalesce(metadata.summary->>'OfficialRating',
+                        (SELECT m.summary->>'OfficialRating' FROM metadata m WHERE m.owner=entry.series_id)))",
+                    quoted(&self.rating_scores)
+                )
+                .into();
+            }
+            "isfavoriteorliked" => {
+                return format!(
+                    "coalesce(progress.favorite,0) OR EXISTS(SELECT 1 FROM entity_favorites f
+                        WHERE f.entity_id=entry.id AND f.user_id='{}')",
+                    quoted(&self.sorted_for)
+                )
+                .into();
+            }
+            "seriesdateplayed" => {
+                return format!(
+                    "(SELECT max(p.last_played) FROM entries e JOIN progress p ON p.item_id=e.id
+                        WHERE e.series_id=entry.id AND p.played AND p.user_id='{}')",
+                    quoted(&self.sorted_for)
+                )
+                .into();
+            }
+            "criticrating" => "metadata.summary->>'CriticRating'",
+            "isfolder" => {
+                "entry.kind NOT IN ('Movie','Video','Trailer','Audio','Episode','Photo','Book')"
+            }
+            "name" => "entry.search_name",
+            // Only Live TV programs, which have their own lists, carry this date.
+            "startdate" => "NULL",
+            "seriessortname" => "(SELECT name FROM entries s WHERE s.id=entry.series_id)",
+            "studio" => {
+                "(SELECT min(lower(f.name)) FROM facets f WHERE f.owner=entry.id AND f.kind='Studio')"
+            }
+            "videobitrate" => "items.size*80000000/nullif(items.duration_ticks,0)",
+            "datelastcontentadded" => {
+                "(SELECT max(i.added) FROM entries e JOIN items i ON i.id=e.id
+                    WHERE e.series_id=entry.id OR e.parent_id=entry.id)"
+            }
             "datecreated" => ADDED_EXPR,
             "dateplayed" => "last_played",
             "random" => "random()",
-            "runtime" => "duration_ticks",
+            "runtime" => {
+                "coalesce(items.duration_ticks,CASE entry.kind WHEN 'MusicAlbum' THEN (SELECT sum(i.duration_ticks)
+                    FROM music_tracks t JOIN items i ON i.id=t.item_id WHERE t.album_id=entry.id) END)"
+            }
             "productionyear" => {
                 "coalesce(metadata.summary->>'ProductionYear',entry.year,
                     CASE entry.kind
@@ -1671,17 +1723,22 @@ impl Browse {
                         FROM collection_items c JOIN entries e ON e.id=c.entry_id LEFT JOIN metadata m ON m.owner=e.id WHERE c.collection_id=entry.id)
                     END)"
             }
-            "artist" => "(SELECT artist FROM music_tracks WHERE item_id=entry.id) COLLATE NOCASE",
+            "artist" => {
+                "(SELECT min(lower(artist)) FROM music_tracks WHERE item_id=entry.id OR album_id=entry.id)"
+            }
             "albumartist" => {
                 "coalesce((SELECT album_artist FROM music_tracks WHERE item_id=entry.id),(SELECT album_artist FROM music_tracks WHERE album_id=entry.id LIMIT 1)) COLLATE NOCASE"
             }
             "album" => {
-                "coalesce((SELECT album FROM music_tracks WHERE item_id=entry.id),entry.name) COLLATE NOCASE"
+                "(SELECT album FROM music_tracks WHERE item_id=entry.id)"
             }
             "communityrating" => "metadata.summary->>'CommunityRating'",
             "premieredate" => {
                 "coalesce(metadata.summary->>'PremiereDate',(metadata.summary->>'ProductionYear') || '-01-01T00:00:00Z',
-                    CASE WHEN entry.kind='BoxSet' THEN (SELECT coalesce(min(m.summary->>'PremiereDate'),
+                    CASE entry.kind
+                    WHEN 'Audio' THEN (SELECT nullif(released,'') FROM music_tracks WHERE item_id=entry.id)
+                    WHEN 'MusicAlbum' THEN (SELECT min(nullif(released,'')) FROM music_tracks WHERE album_id=entry.id)
+                    WHEN 'BoxSet' THEN (SELECT coalesce(min(m.summary->>'PremiereDate'),
                         CASE WHEN count(coalesce(m.summary->>'ProductionYear',e.year))=count(*) THEN min(coalesce(m.summary->>'ProductionYear',e.year)) || '-01-01T00:00:00Z' END)
                     FROM collection_items c JOIN entries e ON e.id=c.entry_id LEFT JOIN metadata m ON m.owner=e.id WHERE c.collection_id=entry.id) END)"
             }
@@ -1692,44 +1749,45 @@ impl Browse {
                 "coalesce(entry.season_number,(SELECT disc FROM music_tracks WHERE item_id=entry.id))"
             }
             "indexnumber" => {
-                "coalesce(entry.episode_number,entry.season_number,(SELECT track FROM music_tracks WHERE item_id=entry.id))"
+                "coalesce(entry.episode_number,CASE entry.kind WHEN 'Season' THEN entry.season_number END,(SELECT track FROM music_tracks WHERE item_id=entry.id))"
             }
             _ => "entry.sort_name",
-        }
+        };
+        column.into()
     }
 
+    /// The `ORDER BY` terms, with the rules Jellyfin 12.4 breaks ties by.
     fn ordering(&self) -> String {
-        let mut directions = self.sort_order.split(',');
-        // Jellyfin 12.4 ignores sortOrder unless sortBy names an order.
-        let first = if self.sort_by.is_empty() {
-            ""
-        } else {
-            directions.next().unwrap_or_default()
+        let directions: Vec<bool> = (self.sort_order.split(','))
+            .map(|direction| direction.trim().eq_ignore_ascii_case("Descending"))
+            .collect();
+        let keys: Vec<(&str, bool)> = (self.sort_by.split(',').map(str::trim).enumerate())
+            .map(|(i, key)| (key, *directions.get(i).unwrap_or(&directions[0])))
+            .filter(|(key, _)| !key.is_empty() && !key.eq_ignore_ascii_case("Default"))
+            .collect();
+        let term = |column: &str, descending: bool| {
+            format!("{column}{}", if descending { " DESC" } else { "" })
         };
-        let mut order = Vec::new();
-        for (i, key) in self.sort_by.split(',').enumerate() {
-            let direction = if i == 0 {
-                first
-            } else {
-                directions.next().unwrap_or(first)
-            };
-            let column = self.sort_column(key);
-            order.push(if direction.trim().eq_ignore_ascii_case("Descending") {
-                format!("{column} DESC")
-            } else {
-                column.to_owned()
-            });
-        }
-        if self.sort_by.is_empty()
-            || self.sort_column(self.sort_by.split(',').next().unwrap_or_default())
-                == "entry.sort_name"
+        let is = |key: &str, name: &str| key.eq_ignore_ascii_case(name);
+        // This order ignores any other named with it.
+        if let Some((key, descending)) = keys.iter().find(|(key, _)| is(key, "SeriesDatePlayed"))
+            && self.search_term.is_empty()
         {
-            let tie = if first.trim().eq_ignore_ascii_case("Descending") {
-                "entry.name DESC"
-            } else {
-                "entry.name"
-            };
-            order.push(tie.to_owned());
+            return term(&self.sort_column(key), *descending) + ", entry.sort_name";
+        }
+        let Some((first, descending)) = keys.first() else {
+            return "entry.sort_name, entry.name".to_owned();
+        };
+        let mut order = vec![term(&self.sort_column(first), *descending)];
+        if is(first, "SortName") {
+            order.push(term("entry.name", *descending));
+        }
+        order.extend((keys[1..].iter()).map(|(key, down)| term(&self.sort_column(key), *down)));
+        if !keys
+            .iter()
+            .any(|(key, _)| is(key, "SortName") || is(key, "Name"))
+        {
+            order.push("entry.sort_name".to_owned());
         }
         order.join(", ")
     }
@@ -1815,20 +1873,30 @@ enum Page {
 // on the already joined progress row.
 fn favorite_value(sql: &mut QueryBuilder<'_, Sqlite>, user: &User) {
     sql.push(
-        " CASE WHEN entry.kind IN ('Series','Season','MusicArtist','MusicAlbum','MusicGenre','Genre','Person','Studio','Playlist','BoxSet') THEN EXISTS(
+        " CASE WHEN entry.kind IN ('Series','Season','MusicArtist','MusicAlbum','MusicGenre','Genre','Person','Studio','Playlist','BoxSet','Photo','PhotoAlbum','Book') THEN EXISTS(
         SELECT 1 FROM entity_favorites ef WHERE ef.entity_id=entry.id AND ef.user_id=",
     )
     .push_bind(user.id.clone())
     .push(") ELSE coalesce(progress.favorite,0) END");
 }
 
-const ADDED_EXPR: &str = "CASE entry.kind
+/// When Jellyfin says an item was added. Shows, albums and artists follow what they contain.
+macro_rules! added {
+    () => {
+        "CASE entry.kind
         WHEN 'Season' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.parent_id=entry.id)
         WHEN 'Series' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.series_id=entry.id)
         WHEN 'BoxSet' THEN (SELECT created FROM collections WHERE id=entry.id)
-        ELSE items.added END";
+        WHEN 'Playlist' THEN (SELECT created FROM playlists WHERE id=entry.id)
+        WHEN 'MusicAlbum' THEN (SELECT max(i.added) FROM music_tracks t JOIN items i ON i.id=t.item_id WHERE t.album_id=entry.id)
+        WHEN 'MusicArtist' THEN (SELECT max(i.added) FROM music_tracks t JOIN items i ON i.id=t.item_id WHERE t.album_artist_id=entry.id)
+        ELSE coalesce(items.added,(SELECT modified FROM library_files WHERE id=entry.id)) END"
+    };
+}
+const ADDED_EXPR: &str = added!();
 
-const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
+const COLUMNS: &str = concat!(
+    "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
     CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries WHERE parent_id=entry.id)
@@ -1852,11 +1920,10 @@ const COLUMNS: &str = "SELECT entry.id,entry.name,entry.kind,entry.parent_id,ent
         ELSE items.path END path,
     items.video_width width,
     items.video_height height,
-    entry.sort_name sort_name,entry.year year,entry.episode_end episode_end,CASE entry.kind
-        WHEN 'Season' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.parent_id=entry.id)
-        WHEN 'Series' THEN (SELECT min(i.added) FROM entries e JOIN items i ON i.id=e.id WHERE e.series_id=entry.id)
-        WHEN 'BoxSet' THEN (SELECT created FROM collections WHERE id=entry.id)
-        ELSE items.added END added,";
+    entry.sort_name sort_name,entry.year year,entry.episode_end episode_end,",
+    added!(),
+    " added,"
+);
 
 const STREAMS: &str =
     "streams, (SELECT json_group_array(json_set(stream, '$.Path', path) ORDER BY stream_index)
@@ -2092,16 +2159,16 @@ fn filtered(
         sql.push(" WHERE entry.id IN (SELECT value FROM json_each(")
             .push_bind(ids.clone())
             .push("))");
-        name_filters(&mut sql, query, "entry.sort_name", "entry.sort_name");
+        name_filters(&mut sql, query);
         return sql;
     }
     sql.push(" WHERE entry.id NOT IN (SELECT alternate FROM video_versions)");
     crate::access::restrict(&mut sql, user.hidden(), "entry.id");
     if contains(&query.filters, "IsFolder") {
-        sql.push(" AND entry.kind NOT IN ('Movie','Audio','Episode')");
+        sql.push(" AND entry.kind NOT IN ('Movie','Video','Audio','Episode','Photo','Book')");
     }
     if contains(&query.filters, "IsNotFolder") {
-        sql.push(" AND entry.kind IN ('Movie','Audio','Episode')");
+        sql.push(" AND entry.kind IN ('Movie','Video','Audio','Episode','Photo','Book')");
     }
     if !query.hierarchy.global_suggestions {
         extras::restrict(&mut sql, query);
@@ -2178,6 +2245,15 @@ fn filtered(
         MOVIES | MUSIC | TV => {
             sql.push(" AND entry.parent_id=").push_bind(parent);
         }
+        _ if recursive
+            && query
+                .hierarchy
+                .files
+                .as_ref()
+                .is_some_and(|files| files.inside) =>
+        {
+            files::push_tree(&mut sql, &parent);
+        }
         _ => {
             sql.push(" AND (entry.parent_id=").push_bind(parent.clone());
             crate::environment::include_members(&mut sql, &parent, recursive);
@@ -2234,6 +2310,7 @@ fn filtered(
     if !groups {
         let allowed: Vec<&'static str> = [
             ("Movie", "Video"),
+            ("Video", "Video"),
             ("Audio", "Audio"),
             ("Series", "Unknown"),
             ("Season", "Unknown"),
@@ -2252,7 +2329,7 @@ fn filtered(
             sql.push(" AND 0");
         } else if allowed.len() == 1 {
             sql.push(" AND entry.kind=").push_bind(allowed[0]);
-        } else if allowed.len() < 5 {
+        } else if allowed.len() < 6 {
             sql.push(" AND entry.kind IN (");
             let mut sep = sql.separated(",");
             for kind in allowed {
@@ -2283,12 +2360,7 @@ fn filtered(
         projection,
         Projection::Items | Projection::Count | Projection::PageIds { .. }
     ) {
-        let range = if query.hierarchy.nodes.is_empty() {
-            "entry.name"
-        } else {
-            query.sort_column("sortname")
-        };
-        name_filters(&mut sql, query, range, "entry.name");
+        name_filters(&mut sql, query);
     }
     if !query.search_term.is_empty() && !(groups && music::pushed_search(query)) {
         if query.search_term.chars().nth(2).is_some() {
@@ -2323,32 +2395,22 @@ fn filtered(
     sql
 }
 
-/// `nameStartsWithOrGreater` and `nameLessThan` compare `range`; `nameStartsWith` is a prefix
-/// of `prefix`.
-fn name_filters(
-    sql: &mut QueryBuilder<'static, Sqlite>,
-    query: &Browse,
-    range: &str,
-    prefix: &str,
-) {
+/// Like Jellyfin, names filter by sort name, so `The Matrix` answers for the letter M.
+fn name_filters(sql: &mut QueryBuilder<'static, Sqlite>, query: &Browse) {
     for (value, op) in [
         (&query.name_starts_with_or_greater, ">="),
         (&query.name_less_than, "<"),
     ] {
         if !value.is_empty() {
-            sql.push(" AND ")
-                .push(range)
-                .push(" COLLATE NOCASE ")
+            sql.push(" AND lower(entry.sort_name)")
                 .push(op)
-                .push_bind(value.clone());
+                .push_bind(value.to_lowercase());
         }
     }
     if !query.name_starts_with.is_empty() {
-        sql.push(" AND instr(lower(")
-            .push(prefix)
-            .push("),lower(")
-            .push_bind(query.name_starts_with.clone())
-            .push("))=1");
+        sql.push(" AND instr(lower(entry.sort_name),")
+            .push_bind(query.name_starts_with.to_lowercase())
+            .push(")=1");
     }
 }
 
@@ -2545,15 +2607,21 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     if user.unknown {
         query.enable_user_data = Some(false);
     }
-    if matches!(page, Page::Library | Page::Latest)
-        && let Some(result) = files::list(app, user, &query, matches!(page, Page::Latest)).await?
+    files::prepare(app, user, &mut query, &page).await?;
+    if matches!(page, Page::Latest)
+        && query
+            .hierarchy
+            .files
+            .as_ref()
+            .is_some_and(|files| files.inside)
     {
-        return Ok(Json(result));
+        return files::latest(app, user, query).await;
     }
     if matches!(page, Page::Library) {
         facets::prepare(app, user, &mut query).await?;
     }
     item_filters::resolve_ratings(app, &mut query).await?;
+    query.sorted_for.clone_from(&user.id);
     let term = search_key(&query.search_term);
     query.search_term = term;
     let mut tx = app.db.begin().await?;
@@ -2734,6 +2802,11 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     // The number of parts is always sent, so this is not limited to the count fields.
     extras::counts(app, &mut items).await?;
     artwork::attach_selected(app, &mut items, query.images()).await?;
+    if query.hierarchy.files.is_some() {
+        let mut db = app.db.acquire().await?;
+        files::attach(&mut db, app, user, &mut items).await?;
+        artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
+    }
     if query.enable_user_data == Some(false) {
         for item in &mut items {
             if let Some(fields) = item.as_object_mut() {
@@ -2838,6 +2911,13 @@ fn lists_root(uri: &axum::http::Uri, query: &Browse) -> bool {
         })
 }
 
+fn names_parameter(uri: &axum::http::Uri, name: &str) -> bool {
+    uri.query().unwrap_or_default().split('&').any(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        key.eq_ignore_ascii_case(name) && !value.is_empty()
+    })
+}
+
 /// Jellyfin 12.4's `BaseItemKind` names.
 const ITEM_KINDS: [&str; 37] = [
     "AggregateFolder",
@@ -2919,6 +2999,16 @@ async fn list(
         ));
     }
     let parent = query.parent_id.replace('-', "").to_ascii_lowercase();
+    // Asked for some types, a library looks for them in its folders unless told not to.
+    if !query.recursive
+        && !query.include_item_types.is_empty()
+        && !matches!(parent.as_str(), "" | ROOT)
+        && parent != *AGGREGATE
+        && !names_parameter(&uri, "recursive")
+        && is_library(&app, &parent).await?
+    {
+        query.recursive = true;
+    }
     if parent == ROOT || parent == *AGGREGATE {
         if !query.recursive {
             let mut items = root_folders(&app, &user).await?;
@@ -2989,11 +3079,20 @@ async fn episodes(
     Path(id): Path<String>,
     mut query: Browse,
 ) -> Reply<Json<Value>> {
-    if !tv_item_exists(&app, &id, "Series").await? {
-        return Err((StatusCode::NOT_FOUND, Json("Series not found")).into_response());
-    }
-    if !query.season_id.is_empty() {
-        if !tv_item_exists(&app, &query.season_id, "Season").await? {
+    // As in Jellyfin, a season stands for itself, whatever the path names. Swiftfin repeats the season.
+    let series = if query.season_id.is_empty() {
+        tv_item_exists(&app, &id, "Series")
+            .await?
+            .then(|| id.to_ascii_lowercase())
+            .ok_or_else(|| (StatusCode::NOT_FOUND, Json("Series not found")).into_response())?
+    } else {
+        let series: Option<String> =
+            sqlx::query_scalar("SELECT series_id FROM entries WHERE id=? AND kind='Season'")
+                .bind(query.season_id.replace('-', "").to_ascii_lowercase())
+                .fetch_optional(&app.db)
+                .await
+                .map_err(ApiError::from)?;
+        let Some(series) = series else {
             let season = uuid::Uuid::parse_str(&query.season_id)
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
             return Err((
@@ -3001,10 +3100,11 @@ async fn episodes(
                 Json(format!("No season exists with Id {season}")),
             )
                 .into_response());
-        }
+        };
         query.season_id.make_ascii_lowercase();
-    }
-    query.series_id = id.to_ascii_lowercase();
+        series
+    };
+    query.series_id = series;
     Ok(browse(&app, &user, query, Page::Episodes).await?)
 }
 
@@ -3179,21 +3279,24 @@ async fn ancestors(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Value>>> {
     let mut ancestors = Vec::new();
-    if let Some(mut file) = files::get(&app, &user, &id).await? {
-        while file.parent != file.library {
-            let Some(folder) = files::get(&app, &user, &file.parent).await? else {
-                return Err(ApiError(StatusCode::NOT_FOUND));
-            };
-            ancestors.push(folder.dto(&app));
-            file = folder;
-        }
-        if let Some(view) = crate::environment::detail(&app, &user, &file.library).await? {
-            ancestors.push(view);
+    let item = find(&app, &user, &id).await;
+    let mut above = match &item {
+        Ok(item) if item.kind == "Video" => Some(item.parent_id.clone()),
+        _ => files::get(&app, &user, &id).await?.map(|file| file.parent),
+    };
+    if above.is_some() {
+        while let Some(parent) = above.take() {
+            if let Some(folder) = files::get(&app, &user, &parent).await? {
+                ancestors.push(folder.dto(&app, &user));
+                above = Some(folder.parent);
+            } else if let Some(view) = crate::environment::detail(&app, &user, &parent).await? {
+                ancestors.push(view);
+            }
         }
         ancestors.push(root_item(&app, &user).await?.0);
         return Ok(Json(ancestors));
     }
-    let mut parent = match find(&app, &user, &id).await {
+    let mut parent = match item {
         Ok(item) => item.parent_id,
         Err(ApiError(StatusCode::NOT_FOUND))
             if music::detail(&app, &user, &id, false).await?.is_some() =>
@@ -3331,7 +3434,7 @@ async fn stored_detail(app: App, user: User, id: String) -> ApiResult<Json<Value
                 return Ok(Json(folder));
             }
             if let Some(file) = files::get(&app, &user, &id).await? {
-                return Ok(Json(file.dto(&app)));
+                return file.detail(&app, &user).await.map(Json);
             }
             if let Some(folder) = crate::environment::detail(&app, &user, &id).await?
                 && folder["Id"].as_str().is_some_and(|id| user.sees_folder(id))

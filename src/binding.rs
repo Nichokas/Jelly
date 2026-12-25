@@ -504,6 +504,10 @@ pub fn query(route: &Route, raw: Option<&str>, rejection: &mut Rejection) -> Opt
     let pairs = pairs(inner.as_deref().or(raw).unwrap_or(""));
     let mut output = Vec::with_capacity(pairs.len());
     let mut grouped: Vec<(usize, Vec<&Pair>)> = Vec::with_capacity(pairs.len());
+    let streams = route
+        .parameters
+        .iter()
+        .any(|parameter| parameter.kind == Kind::Dictionary);
     for pair in &pairs {
         let declared = route.parameters.iter().position(|parameter| {
             !parameter.in_path
@@ -516,6 +520,11 @@ pub fn query(route: &Route, raw: Option<&str>, rejection: &mut Rejection) -> Opt
                 None => grouped.push((index, vec![pair])),
             },
             None if pair.raw.is_empty() => {}
+            // Jellyfin does not see parameters that a route does not declare, besides the token
+            // and the codec options of a stream.
+            None if !streams
+                && !pair.key.eq_ignore_ascii_case("ApiKey")
+                && !pair.key.eq_ignore_ascii_case("api_key") => {}
             None => output.push(format!("{}={}", encode(&pair.key), pair.raw)),
         }
     }
@@ -633,6 +642,10 @@ mod tests {
             ("ISPLAYED=%20TRUE", "isPlayed=true"),
             ("minCommunityRating=1,234.5", "minCommunityRating=1234%2E5"),
             ("searchTerm=TRUE+a%3D", "searchTerm=TRUE+a%3D"),
+            (
+                "limit=1&Recursive=True&unknown=x&api_key=k",
+                "api_key=k&limit=1",
+            ),
             ("limit%3D1%26startIndex%3D2", "limit=1&startIndex=2"),
             (
                 "parentId=%7B7A0C5A42-C345-41B1-B27F-3DC265CAD5F5%7D",

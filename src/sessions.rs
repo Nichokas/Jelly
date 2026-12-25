@@ -528,7 +528,7 @@ async fn item_summary(app: &App, id: &str) -> ApiResult<Option<Value>> {
     Ok(row.map(|(id, name, kind, parent, series, duration)| {
         let media_type = match kind.as_str() {
             "Audio" => "Audio",
-            "Movie" | "Episode" => "Video",
+            "Movie" | "Video" | "Episode" => "Video",
             _ => "Unknown",
         };
         json!({

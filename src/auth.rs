@@ -462,11 +462,14 @@ pub async fn import_key(
     let Some(session) = import_session(db, owner, token, client, created).await? else {
         return Ok(());
     };
-    sqlx::query("INSERT INTO app_keys(session_id,created) VALUES (?,coalesce(?,unixepoch()))")
-        .bind(session)
-        .bind(created)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO app_keys(session_id,created,token) VALUES (?,coalesce(?,unixepoch()),?)",
+    )
+    .bind(session)
+    .bind(created)
+    .bind(token)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -489,7 +492,8 @@ pub async fn migrate(db: &SqlitePool) -> anyhow::Result<()> {
         CREATE TABLE IF NOT EXISTS app_keys (
             id INTEGER PRIMARY KEY,
             session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
-            created INTEGER NOT NULL DEFAULT (unixepoch())
+            created INTEGER NOT NULL DEFAULT (unixepoch()),
+            token TEXT
         );
         CREATE TABLE IF NOT EXISTS preferences (
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -508,6 +512,16 @@ pub async fn migrate(db: &SqlitePool) -> anyhow::Result<()> {
     )
     .execute(&mut *transaction)
     .await?;
+    let kept: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_keys') WHERE name='token')",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if !kept {
+        sqlx::query("ALTER TABLE app_keys ADD COLUMN token TEXT")
+            .execute(&mut *transaction)
+            .await?;
+    }
     devices::migrate(&mut transaction).await?;
     sqlx::raw_sql(include_str!("auth/retained_progress.sql"))
         .execute(&mut *transaction)
@@ -837,61 +851,25 @@ enum Credential {
     Asset(String),
 }
 
-fn stream_key(request: &Request, legacy: bool) -> Option<Credential> {
-    #[derive(Deserialize)]
-    struct StreamQuery {
-        #[serde(rename = "ApiKey", alias = "apiKey")]
-        key: Option<String>,
-        api_key: Option<String>,
-    }
-    let token = || {
-        let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
-        match (query.key, query.api_key) {
-            (Some(key), None) => Some(Credential::Token(key)),
-            (None, Some(key)) if legacy => Some(Credential::Token(key)),
-            _ => None,
-        }
+/// The token in a URL, which Jellyfin accepts on every route.
+fn url_token(request: &Request, legacy: bool) -> Option<Credential> {
+    let token = |name| {
+        let value = crate::binding::query_value(request, name)?;
+        (!value.is_empty()).then_some(Credential::Token(value))
     };
+    token("ApiKey").or_else(|| legacy.then(|| token("api_key"))?)
+}
+
+/// The cookie with which Jellyfin Web loads images and subtitles. It opens nothing else.
+fn asset_key(request: &Request) -> Option<Credential> {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return None;
     }
-    if request.uri().path() == "/socket" && request.method() == Method::GET {
-        return token();
-    }
-    let mut segments = request.uri().path().strip_prefix('/')?.split('/');
-    let kind = segments.next()?;
-    let item = segments.next()?;
-    let resource = segments.next()?;
-    let subtitle = kind == "Videos" && segments.clone().next() == Some("Subtitles");
-    // The photo slideshow loads the original with a session token. The
-    // artwork cookie must never authorize an original download.
-    if (kind, resource) == ("Items", "Download") && segments.next().is_none() {
-        return token();
-    }
-    let allowed = match (kind, resource) {
-        ("Items", "Images") => matches!(segments.count(), 1 | 2 | 8),
-        ("Videos", "Trickplay") => segments.count() == 2,
-        ("Videos", _) if segments.clone().next() == Some("Attachments") => segments.count() == 2,
-        ("Videos", _) if subtitle => matches!(segments.count(), 3 | 4),
-        ("Videos", "master.m3u8" | "main.m3u8") => segments.next().is_none(),
-        ("Videos", "hls1") => segments.count() == 2,
-        // Jellyfin Web sets an audio element's source to `/Audio/{id}/universal?ApiKey=…`.
-        ("Videos" | "Audio", resource) => {
-            segments.next().is_none()
-                && (resource == "stream"
-                    || resource.starts_with("stream.")
-                    || (kind == "Audio" && resource == "universal"))
-        }
-        _ => false,
-    };
-    if item.is_empty() || !allowed {
-        return None;
-    }
-    if let Some(key) = token() {
-        return Some(key);
-    }
-    if kind != "Items" && !subtitle {
-        return None;
+    let path: Vec<&str> = request.uri().path().split('/').skip(1).collect();
+    match path.as_slice() {
+        ["Items", _, "Images", rest @ ..] if matches!(rest.len(), 1 | 2 | 8) => {}
+        ["Videos", _, _, "Subtitles", rest @ ..] if matches!(rest.len(), 2 | 3) => {}
+        _ => return None,
     }
     let cookies = request.headers().get(header::COOKIE)?.to_str().ok()?;
     cookies
@@ -1123,8 +1101,9 @@ pub async fn require(
                 })
         })
         .map(|key| Credential::Token(key.into_owned()));
-    let url_credential = credential.is_none();
-    let credential = credential.or_else(|| stream_key(&request, legacy));
+    let credential = credential
+        .or_else(|| url_token(&request, legacy))
+        .or_else(|| asset_key(&request));
     let Some(credential) = credential else {
         if !legacy && request.uri().path() == "/socket" {
             return Err(ApiError(StatusCode::FORBIDDEN));
@@ -1197,17 +1176,6 @@ pub async fn require(
     if !user.grants.remote_access && !crate::in_network(peer.ip().to_canonical()) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
-    let path = request.uri().path();
-    if url_credential
-        && let Some(id) = path
-            .strip_prefix("/Items/")
-            .and_then(|p| p.strip_suffix("/Download"))
-        && !crate::catalog::files::get(&app, &user, id)
-            .await?
-            .is_some_and(|file| file.kind == "Photo")
-    {
-        return Ok(StatusCode::UNAUTHORIZED.into_response());
-    }
     if stale {
         sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
             .bind(&user.session_id)
@@ -1233,7 +1201,7 @@ pub async fn require(
         }
         None => user,
     };
-    if let Some(item) = crate::access::path_item(path) {
+    if let Some(item) = crate::access::path_item(request.uri().path()) {
         crate::access::check(&app.db, user.hidden(), &item).await?;
     }
     if let Some(parent) = route.and_then(|route| checked_parent(route, &request))

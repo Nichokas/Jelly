@@ -60,7 +60,7 @@ async fn serve(
     let row = match row {
         None => crate::catalog::files::get(&app, &user, &id)
             .await?
-            .filter(|file| file.kind != "PhotoAlbum")
+            .filter(|file| !matches!(file.kind.as_str(), "PhotoAlbum" | "Folder"))
             .map(|file| (file.path.clone(), file.container())),
         row => row,
     };
