@@ -11,6 +11,7 @@ mod child;
 mod compress;
 mod configuration;
 mod cors;
+mod dates;
 mod diagnostics;
 mod editor;
 mod environment;
@@ -220,7 +221,7 @@ async fn refresh_library(
     if !user.can_scan(&app) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
-    let start = chrono::Utc::now();
+    let start = jiff::Timestamp::now();
     let status = refresh(State(app.clone())).await?;
     tasks::scan_completed(&app, start).await;
     Ok(status)
@@ -261,9 +262,9 @@ async fn media_updated(
 }
 
 async fn utc_time() -> Json<Value> {
-    let received = chrono::Utc::now();
-    Json(json!({"RequestReceptionTime":received.to_rfc3339(),
-        "ResponseTransmissionTime":chrono::Utc::now().to_rfc3339()}))
+    let received = jiff::Timestamp::now();
+    Json(json!({"RequestReceptionTime":dates::rfc3339(received),
+        "ResponseTransmissionTime":dates::rfc3339(jiff::Timestamp::now())}))
 }
 
 async fn ping() -> Json<&'static str> {
@@ -649,7 +650,7 @@ async fn run() -> anyhow::Result<()> {
             .fetch_one(&app.db)
             .await?;
     if !known {
-        let start = chrono::Utc::now();
+        let start = jiff::Timestamp::now();
         startup_scan(&app).await?;
         tasks::scan_completed(&app, start).await;
     }

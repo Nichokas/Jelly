@@ -2,7 +2,7 @@
 //! appends the session messages it causes to `out`; the caller delivers them after unlocking.
 
 use super::queue::{Queue, Repeat};
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -11,7 +11,7 @@ pub const MAX_GROUPS: usize = 128;
 pub const MAX_MEMBERS: usize = 32;
 pub const MAX_QUEUE: usize = 2000;
 /// Members that send no SyncPlay request for this long are dropped. Jellyfin Web pings every minute.
-pub const STALE: TimeDelta = TimeDelta::minutes(15);
+pub const STALE: SignedDuration = SignedDuration::from_mins(15);
 const DEFAULT_PING_MS: i64 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +137,7 @@ struct Member {
     ping: i64,
     buffering: bool,
     ignore_wait: bool,
-    seen: DateTime<Utc>,
+    seen: Timestamp,
 }
 
 #[derive(Clone, Copy)]
@@ -147,13 +147,12 @@ enum To {
     Caller,
 }
 
-fn stamp(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn stamp(time: Timestamp) -> String {
+    crate::dates::zulu(time, 3)
 }
 
-fn ticks(delta: TimeDelta) -> i64 {
-    delta
-        .num_microseconds()
+fn ticks(delta: SignedDuration) -> i64 {
+    i64::try_from(delta.as_micros())
         .unwrap_or(i64::MAX)
         .saturating_mul(10)
 }
@@ -175,9 +174,9 @@ struct Group {
     /// Media position at `last_activity`. It advances with the clock only while playing.
     position: i64,
     /// May lie in the future while playing: the instant every member resumes.
-    last_activity: DateTime<Utc>,
-    queue_changed: DateTime<Utc>,
-    updated: DateTime<Utc>,
+    last_activity: Timestamp,
+    queue_changed: Timestamp,
+    updated: Timestamp,
 }
 
 impl Group {
@@ -211,7 +210,7 @@ impl Group {
         json!({"GroupId": self.id, "Type": kind, "Data": data})
     }
 
-    fn command(&self, kind: &str, now: DateTime<Utc>) -> Value {
+    fn command(&self, kind: &str, now: Timestamp) -> Value {
         json!({
             "GroupId": self.id, "PlaylistItemId": self.queue.playing().unwrap_or_default(),
             "When": stamp(self.last_activity), "PositionTicks": self.position,
@@ -219,14 +218,7 @@ impl Group {
         })
     }
 
-    fn send_command(
-        &self,
-        out: &mut Vec<Event>,
-        to: To,
-        caller: &str,
-        kind: &str,
-        now: DateTime<Utc>,
-    ) {
+    fn send_command(&self, out: &mut Vec<Event>, to: To, caller: &str, kind: &str, now: Timestamp) {
         self.send(out, to, caller, Message::Command, self.command(kind, now));
     }
 
@@ -241,14 +233,7 @@ impl Group {
         );
     }
 
-    fn send_queue(
-        &self,
-        out: &mut Vec<Event>,
-        to: To,
-        caller: &str,
-        reason: &str,
-        now: DateTime<Utc>,
-    ) {
+    fn send_queue(&self, out: &mut Vec<Event>, to: To, caller: &str, reason: &str, now: Timestamp) {
         let (shuffle, repeat) = self.queue.modes();
         let data = json!({
             "Reason": reason, "LastUpdate": stamp(self.queue_changed),
@@ -267,7 +252,7 @@ impl Group {
         );
     }
 
-    fn position_at(&self, now: DateTime<Utc>) -> i64 {
+    fn position_at(&self, now: Timestamp) -> i64 {
         match self.state {
             State::Playing => self
                 .position
@@ -277,7 +262,7 @@ impl Group {
     }
 
     /// Stops the clock at the current position.
-    fn freeze(&mut self, now: DateTime<Utc>) {
+    fn freeze(&mut self, now: Timestamp) {
         self.position = self.position_at(now);
         self.last_activity = now;
     }
@@ -314,7 +299,7 @@ impl Group {
         reason: &str,
         resume: bool,
         position: i64,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) {
         self.state = State::Waiting { resume };
         self.position = position.max(0);
@@ -326,20 +311,20 @@ impl Group {
         self.send_state(out, To::All, caller, reason);
     }
 
-    fn play(&mut self, out: &mut Vec<Event>, caller: &str, reason: &str, now: DateTime<Utc>) {
+    fn play(&mut self, out: &mut Vec<Event>, caller: &str, reason: &str, now: Timestamp) {
         let ping = self
             .members
             .iter()
             .map(|member| member.ping)
             .max()
             .unwrap_or(0);
-        self.last_activity = now + TimeDelta::milliseconds((ping * 2).max(DEFAULT_PING_MS));
+        self.last_activity = now + SignedDuration::from_millis((ping * 2).max(DEFAULT_PING_MS));
         self.state = State::Playing;
         self.send_command(out, To::All, caller, "Unpause", now);
         self.send_state(out, To::All, caller, reason);
     }
 
-    fn stop(&mut self, out: &mut Vec<Event>, caller: &str, reason: &str, now: DateTime<Utc>) {
+    fn stop(&mut self, out: &mut Vec<Event>, caller: &str, reason: &str, now: Timestamp) {
         self.state = State::Idle;
         self.position = 0;
         self.last_activity = now;
@@ -351,7 +336,7 @@ impl Group {
     }
 
     /// Leaves the waiting state once no member blocks it.
-    fn try_resume(&mut self, out: &mut Vec<Event>, caller: &str, reason: &str, now: DateTime<Utc>) {
+    fn try_resume(&mut self, out: &mut Vec<Event>, caller: &str, reason: &str, now: Timestamp) {
         let State::Waiting { resume } = self.state else {
             return;
         };
@@ -368,7 +353,7 @@ impl Group {
     }
 
     /// Brings a member that just joined up to date, pausing the group until it has loaded.
-    fn welcome(&mut self, out: &mut Vec<Event>, caller: &str, now: DateTime<Utc>) {
+    fn welcome(&mut self, out: &mut Vec<Event>, caller: &str, now: Timestamp) {
         if self.state == State::Idle {
             return self.send_command(out, To::Caller, caller, "Stop", now);
         }
@@ -389,7 +374,7 @@ impl Group {
         out: &mut Vec<Event>,
         caller: &str,
         request: Request,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<(), Error> {
         let reason = request.reason();
         let resume = self.keeps_playing();
@@ -577,7 +562,7 @@ impl Registry {
         self.members.get(session).map(String::as_str)
     }
 
-    fn add(&mut self, out: &mut Vec<Event>, caller: &Caller, id: &str, now: DateTime<Utc>) {
+    fn add(&mut self, out: &mut Vec<Event>, caller: &Caller, id: &str, now: Timestamp) {
         let group = self.groups.get_mut(id).expect("group exists");
         group.members.push(Member {
             session: caller.session.to_owned(),
@@ -604,7 +589,7 @@ impl Registry {
     }
 
     /// Removes a session from its group, deleting the group once it is empty.
-    fn remove(&mut self, out: &mut Vec<Event>, session: &str, now: DateTime<Utc>) -> bool {
+    fn remove(&mut self, out: &mut Vec<Event>, session: &str, now: Timestamp) -> bool {
         let Some(id) = self.members.remove(session) else {
             return false;
         };
@@ -636,7 +621,7 @@ impl Registry {
         out: &mut Vec<Event>,
         caller: &Caller,
         name: String,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<Value, Error> {
         if self.groups.len() >= MAX_GROUPS {
             return Err(Error::Full);
@@ -664,7 +649,7 @@ impl Registry {
         out: &mut Vec<Event>,
         caller: &Caller,
         id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<(), Error> {
         let Some(group) = self.groups.get_mut(id) else {
             let missing = json!({"GroupId": id, "Type": "GroupDoesNotExist", "Data": ""});
@@ -707,7 +692,7 @@ impl Registry {
         &mut self,
         out: &mut Vec<Event>,
         session: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<(), Error> {
         match self.remove(out, session, now) {
             true => Ok(()),
@@ -716,7 +701,7 @@ impl Registry {
     }
 
     /// Drops a session that ended, without telling it it is not in a group.
-    pub fn end_session(&mut self, out: &mut Vec<Event>, session: &str, now: DateTime<Utc>) {
+    pub fn end_session(&mut self, out: &mut Vec<Event>, session: &str, now: Timestamp) {
         self.remove(out, session, now);
     }
 
@@ -725,7 +710,7 @@ impl Registry {
         out: &mut Vec<Event>,
         session: &str,
         request: Request,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<(), Error> {
         let Some(group) = self
             .members
@@ -748,7 +733,7 @@ impl Registry {
     }
 
     /// Drops members whose session ended or that went quiet for longer than [`STALE`].
-    pub fn sweep(&mut self, out: &mut Vec<Event>, ended: &HashSet<String>, now: DateTime<Utc>) {
+    pub fn sweep(&mut self, out: &mut Vec<Event>, ended: &HashSet<String>, now: Timestamp) {
         let gone: Vec<String> = self
             .groups
             .values()
@@ -779,8 +764,8 @@ mod tests {
         user: "carol",
     };
 
-    fn at(ms: i64) -> DateTime<Utc> {
-        DateTime::from_timestamp_millis(1_800_000_000_000 + ms).unwrap()
+    fn at(ms: i64) -> Timestamp {
+        Timestamp::from_millisecond(1_800_000_000_000 + ms).unwrap()
     }
 
     struct World {

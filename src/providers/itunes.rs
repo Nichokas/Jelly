@@ -126,12 +126,13 @@ fn result(kind: Kind, row: &Value, wanted: Option<u64>) -> Option<Value> {
     }
     let mut data =
         json!({"Name":title,"SearchProviderName":NAME,"ProviderIds":{"iTunes":id.to_string()}});
-    if let Some(date) = row["releaseDate"]
+    if let Some((date, text)) = row["releaseDate"]
         .as_str()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .and_then(crate::dates::parse_rfc3339)
+        .and_then(|(date, offset)| crate::dates::with_offset(date, offset))
     {
-        data["ProductionYear"] = json!(chrono::Datelike::year(&date));
-        data["PremiereDate"] = json!(date.to_rfc3339());
+        data["ProductionYear"] = json!(date.year());
+        data["PremiereDate"] = json!(text);
     }
     if let Some(url) = row["artworkUrl100"]
         .as_str()

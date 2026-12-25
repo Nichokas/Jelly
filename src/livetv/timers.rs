@@ -17,14 +17,14 @@ use super::{
     program_dto, recorder, result, uuid,
     xmltv::{self, Guide, Program},
 };
-use crate::{ApiError, ApiResult, App, auth::User};
+use crate::{ApiError, ApiResult, App, auth::User, dates};
 use axum::{
     Extension, Json, Router,
     extract::{Path, RawQuery, State},
     http::StatusCode,
     routing::get,
 };
-use chrono::{DateTime, Datelike, Duration, Local, Timelike, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use sqlx::{Sqlite, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -128,9 +128,9 @@ const ALL_DAYS: &str = "0123456";
 /// Padding beyond a day is refused rather than stored.
 const MAX_PADDING: i64 = 86_400;
 /// A manual timer spans at most a day.
-const MAX_LENGTH: Duration = Duration::days(1);
+const MAX_LENGTH: SignedDuration = dates::DAY;
 /// Ended timers stay listed, as `Error`, for this long.
-const KEEP_ENDED: Duration = Duration::days(1);
+const KEEP_ENDED: SignedDuration = dates::DAY;
 /// A series timer that does not record at any time matches starts this close to its own.
 const TIME_SLACK: i64 = 10 * 60;
 const MAX_TEXT: usize = 1_024;
@@ -254,10 +254,6 @@ fn require_manager(app: &App, user: &User) -> ApiResult<()> {
     }
 }
 
-fn timestamp(seconds: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp(seconds, 0).unwrap_or_default()
-}
-
 /// A JSON object body read with case-insensitive keys. `null` counts as absent.
 struct Body(HashMap<String, Value>);
 
@@ -319,7 +315,7 @@ impl Body {
             .ok_or_else(bad)
     }
 
-    fn date(&self, key: &str) -> ApiResult<Option<DateTime<Utc>>> {
+    fn date(&self, key: &str) -> ApiResult<Option<Timestamp>> {
         match self.text(key)? {
             Some(text) => date(&text).map(Some),
             None => Ok(None),
@@ -435,12 +431,15 @@ pub fn mark(dto: &mut Value, marks: &Marks) {
 }
 
 fn timer_dto(app: &App, guide: &Guide, marks: &Marks, row: &TimerRow) -> Value {
-    let (start, end) = (timestamp(row.start_at), timestamp(row.end_at));
+    let (start, end) = (
+        dates::from_seconds(row.start_at),
+        dates::from_seconds(row.end_at),
+    );
     let mut dto = json!({
         "Id": row.id, "Type": "Timer", "ServerId": app.server_id, "ServiceName": SERVICE,
         "ChannelId": row.channel_id, "Name": row.name,
         "StartDate": iso(start), "EndDate": iso(end),
-        "RunTimeTicks": (end - start).num_milliseconds() * 10_000,
+        "RunTimeTicks": (end - start).as_millis() * 10_000,
         // Jellyfin 12.4 shows a timer waiting for a free tuner as `New`. Jelly keeps the
         // conflict internally, so a timer that never got a tuner is not reported as missed.
         "Status": if row.status == "ConflictedNotOk" { "New" } else { row.status.as_str() },
@@ -495,7 +494,7 @@ fn series_dto(app: &App, guide: &Guide, row: &SeriesRow) -> Value {
     let mut dto = json!({
         "Id": row.id, "Type": "SeriesTimer", "ServerId": app.server_id, "ServiceName": SERVICE,
         "ChannelId": channel,
-        "StartDate": iso(timestamp(row.start_at)), "EndDate": iso(timestamp(row.end_at)),
+        "StartDate": iso(dates::from_seconds(row.start_at)), "EndDate": iso(dates::from_seconds(row.end_at)),
         "RecordAnyTime": row.record_any_time, "RecordAnyChannel": row.record_any_channel,
         "RecordNewOnly": row.record_new_only, "SkipEpisodesInLibrary": row.skip_in_library,
         "KeepUpTo": row.keep_up_to, "Days": day_names(&row.days), "ImageTags": {},
@@ -534,20 +533,20 @@ async fn library_episodes(
         .collect())
 }
 
-fn seconds_of_day(moment: DateTime<Utc>) -> i64 {
-    i64::from(moment.num_seconds_from_midnight())
+fn seconds_of_day(moment: Timestamp) -> i64 {
+    moment.as_second().rem_euclid(86_400)
 }
 
 /// Upcoming guide programs a series timer records.
 fn series_programs<'a>(
     guide: &'a Guide,
     series: &SeriesRow,
-    now: DateTime<Utc>,
+    now: Timestamp,
     library: &HashSet<(String, i64, i64)>,
 ) -> Vec<&'a Program> {
     let name = series.name.to_lowercase();
     let first = guide.programs.partition_point(|p| p.start <= now);
-    let slot = seconds_of_day(timestamp(series.start_at));
+    let slot = seconds_of_day(dates::from_seconds(series.start_at));
     guide.programs[first..]
         .iter()
         .filter(|p| p.title.to_lowercase() == name)
@@ -560,11 +559,7 @@ fn series_programs<'a>(
             series.record_any_time || gap.min(86_400 - gap) < TIME_SLACK
         })
         .filter(|p| {
-            let day = p
-                .start
-                .with_timezone(&Local)
-                .weekday()
-                .num_days_from_sunday();
+            let day = dates::local(p.start).weekday().to_sunday_zero_offset();
             series.days.contains(char::from(b'0' + day as u8))
         })
         .filter(|p| !series.record_new_only || !p.is_repeat)
@@ -598,10 +593,10 @@ pub async fn sync(app: &App, guide: &Guide) -> ApiResult<()> {
     if !any {
         return Ok(());
     }
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("DELETE FROM livetv_timers WHERE end_at < ? AND status != 'InProgress'")
-        .bind((now - KEEP_ENDED).timestamp())
+        .bind((now - KEEP_ENDED).as_second())
         .execute(&mut *tx)
         .await?;
     let all: Vec<SeriesRow> = sqlx::query_as("SELECT * FROM livetv_series_timers")
@@ -621,7 +616,7 @@ pub async fn sync(app: &App, guide: &Guide) -> ApiResult<()> {
              WHERE series_timer_id = ? AND NOT cancelled AND status = 'New' AND start_at > ?",
         )
         .bind(&series.id)
-        .bind(now.timestamp())
+        .bind(now.as_second())
         .fetch_all(&mut *tx)
         .await?;
         for (id, program) in existing {
@@ -648,8 +643,8 @@ pub async fn sync(app: &App, guide: &Guide) -> ApiResult<()> {
             .bind(&guide.channels[program.channel].id)
             .bind(&program.title)
             .bind(&program.overview)
-            .bind(program.start.timestamp())
-            .bind(program.end.timestamp())
+            .bind(program.start.as_second())
+            .bind(program.end.as_second())
             .bind(r.priority)
             .bind(r.pre_padding)
             .bind(r.post_padding)
@@ -768,7 +763,7 @@ async fn create_timer(
     let body = Body::parse(body)?;
     let guide = xmltv::load(&app).await;
     sync(&app, &guide).await?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let recording = body.recording(&configured(&app).await?)?;
     let (program, channel, name, overview, start, end) = match body_program(&guide, &body)? {
         Some(p) => (
@@ -794,7 +789,7 @@ async fn create_timer(
         }
     };
     // A program on the air records from now, as in Jellyfin. One that has ended cannot.
-    if end + Duration::seconds(recording.post_padding) <= now {
+    if dates::add_seconds(end, recording.post_padding) <= now {
         return Err(bad());
     }
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -828,8 +823,8 @@ async fn create_timer(
     .bind(channel)
     .bind(name)
     .bind(overview)
-    .bind(start.timestamp())
-    .bind(end.timestamp())
+    .bind(start.as_second())
+    .bind(end.as_second())
     .bind(recording.priority)
     .bind(recording.pre_padding)
     .bind(recording.post_padding)
@@ -923,8 +918,8 @@ fn default_series(guide: &Guide, program: Option<&Program>, recording: Recording
         row.name = p.title.clone();
         row.channel_id = Some(guide.channels[p.channel].id.clone());
         row.program_id = Some(p.id.clone());
-        row.start_at = p.start.timestamp();
-        row.end_at = p.end.timestamp();
+        row.start_at = p.start.as_second();
+        row.end_at = p.end.as_second();
         row.record_new_only = !p.is_repeat;
         row.skip_in_library = row.record_new_only;
     }
@@ -1009,8 +1004,8 @@ fn series_from_body(
         row.program_id = Some(p.id.clone());
         row.name = p.title.clone();
         row.channel_id = Some(guide.channels[p.channel].id.clone());
-        row.start_at = p.start.timestamp();
-        row.end_at = p.end.timestamp();
+        row.start_at = p.start.as_second();
+        row.end_at = p.end.as_second();
     }
     if let Some(name) = body.text("Name")? {
         row.name = name;
@@ -1020,10 +1015,10 @@ fn series_from_body(
         row.channel_id = Some(channel);
     }
     if let Some(start) = body.date("StartDate")? {
-        row.start_at = start.timestamp();
+        row.start_at = start.as_second();
     }
     if let Some(end) = body.date("EndDate")? {
-        row.end_at = end.timestamp();
+        row.end_at = end.as_second();
     }
     let unplaced = !row.record_any_time && row.start_at == UNSET;
     if row.name.is_empty() || (!row.record_any_channel && row.channel_id.is_none()) || unplaced {
@@ -1154,7 +1149,7 @@ async fn update_series(
          WHERE series_timer_id = ? AND NOT cancelled AND status = 'New' AND start_at > ?",
     )
     .bind(&row.id)
-    .bind(Utc::now().timestamp())
+    .bind(Timestamp::now().as_second())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

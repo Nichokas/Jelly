@@ -943,8 +943,8 @@ impl Item {
         if wants("DateCreated") {
             let created = self
                 .added
-                .and_then(chrono::DateTime::from_timestamp_secs)
-                .map(|date| date.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+                .and_then(|added| jiff::Timestamp::from_second(added).ok())
+                .map(|date| crate::dates::zulu(date, 6))
                 .unwrap_or_else(|| "0001-01-01T00:00:00Z".to_owned());
             dto["DateCreated"] = json!(created);
         }
@@ -3518,7 +3518,7 @@ async fn save_data(
         || update
             .last_played_date
             .as_deref()
-            .is_some_and(|date| chrono::DateTime::parse_from_rfc3339(date).is_err())
+            .is_some_and(|date| crate::dates::parse_rfc3339(date).is_none())
     {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }

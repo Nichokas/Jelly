@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};
@@ -89,10 +89,10 @@ async fn backup_directory(db: &Path, create: bool) -> ApiResult<PathBuf> {
     Ok(dir)
 }
 
-fn descriptor(path: &Path, date: DateTime<Utc>) -> Value {
+fn descriptor(path: &Path, date: Timestamp) -> Value {
     json!({
         "ServerVersion":"12.4.0", "BackupEngineVersion":"1.0.0",
-        "Path":path, "DateCreated":date.to_rfc3339(),
+        "Path":path, "DateCreated":crate::dates::rfc3339(date),
         "Options":{"Database":true, "Metadata":false, "Subtitles":false, "Trickplay":false}
     })
 }
@@ -107,10 +107,10 @@ async fn create(
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
     let dir = directory(&app, true).await?;
-    let date = Utc::now();
+    let date = Timestamp::now();
     let name = format!(
         "{PREFIX}{}-{}.sqlite",
-        date.format("%Y%m%dT%H%M%S%.9fZ"),
+        crate::dates::utc(date).strftime("%Y%m%dT%H%M%S%.9fZ"),
         Uuid::new_v4().simple()
     );
     let path = dir.join(name);
@@ -155,9 +155,9 @@ async fn read(path: &Path) -> ApiResult<Option<Value>> {
     if id.len() != 32 || Uuid::parse_str(id).is_err() {
         return Err(MISSING);
     }
-    let date = chrono::NaiveDateTime::parse_from_str(timestamp, "%Y%m%dT%H%M%S%.9fZ")
-        .map_err(|_| MISSING)?
-        .and_utc();
+    let date = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%S%.9fZ", timestamp)
+        .map(crate::dates::from_utc)
+        .map_err(|_| MISSING)?;
     if !fs::symlink_metadata(path)
         .await
         .map_err(|_| MISSING)?

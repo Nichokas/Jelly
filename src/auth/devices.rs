@@ -55,8 +55,8 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
 }
 
 pub(super) fn timestamp(seconds: Option<i64>) -> Option<String> {
-    let time = chrono::DateTime::from_timestamp(seconds?, 0)?;
-    Some(time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    let time = jiff::Timestamp::from_second(seconds?).ok()?;
+    Some(crate::dates::zulu(time, 0))
 }
 
 pub(super) fn routes() -> Router<App> {
