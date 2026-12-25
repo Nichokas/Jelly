@@ -459,9 +459,8 @@ fn escape_vtt(text: &str) -> Cow<'_, str> {
     };
     let entity = |rest: &str| {
         starts(rest, &["&lrm;", "&amp;"])
-            || rest.find(';').is_some_and(|end| {
-                (3..=4).contains(&end) && rest[1..end].chars().all(char::is_alphabetic)
-            })
+            || (rest.bytes().take(5).position(|byte| byte == b';'))
+                .is_some_and(|end| end >= 3 && rest[1..end].chars().all(char::is_alphabetic))
     };
     let mut output = String::with_capacity(text.len());
     let mut open = false;
