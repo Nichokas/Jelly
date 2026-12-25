@@ -1918,7 +1918,9 @@ const COLUMNS: &str = concat!(
     coalesce(play_count,0) play_count,last_played,rating,
     (coalesce(items.has_embedded_subtitles,0)
         OR EXISTS(SELECT 1 FROM subtitles WHERE owner=entry.id)) has_subtitles,
-    EXISTS(SELECT 1 FROM lyrics WHERE owner=entry.id) has_lyrics,
+    (EXISTS(SELECT 1 FROM lyrics WHERE owner=entry.id)
+        OR EXISTS(SELECT 1 FROM lyric_files WHERE owner=entry.id)
+        OR EXISTS(SELECT 1 FROM music_tracks WHERE item_id=entry.id AND tagged_lyrics<>'')) has_lyrics,
 
     CASE entry.kind
         WHEN 'Season' THEN (SELECT i.path FROM entries e JOIN items i ON i.id=e.id

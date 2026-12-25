@@ -82,9 +82,27 @@ def run(check, directory):
         finally:
             connection.close()
 
+    tagged = audio.with_name('Tagged.flac')
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(audio), '-c', 'copy',
+                    '-metadata', 'LYRICS=[00:01.00]Dentro', str(tagged)], check=True)
+
+    def songs(token):
+        rows = check.request(address, '/Items?includeItemTypes=Audio&fields=MediaStreams', token)['Items']
+        return {row['Name']: row for row in rows}
+
+    # Clients offer the lyrics button only when the track says that it has them.
     with check.server(directory, password) as (address, _):
         reader = check.login(address, password)
-        song, = check.request(address, '/Items?includeItemTypes=Audio', reader)['Items']
+        rows = songs(reader)
+        for row in rows.values():
+            assert row['HasLyrics'] and row['MediaStreams'][-1]['Type'] == 'Lyric', row
+        inside = check.request(address, f"/Audio/{rows['Tagged']['Id']}/Lyrics", reader)
+        assert inside['Lyrics'] == [dict(Text='Dentro', Start=10000000)], inside
+    tagged.unlink()
+
+    with check.server(directory, password) as (address, _):
+        reader = check.login(address, password)
+        song, = songs(reader).values()
         path = f'/Audio/{song["Id"]}/Lyrics'
         search = f'/Audio/{song["Id"]}/RemoteSearch/Lyrics'
         preview = '/Providers/Lyrics/'
@@ -122,6 +140,8 @@ def run(check, directory):
         assert sidecar.read_text(encoding='utf-8') == local
         sidecar.unlink()
         check.request(address, path, admin, status=404)
+        check.request(address, '/Library/Refresh', admin, method='POST', status=204)
+        assert not songs(admin).popitem()[1]['HasLyrics']
         check.request(address, path, admin, method='DELETE', status=404)
 
     with provider() as (gateway, calls), check.server(

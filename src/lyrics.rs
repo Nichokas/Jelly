@@ -10,6 +10,11 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlx::SqliteConnection;
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+};
 use tokio::{io::AsyncReadExt, task};
 
 const MAX_BYTES: usize = 512 * 1024;
@@ -118,20 +123,34 @@ fn parse(source: &str, lrc: bool) -> Option<Lyrics> {
 }
 
 async fn read(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Lyrics>> {
-    let (path, content): (String, Option<String>) = sqlx::query_as(
-        "SELECT path,content FROM items LEFT JOIN lyrics ON owner=items.id
+    let (path, content, sidecar, tagged): (String, Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT items.path,content,lyric_files.path,nullif(tagged_lyrics,'') FROM items
+         LEFT JOIN lyrics ON lyrics.owner=items.id
+         LEFT JOIN lyric_files ON lyric_files.owner=items.id
+         LEFT JOIN music_tracks ON item_id=items.id
          WHERE items.id=? AND kind='Audio'",
-    )
-    .bind(id.replace('-', ""))
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or(MISSING)?;
+        )
+        .bind(id.replace('-', ""))
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(MISSING)?;
     if let Some(content) = content {
         return serde_json::from_str(&content)
             .map(Json)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
     }
-    let path = std::path::Path::new(&path).with_extension("lrc");
+    // The words in the tags count only without a file beside the track.
+    if sidecar.is_none()
+        && let Some(words) = tagged
+    {
+        return parse(&words, true).map(Json).ok_or(MISSING);
+    }
+    let path = sidecar.map_or_else(
+        || std::path::Path::new(&path).with_extension("lrc"),
+        PathBuf::from,
+    );
+    let synced = path.extension().is_none_or(|kind| kind != "txt");
     let (file, length) =
         task::spawn_blocking(move || open_media(&app.media_dir, path.to_str().ok_or(MISSING)?))
             .await
@@ -144,7 +163,37 @@ async fn read(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<
         .read_to_string(&mut source)
         .await
         .map_err(|_| MISSING)?;
-    parse(&source, true).map(Json).ok_or(MISSING)
+    parse(&source, synced).map(Json).ok_or(MISSING)
+}
+
+/// Matches each lyrics file with the track that shares its name.
+pub(crate) async fn sync(db: &mut SqliteConnection, paths: BTreeSet<String>) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM lyric_files")
+        .execute(&mut *db)
+        .await?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut files = HashMap::new();
+    for path in paths {
+        files
+            .entry(std::path::Path::new(&path).with_extension(""))
+            .or_insert(path);
+    }
+    let tracks: Vec<(String, String)> =
+        sqlx::query_as("SELECT id,path FROM items WHERE kind='Audio'")
+            .fetch_all(&mut *db)
+            .await?;
+    for (id, track) in tracks {
+        if let Some(path) = files.get(&std::path::Path::new(&track).with_extension("")) {
+            sqlx::query("INSERT INTO lyric_files(owner,path) VALUES (?,?)")
+                .bind(id)
+                .bind(path)
+                .execute(&mut *db)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

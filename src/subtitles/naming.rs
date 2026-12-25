@@ -9,7 +9,7 @@ pub struct Named {
     pub impaired: bool,
 }
 
-/// Reads `Spanish.forced` from `Film.Spanish.forced.srt`. Words without a meaning form the title.
+/// Reads `es.forced` from `Film.es.forced.srt`. Words without a meaning form the title.
 pub fn read(words: &str) -> Named {
     let mut named = Named::default();
     let mut title = Vec::new();
@@ -52,8 +52,13 @@ mod tests {
         let language = |code: &str| Some(code.to_owned());
         assert_eq!(summary("en"), (language("eng"), None, [false; 3]));
         assert_eq!(
+            summary("English.forced"),
+            (language("eng"), None, [false, true, false])
+        );
+        // Jellyfin knows this language only as "Spanish; Castilian".
+        assert_eq!(
             summary("Spanish.forced"),
-            (language("spa"), None, [false, true, false])
+            (None, Some("Spanish".into()), [false, true, false])
         );
         assert_eq!(summary("hi"), (language("hin"), None, [false; 3]));
         assert_eq!(

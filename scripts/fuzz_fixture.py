@@ -207,6 +207,12 @@ def music(b: Builder) -> None:
     b.song('music/Various Artists/Mixtape/02 Closer.m4a', 720,
            {'title': 'Closer', 'artist': 'Ñu Band', 'album_artist': 'Various Artists', 'album': 'Mixtape', 'track': 2}, codec='aac')
     b.song('music/Loose/untagged.mp3', 800, {}, codec='libmp3lame')
+    b.song('music/The Night Owls/A Late Show/01 Sung.flac', 840,
+           {'title': 'Sung', 'artist': 'The Night Owls', 'album_artist': 'The Night Owls', 'album': 'A Late Show',
+            'track': 1, 'date': '2011-03-04', 'LYRICS': '[00:01.00]Inside the tag'})
+    b.song('music/The Night Owls/A Late Show/02 Spoken.mp3', 860,
+           {'title': 'Spoken', 'artist': 'The Night Owls', 'album_artist': 'The Night Owls', 'album': 'A Late Show',
+            'track': 2, 'date': 2011, 'lyrics-eng': 'Plain words\nin two lines'}, codec='libmp3lame')
 
 
 def files(b: Builder) -> None:

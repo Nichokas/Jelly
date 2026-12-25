@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS lyrics(
     owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     content TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lyric_files(
+    owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    path TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS music_tracks(
     item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     title TEXT,
@@ -71,7 +75,9 @@ CREATE TABLE IF NOT EXISTS music_tracks(
     genre_id TEXT,
     provider_ids TEXT,
     -- The day of release, or the first of the tagged year. Empty for a track without a date.
-    released TEXT
+    released TEXT,
+    -- The words in the tags of the file. Empty for a track without them.
+    tagged_lyrics TEXT
 );
 CREATE INDEX IF NOT EXISTS music_artist ON music_tracks(artist_id);
 CREATE INDEX IF NOT EXISTS music_album_artist ON music_tracks(album_artist_id);
