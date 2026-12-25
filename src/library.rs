@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, hash_map},
     path::{Path, PathBuf},
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -353,6 +353,18 @@ fn name_of(path: &Path) -> std::borrow::Cow<'_, str> {
 /// inside one by one instead of naming a movie after the directory.
 pub type Folders = std::collections::HashSet<PathBuf>;
 
+/// Changes when a directory with videos gets its first directory inside or loses the last, as
+/// that decides what gives the videos their names.
+pub fn folders_fingerprint(folders: &Folders) -> String {
+    if folders.is_empty() {
+        return String::new();
+    }
+    let mut list: Vec<_> = folders.iter().map(|dir| dir.to_string_lossy()).collect();
+    list.sort_unstable();
+    let hash = Uuid::new_v5(&Uuid::NAMESPACE_URL, json!(list).to_string().as_bytes());
+    format!(":{}", hash.simple())
+}
+
 /// What a video file is once the files around it are known.
 enum Role {
     /// A title of its own: its name when the files or their directory give one, and whether
@@ -469,25 +481,41 @@ impl Roles {
         ] {
             sqlx::query(stale).execute(&mut *db).await?;
         }
+        // A title someone merged into another brings the versions found beside it. One merged
+        // title can lead to another, but never back to itself: that would show none of them.
+        let merged: Vec<(String, String)> =
+            sqlx::query_as("SELECT alternate,main FROM video_versions")
+                .fetch_all(&mut *db)
+                .await?;
+        let mut mains: HashMap<&str, &str> = (merged.iter())
+            .map(|(alternate, main)| (alternate.as_str(), main.as_str()))
+            .collect();
+        let mut found = Vec::new();
+        for (alternate, main) in &self.versions {
+            if !mains.contains_key(alternate.as_str()) && shown(&mains, main) != alternate {
+                mains.insert(alternate, main);
+                found.push(alternate.as_str());
+            }
+        }
+        let place = |alternate| (alternate, shown(&mains, alternate));
+        let found: Vec<_> = found.into_iter().map(place).collect();
+        let merged: Vec<_> = (merged.iter())
+            .map(|(alternate, _)| place(alternate))
+            .collect();
         sqlx::query(
-            "INSERT OR IGNORE INTO video_versions(alternate,main,found)
-             SELECT value->>0,value->>1,1 FROM json_each(?)
-             WHERE NOT EXISTS (SELECT 1 FROM video_versions merged
-                WHERE merged.alternate=value->>1 AND merged.main=value->>0)",
+            "INSERT INTO video_versions(alternate,main,found)
+             SELECT value->>0,value->>1,1 FROM json_each(?)",
         )
-        .bind(json!(self.versions).to_string())
+        .bind(json!(found).to_string())
         .execute(&mut *db)
         .await?;
-        // A title someone merged into another brings the versions found beside it. One merged
-        // title can lead to another, but never back to itself.
-        for _ in 0..2 {
-            sqlx::query(
-                "UPDATE video_versions SET main=v.main FROM video_versions v
-                 WHERE v.alternate=video_versions.main AND v.main<>video_versions.alternate",
-            )
-            .execute(&mut *db)
-            .await?;
-        }
+        sqlx::query(
+            "UPDATE video_versions SET main=value->>1 FROM json_each(?)
+             WHERE alternate=value->>0 AND main<>value->>1",
+        )
+        .bind(json!(merged).to_string())
+        .execute(&mut *db)
+        .await?;
         sqlx::query(
             "INSERT OR REPLACE INTO extras(child,owner,kind,position)
              SELECT value->>0,value->>1,'Part',value->>2 FROM json_each(?)",
@@ -497,6 +525,21 @@ impl Roles {
         .await?;
         Ok(())
     }
+}
+
+/// The title that stands for `id` when each version of `mains` goes under another one.
+fn shown<'a>(mains: &HashMap<&'a str, &'a str>, mut id: &'a str) -> &'a str {
+    for _ in 0..mains.len() {
+        let Some(main) = mains.get(id) else { break };
+        id = main;
+    }
+    id
+}
+
+/// Finds the parts and versions again from the files the last scan saw.
+pub async fn regroup(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    // Directories inside others only change names.
+    Roles::load(db, &Folders::new()).await?.save(db).await
 }
 
 /// A directory of a library that holds home videos.
@@ -647,20 +690,35 @@ struct Batch<'a> {
     roles: Option<&'a Roles>,
     entries: Vec<Entry>,
     images: Vec<(String, &'static str, usize, &'a Sidecar)>,
-    /// Shows and seasons come up once for every episode.
-    seen: HashSet<String>,
+    /// Shows and seasons come up once for every episode. The value says that the item still has
+    /// no directory of its own.
+    seen: HashMap<String, bool>,
     sources: Option<&'a mut crate::metadata::Sources>,
 }
 
 impl<'a> Batch<'a> {
     /// Queues an item with the sidecar and pictures that belong to it.
     fn index(&mut self, item: Entry, at: Subject, facts: Value, pictures: &Pictures<'a>) {
-        if !self.seen.insert(item.id.clone()) {
-            return;
+        // A season with loose episodes gets its directory from a later one.
+        let late = match self.seen.entry(item.id.clone()) {
+            hash_map::Entry::Vacant(entry) => {
+                entry.insert(at.mixed);
+                false
+            }
+            hash_map::Entry::Occupied(mut entry) => {
+                if at.mixed || !entry.insert(false) {
+                    return;
+                }
+                true
+            }
+        };
+        if late {
+            self.images.retain(|(owner, ..)| *owner != item.id);
+            self.entries.retain(|entry| entry.id != item.id);
         }
         if let Some(sources) = &mut self.sources {
             let place = (at.dir, at.stem, !at.mixed);
-            sources.index(&item.id, item.kind, &item.name, place, facts);
+            sources.index(&item.id, at.kind, &item.name, place, facts);
         }
         let mut found = Vec::new();
         if let (Some(show), Some(number)) = (at.show, item.season) {
@@ -1058,6 +1116,35 @@ mod tests {
                 pair("other", "best"),
             ];
             assert_eq!(rows, expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn merges_that_lead_in_a_circle_leave_one_title_to_show() -> sqlx::Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect(":memory:").await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut db)
+            .await?;
+        sqlx::raw_sql(
+            "PRAGMA foreign_keys=OFF;
+            INSERT INTO video_versions(alternate,main) VALUES ('a','b2'),('b','a2')",
+        )
+        .execute(&mut db)
+        .await?;
+        let roles = Roles {
+            versions: vec![("a2".into(), "a".into()), ("b2".into(), "b".into())],
+            ..Roles::default()
+        };
+        for _ in 0..2 {
+            roles.save(&mut db).await?;
+            let rows: Vec<(String, String)> =
+                sqlx::query_as("SELECT alternate,main FROM video_versions ORDER BY alternate")
+                    .fetch_all(&mut db)
+                    .await?;
+            let under = |alternate: &str| (alternate.to_owned(), "b2".to_owned());
+            assert_eq!(rows, [under("a"), under("a2"), under("b")]);
         }
         Ok(())
     }

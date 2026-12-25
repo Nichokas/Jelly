@@ -146,7 +146,13 @@ impl Sources {
             .collect();
         for (owner, tag, fallback) in previous {
             let wanted = self.tag(&owner);
-            if wanted.is_none() && shows.contains(&tag) && reset != Some(owner.as_str()) {
+            // Such a name goes on top of what the path of the season says.
+            let (show, own) = match tag.split_once('+') {
+                Some((show, own)) => (show, Some(own)),
+                None => (tag.as_str(), None),
+            };
+            if wanted.as_deref() == own && shows.contains(show) && reset != Some(owner.as_str()) {
+                self.facts.remove(&owner);
                 continue;
             }
             if wanted.is_none() && !self.full {
@@ -164,6 +170,11 @@ impl Sources {
                 .execute(&mut *db)
                 .await?;
             rename(db, &owner, &fallback).await?;
+            // The sort name can come from what is gone.
+            sqlx::query("UPDATE entries SET sort_name='' WHERE id=?")
+                .bind(&owner)
+                .execute(&mut *db)
+                .await?;
         }
         for (owner, source) in std::mem::take(&mut self.matched) {
             let Some(mut details) = read(root.clone(), source.path, source.kind).await? else {
@@ -182,20 +193,35 @@ impl Sources {
             store(db, &owner, &facts.tag(), &facts.fallback, facts.details).await?;
         }
         // Also the seasons that came after the show was read.
-        let named: Vec<(String, String, String, String)> = sqlx::query_as(
-            "SELECT s.id,s.name,show.fingerprint,names.value FROM metadata show
-             JOIN json_each(show.details,?) names
+        type Named = (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        );
+        let named: Vec<Named> = sqlx::query_as(
+            "SELECT s.id,s.name,show.fingerprint,names.value,own.fingerprint,own.details
+             FROM metadata show JOIN json_each(show.details,?) names
              JOIN entries s ON s.series_id=show.owner AND s.kind='Season'
                 AND s.season_number=CAST(names.key AS INTEGER)
-             WHERE NOT EXISTS (SELECT 1 FROM metadata WHERE owner=s.id)",
+             LEFT JOIN metadata own ON own.owner=s.id
+             WHERE own.owner IS NULL
+                OR own.fingerprint LIKE 'path:%' AND own.fingerprint NOT LIKE 'path:named:%'",
         )
         .bind(format!("$.{}", nfo::NAMED_SEASONS))
         .fetch_all(&mut *db)
         .await?;
-        for (season, fallback, show, name) in named {
+        for (season, fallback, show, name, own, details) in named {
             // The fingerprint of a show may go on with that of its folder.
-            let tag = format!("{NAMED}{}", show.split('+').next().unwrap_or_default());
-            store(db, &season, &tag, &fallback, json!({"Name": name})).await?;
+            let show = show.split('+').next().unwrap_or_default();
+            let own = own.map_or(String::new(), |own| format!("+{own}"));
+            let details = details.and_then(|details| serde_json::from_str(&details).ok());
+            let mut details = details.unwrap_or_else(|| json!({}));
+            details["Name"] = json!(name);
+            let tag = format!("{NAMED}{show}{own}");
+            store(db, &season, &tag, &fallback, details).await?;
         }
         number_episodes(db).await?;
         Ok(())

@@ -16,7 +16,11 @@ pub(super) fn field(p: &Prepared) -> String {
         let track = p.media.track("Audio", audio.index);
         sound(audio, track.unwrap_or(&Value::Null)).to_owned()
     });
-    video.into_iter().chain(audio).collect::<Vec<_>>().join(",")
+    let names = video.into_iter().chain(audio);
+    names
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Jellyfin announces the level the client asked for, or 4.1. An encode that needs more says so.
@@ -45,7 +49,9 @@ fn copied(video: &Video, track: &Value) -> String {
             let depth = track["BitDepth"].as_u64().unwrap_or(8);
             format!("av01.{profile}.{:02}M.{depth:02}", level.unwrap_or(19))
         }
-        _ => avc(&video.profile, video.level),
+        "h264" => avc(&video.profile, video.level),
+        // Jellyfin has no name for others, such as MPEG-2.
+        _ => String::new(),
     }
 }
 
@@ -106,5 +112,6 @@ mod tests {
         );
         assert_eq!(copied(&video("av1", "Main", 13), &ten), "av01.0.13M.10");
         assert_eq!(copied(&video("h264", "High", 41), &ten), "avc1.640029");
+        assert_eq!(copied(&video("mpeg2video", "Main", 8), &ten), "");
     }
 }

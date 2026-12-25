@@ -72,6 +72,7 @@ mod refresh_people;
 mod remote_search;
 mod remote_subtitles;
 mod reports;
+mod rescans;
 mod resume_sequences;
 mod retained_progress;
 mod routing;
@@ -173,6 +174,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("remote_search", remote_search::run),
     ("remote_subtitles", remote_subtitles::run),
     ("reports", reports::run),
+    ("rescans", rescans::run),
     ("resume_sequences", resume_sequences::run),
     ("retained_progress", retained_progress::run),
     ("routing", routing::run),

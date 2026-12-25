@@ -3,6 +3,7 @@
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 
 const PERSON_KINDS: [&str; 25] = [
     "Unknown",
@@ -180,6 +181,8 @@ struct Item {
     fields: Map<String, Value>,
     providers: Map<String, Value>,
     people: Vec<Value>,
+    /// What the lists hold, whatever the case.
+    listed: HashSet<(String, String)>,
 }
 
 impl Item {
@@ -192,14 +195,7 @@ impl Item {
         let Some(list) = list.as_array_mut() else {
             return;
         };
-        let same = |old: &Value| {
-            let old = old["Name"]
-                .as_str()
-                .or(old["Url"].as_str())
-                .or(old.as_str());
-            old.is_some_and(|old| old.to_lowercase() == value.to_lowercase())
-        };
-        if !value.is_empty() && !list.iter().any(same) {
+        if !value.is_empty() && self.listed.insert((key.to_owned(), value.to_lowercase())) {
             list.push(match key {
                 "Studios" => json!({"Name": value}),
                 "RemoteTrailers" => json!({"Url": value}),

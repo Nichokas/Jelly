@@ -22,6 +22,8 @@ struct Rule {
 struct Rules {
     folder: PathBuf,
     lines: Vec<Rule>,
+    /// Nothing is written in the file, or nothing that can be read.
+    empty: bool,
 }
 
 /// The rules met during one walk, by folder.
@@ -64,10 +66,11 @@ impl Rules {
     }
 
     fn parse(folder: &Path, text: &str) -> Self {
-        let lines = text.trim_start_matches('\u{feff}').lines();
-        let lines = lines
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        let text = text.trim_start_matches('\u{feff}');
+        let written = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        let comments = written.clone().any(|line| line.starts_with('#'));
+        let lines: Vec<_> = written
+            .filter(|line| !line.starts_with('#'))
             .filter_map(|line| {
                 let (shows, line) = match line.strip_prefix('!') {
                     Some(rest) => (true, rest),
@@ -80,15 +83,17 @@ impl Rules {
                     anchored: pattern.contains('/'),
                     pattern: compile(pattern.trim_start_matches('/'))?,
                 })
-            });
+            })
+            .collect();
         Self {
             folder: folder.to_owned(),
-            lines: lines.collect(),
+            empty: lines.is_empty() && !comments,
+            lines,
         }
     }
 
     fn hide(&self, path: &Path, is_folder: bool) -> bool {
-        if self.lines.is_empty() {
+        if self.empty {
             return true;
         }
         let Some(relative) = path.strip_prefix(&self.folder).ok().and_then(Path::to_str) else {
@@ -110,10 +115,10 @@ impl Rules {
     }
 }
 
-/// The pattern as a regular expression, which takes linear time whatever somebody wrote. `*` and
+/// The pattern as a regular expression without regard to case, which takes linear time whatever somebody wrote. `*` and
 /// `?` stay inside one name and `**` crosses folders. Nothing for a pattern that means nothing.
 fn compile(pattern: &str) -> Option<Regex> {
-    let mut text = String::from("^");
+    let mut text = String::from("(?i)^");
     let mut rest = pattern;
     while let Some(next) = rest.chars().next() {
         let mut taken = next.len_utf8();
@@ -168,7 +173,9 @@ mod tests {
         };
         for (text, path, is_folder, expected) in [
             ("", "Film.mkv", false, true),
-            ("# note\n", "Film.mkv", false, true),
+            ("# note\n", "Film.mkv", false, false),
+            ("[", "Film.mkv", false, true),
+            ("*.MKV", "Film.mkv", false, true),
             ("*.mkv", "Deep/Film.mkv", false, true),
             ("*.mkv", "Film.mp4", false, false),
             ("*.mkv\n!Kept*", "Kept.mkv", false, false),

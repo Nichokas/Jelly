@@ -63,8 +63,8 @@ pub fn convert(text: &str, from: Format, to: Format, window: Window) -> Option<S
     });
     if !window.copy_timestamps {
         for cue in &mut cues {
-            cue.start = (cue.start - window.start).max(0);
-            cue.end = (cue.end - window.start).max(0);
+            cue.start = cue.start.saturating_sub(window.start).max(0);
+            cue.end = cue.end.saturating_sub(window.start).max(0);
         }
     }
     Some(match to {

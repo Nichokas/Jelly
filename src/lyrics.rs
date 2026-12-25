@@ -138,7 +138,7 @@ fn words(timed: &str, start: i64) -> (String, Vec<(usize, i64)>) {
     }
     let mut text = String::new();
     let mut marks = Vec::new();
-    let (mut time, mut from, mut spaced) = (start, 0, false);
+    let (mut time, mut from, mut spaced, mut units) = (start, 0, false, 0);
     let mut add = |piece: &str, time: i64| {
         let word = piece.trim();
         if !word.is_empty()
@@ -146,9 +146,11 @@ fn words(timed: &str, start: i64) -> (String, Vec<(usize, i64)>) {
             && (spaced || piece.starts_with(char::is_whitespace))
         {
             text.push(' ');
+            units += 1;
         }
-        marks.push((text.encode_utf16().count(), time));
+        marks.push((units, time));
         text.push_str(word);
+        units += word.encode_utf16().count();
         spaced = piece.ends_with(char::is_whitespace) || (word.is_empty() && spaced);
     };
     for tag in WORD_TIME.captures_iter(timed) {

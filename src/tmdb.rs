@@ -169,8 +169,12 @@ pub(crate) async fn identify(
         let ids = json!({"ProviderIds": current["ProviderIds"]});
         metadata::underlay(&mut details, ids);
     }
-    // These are item settings, not provider data.
-    for key in ["PreferredMetadataLanguage", "PreferredMetadataCountryCode"] {
+    // These are item settings or come from the path, and are not provider data.
+    for key in [
+        "PreferredMetadataLanguage",
+        "PreferredMetadataCountryCode",
+        "Video3DFormat",
+    ] {
         if let Some(value) = current.get(key) {
             details[key] = value.clone();
         }

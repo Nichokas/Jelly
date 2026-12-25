@@ -87,7 +87,9 @@ async fn split(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiR
         .bind(main)
         .execute(&mut *tx)
         .await?;
-    // The next scan groups the files again, as those found beside a split title belong to it.
+    // The files found beside a split title belong to it again.
+    crate::library::regroup(&mut tx).await?;
+    // Names can depend on the group, so the next scan gives them anew.
     sqlx::query("DELETE FROM settings WHERE key='artwork'")
         .execute(&mut *tx)
         .await?;
@@ -101,7 +103,7 @@ pub async fn resolve(app: &App, id: &str, selected: Option<&str>) -> ApiResult<S
     let Some(source) = selected.filter(|s| !s.is_empty()) else {
         return Ok(id);
     };
-    let source = source.replace('-', "");
+    let source = source.replace('-', "").to_ascii_lowercase();
     if source == id {
         return Ok(id);
     }

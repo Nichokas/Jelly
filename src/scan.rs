@@ -117,6 +117,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
     }
 
     let mut ignored = ignored::Ignored::default();
+    let mut with_videos = crate::library::Folders::new();
     let walk = WalkDir::new(root)
         .follow_root_links(false)
         .follow_links(false);
@@ -208,6 +209,12 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         if pictures_only && kind != "Image" {
             continue;
         }
+        if kind == "Movie"
+            && let Some(dir) = relative.parent()
+            && !with_videos.contains(dir)
+        {
+            with_videos.insert(dir.to_owned());
+        }
         let metadata = entry.metadata()?;
         let size = i64::try_from(metadata.len())?;
         let mtime_ns = match metadata.modified()?.duration_since(UNIX_EPOCH) {
@@ -273,6 +280,8 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         });
     }
     snapshot.stats.removed = snapshot.missing.len();
+    // Only the names of videos depend on the directories beside them.
+    snapshot.folders.retain(|dir| with_videos.contains(dir));
     Ok(snapshot)
 }
 
@@ -1128,7 +1137,11 @@ async fn scan_holding(
     save_nfo_revisions(app, known_nfos, new_nfos).await?;
     // Revisit existing entries once when the filename fallback changes.
     let homes = crate::library::home_videos_fingerprint(&mut *app.db.acquire().await?).await?;
-    let fingerprint = format!("jellyfin-names-5:{}:{homes}", pictures.fingerprint());
+    let fingerprint = format!(
+        "jellyfin-names-5:{}:{homes}{}",
+        pictures.fingerprint(),
+        crate::library::folders_fingerprint(&folders)
+    );
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
             .fetch_optional(&app.db)
