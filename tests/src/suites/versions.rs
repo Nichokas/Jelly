@@ -155,7 +155,7 @@ pub fn run(directory: &Path) {
     assert_eq!(formats(&client), "mov,mp4,m4a,3gp,3g2,mj2");
     server.stop();
 
-    database(directory.join("test.db")).execute("ALTER TABLE items DROP COLUMN format", []).unwrap();
+    database(directory.join("test.db")).execute("ALTER TABLE items RENAME COLUMN format TO unused", []).unwrap();
     let server = launch.start();
     // A library from before keeps the extension of a wrong name until the file changes.
     assert_eq!(formats(&server.login("viewer", &password)), "avi");

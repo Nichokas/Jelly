@@ -80,9 +80,8 @@ fn search(client: &Client, tv: &str) {
 
 /// An item carries the optional fields a request names and no others, in Jellyfin 12.4's forms.
 fn item_fields(client: &Client, show: &Json, season: &Json, episodes: &Json) {
-    let item = |row: &Json, query: &str| {
-        client.get(format!("/Items?ids={}{query}", row["Id"].str()))["Items"].only().clone()
-    };
+    let item =
+        |row: &Json, query: &str| client.get(format!("/Items?ids={}{query}", row["Id"].str()))["Items"].only().clone();
     let added = |asked: &Json, plain: &Json| -> Vec<String> {
         asked.obj().keys().filter(|key| !plain.has(key)).cloned().collect()
     };

@@ -100,17 +100,3 @@ The browser test signs in, searches for an episode by substring, loads a poster,
 To compare all 45 browser scenarios on Jelly and Jellyfin 12.4, set `JFRS_UPSTREAM` to the Jellyfin binary and run `cargo e2e web-e2e`. Pass `--targets jelly` to run Jelly alone. It runs in a new network namespace with only loopback, so Linux must allow unprivileged user namespaces. It writes reports to `$JF_SCRATCH/web-e2e`, or `$JF_E2E_OUT` when set, and exits non-zero when any scenario fails. See the [web end-to-end findings](findings/web_e2e.md) for past runs and field differences.
 
 For performance changes, include the hardware limits, library size, sample count, and spread. See the [benchmark procedure](benchmarks/README.md#reproduce).
-
-### Fuzz both servers
-
-[scripts/fuzz_diff.py](scripts/fuzz_diff.py) builds a library full of odd names, tags and NFO files, starts both servers on copies of it and compares the values of their answers.
-
-```bash
-python3 scripts/fuzz_diff.py up --dir /scratch/cache/lab --upstream /path/to/jellyfin --jelly target/release/jelly
-python3 scripts/fuzz_diff.py run --dir /scratch/cache/lab queries --seed 7 --count 400
-python3 scripts/fuzz_diff.py run --dir /scratch/cache/lab replay --requests scripts/fixtures/requests/findroid.txt
-python3 scripts/fuzz_diff.py ask --dir /scratch/cache/lab 'GET /Items/@{Episode|Pilot}'
-python3 scripts/fuzz_diff.py down --dir /scratch/cache/lab
-```
-
-The files in `scripts/fixtures/requests` hold the requests that 26 clients make, taken from their source code. Differences we accept are listed with their reason in [scripts/fuzz_diff_allow.json](scripts/fuzz_diff_allow.json). After a finding, add a unit test in `src` or a case to a suite.

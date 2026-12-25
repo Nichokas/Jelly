@@ -3,7 +3,7 @@
 //! Jellyfin matches property names in any case, reads numbers from strings, enums from names in
 //! any case or numbers, and empty strings as absent optional values. It ignores what it does not
 //! know and answers 400 with the field at fault. [`bind`] applies those rules once, from a table
-//! of types that `scripts/extract_bodies.py` makes, and hands on a body with Jellyfin's own names
+//! of types that `cargo e2e extract-bodies` makes, and hands on a body with Jellyfin's own names
 //! and types.
 use crate::{ApiError, App, auth::User, problem_details, validation_problem};
 use axum::{

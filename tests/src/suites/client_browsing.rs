@@ -95,14 +95,20 @@ pub fn run(directory: &Path) {
         ("playSessionId", "browse"),
         ("api_key", client.token()),
     ]);
+    // The document leaves these routes out, so they skip the contract check.
+    let fetch = |url: &str| {
+        let reply = client.request("GET", url).send().unwrap();
+        assert_eq!(reply.status, 200, "{url}: {}", reply.preview());
+        reply
+    };
     let mut url = format!("/Audio/{track}/master.m3u8?{options}");
     for expected in ["main.m3u8", "hls1/"] {
-        let playlist = client.fetch(&url);
+        let playlist = fetch(&url);
         let line = playlist.text().lines().find(|line| !line.is_empty() && !line.starts_with('#')).unwrap();
         assert!(line.contains(expected), "{}", playlist.text());
         url = join_url(&url, line);
     }
-    let segment = client.fetch(&url);
+    let segment = fetch(&url);
     assert_eq!(segment.header("Content-Type"), Some("video/mp2t"));
     assert!(segment.body[0] == b'G' && segment.body.len().is_multiple_of(188));
 }

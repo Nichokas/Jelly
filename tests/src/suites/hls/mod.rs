@@ -248,7 +248,7 @@ fn hdr(directory: &Path) {
         "-f lavfi -i testsrc2=size=320x180:rate=24 -t 4 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le \
          -x265-params log-level=none:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited \
          -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc",
-        directory.join("media/Bright.mkv"),
+        mkdir(directory.join("media")).join("Bright.mkv"),
     );
     let password = secret();
     let server = Launch::new(directory, &password).transcode().start();
@@ -318,8 +318,11 @@ fn decisions(client: &Client, movie: &str, size: usize) -> f64 {
     // mono stream contributes to output audio, at most 128 kbit/s for each channel.
     let container_rate = (size as f64 * 8.0 / runtime) as i64;
     let picture = container_rate - 2 * 192_000;
-    let bandwidth =
-        if picture > 0 { (picture as f64 * 2.5).round_ties_even() as i64 * 4 + audio_rate.min(128_000) } else { container_rate };
+    let bandwidth = if picture > 0 {
+        (picture as f64 * 2.5).round_ties_even() as i64 * 4 + audio_rate.min(128_000)
+    } else {
+        container_rate
+    };
     assert!(master.contains(&format!("BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},")), "{bandwidth} {master}");
     for attribute in ["RESOLUTION=320x180", r#"CODECS="avc1.64"#, "FRAME-RATE=24"] {
         assert!(master.contains(attribute), "{attribute} {master}");

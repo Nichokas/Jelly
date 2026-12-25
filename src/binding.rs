@@ -67,7 +67,7 @@ enum Need {
     BindRequired,
 }
 
-/// One declared parameter; `scripts/route_table.py` documents the notation.
+/// One declared parameter; `tests/src/tools/route_table.rs` documents the notation.
 pub struct Parameter {
     name: &'static str,
     in_path: bool,

@@ -1,6 +1,6 @@
 //! What Jellyfin 12.4 declares about each of its routes, from `docs/routes.tsv`.
 //!
-//! `scripts/route_table.py` writes that table and documents its columns. `paths::canonical`
+//! `cargo e2e route-table` writes that table and documents its columns. `paths::canonical`
 //! attaches the matching `Route` to each request, so one place can decide what every handler
 //! would otherwise repeat. Routes of Jelly's own have no entry.
 use crate::binding::Parameter;
