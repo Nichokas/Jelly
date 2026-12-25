@@ -349,6 +349,11 @@ pub fn run(directory: &Path) {
         assert!(!mix.is_empty() && mix.iter().all(|(name, id)| songs.get(name) == Some(id)), "{path} {mix:?}");
     }
 
+    // An artist brings the tracks of their albums to a playlist, whoever performs them.
+    let created = client.post("/Playlists", json!({"Name": "Both", "Ids": [lead]}), 200).json();
+    let both = get(&format!("/Playlists/{}/Items", created["Id"].str()));
+    assert_eq!(Json::from(both["Items"].col("Name")), ["Dawn", "Noon"]);
+
     // `/Artists` lists who performs a track, `/Artists/AlbumArtists` who an album is filed under.
     let (dusk, retagged) = (media.join("Two/c.flac"), directory.join("retagged.flac"));
     let mut command = ffmpeg();

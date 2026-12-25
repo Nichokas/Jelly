@@ -150,6 +150,8 @@ fn legacy_routes(client: &Client, movie: &Path, film: &str, series: &str, user: 
     assert_eq!(raw("GET", "/Users/00000000000000000000000000000001/Views").0, 403);
     assert_eq!(old(&format!("{legacy}/GroupingOptions")), get("/UserViews/GroupingOptions"));
     assert_eq!(old(&format!("{legacy}/Items/Root")), get("/Items/Root"));
+    // The empty id is the root folder too.
+    assert_eq!(old(&format!("{legacy}/Items/{}", "0".repeat(32))), get("/Items/Root"));
     assert_eq!(old(&format!("{legacy}/Items/Latest?limit=5")), get("/Items/Latest?limit=5"));
     // Each request reshuffles the candidates. Compare the complete sets on this small library.
     let suggested = old(&format!("{legacy}/Suggestions"));

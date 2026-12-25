@@ -182,7 +182,7 @@ impl Subject {
 }
 
 /// The files an item stands for in a playlist, in playing order. Unlike a played mark, an artist
-/// brings every track they perform on, and a music genre its tracks.
+/// brings the tracks they perform on besides those of their albums, and a music genre its tracks.
 pub(crate) async fn files(app: &App, user: &User, id: &str) -> ApiResult<Vec<String>> {
     let subject = Subject::find(app, user, id).await?;
     // A playlist brings its entries in their order, repeated ones too.
@@ -192,7 +192,7 @@ pub(crate) async fn files(app: &App, user: &User, id: &str) -> ApiResult<Vec<Str
             FROM playlist_entries WHERE playlist_id=?1
             UNION ALL
             SELECT item_id,NULL,album_artist,album,disc,track,title
-            FROM music_tracks WHERE ?1=artist_id OR ?1=genre_id
+            FROM music_tracks WHERE ?1=artist_id OR ?1=album_artist_id OR ?1=genre_id
         ) WHERE true{}
         ORDER BY ordinal, album_artist, album, disc, track, title",
         user.visible("item_id", "?2")

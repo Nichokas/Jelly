@@ -309,18 +309,20 @@ impl IntoResponse for &Rejection {
 fn takes_root(route: &Route) -> bool {
     let tail = route.path.rsplit('/').next().unwrap_or_default();
     route.method == "GET"
-        && (route.path == "/Items/{itemId}"
-            || matches!(
-                tail,
-                "AdditionalParts"
-                    | "Intros"
-                    | "LocalTrailers"
-                    | "Similar"
-                    | "SpecialFeatures"
-                    | "ThemeMedia"
-                    | "ThemeSongs"
-                    | "ThemeVideos"
-            ))
+        && (matches!(
+            route.path,
+            "/Items/{itemId}" | "/Users/{userId}/Items/{itemId}"
+        ) || matches!(
+            tail,
+            "AdditionalParts"
+                | "Intros"
+                | "LocalTrailers"
+                | "Similar"
+                | "SpecialFeatures"
+                | "ThemeMedia"
+                | "ThemeSongs"
+                | "ThemeVideos"
+        ))
 }
 
 /// Replaces an empty item GUID by the root folder, or rejects it: Jellyfin 12.4 throws when it
