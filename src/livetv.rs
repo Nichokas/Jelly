@@ -30,7 +30,6 @@ use xmltv::{Guide, Program};
 const SERVICE: &str = "Emby";
 
 /// Most items in one response. `TotalRecordCount` still counts every match.
-const MAX_PAGE: usize = 5_000;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -278,7 +277,7 @@ impl Params {
 
     fn page<T>(&self, items: Vec<T>) -> (usize, Vec<T>) {
         let total = items.len();
-        let limit = self.limit.unwrap_or(MAX_PAGE).min(MAX_PAGE);
+        let limit = self.limit.unwrap_or(usize::MAX);
         let page = items
             .into_iter()
             .skip(self.start_index)

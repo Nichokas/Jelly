@@ -355,7 +355,7 @@ async fn list(
         }
         sql
     };
-    let limit = query.limit.unwrap_or(100).min(500);
+    let limit = query.limit.unwrap_or(u32::MAX);
     let mut sql = selection(Projection::Facets);
     sql.push(" GROUP BY lower(facet.name) ORDER BY lower(facet.name)");
     // Jellyfin 12.4 ignores sortOrder unless sortBy names an order.

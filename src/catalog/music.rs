@@ -1003,6 +1003,9 @@ async fn mix_by_id(
     seeded(&app, &user, &id, q).await
 }
 
+/// Jellyfin mixes at most this many tracks.
+const LONGEST_MIX: u32 = 200;
+
 async fn instant(
     app: &App,
     user: &User,
@@ -1011,6 +1014,7 @@ async fn instant(
 ) -> ApiResult<Json<Value>> {
     q.include_item_types = "Audio".into();
     q.sort_by = "Random".into();
+    q.limit = Some(q.limit.unwrap_or(LONGEST_MIX).min(LONGEST_MIX));
     if seed.1 == GENRE {
         q.genre_ids = seed.0;
     } else {

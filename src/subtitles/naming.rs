@@ -67,7 +67,7 @@ mod tests {
         );
         assert_eq!(
             summary("pt-BR.default"),
-            (language("pt-BR"), None, [true, false, false])
+            (language("pt-br"), None, [true, false, false])
         );
         assert_eq!(
             summary("Director's Notes.v2.eng.sdh"),

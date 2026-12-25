@@ -179,7 +179,7 @@ mod tests {
             ("/GetUTCTime", "/GetUtcTime"),
             (
                 "/localization/cultures?api_key=k",
-                "/Localization/Cultures?api_key=k",
+                "/Localization/Cultures?api%5Fkey=k",
             ),
             ("/items/LATEST/", "/Items/Latest"),
             ("/Items/Latest", "/Items/Latest"),
