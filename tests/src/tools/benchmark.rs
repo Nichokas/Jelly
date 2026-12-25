@@ -589,7 +589,7 @@ impl<'a> Server<'a> {
         let total = results.iter().map(|transfer| transfer.bytes).sum::<usize>() as f64;
         let ok = failures == 0;
         let metric = |name: &str| format!("concurrent{clients}_{name}");
-        let cost = (total > 0.0).then(|| used / (total / 1e9));
+        let cost = (total > 0.0).then_some(used / (total / 1e9));
         self.add("warm", &metric("server_cpu_s_per_GB"), cost, ok, Json::Null);
         let more = json!({"failures": failures, "wall_s": wall, "client_cpu_s": own_cpu() - own, "server_cpu_s": used,
             "throttled_s": throttled});
