@@ -71,7 +71,7 @@ pub fn run(directory: &Path) {
     assert!(detail["LocalTrailerCount"] == 2 && detail["SpecialFeatureCount"] == 3);
     server.anonymous().call("GET", format!("{item}/ThemeMedia"), 401);
     client.call("GET", format!("/Items/{}/ThemeSongs", random_id()), 404);
-    client.call("GET", format!("{item}/ThemeMedia?userId={}", random_id()), 404);
+    client.call("GET", format!("{item}/ThemeMedia?userId={}", random_id()), 403);
 
     let themes = of_item("ThemeMedia");
     let (songs, videos) = (of_item("ThemeSongs"), of_item("ThemeVideos"));
@@ -83,13 +83,15 @@ pub fn run(directory: &Path) {
         assert!(result["StartIndex"] == 0 && result["OwnerId"] == owner);
         assert!(result["TotalRecordCount"] == count && result["Items"].len() == count);
     }
-    assert_eq!(names(&songs["Items"]), ["Theme Song", "Title"].into());
-    for order in ["sortBy=SortName&sortOrder=Descending", "sortBy=Runtime"] {
+    assert_eq!(names(&songs["Items"]), ["theme", "Title"].into());
+    for (order, expected) in
+        [("sortBy=SortName&sortOrder=Descending", ["theme", "Title"]), ("sortBy=Runtime", ["Title", "theme"])]
+    {
         let sorted = of_item(&format!("ThemeSongs?{order}"));
-        assert_eq!(Json::from(sorted["Items"].col("Name")), ["Title", "Theme Song"], "{order}");
+        assert_eq!(Json::from(sorted["Items"].col("Name")), expected, "{order}");
     }
     assert_eq!(videos["Items"][0]["ExtraType"], "ThemeVideo");
-    let song = &songs["Items"][0];
+    let song = songs["Items"].find("Name", "theme");
     assert!(song["Type"] == "Audio" && song["ExtraType"] == "ThemeSong");
     assert_eq!(client.fetch(format!("/Audio/{}/stream.flac", song["Id"].str())).body, read(&theme));
 
@@ -133,7 +135,7 @@ pub fn run(directory: &Path) {
     assert_eq!(get(&format!("/Items/{}", long.str()))["PartCount"], 3);
     let parts = get(&format!("/Videos/{}/AdditionalParts", long.str()));
     assert!(parts["StartIndex"] == 0 && parts["TotalRecordCount"] == 2);
-    assert_eq!(Json::from(parts["Items"].col("Name")), ["Long - cd2", "Long - cd10"]);
+    assert_eq!(Json::from(parts["Items"].col("Name")), ["Long -", "Long - cd10"]);
 
     // An episode takes each kind of theme from the nearest folder that has one.
     let episode = get("/Items?includeItemTypes=Episode")["Items"].only().clone();

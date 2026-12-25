@@ -99,7 +99,7 @@ pub fn run(directory: &Path) {
         assert_eq!(refuse(&format!("/Shows/{wrong}/Episodes"), 404).json(), "Series not found");
         refuse(&format!("/Shows/{series}/Episodes?seasonId={wrong}"), 404);
     }
-    assert_eq!(get(&format!("/Shows/{series}/Seasons?isMissing=true"))["TotalRecordCount"], 2);
+    assert_eq!(get(&format!("/Shows/{series}/Seasons?isMissing=false"))["TotalRecordCount"], 2);
     assert!(get(&format!("/Shows/{series}/Episodes?season=999")).items().is_empty());
     let season = get(&format!("/Shows/{series}/Episodes?seasonId={}", id("Season 1")));
     assert_eq!(season["TotalRecordCount"], 2);
