@@ -1,0 +1,12 @@
+# CI builds: cargo build --release --config .cargo/ci.toml
+# Jelly compiles faster without optimization and traps integer overflows and failed debug_assert!s.
+# Dependencies stay optimized because the cache keeps them.
+[profile.release]
+opt-level = 0
+debug-assertions = true
+overflow-checks = true
+
+[profile.release.package."*"]
+opt-level = 3
+debug-assertions = false
+overflow-checks = false

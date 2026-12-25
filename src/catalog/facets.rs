@@ -1,6 +1,5 @@
 use super::{
-    Browse, Page, Projection, anonymous, browse, contains, filtered, find, no_items,
-    strip_user_fields,
+    Browse, Page, Projection, browse, contains, filtered, find, no_items, strip_user_fields,
 };
 use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
@@ -103,6 +102,12 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         if !names.is_empty() {
             sql.push(" AND name IN (");
             in_list(sql, names, if kind == "Year" { ',' } else { '|' }, false);
+        }
+        if kind == "Year" {
+            sql.push(" UNION ALL SELECT owner FROM (")
+                .push(super::years::FROM_FILE_NAMES)
+                .push(") WHERE name IN (");
+            in_list(sql, names, ',', false);
         }
         if !ids.is_empty() {
             sql.push(" AND entity_id IN (");
@@ -221,7 +226,7 @@ pub(super) async fn prepare(app: &App, user: &User, query: &mut Browse) -> ApiRe
 
 fn user_data(kind: &str, name: &str, id: &str, favorite: bool) -> Value {
     let mut data = super::blank_user_data(id);
-    data["Key"] = json!(format!("{kind}-{name}"));
+    data["Key"] = json!(format!("{kind}-{}", super::dto::unaccented(name)));
     data["IsFavorite"] = json!(favorite);
     data
 }
@@ -307,8 +312,14 @@ async fn list(
     Extension(kind): Extension<&'static str>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if anonymous(&app, &user, &query).await? {
+    if user.unknown {
         query.enable_user_data = Some(false);
+    }
+    if kind == "Person" {
+        // `/Persons` has no such filters.
+        query.include_item_types.clear();
+        query.exclude_item_types.clear();
+        query.media_types.clear();
     }
     // A favorite genre, studio or person is one the user marked, not one of a favorite item.
     let favorite = query
@@ -419,28 +430,18 @@ async fn list(
             }
         })
         .collect();
-    if !query.include_item_types.is_empty() {
-        let ids: Vec<String> = items
-            .iter()
-            .filter_map(|item| item["Id"].as_str().map(str::to_owned))
-            .collect();
-        let mut counts = item_counts(&app, &user, &ids).await?;
-        for item in &mut items {
-            set_counts(&mut counts, item);
-        }
-    }
-    for item in &mut items {
-        if query.enable_user_data == Some(false) {
-            item.as_object_mut().map(|item| item.remove("UserData"));
-        }
-        if contains(&query.fields, "Genres") {
-            item["Genres"] = json!([]);
-            item["GenreItems"] = json!([]);
-        }
+    if kind != "Person"
+        && (!query.include_item_types.is_empty() || contains(&query.fields, "ItemCounts"))
+    {
+        count_items(&app, &user, &mut items).await?;
     }
     crate::artwork::attach(&app, &mut items).await?;
-    inherit_genre_images(&app, &user, &mut items, false).await?;
+    inherit_genre_images(&app, &user, &mut items, true).await?;
+    shape(&app, &user, &query, &mut items).await?;
     crate::artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
+    if user.unknown {
+        items.iter_mut().for_each(strip_user_fields);
+    }
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start_index,"TotalRecordCount":total}),
     ))
@@ -450,14 +451,21 @@ type Facet = (String, String, String);
 
 async fn lookup(app: &App, user: &User, id: &str) -> ApiResult<Option<Facet>> {
     let id = id.replace('-', "").to_ascii_lowercase();
+    Ok(lookup_all(app, user, &[id]).await?.pop())
+}
+
+/// Finds the genres, studios and people behind `ids`.
+async fn lookup_all(app: &App, user: &User, ids: &[String]) -> ApiResult<Vec<Facet>> {
     let mut sql = QueryBuilder::new(
-        "SELECT kind,entity_id,name FROM facets WHERE kind IN ('Genre','Studio','Person') AND entity_id=",
+        "SELECT kind,entity_id,min(name) FROM facets
+         WHERE kind IN ('Genre','Studio','Person') AND entity_id IN (SELECT value FROM json_each(",
     );
-    sql.push_bind(&id);
+    sql.push_bind(json!(ids).to_string()).push("))");
     crate::access::restrict(&mut sql, user.hidden(), "owner");
-    sql.push(" LIMIT 1");
-    if let Some(row) = sql.build_query_as().fetch_optional(&app.db).await? {
-        return Ok(Some(row));
+    sql.push(" GROUP BY kind,entity_id");
+    let mut found: Vec<Facet> = sql.build_query_as().fetch_all(&app.db).await?;
+    if ids.iter().all(|id| found.iter().any(|row| row.1 == *id)) {
+        return Ok(found);
     }
     // Audio-only names don't have a separate general Genre or Person ID on disk.
     let mut sql = QueryBuilder::new("WITH visible AS (SELECT * FROM music_tracks WHERE 1");
@@ -468,10 +476,44 @@ async fn lookup(app: &App, user: &User, id: &str) -> ApiResult<Option<Facet>> {
         UNION SELECT 'Person',album_artist FROM visible WHERE album_artist IS NOT NULL",
     );
     let audio: Vec<(String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
-    Ok(audio.into_iter().find_map(|(kind, name)| {
+    for (kind, name) in audio {
         let entity = crate::metadata::facet_id(&kind, &name);
-        (entity == id).then_some((kind, entity, name))
-    }))
+        if ids.contains(&entity) && !found.iter().any(|row| row.1 == entity) {
+            found.push((kind, entity, name));
+        }
+    }
+    Ok(found)
+}
+
+/// The genres, studios, people and years among `ids`, shaped as `/Items` lists them.
+pub(super) async fn rows_by_id(
+    app: &App,
+    user: &User,
+    query: &Browse,
+    ids: &[String],
+) -> ApiResult<Vec<Value>> {
+    let favorites: std::collections::HashSet<String> =
+        sqlx::query_scalar("SELECT entity_id FROM entity_favorites WHERE user_id=?")
+            .bind(&user.id)
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .collect();
+    let mut items: Vec<Value> = lookup_all(app, user, ids)
+        .await?
+        .iter()
+        .map(|(kind, id, name)| library_dto(app, (kind, name), favorites.contains(id)))
+        .collect();
+    items.extend(super::years::rows_by_id(app, user, ids).await?);
+    items.retain(|item| query.allows_type(item["Type"].as_str().unwrap_or_default()));
+    crate::artwork::attach(app, &mut items).await?;
+    inherit_genre_images(app, user, &mut items, true).await?;
+    crate::artwork::apply_image_options(&mut items, query.enable_images, &query.enable_image_types);
+    if contains(&query.fields, "ItemCounts") {
+        count_items(app, user, &mut items).await?;
+    }
+    shape(app, user, query, &mut items).await?;
+    Ok(items)
 }
 
 async fn is_favorite(app: &App, user: &User, id: &str) -> ApiResult<bool> {
@@ -501,12 +543,11 @@ async fn named(
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     Path(name): Path<String>,
-    query: Browse,
 ) -> ApiResult<Json<Value>> {
     let row = lookup(&app, &user, &crate::metadata::facet_id(kind, &name)).await?;
     let Json(mut item) =
         with_images(&app, row.ok_or(ApiError(StatusCode::NOT_FOUND))?, &user).await?;
-    if anonymous(&app, &user, &query).await? {
+    if user.unknown {
         strip_user_fields(&mut item);
     }
     Ok(Json(item))
@@ -528,6 +569,35 @@ pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) ->
         item,
     );
     count_tracks(app, user, &kind, &name, item).await?;
+    defaults(user, item);
+    Ok(())
+}
+
+/// Finishes list rows of genres, studios, people and years with what `fields` asks for.
+pub(super) async fn shape(
+    app: &App,
+    user: &User,
+    query: &Browse,
+    items: &mut [Value],
+) -> ApiResult<()> {
+    for item in items.iter_mut() {
+        defaults(user, item);
+    }
+    crate::providers::attach(app, items).await?;
+    for item in items {
+        super::dto::project(item, &query.fields);
+        if query.enable_user_data == Some(false) {
+            item.as_object_mut().map(|item| item.remove("UserData"));
+        }
+    }
+    Ok(())
+}
+
+/// The fields that are the same for every item that is only a name.
+fn defaults(user: &User, item: &mut Value) {
+    let id = item["Id"].clone();
+    let kind = item["Type"].as_str().unwrap_or_default().to_owned();
+    let name = item["Name"].as_str().unwrap_or_default().to_owned();
     let sort_name = if kind == "Year" {
         format!("{name:0>10}")
     } else if kind == "Person" {
@@ -560,9 +630,8 @@ pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) ->
     item["Taglines"] = json!([]);
     item["Tags"] = json!([]);
     if let Some(user_data) = item.get_mut("UserData") {
-        user_data["Key"] = json!(format!("{kind}-{name}"));
+        user_data["Key"] = json!(format!("{kind}-{}", super::dto::unaccented(&name)));
     }
-    Ok(())
 }
 
 /// Adds the songs and albums tagged with a genre, person or year, which have no facet rows.
@@ -589,7 +658,26 @@ async fn count_tracks(
         .bind(user.visibility())
         .fetch_one(&app.db)
         .await?;
-    for (field, count) in [("SongCount", songs), ("AlbumCount", albums)] {
+    // The year of an episode is that of its premiere, which has no facet either.
+    let episodes: i64 = if kind == "Year" {
+        let sql = format!(
+            "SELECT count(*) FROM entries e JOIN metadata m ON m.owner=e.id
+             WHERE e.kind='Episode' AND substr(m.summary->>'PremiereDate',1,4)=?1{}",
+            user.visible("e.id", "?2")
+        );
+        sqlx::query_scalar(&sql)
+            .bind(name)
+            .bind(user.visibility())
+            .fetch_one(&app.db)
+            .await?
+    } else {
+        0
+    };
+    for (field, count) in [
+        ("SongCount", songs),
+        ("AlbumCount", albums),
+        ("EpisodeCount", episodes),
+    ] {
         item[field] = json!(item[field].as_i64().unwrap_or(0).max(count));
     }
     let children: i64 = item
@@ -634,6 +722,18 @@ async fn item_counts(
     Ok(counts)
 }
 
+async fn count_items(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()> {
+    let ids: Vec<String> = items
+        .iter()
+        .filter_map(|item| item["Id"].as_str().map(str::to_owned))
+        .collect();
+    let mut counts = item_counts(app, user, &ids).await?;
+    for item in items {
+        set_counts(&mut counts, item);
+    }
+    Ok(())
+}
+
 /// The item-by-name counts Jellyfin 12.4 attaches to details and to type-filtered lists.
 fn set_counts(counts: &mut HashMap<String, Vec<(String, i64)>>, item: &mut Value) {
     let counts = item["Id"]
@@ -674,7 +774,8 @@ async fn with_images(
     inherit_genre_images(app, user, &mut item, true).await?;
     complete_detail(app, user, &mut item[0]).await?;
     crate::providers::attach(app, &mut item).await?;
-    let [item] = item;
+    let [mut item] = item;
+    super::dto::project(&mut item, "*");
     Ok(Json(item))
 }
 
@@ -684,7 +785,7 @@ async fn similar(
     Path(id): Path<String>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if anonymous(&app, &user, &query).await? {
+    if user.unknown {
         return Ok(no_items());
     }
     let item = match find(&app, &user, &id).await {

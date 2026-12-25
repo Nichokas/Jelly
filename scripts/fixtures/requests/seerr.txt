@@ -1,0 +1,35 @@
+# Seerr (formerly Jellyseerr)
+# Source: github.com/seerr-team/seerr 324893f, server/api/jellyfin.ts; github.com/Fallenbagel/jellyseerr redirects to the same repository
+headers={'User-Agent': 'axios/1.12.2', 'Accept': 'application/json', 'Content-Type': 'application/json', 'Authorization': 'MediaBrowser Client="Seerr", Device="Seerr", DeviceId="Qk9UX3NlZXJy", Version="3.0.0"'}
+
+# Sign-in :184-300
+POST /Users/AuthenticateByName  headers={'X-Forwarded-For': '192.0.2.10'}  body={"Username": "viewer", "Pw": "diff-password"}  save={"token": "AccessToken"}
+POST /QuickConnect/Initiate  save={"qc": "Secret"}
+GET /QuickConnect/Connect?secret=@{saved|qc}
+headers={'User-Agent': 'axios/1.12.2', 'Accept': 'application/json', 'Content-Type': 'application/json', 'Authorization': 'MediaBrowser Client="Seerr", Device="Seerr", DeviceId="Qk9UX3NlZXJy", Version="3.0.0", Token="@{saved|token}"'}
+GET /Users/@{User|viewer}
+GET /Users/Me
+
+# createApiToken :586
+POST /Auth/Keys?App=Seerr
+# Seerr reads its key from the list
+GET /Auth/Keys  save={"key": "Items.-1.AccessToken"}
+headers={'User-Agent': 'axios/1.12.2', 'Accept': 'application/json', 'Content-Type': 'application/json', 'Authorization': 'MediaBrowser Client="Seerr", Device="Seerr", DeviceId="Qk9UX3NlZXJy", Version="3.0.0", Token="@{saved|key}"'}
+GET /System/Info
+GET /System/Info/Public
+GET /Users
+GET /Library/MediaFolders
+GET /Users/@{User|viewer}/Views
+GET /Items?SortBy=SortName&SortOrder=Ascending&IncludeItemTypes=Series,Movie,Others&Recursive=true&StartIndex=0&ParentId=@{CollectionFolder|Movies}&collapseBoxSetItems=false
+GET /Items/Latest?Limit=12&ParentId=@{CollectionFolder|Movies}&userId=@{User|viewer}
+GET /Items?SortBy=SortName&SortOrder=Ascending&IncludeItemTypes=Series,Movie,Others&Recursive=true&StartIndex=0&ParentId=@{CollectionFolder|TV Shows}&collapseBoxSetItems=false
+GET /Items/Latest?Limit=12&ParentId=@{CollectionFolder|TV Shows}&userId=@{User|viewer}
+# :478 sends the word Me when it has no user
+GET /Items/Latest?Limit=12&ParentId=@{CollectionFolder|Movies}&userId=Me
+GET /Items?ids=@{Movie|Alpha River}&fields=ProviderIds%2CMediaSources%2CWidth%2CHeight%2CIsHD%2CDateCreated
+GET /Items?ids=@{Series|The Pilots}&fields=ProviderIds%2CMediaSources%2CWidth%2CHeight%2CIsHD%2CDateCreated
+GET /Items?ids=@{Episode|Pilot}&fields=ProviderIds%2CMediaSources%2CWidth%2CHeight%2CIsHD%2CDateCreated
+GET /Items?ids=@{Movie|Versions (2019) or Movie|Versions|Versions (2019) - 1080p HDR.mkv}&fields=ProviderIds%2CMediaSources%2CWidth%2CHeight%2CIsHD%2CDateCreated
+GET /Shows/@{Series|The Pilots}/Seasons
+GET /Shows/@{Series|The Pilots}/Episodes?seasonId=@{Season|Season 1|The Pilots}
+GET /Shows/@{Series|The Pilots}/Episodes?seasonId=@{Season|Season 1|The Pilots}&fields=MediaSources

@@ -573,10 +573,7 @@ impl<'a> Batch<'a> {
             } else {
                 let mut ids = naming::ids(&path.to_string_lossy(), &["Imdb"]);
                 let folder = name_of(dir);
-                let names = [
-                    Some(folder.as_ref()).filter(|_| !mixed),
-                    Some(name.as_str()),
-                ];
+                let names = [(!mixed).then_some(folder.as_ref()), Some(name.as_str())];
                 for name in names.into_iter().flatten() {
                     for (key, id) in naming::ids(name, &["Tmdb", "Tvdb"]) {
                         ids.entry(key).or_insert(id);

@@ -103,6 +103,12 @@ def run(check, directory):
         assert song['AlbumArtists'][0]['Id'] == artists['Blue Sky']
         assert song['IndexNumber'] == 2 and song['ParentIndexNumber'] == 1
         assert song['ProductionYear'] == 2021 and song['Genres'] == ['Dream Pop']
+        assert song['UserData']['Key'] == 'Blue Sky-Light-0001-0002Noon'
+        # An album credits everyone who performs on it, and an undated song is of the year one.
+        light_album = get('/Items/' + album)
+        assert light_album['Artists'] == ['Blue Sky', 'Guest'] and light_album['AlbumArtist'] == 'Blue Sky'
+        assert [row['Id'] for row in light_album['ArtistItems']] == [artists['Blue Sky'], artists['Guest']]
+        assert light_album['UserData']['Key'] == 'Blue Sky-Light'
         genre = get('/MusicGenres/Dream%20Pop')
         assert genre['Type'] == 'MusicGenre' and genre['Name'] == 'Dream Pop'
 
@@ -203,6 +209,13 @@ def run(check, directory):
         # Audio tag years join NFO years; the theme song's year stays hidden.
         years = get('/Years')['Items']
         assert [row['Name'] for row in years] == ['2004', '2021'], years
+        # A request by ID finds years and genres next to titles, in the order it names them.
+        drama = get('/Genres/Drama')['Id']
+        named = [years[0]['Id'], film_id, drama]
+        page = get('/Items?ids=' + ','.join(named))
+        assert [row['Id'] for row in page['Items']] == named and page['TotalRecordCount'] == 3, page
+        assert [row['Type'] for row in page['Items']] == ['Year', 'Movie', 'Genre'], page
+        assert get(f'/Items?ids={drama}&includeItemTypes=Movie')['Items'] == []
         # Jellyfin 12.4 details a year with more fields than its list row.
         year = get('/Years/2021')
         assert (year['Id'], year['Name'], year['Type']) == (years[1]['Id'], '2021', 'Year')
@@ -224,6 +237,15 @@ def run(check, directory):
                      '/MusicGenres/Dream%20Pop/InstantMix', '/MusicGenres/InstantMix?id=' + genre['Id']]:
             mix = items(path, 'Audio')
             assert mix and mix.items() <= songs.items(), (path, mix)
+
+        # `/Artists` lists who performs a track, `/Artists/AlbumArtists` who an album is filed under.
+        retagged = directory / 'retagged.flac'
+        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(dusk), '-c', 'copy',
+                        '-metadata', 'album_artist=Ensemble', str(retagged)], check=True)
+        retagged.replace(dusk)
+        get('/Library/Refresh', method='POST', status=204)
+        assert set(items('/Artists', 'MusicArtist')) == {'Blue Sky', 'Guest', 'Cloud'}
+        assert set(items('/Artists/AlbumArtists', 'MusicArtist')) == {'Blue Sky', 'Ensemble'}
 
         dusk.unlink()
         get('/Library/Refresh', method='POST', status=204)

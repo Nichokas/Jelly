@@ -380,8 +380,10 @@ def timers(check, directory, password, path, now):
         assert recording['Name'] == 'Sample' and not recording['CanDelete']
         sample.unlink()
         for route in ['Channels', 'Programs', 'Programs/Recommended', 'Recordings']:
-            get(f'/LiveTv/{route}?userId={viewer}', status=403)
+            get(f'/LiveTv/{route}?userId={viewer}')
             check.request(address, f'/LiveTv/{route}?userId={unknown}', nolive, status=403)
+        # Recommendations follow the history of the account an administrator names.
+        assert get(f'{recommended}?userId={viewer}')['Items'][0]['Name'] == 'Big Film'
 
         # Defaults start from the program. A repeat does not default to new airings only.
         defaults = get(f'/LiveTv/Timers/Defaults?programId={repeat["Id"]}')

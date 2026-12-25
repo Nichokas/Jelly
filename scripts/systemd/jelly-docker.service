@@ -1,0 +1,37 @@
+# Jelly in place of a Jellyfin container, which comes back when Jelly fails. See docs/jellyup.md.
+[Unit]
+Description=Jelly in place of the Jellyfin container
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+
+[Service]
+User=jelly
+# Whoever reaches the Docker socket controls the machine. jellyup needs it to run both containers.
+SupplementaryGroups=docker
+StateDirectory=jelly
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/jelly
+Environment=HOME=/var/lib/jelly
+Environment=JFRS_TRANSCODE=1
+# Provider keys, such as JFRS_TMDB_TOKEN. Keep the file readable by root only.
+EnvironmentFile=-/etc/jelly/env
+# Docker may not start the original by itself after a reboot.
+ExecStartPre=/usr/bin/env docker start @CONTAINER@
+ExecStartPre=/opt/jelly/jellyup wait --container @CONTAINER@
+ExecStart=/opt/jelly/jellyup trial --instance docker:@CONTAINER@ --in-container --media @MEDIA@ \
+	--jelly /opt/jelly/jelly --state /var/lib/jelly --yes-stop-original
+# Covers a killed jellyup.
+ExecStopPost=/opt/jelly/jellyup restore --state /var/lib/jelly
+Restart=no
+KillMode=mixed
+TimeoutStartSec=300
+TimeoutStopSec=300
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,5 +1,6 @@
 [
  {"path": "^\\$.*\\.Path value$", "jellyfin": "/data/(collections|playlists)/", "reason": "Jelly stores collections and playlists in SQLite, so they have no directory."},
  {"path": "^\\$\\.(ServerName|OperatingSystem|ProductName|LocalAddress) value$", "reason": "Jelly reports its own product name, host name and platform."},
- {"operation": "^token ", "path": "^status value$", "jellyfin": "401", "jelly": "200", "reason": "A new Jellyfin 12.4 server rejects the older token headers and query keys. An upgraded one accepts them, and so does Jelly, for older clients."}
+ {"operation": "^token ", "path": "^status value$", "jellyfin": "401", "jelly": "200", "reason": "A new Jellyfin 12.4 server rejects the older token headers and query keys. An upgraded one accepts them, and so does Jelly, for older clients."},
+ {"path": "^\\$.*\\.(ImageTags|ImageBlurHashes)\\.Thumb extra$", "reason": "Jelly also offers an episode's own picture as its Thumb, so that Jellyfin Web shows the scene on the home screen. scripts/check.py asserts it."}
 ]

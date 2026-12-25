@@ -285,29 +285,22 @@ async fn analyze_artwork(
     Ok(Some(analysis))
 }
 
-fn refresh_blur_hashes(item: &mut Value, inherited_primary: Option<&str>) {
+/// Adds the BlurHash of the picture with this tag to an item's `ImageBlurHashes`.
+fn add_hash(hashes: &mut Map<String, Value>, kind: &str, tag: &str) {
+    if let Some(analysis) = cached_analysis(tag) {
+        hashes.entry(kind.to_owned()).or_insert_with(|| json!({}))[tag] = json!(analysis.hash);
+    }
+}
+
+fn refresh_blur_hashes(item: &mut Value) {
     let mut hashes = Map::new();
-    let mut add = |kind: &str, tag: &str| {
-        if let Some(analysis) = cached_analysis(tag) {
-            hashes.entry(kind.to_owned()).or_insert_with(|| json!({}))[tag] = json!(analysis.hash);
-        }
-    };
     if let Some(images) = item["ImageTags"].as_object() {
         for (kind, tag) in images {
-            if let Some(tag) = tag.as_str() {
-                add(kind, tag);
-            }
+            add_hash(&mut hashes, kind, tag.as_str().unwrap_or_default());
         }
     }
-    if !item["ImageTags"]["Primary"].is_string()
-        && let Some(tag) = inherited_primary
-    {
-        add("Primary", tag);
-    }
-    if let Some(tags) = item["BackdropImageTags"].as_array() {
-        for tag in tags.iter().filter_map(Value::as_str) {
-            add("Backdrop", tag);
-        }
+    for tag in item["BackdropImageTags"].as_array().into_iter().flatten() {
+        add_hash(&mut hashes, "Backdrop", tag.as_str().unwrap_or_default());
     }
     item["ImageBlurHashes"] = Value::Object(hashes);
 }
@@ -404,7 +397,7 @@ pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) ->
                 tag = card;
             }
             view["ImageTags"]["Primary"] = json!(tag);
-            refresh_blur_hashes(view, None);
+            refresh_blur_hashes(view);
             if let Some(ratio) = cached_aspect(&tag) {
                 view["PrimaryImageAspectRatio"] = json!(ratio);
             }
@@ -424,10 +417,122 @@ struct Tags {
     backdrops: Vec<String>,
 }
 
+/// The images a request wants, Jellyfin's `DtoOptions.GetImageLimit`.
+#[derive(Clone, Copy)]
+pub(crate) struct ImageOptions<'a> {
+    pub enabled: bool,
+    pub types: &'a str,
+    pub limit: usize,
+}
+
+impl ImageOptions<'_> {
+    pub const ALL: ImageOptions<'static> = ImageOptions {
+        enabled: true,
+        types: "",
+        limit: usize::MAX,
+    };
+
+    fn limit(&self, kind: &str) -> usize {
+        let listed = self.types.is_empty()
+            || self
+                .types
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case(kind));
+        if self.enabled && listed {
+            self.limit
+        } else {
+            0
+        }
+    }
+}
+
 pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
+    attach_selected(app, items, ImageOptions::ALL).await
+}
+
+/// The items an item takes missing artwork from, nearest first, with whether each is a series.
+fn image_parents(item: &Value) -> Vec<(&str, bool)> {
+    let artist = &item["AlbumArtists"][0]["Id"];
+    let parents: &[(&Value, bool)] = match item["Type"].as_str() {
+        Some("Episode") => &[(&item["SeasonId"], false), (&item["SeriesId"], true)],
+        Some("Season") => &[(&item["SeriesId"], true)],
+        Some("Audio") => &[(&item["AlbumId"], false), (artist, false)],
+        Some("MusicAlbum") => &[(artist, false)],
+        _ => &[],
+    };
+    parents
+        .iter()
+        .filter_map(|(id, series)| Some((id.as_str()?, *series)))
+        .collect()
+}
+
+/// Sets the artwork an item shows from its parents, as `DtoService.AddInheritedImages` does.
+fn inherit(
+    item: &mut Value,
+    hashes: &mut Map<String, Value>,
+    by_owner: &HashMap<String, Tags>,
+    options: ImageOptions<'_>,
+) {
+    let parents: Vec<(String, bool)> = image_parents(item)
+        .into_iter()
+        .map(|(id, series)| (id.to_owned(), series))
+        .collect();
+    let lacks =
+        |item: &Value, kind: &str| options.limit(kind) > 0 && item["ImageTags"].get(kind).is_none();
+    let (logo, thumb) = (lacks(item, "Logo"), lacks(item, "Thumb"));
+    let mut backdrop = options.limit("Backdrop") > 0
+        && item["BackdropImageTags"]
+            .as_array()
+            .is_none_or(Vec::is_empty);
+    for (index, (id, series)) in parents.iter().enumerate() {
+        if !(logo || thumb || index > 0 && *series) {
+            break;
+        }
+        let Some(tags) = by_owner.get(id) else {
+            continue;
+        };
+        for (kind, wanted) in [
+            ("Logo", logo && item.get("ParentLogoItemId").is_none()),
+            // A series thumb replaces that of its season.
+            (
+                "Thumb",
+                thumb && (*series || item.get("ParentThumbItemId").is_none()),
+            ),
+        ] {
+            if wanted && let Some(tag) = tags.images.get(kind).and_then(Value::as_str) {
+                item[format!("Parent{kind}ItemId")] = json!(id);
+                item[format!("Parent{kind}ImageTag")] = json!(tag);
+                add_hash(hashes, kind, tag);
+            }
+        }
+        if backdrop && !tags.backdrops.is_empty() {
+            let shown: Vec<_> = tags
+                .backdrops
+                .iter()
+                .take(options.limit("Backdrop"))
+                .collect();
+            for tag in &shown {
+                add_hash(hashes, "Backdrop", tag);
+            }
+            item["ParentBackdropItemId"] = json!(id);
+            item["ParentBackdropImageTags"] = json!(shown);
+            backdrop = false;
+        }
+    }
+}
+
+/// Attaches the artwork `options` selects, the item's own and what it inherits.
+pub(crate) async fn attach_selected(
+    app: &App,
+    items: &mut [Value],
+    options: ImageOptions<'_>,
+) -> ApiResult<()> {
     let owners: HashSet<_> = items
         .iter()
-        .flat_map(|item| ["Id", "SeriesId", "SeasonId"].map(|key| item[key].as_str()))
+        .flat_map(|item| {
+            std::iter::once(item["Id"].as_str())
+                .chain(image_parents(item).into_iter().map(|(id, _)| Some(id)))
+        })
         .flatten()
         .collect();
     if owners.is_empty() {
@@ -486,61 +591,91 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             .and_then(|id| by_owner.get(id))
             .unwrap_or(&empty)
     };
+    let primary = |id: &Value| {
+        lookup(id)
+            .images
+            .get("Primary")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
     for item in items.iter_mut() {
         let tags = lookup(&item["Id"]);
-        item["ImageTags"] = Value::Object(tags.images.clone());
-        item["BackdropImageTags"] = json!(tags.backdrops);
-        let series_primary = lookup(&item["SeriesId"]).images.get("Primary").cloned();
-        let series_primary_tag = series_primary
-            .as_ref()
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        if let Some(primary) = &series_primary {
-            item["SeriesPrimaryImageTag"] = primary.clone();
+        let mut hashes = Map::new();
+        let images: Map<String, Value> = tags
+            .images
+            .iter()
+            .filter(|(kind, _)| options.limit(kind) > 0)
+            .map(|(kind, tag)| (kind.clone(), tag.clone()))
+            .collect();
+        for (kind, tag) in &images {
+            add_hash(&mut hashes, kind, tag.as_str().unwrap_or_default());
         }
-        if item["Type"] == "Episode"
-            && !tags.images.contains_key("Thumb")
-            && let Some(primary) = tags.images.get("Primary")
+        let backdrops: Vec<_> = tags
+            .backdrops
+            .iter()
+            .take(options.limit("Backdrop"))
+            .collect();
+        for tag in &backdrops {
+            add_hash(&mut hashes, "Backdrop", tag);
+        }
+        item["BackdropImageTags"] = json!(backdrops);
+        let mut ratio = primary(&item["Id"]).as_deref().and_then(cached_aspect);
+        let shows_primary = images.contains_key("Primary");
+        item["ImageTags"] = Value::Object(images);
+        inherit(item, &mut hashes, &by_owner, options);
+        let kind = item["Type"].as_str().unwrap_or_default().to_owned();
+        if kind == "Audio"
+            && let Some(tag) = primary(&item["AlbumId"])
         {
-            // Web prefers the series backdrop over an episode's Primary on the home screen.
-            item["ImageTags"]["Thumb"] = primary.clone();
+            add_hash(&mut hashes, "Primary", &tag);
+            item["AlbumPrimaryImageTag"] = json!(tag);
         }
-        if matches!(
-            item["Type"].as_str(),
-            Some("Season" | "Episode" | "Series" | "Movie")
-        ) {
-            let primary = tags
-                .images
-                .get("Primary")
-                .and_then(Value::as_str)
-                .or(series_primary_tag.as_deref());
-            if let Some(tag) = primary
-                && let Some(ratio) = cached_aspect(tag)
-            {
-                item["PrimaryImageAspectRatio"] = json!(ratio);
+        if matches!(kind.as_str(), "Episode" | "Season") {
+            let series = primary(&item["SeriesId"]);
+            if !shows_primary {
+                ratio = series.as_deref().and_then(cached_aspect);
             }
-            if item["Type"] == "Episode"
-                && !tags.images.contains_key("Primary")
-                && series_primary.is_some()
-            {
-                item["ParentPrimaryImageItemId"] = item["SeriesId"].clone();
-                item["ParentPrimaryImageTag"] = json!(series_primary_tag);
+            if let Some(tag) = &series {
+                add_hash(&mut hashes, "Primary", tag);
+                item["SeriesPrimaryImageTag"] = json!(tag);
             }
-        }
-        refresh_blur_hashes(item, series_primary_tag.as_deref());
-        if tags.backdrops.is_empty() {
-            for key in ["SeasonId", "SeriesId"] {
-                let backdrops = &lookup(&item[key]).backdrops;
-                if !backdrops.is_empty() {
-                    item["ParentBackdropItemId"] = item[key].clone();
-                    item["ParentBackdropImageTags"] = json!(backdrops);
-                    break;
+            if kind == "Episode" && options.limit("Primary") > 0 {
+                let season = primary(&item["SeasonId"]).map(|tag| ("SeasonId", tag));
+                if let Some((owner, tag)) = season.or(series.map(|tag| ("SeriesId", tag))) {
+                    add_hash(&mut hashes, "Primary", &tag);
+                    item["ParentPrimaryImageItemId"] = item[owner].clone();
+                    item["ParentPrimaryImageTag"] = json!(tag);
                 }
             }
         }
+        if kind == "Episode"
+            && options.limit("Thumb") > 0
+            && item["ImageTags"].get("Thumb").is_none()
+            && let Some(tag) = primary(&item["Id"])
+        {
+            // Web prefers the series backdrop over an episode's Primary on the home screen.
+            add_hash(&mut hashes, "Thumb", &tag);
+            item["ImageTags"]["Thumb"] = json!(tag);
+        }
+        if let Some(ratio) = ratio {
+            item["PrimaryImageAspectRatio"] = json!(ratio);
+        }
+        item["ImageBlurHashes"] = Value::Object(hashes);
     }
     chapters::attach(app, items).await?;
-    entities::attach(app, items).await
+    entities::attach(app, items).await?;
+    for item in items.iter_mut() {
+        let Some(fields) = item.as_object_mut() else {
+            continue;
+        };
+        if !options.enabled {
+            fields.remove("ImageTags");
+        }
+        if options.limit("Backdrop") == 0 {
+            fields.remove("BackdropImageTags");
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_image_options(items: &mut [Value], enable_images: Option<bool>, types: &str) {

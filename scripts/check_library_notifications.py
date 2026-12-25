@@ -4,11 +4,10 @@ import tempfile
 import time
 from pathlib import Path
 
-import check
 from check_client_flows import WebSocket
 
 
-def run(directory):
+def run(check, directory):
     media = directory / 'media'
     movie, audio = check.fixture(media)
     password = secrets.token_urlsafe()
@@ -48,5 +47,7 @@ def run(directory):
 
 
 if __name__ == '__main__':
+    import check
+
     with tempfile.TemporaryDirectory() as folder:
-        run(Path(folder))
+        run(check, Path(folder))

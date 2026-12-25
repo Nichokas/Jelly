@@ -337,12 +337,10 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
                 // Without a year, take TMDb's best match for the title, as Jellyfin does.
                 && (year.is_none() || matches.next().is_none())
                 && let Some(provider_id) = tmdb_id(hit)
+                && let Err(error) = identify(app, &record, Some(provider_id), false).await
+                && !matches!(error.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT)
             {
-                if let Err(error) = identify(app, &record, Some(provider_id), false).await
-                    && !matches!(error.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT)
-                {
-                    return Err(error);
-                }
+                return Err(error);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }

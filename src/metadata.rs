@@ -179,18 +179,20 @@ pub async fn store(
     details.as_object_mut().unwrap().remove("GenreItems");
     let facets = enrich(&mut details);
     let mut summary = json!({});
+    // What every list row carries, whichever fields the request names.
     for key in [
-        "ProductionYear",
-        "PremiereDate",
-        "OfficialRating",
+        "AirDays",
+        "AirTime",
         "CommunityRating",
         "CriticRating",
-        "EndDate",
-        "Status",
-        "AirTime",
-        "AirDays",
-        "RunTimeTicks",
         "DisplayOrder",
+        "EndDate",
+        "OfficialRating",
+        "OriginalLanguage",
+        "PremiereDate",
+        "ProductionYear",
+        "RunTimeTicks",
+        "Status",
     ] {
         if let Some(value) = details.get(key) {
             summary[key] = value.clone();
@@ -238,10 +240,7 @@ async fn read(root: Arc<Dir>, path: String, kind: &'static str) -> anyhow::Resul
 /// The text of a sidecar. A byte order mark names the encoding, and bad bytes do not reject it.
 fn decode(bytes: &[u8]) -> String {
     let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
-        let units: Vec<_> = rest
-            .chunks_exact(2)
-            .map(|pair| unit([pair[0], pair[1]]))
-            .collect();
+        let units: Vec<_> = rest.as_chunks().0.iter().map(|&pair| unit(pair)).collect();
         String::from_utf16_lossy(&units)
     };
     match bytes {

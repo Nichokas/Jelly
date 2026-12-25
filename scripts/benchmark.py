@@ -581,8 +581,7 @@ def progress_round(server, phase, rep):
         {**event, 'PositionTicks': position}, expect=(204,))
 
     def persisted(p):
-        if server.kind == 'rust':
-            return None if p.get('PlaybackPositionTicks') == position else f'position {p.get("PlaybackPositionTicks")}'
+        # Neither server keeps a position for a video this short. Both mark it played.
         return None if p.get('PlayCount') == plays + 1 and p.get('Played') else f'plays {p.get("PlayCount")}'
 
     api(server, phase, 'user_data_read_s', 'GET', f'/UserItems/{server.item}/UserData', check=persisted)

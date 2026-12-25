@@ -73,8 +73,8 @@ def run(check, directory):
         assert get(unknown) == empty
         reader = get('/Users/New', data={'Name': 'Reader', 'Password': password})
         other = check.login(address, password, 'Reader')
-        get(latest + '?userId=' + reader['Id'], status=404)
-        check.request(address, unknown, other, status=404)
+        assert not any(video['UserData']['IsFavorite'] for video in get(latest + '?userId=' + reader['Id'])['Items'])
+        check.request(address, unknown, other, status=403)
         own = check.request(address, latest + '?userId=' + reader['Id'], other)
         assert own['TotalRecordCount'] == 2
         assert all(not video['UserData']['IsFavorite'] for video in own['Items'])

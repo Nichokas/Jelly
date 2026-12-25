@@ -106,6 +106,27 @@ pub async fn resolve(app: &App, id: &str, selected: Option<&str>) -> ApiResult<S
         .ok_or(MISSING)
 }
 
+/// The version a client played: it names the shown item and the played version separately.
+pub async fn played_version(app: &App, item: &str, source: Option<&str>) -> ApiResult<String> {
+    let source = source
+        .unwrap_or_default()
+        .replace('-', "")
+        .to_ascii_lowercase();
+    if source.is_empty() || source == item {
+        return Ok(item.to_owned());
+    }
+    let related: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM video_versions v WHERE v.alternate IN (?1,?2)
+            AND (v.main IN (?1,?2) OR EXISTS(SELECT 1 FROM video_versions o
+                WHERE o.main=v.main AND o.alternate IN (?1,?2) AND o.alternate<>v.alternate)))",
+    )
+    .bind(item)
+    .bind(&source)
+    .fetch_one(&app.db)
+    .await?;
+    Ok(if related { source } else { item.to_owned() })
+}
+
 pub async fn alternates(app: &App, main: &str) -> ApiResult<Vec<String>> {
     Ok(
         sqlx::query_scalar("SELECT alternate FROM video_versions WHERE main=? ORDER BY rowid")

@@ -52,7 +52,7 @@ def run(check, directory):
 
         for path in ('/Years', '/Years/2004'):
             check.request(address, path, status=401)
-            get(path + '?userId=' + uuid4().hex, status=404)
+            get(path + '?userId=' + uuid4().hex, status=403)
         get('/Years/unknown', status=400)
         get('/Years/1999', status=404)
 
@@ -117,10 +117,14 @@ def run(check, directory):
 
         sidecar.write_text('<episodedetails><title>Changed</title><year>2022</year></episodedetails>')
         tag(rain, 'Rain', 'Other', 2012)
+        # Only its file name dates this film.
+        (media / 'Old Codec (1985).mp4').hardlink_to(movie)
         get('/Library/Refresh', method='POST', status=204)
         get('/Years/2019', status=404)
         get('/Years/2010', status=404)
-        assert years('/Years') == [2001, 2004, 2012, 2022]
+        assert years('/Years') == [1985, 2001, 2004, 2012, 2022]
+        assert [row['Name'] for row in get('/Items?years=1985')['Items']] == ['Old Codec']
+        assert get('/Years/1985')['Name'] == '1985'
         assert years('/Years?includeItemTypes=MusicArtist') == [2001, 2004, 2012]
         assert years(f'/Years?includeItemTypes=MusicAlbum&parentId={artists["Rain"]}') == [2012]
         get('/Years/1999', status=404)
