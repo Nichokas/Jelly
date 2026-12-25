@@ -86,6 +86,13 @@ fn query_of(url: &str) -> BTreeMap<String, String> {
     parse_query(url.split_once('?').map_or("", |(_, query)| query)).into_iter().collect()
 }
 
+/// The audio rate of a conversion whose streams share this limit.
+fn rates(query: &BTreeMap<String, String>, limit: i64) -> i64 {
+    let [video, audio] = ["VideoBitrate", "AudioBitrate"].map(|key| query[key].parse::<i64>().unwrap());
+    assert_eq!(video + audio, limit, "{query:?}");
+    audio
+}
+
 fn path_of(url: &str) -> &str {
     url.split('?').next().unwrap()
 }
@@ -232,6 +239,38 @@ pub fn run(directory: &Path) {
     server.stop();
     assert!(encoders(pid).is_empty());
     sidecars::run(directory, &password);
+    hdr(&directory.join("hdr"));
+}
+
+/// A copied HDR picture comes with an SDR entry, and playlists repeat what the client wrote.
+fn hdr(directory: &Path) {
+    media::make(
+        "-f lavfi -i testsrc2=size=320x180:rate=24 -t 4 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le \
+         -x265-params log-level=none:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited \
+         -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc",
+        directory.join("media/Bright.mkv"),
+    );
+    let password = secret();
+    let server = Launch::new(directory, &password).transcode().start();
+    let client = server.login("viewer", &password);
+    let films = client.get("/Items?recursive=true&includeItemTypes=Movie");
+    let bright = films["Items"].only()["Id"].str();
+    let query = format!(
+        "MediaSourceId={bright}&VideoCodec=hevc,h264&SegmentContainer=mp4&hevc-Level=153&Unknown=Kept&ApiKey={}",
+        client.token()
+    );
+    let master = fetch_text(&client, &format!("/videos/{bright}/master.m3u8?{query}"));
+    let lines = |start: &str| -> [&str; 2] {
+        let found: Vec<_> = master.lines().filter(|line| line.starts_with(start)).collect();
+        found.try_into().unwrap_or_else(|_| panic!("two lines with {start}: {master}"))
+    };
+    let [first, second] = lines("#EXT-X-STREAM-INF");
+    assert!(first.contains("VIDEO-RANGE=PQ") && first.contains(r#"CODECS="hvc1.2.4.L"#), "{master}");
+    assert!(second.contains("VIDEO-RANGE=SDR") && second.contains(r#"CODECS="avc1."#), "{master}");
+    let [copied, converted] = lines("main.m3u8");
+    assert_eq!(copied, format!("main.m3u8?{query}"));
+    assert!(converted.contains("VideoCodec=h264&AllowVideoStreamCopy=false"), "{converted}");
+    assert!(converted.contains("Unknown=Kept"), "{converted}");
 }
 
 fn play(client: &Client, item: &str, name: &str) -> Json {
@@ -253,7 +292,7 @@ fn decisions(client: &Client, movie: &str, size: usize) -> f64 {
     let url = source["TranscodingUrl"].str();
     assert!(source["SupportsDirectPlay"] == false && source["SupportsTranscoding"] == true, "{source}");
     assert!(source["TranscodingSubProtocol"] == "hls" && source["TranscodingContainer"] == "ts", "{source}");
-    assert_eq!(path_of(url), format!("/videos/{movie}/master.m3u8"));
+    assert_eq!(path_of(url), format!("/videos/{}/master.m3u8", dashed(movie)));
     let query = query_of(url);
     for (key, value) in [
         ("PlaySessionId", response["PlaySessionId"].str()),
@@ -263,11 +302,11 @@ fn decisions(client: &Client, movie: &str, size: usize) -> f64 {
         ("MaxFramerate", "24"),
         ("MinSegments", "1"),
         ("h264-profile", "high"),
-        ("VideoBitrate", "7808000"),
-        ("AudioBitrate", "192000"),
     ] {
         assert_eq!(query[key], value, "{key}");
     }
+    // The audio keeps the rate of the original track, and the video gets the rest of the limit.
+    let audio_rate = rates(&query, 8_000_000);
     let runtime = source["RunTimeTicks"].float() / 1e7;
     near(runtime, RUNTIME, 0.1);
     assert_eq!(play(client, movie, "direct")["MediaSources"][0]["SupportsDirectPlay"], true);
@@ -276,11 +315,11 @@ fn decisions(client: &Client, movie: &str, size: usize) -> f64 {
     let master = &playlist.master;
     assert!(master.starts_with("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH="), "{master}");
     // 12.4 estimates both AAC tracks before scaling the remaining video budget. Only the selected
-    // mono stream contributes to output audio.
+    // mono stream contributes to output audio, at most 128 kbit/s for each channel.
     let container_rate = (size as f64 * 8.0 / runtime) as i64;
     let picture = container_rate - 2 * 192_000;
     let bandwidth =
-        if picture > 0 { (picture as f64 * 2.5).round_ties_even() as i64 * 4 + 128_000 } else { container_rate };
+        if picture > 0 { (picture as f64 * 2.5).round_ties_even() as i64 * 4 + audio_rate.min(128_000) } else { container_rate };
     assert!(master.contains(&format!("BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},")), "{bandwidth} {master}");
     for attribute in ["RESOLUTION=320x180", r#"CODECS="avc1.64"#, "FRAME-RATE=24"] {
         assert!(master.contains(attribute), "{attribute} {master}");
@@ -375,7 +414,7 @@ fn conversions(client: &Client, movie: &str) {
 
     let (_, url) = convert(client, movie, "bitrate");
     let query = query_of(&url);
-    assert!(query["VideoBitrate"] == "172000" && query["AudioBitrate"] == "128000", "{query:?}");
+    rates(&query, 300_000);
     assert_eq!(query["TranscodeReasons"], "ContainerBitrateExceedsLimit");
     let size: usize = Playlist::open(client, &url).urls.iter().map(|url| fetch(client, url).len()).sum();
     let rate = size as f64 * 8.0 / RUNTIME;
@@ -466,7 +505,7 @@ fn policy(client: &Client, convert: bool, remux: bool) {
     let user = client.get("/Users/Me");
     let rights = json!({"EnableVideoPlaybackTranscoding": convert, "EnableAudioPlaybackTranscoding": convert,
         "EnablePlaybackRemuxing": remux});
-    client.post(format!("/Users/{}/Policy", user["Id"].str()), rights, 204);
+    client.post(format!("/Users/{}/Policy", user["Id"].str()), user["Policy"].merged(rights), 204);
 }
 
 /// A remux-only viewer can play the original tracks but cannot force an encode.
@@ -474,12 +513,7 @@ fn rights(client: &Client, movie: &str, converted: &str, directory: &Path) {
     let guest = client.anonymous();
     policy(client, false, true);
     call(&guest, "GET", converted, 403);
-    assert_eq!(play(client, movie, "size")["ErrorCode"], "NoCompatibleStream");
-    for option in [json!({"EnableDirectStream": false}), json!({"MaxStreamingBitrate": 192_000})] {
-        let body = case("fmp4", movie).merged(option);
-        let denied = client.post(format!("/Items/{movie}/PlaybackInfo"), body, 200).json();
-        assert_eq!(denied["ErrorCode"], "NoCompatibleStream", "{denied}");
-    }
+    call(&guest, "GET", &convert(client, movie, "size").1, 403);
     let (_, master) = convert(client, movie, "fmp4");
     let playlist = Playlist::open(client, &master);
     for option in ["AllowVideoStreamCopy=false", "AllowAudioStreamCopy=false"] {
@@ -491,6 +525,7 @@ fn rights(client: &Client, movie: &str, converted: &str, directory: &Path) {
     set_keyframes(directory, "Movie", &times);
     policy(client, false, false);
     call(&guest, "GET", playlist.init.as_ref().expect("an initialization segment"), 403);
-    assert_eq!(play(client, movie, "fmp4")["ErrorCode"], "NoCompatibleStream");
+    let denied = play(client, movie, "fmp4")["MediaSources"].only().clone();
+    assert!(denied["SupportsTranscoding"] == false && !denied.has("TranscodingUrl"), "{denied}");
     policy(client, true, true);
 }

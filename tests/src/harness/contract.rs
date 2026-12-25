@@ -19,6 +19,8 @@ pub struct Contract {
     operations: BTreeMap<Key, (Regex, Json)>,
     /// Literal routes come first, so `/Items/Counts` wins over `/Items/{itemId}`.
     routes: Vec<Key>,
+    /// Media types that Jellyfin 12.4 sends and the document leaves out, by path.
+    other_types: [(Regex, Vec<&'static str>); 2],
     seen: Mutex<BTreeSet<Key>>,
 }
 

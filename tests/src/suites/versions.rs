@@ -1,16 +1,41 @@
-//! Merges two local cuts, plays the alternate file, then splits them without deleting media.
+//! Merges two local cuts, plays the alternate file, then splits them without deleting media. Also the
+//! names of versions and the real format of a file.
 
 use std::path::Path;
 
-use crate::harness::media::{ffmpeg, fixture};
+use crate::harness::media::{ffmpeg, fixture, make};
 use crate::harness::*;
 use crate::json;
 
-const MOVIES: &str = "/Items?includeItemTypes=Movie&fields=MediaSources";
+const MOVIES: &str = "/Items?includeItemTypes=Movie&fields=MediaSources,MediaSourceCount";
 const COUNTS: &str = "/Items/Counts";
 
 fn sources(item: &Json) -> Json {
     item["MediaSources"].col("Id").into()
+}
+
+/// Checks the names of versions and a browser's WebM. Returns the container of a file with a wrong name.
+fn formats(client: &Client) -> String {
+    let rows = client.get(MOVIES);
+    let row = |name: &str| {
+        rows.items().iter().find(|row| row["Name"].str().split(" (").next() == Some(name)).expect(name).clone()
+    };
+    let playback = |row: &Json| format!("/Items/{}/PlaybackInfo", row["Id"].str());
+    // Clients show these names when they offer a version.
+    let cuts = row("Cuts");
+    for source in [&cuts, &client.get(playback(&cuts))] {
+        let mut names = source["MediaSources"].col("Name");
+        names.sort_by_key(|name| name.str().to_string());
+        assert_eq!(Json::from(names), ["1080p", "720p"], "{source}");
+    }
+    // A browser plays Matroska with WebM codecs as WebM.
+    let clip = row("Clip");
+    assert!(clip["Container"] == "mkv,webm" && clip["MediaSources"][0]["Container"] == "mkv", "{clip}");
+    let web = json!({"DeviceProfile": {"DirectPlayProfiles": [{"Type": "Video", "Container": "webm"}]}});
+    let info = client.post(playback(&clip), web, 200).json();
+    let source = info["MediaSources"].only();
+    assert!(source["SupportsDirectPlay"] == true && source["Container"] == "webm", "{source}");
+    row("Wrong name")["Container"].str().to_string()
 }
 
 pub fn run(directory: &Path) {
@@ -18,6 +43,7 @@ pub fn run(directory: &Path) {
     let (original, _) = fixture(&media);
     let alternate = media.join("Short cut.mp4");
     output(ffmpeg().arg("-i").arg(&original).args(["-t", "2", "-c", "copy"]).arg(&alternate), b"");
+    write(media.join("Short cut.en.srt"), "1\n00:00:00,500 --> 00:00:01,500\nHello\n");
     let password = secret();
     let launch = Launch::new(directory, &password);
 
@@ -64,7 +90,10 @@ pub fn run(directory: &Path) {
     assert_eq!(sources(&get(&format!("/Items/{main}"))), [main, cut]);
     assert_eq!(sources(&get(&play)), [main, cut]);
     assert_eq!(sources(&client.post(&play, json!({"MediaSourceId": cut}), 200).json()), [cut]);
-    assert_eq!(sources(&get(&format!("{play}?mediaSourceId={main}"))), [main]);
+    // Only the POST of Jellyfin 12.4 chooses a version.
+    let chosen = format!("{play}?mediaSourceId={main}");
+    assert_eq!(sources(&get(&chosen)), [main, cut]);
+    assert_eq!(sources(&client.call("POST", &chosen, 200).json()), [main]);
     // Each version remembers its own subtitle choice.
     let progress = json!({"ItemId": main, "MediaSourceId": cut, "SubtitleStreamIndex": -1});
     client.post("/Sessions/Playing/Progress", progress, 204);
@@ -72,9 +101,17 @@ pub fn run(directory: &Path) {
     assert_eq!(sources(&info), [main, cut]);
     assert!(info["MediaSources"][0].get("DefaultSubtitleStreamIndex").is_none_or(|index| *index != -1));
     assert_eq!(info["MediaSources"][1]["DefaultSubtitleStreamIndex"], -1);
+    // The subtitles of the other version belong to it, below the address of the film.
+    let device = json!({"SubtitleProfiles": [{"Format": "vtt", "Method": "External"}]});
+    let info = client.post(&play, json!({"MediaSourceId": cut, "DeviceProfile": device}), 200).json();
+    let text = info["MediaSources"].only()["MediaStreams"].sole("Type", "Subtitle")["DeliveryUrl"].str().to_string();
+    assert!(text.replace('-', "").contains(&format!("/{cut}/Subtitles/")), "{text}");
+    assert!(client.fetch(&text).text().contains("Hello"));
+    let lines = client.fetch(format!("/Videos/{main}/{cut}/Subtitles/0/subtitles.m3u8?segmentLength=10"));
+    assert!(lines.text().contains("stream.vtt?"), "{}", lines.text());
     assert_eq!(client.fetch(&stream).body, read(&original));
     assert_eq!(client.fetch(format!("{stream}?mediaSourceId={cut}")).body, read(&alternate));
-    client.call("GET", format!("{stream}?mediaSourceId={}", random_id()), 404);
+    client.call("GET", format!("{stream}?mediaSourceId={}", random_id()), 400);
     client.refresh();
     server.stop();
 
@@ -85,15 +122,41 @@ pub fn run(directory: &Path) {
     assert_eq!(sources(&client.get(&play)), [main, cut]);
     server.stop();
 
-    let server = launch.admin().start();
+    let launch = launch.admin();
+    let server = launch.start();
     let client = server.login("viewer", &password);
     client.call("DELETE", &split, 204);
     assert_eq!(sources(&client.get(&play)), [main]);
-    assert_eq!(client.get(format!("{play}?mediaSourceId={cut}"))["ErrorCode"], "NoCompatibleStream");
+    let gone = client.call("POST", format!("{play}?mediaSourceId={cut}"), 200).json();
+    assert_eq!(gone["ErrorCode"], "NoCompatibleStream");
     assert_eq!(client.get(MOVIES)["TotalRecordCount"], 2);
     assert_eq!(client.get(COUNTS)["MovieCount"], 2);
     assert_eq!(client.fetch(format!("/Videos/{cut}/stream.mp4")).body, read(&alternate));
     let info = client.get(format!("/Items/{cut}/PlaybackInfo"));
     assert_eq!(info["MediaSources"][0]["DefaultSubtitleStreamIndex"], -1);
     client.call("DELETE", format!("/Videos/{}/AlternateSources", random_id()), 404);
+    server.stop();
+
+    let cuts = mkdir(media.join("Cuts (2001)"));
+    for label in ["1080p", "720p"] {
+        copy(&original, cuts.join(format!("Cuts (2001) - {label}.mp4")));
+    }
+    make(
+        "-f lavfi -i testsrc=d=1:s=64x36:r=5 -f lavfi -i sine=d=1 -c:v libvpx-vp9 -c:a libopus",
+        media.join("Clip.mkv"),
+    );
+    copy(&original, media.join("Wrong name.avi"));
+    let server = launch.start();
+    let client = server.login("viewer", &password);
+    let rows = client.get(format!("{MOVIES},Path"));
+    let halves: Vec<_> =
+        rows.items().iter().filter(|row| row["Path"].str().contains("Cuts")).map(|row| row["Id"].str()).collect();
+    client.call("POST", format!("/Videos/MergeVersions?ids={}", halves.join(",")), 204);
+    assert_eq!(formats(&client), "mov,mp4,m4a,3gp,3g2,mj2");
+    server.stop();
+
+    database(directory.join("test.db")).execute("ALTER TABLE items DROP COLUMN format", []).unwrap();
+    let server = launch.start();
+    // A library from before keeps the extension of a wrong name until the file changes.
+    assert_eq!(formats(&server.login("viewer", &password)), "avi");
 }

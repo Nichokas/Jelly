@@ -14,6 +14,7 @@ mod branding;
 mod catalog_pages;
 mod channels;
 mod chapter_images;
+mod client_browsing;
 mod client_compat;
 mod collections;
 mod configuration;
@@ -91,6 +92,7 @@ mod transcoding_policy;
 mod trickplay;
 mod tuners;
 mod unicode_search;
+mod user_data;
 mod users;
 mod versions;
 mod video_progressive;
@@ -120,6 +122,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("catalog_pages", catalog_pages::run),
     ("channels", channels::run),
     ("chapter_images", chapter_images::run),
+    ("client_browsing", client_browsing::run),
     ("client_compat", client_compat::run),
     ("collections", collections::run),
     ("configuration", configuration::run),
@@ -189,6 +192,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("trickplay", trickplay::run),
     ("tuners", tuners::run),
     ("unicode_search", unicode_search::run),
+    ("user_data", user_data::run),
     ("users", users::run),
     ("versions", versions::run),
     ("video_progressive", video_progressive::run),

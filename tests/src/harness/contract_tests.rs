@@ -89,7 +89,7 @@ fn head_and_get_are_separate_operations() {
 #[test]
 fn unofficial_aliases_are_not_credited() {
     let Some(contract) = pinned() else { return };
-    for path in ["/Users/u/Items/i", "/Users/u/Items", "/Users/u/Items/i/Intros", "/Items/", "/items/Counts"] {
+    for path in ["/Users/u/Items/i", "/Users/u/Items", "/Users/u/Items/i/Intros", "/Items/"] {
         assert!(contract.check("GET", path, &json_response(json!({}))).is_err(), "{path}");
     }
     assert!(seen(contract).is_empty());

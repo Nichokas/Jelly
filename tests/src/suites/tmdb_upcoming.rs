@@ -86,7 +86,8 @@ pub fn run(directory: &Path) {
     let rows = upcoming();
     assert_eq!(Json::from(rows.col("Name")), ["Episode 1-3", "Episode 2-1"]);
     assert!(rows.iter().all(|row| row["LocationType"] == "Virtual" && row["Overview"] == "From TMDb"), "{rows}");
-    assert!(episodes(&client, "").len() == 3 && episodes(&client, "&isMissing=true").is_empty());
+    // As in Jellyfin, an episode is missing while it has no file, aired or not.
+    assert!(episodes(&client, "").len() == 3 && episodes(&client, "&isMissing=true").len() == 2);
     assert_eq!(client.get("/Items/Counts"), physical_counts);
     let unplayed =
         || client.get(format!("/Items/{}", rows[0]["SeriesId"].str()))["UserData"]["UnplayedItemCount"].clone();
@@ -123,12 +124,30 @@ pub fn run(directory: &Path) {
     let (server, client) = start(&everything);
     refresh(&client, "Completed");
     assert_eq!(episodes(&client, "").len(), 5);
-    assert_eq!(episodes(&client, "&isMissing=true").len(), 2);
+    assert_eq!(episodes(&client, "&isMissing=true").len(), 4);
     assert_eq!(client.get("/Shows/Upcoming?fields=Overview").items().len(), 1);
+    // Shows list only episodes on disk, unless the account asks for the missing ones.
+    let series = episodes(&client, "")[0]["SeriesId"].str().to_string();
+    let names = |path: String| Json::from(client.get(path)["Items"].col("Name"));
+    let of_show = |route: &str| names(format!("/Shows/{series}/{route}"));
+    let children = || names(format!("/Items?parentId={series}"));
+    assert_eq!(of_show("Episodes").len(), 1);
+    assert_eq!(of_show("Seasons"), ["Season 1"]);
+    assert_eq!(children(), ["Season 1"]);
+    assert_eq!(of_show("Episodes?isMissing=true"), json!([]));
+    let configuration = client.get("/Users/Me")["Configuration"].clone();
+    client.post("/Users/Configuration", configuration.with("DisplayMissingEpisodes", true), 204);
+    let rows = client.get(format!("/Shows/{series}/Episodes"))["Items"].clone();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.iter().filter(|row| row["LocationType"] == "Virtual").count(), 4);
+    assert_eq!(of_show("Episodes?isMissing=true").len(), 4);
+    assert_eq!(of_show("Seasons"), ["Specials", "Season 1", "Season 2"]);
+    assert_eq!(children(), ["Specials", "Season 1", "Season 2"]);
+    client.post("/Users/Configuration", configuration, 204);
     link(&movie, folder.join("S01E02.mp4"));
     client.refresh();
     assert_eq!(episodes(&client, "").len(), 5);
-    assert_eq!(episodes(&client, "&isMissing=true").len(), 1);
+    assert_eq!(episodes(&client, "&isMissing=true").len(), 3);
     assert_eq!(local(&client).len(), 2);
     // Explicitly disabling the episode provider removes placeholders without contacting TMDb.
     let folders = client.get("/Library/VirtualFolders");
