@@ -1,0 +1,25 @@
+name: Feature
+description: Something new that is not part of the Jellyfin API.
+labels: [enhancement, needs-triage]
+body:
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
+        - label: This issue is about one problem only.
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you want to do and why Jelly can't do it today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Idea
+      description: How you would like it to work. Keep in mind Jelly's goals in AGENTS.md, such as low memory and no extra options.

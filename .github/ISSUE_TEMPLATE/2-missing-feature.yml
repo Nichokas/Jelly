@@ -1,0 +1,42 @@
+name: Missing feature
+description: A Jellyfin API endpoint or behavior that Jelly lacks.
+labels: [missing-feature, needs-triage]
+body:
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
+        - label: This issue is about one problem only.
+          required: true
+  - type: input
+    id: endpoint
+    attributes:
+      label: Endpoint or behavior
+      placeholder: GET /Items/{id}/ThemeMedia
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client that needs it
+      description: The app and its version that hit it.
+    validations:
+      required: true
+  - type: textarea
+    id: jellyfin
+    attributes:
+      label: What Jellyfin does
+      description: What Jellyfin 12.4 returns or does for the same request, and what Jelly does now.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: jellyup report
+      description: Optional. Run `scripts/jellyup report --usage <file> --media <folder>` and paste its output. It contains no titles, paths or user names; review it before posting.
+      render: markdown
+    validations:
+      required: false
