@@ -106,4 +106,13 @@ def run(check, directory):
 
         configure()
         assert latest_ids() == unplayed_ids, latest_ids()
+
+        # A library hidden from the home screen stays reachable by its link.
+        configuration = get('/Users/Me')['Configuration']
+        check.request(address, '/Users/Configuration', token, status=204,
+                      data=dict(configuration, MyMediaExcludes=[dashed(views['Movies'])]))
+        assert view_order() == ['Aardvark', 'Music', 'Playlists', 'TV Shows'], view_order()
+        assert len(get('/UserViews?includeHidden=true')['Items']) == 5
+        assert get('/Items/' + views['Movies'])['Name'] == 'Movies'
+        assert get('/Items?parentId=' + views['Movies'])['TotalRecordCount'] == 2
     print('PASS: OrderedViews ordering, latest exclusions, played hiding and explicit overrides')

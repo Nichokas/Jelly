@@ -64,7 +64,8 @@ def run(check, directory):
             rows = call(path)['Items']
             assert [e['Name'] for e in rows] == ['Episode 1-3', 'Episode 2-1'], (rows, hits)
             assert all(e['LocationType'] == 'Virtual' and e['Overview'] == 'From TMDb' for e in rows)
-            assert len(episodes()) == 3 and not episodes('&isMissing=true')
+            # As in Jellyfin, an episode is missing while it has no file, aired or not.
+            assert len(episodes()) == 3 and len(episodes('&isMissing=true')) == 2
             assert call('/Items/Counts') == physical_counts
             series = '/Items/' + rows[0]['SeriesId']
             assert call(series)['UserData']['UnplayedItemCount'] == 1
@@ -99,12 +100,29 @@ def run(check, directory):
             token = check.login(address, password)
             refresh()
             assert len(episodes()) == 5
-            assert len(episodes('&isMissing=true')) == 2
+            assert len(episodes('&isMissing=true')) == 4
             assert len(call(path)['Items']) == 1
+            # Shows list only episodes on disk, unless the account asks for the missing ones.
+            show_path = '/Shows/' + episodes()[0]['SeriesId']
+            show_items = '/Items?parentId=' + episodes()[0]['SeriesId']
+
+            def listed(path):
+                return [row['Name'] for row in call(path)['Items']]
+
+            assert len(listed(show_path + '/Episodes')) == 1
+            assert listed(show_path + '/Seasons') == listed(show_items) == ['Season 1']
+            assert not listed(show_path + '/Episodes?isMissing=true')
+            me = call('/Users/Me')['Configuration']
+            call('/Users/Configuration', data=dict(me, DisplayMissingEpisodes=True), status=204)
+            rows = call(show_path + '/Episodes')['Items']
+            assert len(rows) == 5 and sum(e['LocationType'] == 'Virtual' for e in rows) == 4
+            assert len(listed(show_path + '/Episodes?isMissing=true')) == 4
+            assert listed(show_path + '/Seasons') == listed(show_items) == ['Specials', 'Season 1', 'Season 2']
+            call('/Users/Configuration', data=me, status=204)
             (show / 'S01E02.mp4').hardlink_to(movie)
             call('/Library/Refresh', method='POST', status=204)
             assert len(episodes()) == 5
-            assert len(episodes('&isMissing=true')) == 1
+            assert len(episodes('&isMissing=true')) == 3
             assert len([e for e in episodes() if e['LocationType'] == 'FileSystem']) == 2
             # Explicitly disabling the episode provider removes placeholders without contacting TMDb.
             libraries = '/Library/VirtualFolders'

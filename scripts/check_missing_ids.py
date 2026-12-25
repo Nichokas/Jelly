@@ -59,7 +59,7 @@ def run(check, directory):
             get(f'/Shows/{wrong}/Seasons', 404)
             assert get(f'/Shows/{wrong}/Episodes', 404) == 'Series not found'
             get(f'/Shows/{series}/Episodes?seasonId={wrong}', 404)
-        assert get(f'/Shows/{series}/Seasons?isMissing=true')['TotalRecordCount'] == 2
+        assert get(f'/Shows/{series}/Seasons?isMissing=false')['TotalRecordCount'] == 2
         assert get(f'/Shows/{series}/Episodes?season=999')['Items'] == []
         assert get(f'/Shows/{series}/Episodes?seasonId=' + ids['Season 1'])['TotalRecordCount'] == 2
     print('PASS: missing users, wrong series and season IDs, empty episode filters')

@@ -13,6 +13,7 @@ mod music;
 mod next_up;
 mod playlists;
 pub(crate) use playlists::FOLDER as PLAYLISTS;
+mod specials;
 mod suggestions;
 mod years;
 
@@ -505,8 +506,22 @@ async fn media_folders(
     ))
 }
 
-async fn views(State(app): State<App>, Extension(user): Extension<User>) -> ApiResult<Json<Value>> {
-    let views = folders(&app, &user).await?;
+#[derive(Deserialize)]
+struct ViewQuery {
+    #[serde(rename = "includeHidden", alias = "IncludeHidden")]
+    include_hidden: Option<bool>,
+}
+
+async fn views(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Query(query): Query<ViewQuery>,
+) -> ApiResult<Json<Value>> {
+    let mut views = folders(&app, &user).await?;
+    if query.include_hidden != Some(true) {
+        let hidden = configured_ids(&user.configuration(&app).await?, "MyMediaExcludes");
+        views.retain(|view| !hidden.iter().any(|id| view["Id"] == *id));
+    }
     if views.iter().any(|view| view["Id"] == playlists::FOLDER) {
         suggestions::materialize_playlist_view(&app).await?;
     }
@@ -1427,6 +1442,8 @@ struct Browse {
     #[serde(skip)]
     hierarchy: hierarchy::Hierarchy,
     #[serde(skip)]
+    specials: Vec<specials::Special>,
+    #[serde(skip)]
     album_artists_only: bool,
     /// Only artists who perform on a track, as `/Artists` lists them.
     #[serde(skip)]
@@ -2280,6 +2297,7 @@ fn filtered(
         }
         _ => {
             sql.push(" AND (entry.parent_id=").push_bind(parent.clone());
+            sql.push(specials::included(query));
             crate::environment::include_members(&mut sql, &parent, recursive);
             if recursive {
                 sql.push(" OR entry.series_id=").push_bind(parent.clone());
@@ -2300,11 +2318,16 @@ fn filtered(
             .push_bind(query.series_id.replace('-', ""));
     }
     if !query.season_id.is_empty() {
-        sql.push(" AND entry.parent_id=")
-            .push_bind(query.season_id.replace('-', ""));
+        sql.push(" AND (entry.parent_id=")
+            .push_bind(query.season_id.replace('-', ""))
+            .push(specials::included(query))
+            .push(")");
     }
     if let Some(season) = query.season {
-        sql.push(" AND entry.season_number=").push_bind(season);
+        sql.push(" AND (entry.season_number=")
+            .push_bind(season)
+            .push(specials::included(query))
+            .push(")");
     }
     if let Some(specials) = query.is_special_season {
         sql.push(" AND (entry.season_number=0)=")
@@ -2799,7 +2822,15 @@ async fn select(
                         WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
                         ELSE entry.sort_name END"
                 }
-                Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
+                Page::Seasons => "entry.season_number, entry.episode_number",
+                Page::Episodes => {
+                    order = specials::order(&query);
+                    &order
+                }
+                Page::Library if !query.specials.is_empty() && query.sort_by.is_empty() => {
+                    order = specials::order(&query);
+                    &order
+                }
                 Page::Hints => "entry.sort_name",
                 Page::Library
                     if query.sort_by.is_empty()
@@ -3152,6 +3183,16 @@ async fn list(
         query.parent_id = playlists::FOLDER.to_owned();
     }
     hierarchy::prepare(&app, &user, &mut query).await?;
+    // Below a show, episodes without a file only appear among its seasons, when asked for.
+    if !parent.is_empty()
+        && (query.recursive || hides_missing(&app, &user).await?)
+        && tv_item_exists(&app, &parent, "Series").await?
+    {
+        query.is_missing = Some(false);
+    }
+    if let Some((series, season)) = season_of(&app, &parent).await? {
+        specials::prepare(&app.db, &mut query, &series, Some(season)).await?;
+    }
     if query.include_item_types.eq_ignore_ascii_case("Playlist")
         || query.parent_id.replace('-', "") == playlists::FOLDER
     {
@@ -3180,6 +3221,28 @@ async fn tv_item_exists(app: &App, id: &str, kind: &str) -> ApiResult<bool> {
     Ok(exists)
 }
 
+/// The show and the number of a season.
+async fn season_of(app: &App, id: &str) -> ApiResult<Option<(String, i64)>> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    Ok(sqlx::query_as(
+        "SELECT series_id,season_number FROM entries
+         WHERE id=? AND kind='Season' AND season_number IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(&app.db)
+    .await?)
+}
+
+/// Whether lists leave out the episodes that have no file, as accounts ask by default.
+async fn hides_missing(app: &App, user: &User) -> ApiResult<bool> {
+    let any: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tmdb_virtual_episodes)")
+        .fetch_one(&app.db)
+        .await?;
+    Ok(any && user.configuration(app).await?["DisplayMissingEpisodes"] != true)
+}
+
 async fn seasons(
     State(app): State<App>,
     Extension(user): Extension<User>,
@@ -3189,7 +3252,9 @@ async fn seasons(
     if !tv_item_exists(&app, &id, "Series").await? {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    query.is_missing = None;
+    if hides_missing(&app, &user).await? {
+        query.is_missing = Some(false);
+    }
     query.series_id = id.to_ascii_lowercase();
     browse(&app, &user, query, Page::Seasons).await
 }
@@ -3225,7 +3290,23 @@ async fn episodes(
         query.season_id.make_ascii_lowercase();
         series
     };
+    let season = season_of(&app, &query.season_id.replace('-', "")).await?;
+    // A season without a number, and a show asked for as a whole, name none.
+    let number = season
+        .map(|(_, number)| number)
+        .or(query.season.map(i64::from));
+    if number.is_some() || query.season_id.is_empty() {
+        specials::prepare(&app.db, &mut query, &series.replace('-', ""), number)
+            .await
+            .map_err(ApiError::from)?;
+    }
     query.series_id = series;
+    if hides_missing(&app, &user).await? {
+        if query.is_missing == Some(true) {
+            return Ok(no_items());
+        }
+        query.is_missing = Some(false);
+    }
     Ok(browse(&app, &user, query, Page::Episodes).await?)
 }
 

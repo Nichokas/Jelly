@@ -81,7 +81,10 @@ def run(check, directory):
 
         item, = get('/Items?includeItemTypes=Movie&recursive=true&fields=Chapters')['Items']
         image = f'/Items/{item["Id"]}/Images/Chapter'
-        assert item['Chapters'] == []
+        # The chapters of the file show without pictures.
+        plain = [(0, 'Red'), (100000000, 'Chapter 2'), (200000000, 'Blue')]
+        assert [(c['StartPositionTicks'], c['Name']) for c in item['Chapters']] == plain
+        assert not any('ImageTag' in c for c in item['Chapters'])
         # Off by default: the task stores nothing and nothing is served.
         result = finish(task.get('LastExecutionResult'))
         assert rows() == []
@@ -129,7 +132,7 @@ def run(check, directory):
         # Disabling stops serving at once, and the next run forgets the images.
         extraction(False)
         get(image + '/0', status=404)
-        assert get(f'/Items/{item["Id"]}')['Chapters'] == []
+        assert get(f'/Items/{item["Id"]}')['Chapters'] == item['Chapters']
         finish(result)
         assert rows() == []
     assert sorted(p.name for p in media.rglob('*')) == before

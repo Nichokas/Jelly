@@ -48,8 +48,13 @@ pub(super) async fn resolve_ratings(app: &crate::App, query: &mut Browse) -> cra
 
 pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
     if let Some(missing) = query.is_missing {
-        sql.push(" AND (entry.id IN (SELECT id FROM tmdb_virtual_episodes WHERE air_date <= date('now')))=")
-            .push_bind(missing);
+        // Episodes without a file, aired or not, and seasons that only hold such episodes.
+        sql.push(
+            " AND (entry.id IN (SELECT id FROM tmdb_virtual_episodes)
+              OR entry.kind='Season' AND NOT EXISTS(SELECT 1 FROM entries ep WHERE ep.parent_id=entry.id
+                  AND ep.id NOT IN (SELECT id FROM tmdb_virtual_episodes)))=",
+        )
+        .push_bind(missing);
     }
     // Filters that only Live TV programs, placeholders, or locked items satisfy.
     let nothing = [
