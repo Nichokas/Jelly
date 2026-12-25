@@ -1,5 +1,6 @@
 pub(crate) mod activity;
 pub(crate) mod reports;
+pub(crate) mod usage;
 
 use crate::{ApiError, ApiResult, App, auth::User, environment::storage_libraries, scan::Stats};
 use axum::{
