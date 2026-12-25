@@ -790,18 +790,20 @@ def cpu_level():
 
 
 def cgroup(name):
-    """A cgroup v2 limit of jelly.service, or of this process when Jelly has no service."""
-    group = output(*control('systemd', False), 'show', '--property', 'ControlGroup', '--value', 'jelly')
+    """A cgroup v2 limit of jelly.service. Without the service there is no group of Jelly's to read."""
+    try:
+        group = output(*control('systemd', False), 'show', '--property', 'ControlGroup', '--value', 'jelly')
+    except (OSError, subprocess.SubprocessError):
+        return None
     if not group:
-        line = next(line for line in Path('/proc/self/cgroup').read_text().splitlines() if line.startswith('0::'))
-        group = line[3:]
+        return None
     value = Path('/sys/fs/cgroup' + group.rstrip('/'), name).read_text().strip()
     return 'none' if value.startswith('max') else value
 
 
 def memory_limit():
     value = cgroup('memory.max')
-    return value if value == 'none' else size(int(value))
+    return value if value in (None, 'none') else size(int(value))
 
 
 def memory_type():
@@ -1017,8 +1019,11 @@ def report(args):
             return usage['version']
         if docker:
             return first_line(*inside, '/usr/local/bin/jelly', '--version')
+        if args.jelly:
+            return first_line(args.jelly, '--version')
+        # jellyup install puts the binary here; a trial or beside run names its own with --jelly.
         installed = Path('/opt/jelly/jelly')
-        return first_line(str(installed) if installed.exists() else 'jelly', '--version')
+        return first_line(str(installed), '--version') if installed.exists() else None
 
     def each(read):
         values = dict.fromkeys(str(probe(lambda folder=folder: read(folder))) for folder in media)
@@ -1144,6 +1149,7 @@ def main():
                                 'request counts, running time, peak memory or scan time')
     report_command.add_argument('--media', required=True,
                                 help='the media folder; for Docker, the path inside the Jelly container')
+    report_command.add_argument('--jelly', help='the jelly binary that runs, for a trial or beside run outside Docker')
     report_command.add_argument('--no-size', action='store_true',
                                 help='skip walking the library, which reads every file entry')
     report_command.add_argument('--db', help='the Jelly database, /var/lib/jelly/jelly.db after jellyup install',
