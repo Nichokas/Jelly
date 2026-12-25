@@ -65,7 +65,7 @@ async fn prepare(
     let mut plan = Plan::configured(app, &media, &params, output).await?;
     let length = params
         .number::<f64>("SegmentLength")?
-        .unwrap_or_else(|| plan.default_segment_length(&media));
+        .unwrap_or_else(|| plan.default_segment_length());
     if !length.is_finite() {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
@@ -320,7 +320,7 @@ async fn segment(
         if fmp4 { "video/mp4" } else { "video/mp2t" },
         &method,
         &headers,
-        Response::builder().header(header::CACHE_CONTROL, "no-store"),
+        Response::builder(),
     )
     .await
 }
