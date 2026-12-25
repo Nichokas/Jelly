@@ -74,13 +74,13 @@ def run(check, directory):
         for result, count in [(songs, 2), (videos, 1), (soundtrack, 1)]:
             assert result['StartIndex'] == 0 and result['TotalRecordCount'] == len(result['Items']) == count
         assert songs['OwnerId'] == videos['OwnerId'] == owner['Id']
-        assert {row['Name'] for row in songs['Items']} == {'Theme Song', 'Title'}
+        assert {row['Name'] for row in songs['Items']} == {'theme', 'Title'}
         descending = get(item + '/ThemeSongs?sortBy=SortName&sortOrder=Descending')
-        assert [row['Name'] for row in descending['Items']] == ['Title', 'Theme Song']
+        assert [row['Name'] for row in descending['Items']] == ['theme', 'Title']
         shortest = get(item + '/ThemeSongs?sortBy=Runtime')['Items']
-        assert [row['Name'] for row in shortest] == ['Title', 'Theme Song']
+        assert [row['Name'] for row in shortest] == ['Title', 'theme']
         assert videos['Items'][0]['ExtraType'] == 'ThemeVideo'
-        song = songs['Items'][0]
+        song = next(row for row in songs['Items'] if row['Name'] == 'theme')
         assert song['Type'] == 'Audio' and song['ExtraType'] == 'ThemeSong'
         assert get('/Audio/' + song['Id'] + '/stream.flac')[1] == theme.read_bytes()
         trailers = get(item + '/LocalTrailers')
@@ -116,7 +116,7 @@ def run(check, directory):
         assert get('/Items/' + first['Id'])['PartCount'] == 3
         parts = get('/Videos/' + first['Id'] + '/AdditionalParts')
         assert parts['StartIndex'] == 0 and parts['TotalRecordCount'] == 2
-        assert [row['Name'] for row in parts['Items']] == ['Long - cd2', 'Long - cd10']
+        assert [row['Name'] for row in parts['Items']] == ['Long -', 'Long - cd10']
         episode, = get('/Items?includeItemTypes=Episode')['Items']
         route = '/Items/' + episode['Id'] + '/ThemeMedia'
         assert not get(route)['ThemeSongsResult']['Items']

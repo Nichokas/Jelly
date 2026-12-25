@@ -825,6 +825,7 @@ impl Item {
         }
         if let Some(last_played) = &self.last_played {
             data["LastPlayedDate"] = json!(last_played);
+            dto::rewrite(&mut data["LastPlayedDate"]);
         }
         if self.position > 0
             && let Some(percent) = self

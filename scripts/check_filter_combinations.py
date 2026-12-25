@@ -604,11 +604,19 @@ def sort_value(row, sort_by):
     if sort_by == 'AlbumArtist':
         return row.album_artists[0][0].lower() if row.album_artists else None
     if sort_by == 'Album':
-        return row.albums[0][0].lower() if row.albums else row.name.lower()
+        return row.albums[0][0] if row.albums else None
     if sort_by == 'IndexNumber':
         return row.episode_number if row.kind == 'Episode' else row.track
     if sort_by == 'ParentIndexNumber':
         return row.season_number if row.kind == 'Episode' else row.disc
+    # Jellyfin 12.4 sorts these by their numbers first, then by the name as it is written.
+    if row.kind == 'Audio':
+        numbers = [f'{number:04} - ' for number in (row.disc, row.track) if number is not None]
+        return ''.join(numbers) + row.name
+    if row.kind == 'Season':
+        return f'{row.season_number:04}'
+    if row.kind == 'Episode':
+        return f'{row.season_number:03} - {row.episode_number:04} - {row.name}'
     return sort_name(row.name)
 
 
@@ -630,17 +638,16 @@ def ordered_rows(rows, params):
             if left_prefix != right_prefix:
                 return left_prefix - right_prefix
         for index, sort_by in enumerate(sort_keys):
-            if sort_by == 'SortName' and scalar(params, 'includeItemTypes') == 'Audio':
-                # The reference music fixture confirms disc and track precede the title.
-                def audio_key(row):
-                    return row.disc, row.track, sort_name(row.name)
-                result = compare_none(audio_key(left), audio_key(right), descending(index))
-            else:
-                result = compare_none(sort_value(left, sort_by), sort_value(right, sort_by), descending(index))
+            result = compare_none(sort_value(left, sort_by), sort_value(right, sort_by), descending(index))
             if result:
                 return result
         if sort_keys[0] == 'SortName':
             result = (left.name.lower() > right.name.lower()) - (left.name.lower() < right.name.lower())
+            if result:
+                return result
+        # Jellyfin 12.4 breaks the ties of the other orders by the sort name.
+        elif 'Name' not in sort_keys and 'SortName' not in sort_keys:
+            result = compare_none(sort_value(left, 'SortName'), sort_value(right, 'SortName'), False)
             if result:
                 return result
         return (left.id > right.id) - (left.id < right.id)

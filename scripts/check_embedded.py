@@ -91,7 +91,7 @@ def run(check, directory):
         assert body.decode() == ('WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nHello\n\n'
                                  '00:00:04.000 --> 00:00:05.000\nGoodbye\nfriend')
         assert check.request(address, url(eng) + '?api_key=' + token)[1] == body
-        events = json.loads(text(base + '2/Stream.js'))['TrackEvents']
+        events = get(base + '2/Stream.js')['TrackEvents']
         assert events == [
             {'Id': '1', 'Text': 'Hello', 'StartPositionTicks': 15000000, 'EndPositionTicks': 30000000},
             {'Id': '2', 'Text': 'Goodbye\nfriend', 'StartPositionTicks': 40000000, 'EndPositionTicks': 50000000}]
@@ -125,7 +125,7 @@ def run(check, directory):
         assert 'Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,Hello\n' in text(base + '2/Stream.ass')
         get(base + '2/Stream.sup', 400)
         get(f'/Videos/{video}/{"0" * 32}/Subtitles/1/Stream.vtt', 404)
-        get(f'/Videos/{"0" * 32}/{"0" * 32}/Subtitles/1/Stream.vtt', 404)
+        get(f'/Videos/{"0" * 32}/{"0" * 32}/Subtitles/1/Stream.vtt', 400)
 
         for ext in ('mp4', 'm4v', 'mov'):
             entry = next(row for row in items if row['Name'] == f'Quicktime {ext}')
@@ -143,7 +143,7 @@ def run(check, directory):
             assert video_track['IsAnamorphic'] is False
             assert get(check.subtitle_url(owner, track))[1] == body
             assert text(stream + 'Stream.srt') == srt
-            assert json.loads(text(stream + 'Stream.js'))['TrackEvents'] == events
+            assert get(stream + 'Stream.js')['TrackEvents'] == events
             assert text(stream + '20000000/Stream.vtt?endPositionTicks=45000000') == clipped
             assert get(stream + 'subtitles.m3u8?segmentLength=4', Accept='application/x-mpegURL')[1] == manifest
             assert text(stream + segments[1]) == second

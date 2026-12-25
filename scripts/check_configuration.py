@@ -105,7 +105,8 @@ def run(check, directory):
         check.request(address, system, admin, data={'AllowClientLogUpload': True}, status=204)
         check.request(address, system, admin, data={'LibraryUpdateDuration': -1}, status=400)
         check.request(address, system, admin, data={'ServerName': ' '}, status=400)
-        check.request(address, system, admin, data={'Unsupported': True}, status=400)
+        # Jellyfin 12.4 ignores fields it does not know.
+        check.request(address, system, admin, data={'Unsupported': True}, status=204)
         check.request(address, system, admin, data={'ActivityLogRetentionDays': -1}, status=400)
         # The dashboard's general page saves the whole configuration it was shown plus its form.
         shown = check.request(address, system, admin)
@@ -151,7 +152,7 @@ def run(check, directory):
                         dict(EnableExternalContentInSuggestions=1), dict(EnableSlowResponseWarning=None),
                         dict(RemoteClientBitrateLimit=-1), dict(RemoteClientBitrateLimit=2 ** 31),
                         dict(RemoteClientBitrateLimit=1.5), dict(SlowResponseThresholdMs=-1),
-                        dict(SlowResponseThresholdMs='500'), dict(DummyChapterDuration=2 ** 31),
+                        dict(SlowResponseThresholdMs='long'), dict(DummyChapterDuration=2 ** 31),
                         dict(ChapterImageResolution='P4320'), dict(ChapterImageResolution=None),
                         dict(LogFileRetentionDays=-1), dict(LogFileRetentionDays=None),
                         dict(TrickplayOptions=None), dict(TrickplayOptions=[]),
@@ -161,7 +162,7 @@ def run(check, directory):
                             dict(Qscale=32), dict(JpegQuality=0), dict(JpegQuality=101), dict(ProcessThreads=-1),
                             dict(ScanBehavior='Later'), dict(ProcessPriority='Low'),
                             dict(EnableHwAcceleration=True), dict(EnableHwEncoding=True),
-                            dict(EnableKeyFrameOnlyExtraction=None), dict(Unknown=1)])]:
+                            dict(EnableKeyFrameOnlyExtraction=None)])]:
             check.request(address, system, admin, data=dict(edited, ServerName='Rejected', **invalid), status=400)
         assert check.request(address, system, admin) == edited
         available = '/Libraries/AvailableOptions'

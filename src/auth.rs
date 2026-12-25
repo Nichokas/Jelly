@@ -622,13 +622,14 @@ async fn providers(
     ))
 }
 
-/// Password reset is not supported, so `Policy.PasswordResetProviderId` is "Disabled".
+/// Password reset is not supported, so `Policy.PasswordResetProviderId` is "Disabled". Jellyfin
+/// Web saves an account with the first provider listed here, and a policy must name one.
 async fn password_reset_providers(
     State(app): State<App>,
     Extension(user): Extension<User>,
 ) -> ApiResult<Json<Value>> {
     devices::require_admin(&app, &user)?;
-    Ok(Json(json!([])))
+    Ok(Json(json!([{"Name": "Disabled", "Id": "Disabled"}])))
 }
 
 #[derive(Deserialize)]

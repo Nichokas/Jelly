@@ -104,7 +104,7 @@ def run(check, directory):
             'UserData': {'PlayedPercentage': 0, 'UnplayedItemCount': 2, 'PlaybackPositionTicks': 0,
                          'PlayCount': 0, 'IsFavorite': False, 'Played': False, 'ItemId': box, 'Key': str(UUID(box))},
         }, summary
-        extra = request(address, route + '?fields=Overview,Genres&fields=ChildCount,CanDelete', viewer)
+        extra = request(address, route + '?fields=Overview,Genres,ChildCount,CanDelete', viewer)
         assert extra['Items'] == [dict(summary, Genres=[], GenreItems=[], ChildCount=2, CanDelete=False)]
         assert request(address, route + '?limit=0', viewer) == {'Items': [], 'TotalRecordCount': 1, 'StartIndex': 0}
         viewer_id = request(address, '/Users/Me', viewer)['Id']
@@ -183,7 +183,7 @@ def run(check, directory):
 
         batch = [request(address, '/Collections?name=Batch' + str(i), editor, method='POST')['Id']
                  for i in range(2)]
-        path = '/Items?ids=' + '&ids='.join(batch)
+        path = '/Items?ids=' + ','.join(batch)
         request(address, path, viewer, method='DELETE', status=401)
         request(address, path + ',' + film, editor, method='DELETE', status=404)
         assert set(batch).issubset(ids(catalog))

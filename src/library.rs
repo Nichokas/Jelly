@@ -405,7 +405,9 @@ impl Roles {
             let titles = crate::grouping::group(&dir, &names, library);
             let extras = extras.get(&dir).copied().unwrap_or_default();
             let depth = dir.components().count();
-            let root = depth < 2 || home.iter().any(|home| home.root == dir);
+            // Without a library that Jelly recognizes by name, a top folder can be a movie's own.
+            let root = depth < if library.is_some() { 2 } else { 1 }
+                || home.iter().any(|home| home.root == dir);
             for title in &titles {
                 let alone = titles.len() == 1 && !folders.contains(&dir);
                 let folder = name_of(&dir);
@@ -413,8 +415,10 @@ impl Roles {
                 let own = match library {
                     Some(Library::Movies) => alone && !root,
                     // A directory at the top may be a library Jelly does not recognize by name.
+                    // An episode never takes the name of its season's folder.
                     None => {
                         alone
+                            && !naming::is_numbered(names[title.main])
                             && (depth >= 2
                                 || depth == 1
                                     && first_word(&folder)

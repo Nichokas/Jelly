@@ -41,7 +41,7 @@ def run(check, directory):
                                                                'CriticRating': None, 'ProviderIds': {}})
         check.request(address, route, token, status=204, data={
             'Name': 'Edited title', 'Overview': None, 'Genres': ['Adventure'], 'People': [],
-            'ProductionYear': 2025, 'Id': 'wrong', 'Type': 'Episode', 'Path': '/outside'})
+            'ProductionYear': 2025, 'Id': '0' * 32, 'Type': 'Episode', 'Path': '/outside'})
         # CanDelete and CanDownload follow the caller, so compare the editor's own view.
         detail = check.request(address, route, token)
         assert check.request(address, route, reader)['Name'] == 'Edited title'
@@ -65,7 +65,8 @@ def run(check, directory):
             for mode in ('not-a-string', '4', ''):
                 problem = check.request(address, route + f'/Refresh?{field}={mode}&replaceAllMetadata=true',
                                         token, method='POST', status=400)
-                wording = 'not valid' if mode else 'invalid'
+                # A number that names no member is `invalid`, a word is `not valid`, as ASP.NET Core says it.
+                wording = 'not valid' if mode == 'not-a-string' else 'invalid'
                 assert problem['errors'] == {field: [f"The value '{mode}' is {wording}."]}
         assert check.request(address, route, token) == detail
         check.request(address, route + '/Refresh?replaceAllMetadata=true&metadataRefreshMode=fullrefresh&imageRefreshMode=2',

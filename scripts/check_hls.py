@@ -255,10 +255,11 @@ def run(check, directory):
         master, main, _, urls = playlist_segments(address, url)
         assert master.startswith('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=')
         # 12.4 estimates both AAC tracks before scaling the remaining video
-        # budget. Only the selected mono stream contributes to output audio.
+        # budget. Only the selected mono stream contributes to output audio, at most
+        # 128 kbit/s for each channel.
         container_rate = int((directory / 'media/Movie.mkv').stat().st_size * 8 / runtime)
         picture = container_rate - 2 * 192000
-        bandwidth = round(picture * 2.5) * 4 + int(query['AudioBitrate']) if picture > 0 else container_rate
+        bandwidth = round(picture * 2.5) * 4 + min(int(query['AudioBitrate']), 128000) if picture > 0 else container_rate
         assert f'BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},' in master, master
         assert 'RESOLUTION=320x180' in master and 'CODECS="avc1.64' in master and 'FRAME-RATE=24' in master
         lines = main.splitlines()
@@ -422,7 +423,8 @@ def run(check, directory):
         user = check.request(address, '/Users/Me', token)['Id']
 
         def policy(video, remux):
-            check.request(address, f'/Users/{user}/Policy', token, status=204, data={
+            current = check.request(address, '/Users/Me', token)['Policy']
+            check.request(address, f'/Users/{user}/Policy', token, status=204, data=current | {
                 'EnableVideoPlaybackTranscoding': video, 'EnableAudioPlaybackTranscoding': video,
                 'EnablePlaybackRemuxing': remux})
 
@@ -487,7 +489,7 @@ def sidecar_profiles(check, directory, password):
         for fmt in ['srt', 'subrip', 'vtt', 'webvtt']:
             source, track = selected('External', fmt, 'vtt', 'srt')
             assert source['SupportsDirectPlay'] and track['DeliveryMethod'] == 'External'
-            assert track['DeliveryUrl'].endswith(f'/0/Stream.{fmt}')
+            assert track['DeliveryUrl'].partition('?')[0].endswith(f'/0/Stream.{fmt}')
             data = fetch(address, track['DeliveryUrl'], token)[1]
             assert b'Sidecar' in data and data.startswith(b'WEBVTT') == (fmt in ['vtt', 'webvtt'])
         for method, fmt, expected in [('Embed', 'srt', 'Encode'), ('Encode', 'srt', 'Encode'), ('Hls', 'vtt', 'Hls')]:

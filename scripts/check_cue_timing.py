@@ -118,7 +118,7 @@ def run(check, directory):
         override = check.request(address, route_start + '?startPositionTicks=0', token)[1].decode()
         assert parse_cues(override) == expected(cues)
 
-        events = json.loads(stream(srt, 'js', clipped))['TrackEvents']
+        events = check.request(address, url_of(srt).replace('.vtt', '.js') + clipped, token)['TrackEvents']
         assert events == [
             {'Id': '2', 'Text': 'Span', 'StartPositionTicks': 0, 'EndPositionTicks': 35_000_000},
             {'Id': '3', 'Text': 'TouchEnd', 'StartPositionTicks': 0, 'EndPositionTicks': 0},
@@ -175,5 +175,6 @@ def run(check, directory):
         words = [(1000, 3000, 'Hello\nworld'), (3000, 5000, 'Next')]
         playlist(srt, 2, segments(cues, 2000))
         playlist(srt, 5, segments(cues, 5000))
-        playlist(vtt, 2, segments(words, 2000))
+        # A track in its own format is sent whole, whatever part of it was asked for.
+        playlist(vtt, 2, [words] * 3)
     print('PASS: timed SRT/WebVTT conversion, cue ticks and playlist boundary playback times')

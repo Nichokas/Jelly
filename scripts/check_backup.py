@@ -51,7 +51,7 @@ def run(check, directory):
     with check.server(directory, password, settings=settings) as (address, _):
         token = check.login(address, password)
         assert check.request(address, uri, token) == manifest
-        another = check.request(address, create, token, method='POST')
+        another = check.request(address, create, token, data={})
         assert another['Path'] != manifest['Path']
         assert check.request(address, '/Backup', token) == [another, manifest]
         path.write_bytes(b'Incomplete snapshot')

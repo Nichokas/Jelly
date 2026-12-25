@@ -270,7 +270,8 @@ pub(crate) fn date(value: DateTime<Utc>) -> String {
     }
 }
 
-fn rewrite(value: &mut Value) {
+/// Writes one stored date the way Jellyfin does.
+pub(crate) fn rewrite(value: &mut Value) {
     if let Some(parsed) = value
         .as_str()
         .and_then(|text| DateTime::parse_from_rfc3339(text).ok())

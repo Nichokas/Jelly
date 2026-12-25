@@ -91,7 +91,8 @@ def run(check, directory):
         assert years('/Years?includeItemTypes=MusicAlbum&excludeItemTypes=MusicAlbum') == []
         assert years('/Years?includeItemTypes=MusicArtist&excludeItemTypes=Audio') == []
         assert years('/Years?includeItemTypes=MusicAlbum,Episode&excludeItemTypes=MusicAlbum') == [2019]
-        assert years('/Years?includeItemTypes=MusicArtist&years=2010,2019') == [2010]
+        # Jellyfin 12.4 does not filter this list by its own `years`.
+        assert years('/Years?includeItemTypes=MusicArtist&years=2010,2019') == music
         page = get('/Years?includeItemTypes=MusicAlbum&sortOrder=Descending&startIndex=1&limit=1')
         assert page == {'Items': [rows[2004]], 'StartIndex': 1, 'TotalRecordCount': 3}
 
@@ -103,7 +104,7 @@ def run(check, directory):
             assert years(sky) == [2001, 2004], sky
         assert years('/Years?includeItemTypes=MusicAlbum&parentId=' + albums['Early']) == [2001]
         assert years('/Years?parentId=' + albums['Late']) == [2004]
-        assert years(f'/Years?includeItemTypes=MusicArtist&years=2004&parentId={artists["Sky"]}') == [2004]
+        assert years(f'/Years?includeItemTypes=MusicArtist&parentId={artists["Sky"]}') == [2001, 2004]
         scored, = [row['Id'] for row in get('/Items?includeItemTypes=Movie')['Items']
                    if get(f'/Items/{row["Id"]}/ThemeSongs')['Items']]
         assert years('/Years?includeItemTypes=MusicAlbum&parentId=' + scored) == []

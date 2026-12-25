@@ -69,6 +69,7 @@ pub(super) fn restrict(sql: &mut QueryBuilder<'static, Sqlite>, query: &Browse) 
 
 pub(super) fn describe(dto: &mut Value, kind: &str) {
     if kind == "Part" {
+        dto["Type"] = json!("Video");
         return;
     }
     dto["ParentId"] = Value::Null;
@@ -81,9 +82,7 @@ pub(super) fn describe(dto: &mut Value, kind: &str) {
         _ => "Video",
     });
     let name = dto["Name"].as_str().unwrap_or_default();
-    if kind == "ThemeSong" && name.eq_ignore_ascii_case("theme") {
-        dto["Name"] = json!("Theme Song");
-    } else if kind == "Trailer" && name.to_ascii_lowercase().ends_with("-trailer") {
+    if kind == "Trailer" && name.to_ascii_lowercase().ends_with("-trailer") {
         dto["Name"] = json!("Trailer");
         if dto["SortName"].is_string() {
             dto["SortName"] = json!("trailer");
