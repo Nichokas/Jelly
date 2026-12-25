@@ -243,10 +243,14 @@ jobs:
           echo "::add-mask::$viewer"
           echo "VIEWER_TOKEN=$viewer" >> "$GITHUB_ENV"
       - name: Scan the API
+        shell: bash
         run: |
           docker run --rm --network host -v "$RUNNER_TEMP/zap:/zap/wrk" -v "$PWD/.github/zap:/zap/plan:ro" \
             -e ZAP_AUTH_HEADER=X-Emby-Token -e ZAP_AUTH_HEADER_VALUE="$VIEWER_TOKEN" -e ZAP_AUTH_HEADER_SITE=127.0.0.1 \
-            ghcr.io/zaproxy/zaproxy:2.17.1 zap.sh -cmd -autorun /zap/plan/plan.yaml
+            ghcr.io/zaproxy/zaproxy:2.17.1 zap.sh -cmd -autorun /zap/plan/plan.yaml | tee "$RUNNER_TEMP/zap.log" ||
+            echo "ZAP exited with $?"
+          # ZAP can exit with 2 after a plan without warnings, so its own summary decides.
+          grep -qx 'Automation plan succeeded!' "$RUNNER_TEMP/zap.log"
       - name: Check the viewer stayed signed in
         run: |
           curl -fsS -o /dev/null http://127.0.0.1:8096/Users/Me -H "X-Emby-Token: $VIEWER_TOKEN"
@@ -264,3 +268,9 @@ jobs:
         with:
           sarif_file: ${{ runner.temp }}/zap.sarif
           category: zap
+      - name: Fail on high-risk alerts
+        run: |
+          # ZAP writes high risk as "error". The log is public, so it gives only the count.
+          high=$(jq '[.runs[].results[] | select(.level == "error")] | length' "$RUNNER_TEMP/zap.sarif")
+          echo "$high high-risk alerts. Details are in the repository's code scanning alerts."
+          test "$high" -eq 0
