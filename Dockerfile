@@ -13,6 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/jelly /usr/local/bin/jelly
 ENV JFRS_BIND=0.0.0.0:8096 JFRS_MEDIA=/media JFRS_DB=/state/jelly.db JELLY_REPORT_DIR=/state/reports HOME=/state
+RUN install -d -m 0700 -o 65532 -g 65532 /state /state/reports
 WORKDIR /state
 USER 65532:65532
 EXPOSE 8096
