@@ -714,6 +714,10 @@ async fn open(
     Query(query): Query<OpenRequest>,
     body: Option<Json<OpenRequest>>,
 ) -> crate::Reply<Json<Value>> {
+    // Jellyfin opens a channel for any account. The stream needs none, so this is the last check.
+    if !user.watches_live_tv(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN).into());
+    }
     let body = body.map(|Json(body)| body).unwrap_or_default();
     if query.user_id.is_none() {
         user.acting_for(&app, body.user_id.as_deref()).await?;

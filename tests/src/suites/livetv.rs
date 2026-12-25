@@ -416,6 +416,9 @@ fn manage(directory: &Path, launch: &Launch, password: &str, path: &Path, now: T
     let nolive = server.login("nolive", password);
     let program = get("/LiveTv/Programs?limit=1")["Items"][0]["Id"].clone();
     nolive.call("GET", format!("/Items/{}", program.str()), 404);
+    // Nor does it open a channel whose ID it learned elsewhere.
+    let channel = get("/LiveTv/Channels?limit=1")["Items"][0]["Id"].clone();
+    nolive.post("/LiveStreams/Open", json!({"ItemId": channel}), 403);
 
     let listed = |route: &str| {
         let result = get(route);
