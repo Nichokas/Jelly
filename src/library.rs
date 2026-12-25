@@ -484,10 +484,12 @@ pub async fn sync(
     );
     let mut cursor = 0_i64;
     loop {
-        let files = sqlx::query_as::<_, (i64, String, String, String, bool)>(&select)
-            .bind(cursor)
-            .fetch_all(&mut *db)
-            .await?;
+        let files = sqlx::query_as::<_, (i64, String, String, String, bool)>(sqlx::AssertSqlSafe(
+            select.as_str(),
+        ))
+        .bind(cursor)
+        .fetch_all(&mut *db)
+        .await?;
         if files.is_empty() {
             break;
         }

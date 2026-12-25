@@ -187,13 +187,14 @@ impl ImageStore {
             let (name, (key, values)) = (table.name, table.key());
             let mut last = table.before.to_owned();
             loop {
-                let rows: Vec<(String, Option<String>, Vec<u8>)> = sqlx::query_as(&format!(
-                    "SELECT json_array({key}),tag,data FROM {name}
+                let rows: Vec<(String, Option<String>, Vec<u8>)> =
+                    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                        "SELECT json_array({key}),tag,data FROM {name}
                      WHERE ({key})>({values}) AND length(data)>0 ORDER BY {key} LIMIT 4"
-                ))
-                .bind(&last)
-                .fetch_all(db)
-                .await?;
+                    )))
+                    .bind(&last)
+                    .fetch_all(db)
+                    .await?;
                 let Some((end, ..)) = rows.last() else { break };
                 last.clone_from(end);
                 for (row, tag, data) in rows {
@@ -202,10 +203,10 @@ impl ImageStore {
                         continue;
                     }
                     // The key can belong to a new row by now, which has another tag or no picture.
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         "UPDATE {name} SET data=x'',tag=?2
                          WHERE ({key})=({values}) AND coalesce(tag,?2)=?2 AND length(data)>0"
-                    ))
+                    )))
                     .bind(row)
                     .bind(tag)
                     .execute(db)
@@ -235,9 +236,9 @@ impl ImageStore {
             if !known {
                 continue;
             }
-            let rows: Vec<(String, String)> = sqlx::query_as(&format!(
+            let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT json_array({key}),tag FROM {name} WHERE length(data)=0 AND tag IS NOT NULL"
-            ))
+            )))
             .fetch_all(&mut *copy)
             .await?;
             for (row, tag) in rows {
@@ -253,9 +254,9 @@ impl ImageStore {
                     }
                     Err(error) => return Err(sqlx::Error::Io(error)),
                 };
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "UPDATE {name} SET data=?2 WHERE ({key})=({values})"
-                ))
+                )))
                 .bind(row)
                 .bind(data)
                 .execute(&mut *copy)
@@ -276,7 +277,7 @@ impl ImageStore {
         let files = spawn_blocking(move || store.list()).await.map_err(failed)?;
         let tags =
             TABLES.map(|table| format!("SELECT tag FROM {} WHERE tag IS NOT NULL", table.name));
-        let used: HashSet<String> = sqlx::query_scalar(&tags.join(" UNION "))
+        let used: HashSet<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(tags.join(" UNION ")))
             .fetch_all(&app.db)
             .await?
             .into_iter()

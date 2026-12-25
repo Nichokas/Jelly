@@ -91,6 +91,7 @@ mod transcoding_policy;
 mod trickplay;
 mod tuners;
 mod unicode_search;
+mod usage;
 mod users;
 mod versions;
 mod video_progressive;
@@ -189,6 +190,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("trickplay", trickplay::run),
     ("tuners", tuners::run),
     ("unicode_search", unicode_search::run),
+    ("usage", usage::run),
     ("users", users::run),
     ("versions", versions::run),
     ("video_progressive", video_progressive::run),

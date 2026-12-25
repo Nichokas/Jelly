@@ -1,3 +1,9 @@
 [alias]
 # The end-to-end tests in tests/. They use the release build of Jelly.
 e2e = "run --quiet --package jelly-tests --"
+
+[env]
+# sqlx clears a statement's parameters after each use. SQLite 3.54 then compiles the statement again
+# on every run if a parameter could change its plan: 292 us instead of 57 us for Jelly's access
+# check. This flag keeps the first plan, so plans no longer adapt to parameter values.
+LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_QPSG"

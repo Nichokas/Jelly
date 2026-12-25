@@ -93,9 +93,9 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
         .fetch_one(&mut *db)
         .await?;
         if !present {
-            sqlx::raw_sql(&format!(
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE users ADD COLUMN {column} {definition}"
-            ))
+            )))
             .execute(&mut *db)
             .await?;
         }
@@ -130,7 +130,7 @@ pub(super) async fn claim_environment(db: &mut SqliteConnection, name: &str) -> 
 }
 
 pub(super) async fn load(db: impl SqliteExecutor<'_>, id: &str) -> sqlx::Result<Option<Account>> {
-    sqlx::query_as(&format!("{} WHERE id = ?", *ACCOUNT))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("{} WHERE id = ?", *ACCOUNT)))
         .bind(id)
         .fetch_optional(db)
         .await
@@ -263,10 +263,10 @@ async fn hash(password: String) -> ApiResult<String> {
 }
 
 async fn public(State(app): State<App>) -> ApiResult<Json<Value>> {
-    let accounts: Vec<Account> = sqlx::query_as(&format!(
+    let accounts: Vec<Account> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{} WHERE NOT is_hidden AND NOT is_disabled ORDER BY name",
         *ACCOUNT
-    ))
+    )))
     .fetch_all(&app.db)
     .await?;
     Ok(Json(
@@ -324,12 +324,14 @@ async fn list(
     Extension(user): Extension<User>,
     Query(filter): Query<Filter>,
 ) -> ApiResult<Json<Value>> {
-    let accounts: Vec<Account> =
-        sqlx::query_as(&format!("{} WHERE ?1 OR id = ?2 ORDER BY name", *ACCOUNT))
-            .bind(user.is_admin(&app))
-            .bind(&user.id)
-            .fetch_all(&app.db)
-            .await?;
+    let accounts: Vec<Account> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{} WHERE ?1 OR id = ?2 ORDER BY name",
+        *ACCOUNT
+    )))
+    .bind(user.is_admin(&app))
+    .bind(&user.id)
+    .fetch_all(&app.db)
+    .await?;
     Ok(Json(
         accounts
             .iter()
@@ -568,10 +570,10 @@ async fn save_policy(db: &mut SqliteConnection, id: &str, stored: &Policy) -> sq
         .map(|column| format!("{column} = ?"))
         .collect();
     let (limits, grants) = (&stored.limits, &stored.grants);
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE users SET {} WHERE id = ?",
         assignments.join(", ")
-    ))
+    )))
     .bind(stored.administrator)
     .bind(stored.disabled)
     .bind(stored.hidden)
