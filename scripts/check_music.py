@@ -209,6 +209,13 @@ def run(check, directory):
         # Audio tag years join NFO years; the theme song's year stays hidden.
         years = get('/Years')['Items']
         assert [row['Name'] for row in years] == ['2004', '2021'], years
+        # A request by ID finds years and genres next to titles, in the order it names them.
+        drama = get('/Genres/Drama')['Id']
+        named = [years[0]['Id'], film_id, drama]
+        page = get('/Items?ids=' + ','.join(named))
+        assert [row['Id'] for row in page['Items']] == named and page['TotalRecordCount'] == 3, page
+        assert [row['Type'] for row in page['Items']] == ['Year', 'Movie', 'Genre'], page
+        assert get(f'/Items?ids={drama}&includeItemTypes=Movie')['Items'] == []
         # Jellyfin 12.4 details a year with more fields than its list row.
         year = get('/Years/2021')
         assert (year['Id'], year['Name'], year['Type']) == (years[1]['Id'], '2021', 'Year')

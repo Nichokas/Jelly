@@ -74,7 +74,7 @@ pub(super) const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit,
     LEFT JOIN playlist_users u ON p.id=u.playlist_id AND u.user_id=?1
     WHERE (p.owner_id=?1 OR p.is_public OR u.user_id IS NOT NULL)";
 
-pub(super) const FOLDER: &str = "bf79f3055bed4a178d65bcf7439fde81";
+pub(crate) const FOLDER: &str = "bf79f3055bed4a178d65bcf7439fde81";
 
 pub(super) async fn has_visible(app: &App, user: &User) -> ApiResult<bool> {
     if !user.sees_folder(FOLDER) {
@@ -736,7 +736,13 @@ async fn tracks(
         .bind(user.visibility())
         .fetch_all(&mut *tx)
         .await?;
-    super::music::attach(&mut tx, user, rows.iter_mut().map(|row| &mut row.item)).await?;
+    super::music::attach(
+        &mut tx,
+        user,
+        rows.iter_mut().map(|row| &mut row.item),
+        false,
+    )
+    .await?;
     let total = if mix && query.start == 0 && (rows.len() as i64) < limit {
         rows.len() as i64
     } else if mix {

@@ -239,6 +239,11 @@ def browse_metadata(address, token, movie, info, show):
     assert same(get('/Genres/Drama'), genre) and get('/Items/' + genre['Id']) == get('/Genres/Drama')
     assert same(get('/Studios/Example%20Studios'), studio) and same(get('/Persons/Alex%20Doe'), actor)
     assert get('/Persons?excludePersonTypes=Artist&excludePersonTypes=Actor')['Items'][0]['Name'] == 'Jo Doe'
+    # `fields` applies to by-name rows too, and `/Persons` has no item type filter.
+    row, = get('/Studios?searchTerm=stud&fields=CanDelete,SortName,Tags,ItemCounts')['Items']
+    assert (row['CanDelete'], row['SortName'], row['Tags']) == (False, studio['Name'].lower(), []) and row['MovieCount'], row
+    assert not {'CanDelete', 'SortName', 'Tags', 'MovieCount', 'Etag', 'Path'} & set(studio), studio
+    assert get('/Persons?includeItemTypes=Audio') == get('/Persons')
     page = get('/Genres?limit=1&startIndex=1')
     assert page['TotalRecordCount'] == 2 and page['Items'][0]['Name'] == 'Mystery'
     assert get('/Genres?limit=0')['TotalRecordCount'] == 2
