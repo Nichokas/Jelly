@@ -837,33 +837,29 @@ def disk_kind(folder):
     return {'1': 'HDD', '0': 'SSD'}.get(rotational)
 
 
-def library_size(entries):
+def library_size(folder, inside=()):
     """Raises on any unreadable folder or file, so a partial total prints as unknown.
 
-    Each entry is a folder or file with the spots inside it to skip.
+    For Docker, find runs in the container, so the total is what Jelly sees through its mounts.
     """
-    folders = [folder for folder, _ in entries]
-    # A Docker file mount is a library entry too.
-    if not all(Path(folder).is_dir() or Path(folder).is_file() for folder in folders):
+    if inside:
+        result = subprocess.run([*inside, 'find', folder, '-type', 'f', '-printf', '%s\\n'],
+                                capture_output=True, text=True, check=False)
+        if result.returncode:
+            return None
+        sizes = [int(line) for line in result.stdout.split()]
+        return f'{size(sum(sizes))} in {len(sizes)} files'
+    if not Path(folder).is_dir():
         return None
     total = files = 0
 
     def fail(error):
         raise error
 
-    for folder, skip in entries:
-        if Path(folder).is_file():
-            total += os.lstat(folder).st_size
+    for root, _, names in os.walk(folder, onerror=fail):
+        for name in names:
+            total += os.lstat(os.path.join(root, name)).st_size
             files += 1
-            continue
-        for root, directories, names in os.walk(folder, onerror=fail):
-            directories[:] = [d for d in directories if os.path.join(root, d) not in skip]
-            for name in names:
-                # A file mounted over a file hides it, like a folder mount hides a folder.
-                if os.path.join(root, name) in skip:
-                    continue
-                total += os.lstat(os.path.join(root, name)).st_size
-                files += 1
     return f'{size(total)} in {files} files'
 
 
@@ -950,11 +946,8 @@ def container():
 
 
 def host_media(path):
-    """The host folders behind a path inside the Jelly container, each with the spots in it to skip.
-
-    The mount that covers the path gives one folder, and every mount below the path adds its own.
-    A mount below hides what its parent source holds at that spot, so that spot is skipped.
-    """
+    """The host folders behind a path inside the Jelly container: the mount that covers it and the
+    mounts below it."""
     path = path.rstrip('/') or '/'
     text = output('docker', 'inspect', '--format', '{{json .Mounts}}', CONTAINER)
     mounts = [(item.get('Destination', '').rstrip('/') or '/', item.get('Source', ''))
@@ -964,17 +957,11 @@ def host_media(path):
         return child == parent or child.startswith(parent.rstrip('/') + '/')
 
     covering = [mount for mount in mounts if under(path, mount[0])]
-    below = sorted(mount for mount in mounts if under(mount[0], path) and mount[0] != path)
-    # Each folder pairs its place in the container with its host source.
-    places = []
+    folders = []
     if covering:
         target, source = max(covering, key=lambda mount: len(mount[0]))
-        places.append((path, source + path[len(target):]))
-    elif not below:
-        return [(path, [])]
-    places += below
-    return [(host, [host + inner[len(place):] for inner, _ in below if inner != place and under(inner, place)])
-            for place, host in places]
+        folders.append(source + path[len(target):])
+    return folders + sorted(source for target, source in mounts if under(target, path) and target != path)
 
 
 def source_commit():
@@ -1001,18 +988,18 @@ def report(args):
     usage = json.loads(Path(args.usage).read_text())
     rss, scan = usage.get('peak_rss_kib'), usage.get('last_scan_seconds')
     docker = probe(install_method).startswith('Docker')
-    # A path inside the container names a different folder, or none, on this host.
-    entries = [(args.media, [])]
+    # For Docker, --media is the path inside the container, which names other folders on this host.
+    media = [args.media]
     if docker:
         try:
-            entries = host_media(args.media)
+            media = host_media(args.media)
         except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-    media = [folder for folder, _ in entries]
+            media = []
     inside = ['docker', 'exec', CONTAINER] if docker else []
 
     def each(read):
-        return ', '.join(dict.fromkeys(str(probe(lambda folder=folder: read(folder))) for folder in media))
+        values = dict.fromkeys(str(probe(lambda folder=folder: read(folder))) for folder in media)
+        return ', '.join(values) or 'unknown'
 
     memory = probe(meminfo) if platform.system() == 'Linux' else {}
     memory = memory if isinstance(memory, dict) else {}
@@ -1065,8 +1052,9 @@ def report(args):
         'Library storage': [
             ('Disk', each(disk_kind)),
             ('Filesystem', each(mount)),
-            ('Network mount', probe(lambda: 'yes' if any(mount(m) in NETWORK_FILESYSTEMS for m in media) else 'no')),
-            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(entries))),
+            ('Network mount', probe(lambda: ('yes' if any(mount(m) in NETWORK_FILESYSTEMS for m in media) else 'no')
+                                    if media else None)),
+            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(args.media, inside))),
             ('Space', each(free_space)),
         ],
     }
@@ -1130,7 +1118,7 @@ def main():
     report_command = commands.add_parser('report', help='print the usage report for a GitHub issue (read-only)')
     report_command.add_argument('--usage', required=True, help='the JELLY_USAGE_FILE that Jelly writes')
     report_command.add_argument('--media', required=True,
-                                help='the media folder; for Docker, the host folder or the path inside the container')
+                                help='the media folder; for Docker, the path inside the Jelly container')
     report_command.add_argument('--no-size', action='store_true',
                                 help='skip walking the library, which reads every file entry')
     report_command.add_argument('--db', help='the Jelly database, /var/lib/jelly/jelly.db after jellyup install',
