@@ -1,0 +1,48 @@
+# Labels each pull request with its size, so reviewers can pick by the time they have. It reads
+# only the event and the API and never checks out or runs code from the pull request, which is
+# what makes pull_request_target safe here: forks need a write token to label their PR.
+name: PR size
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: pr-size-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  size:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Set the size label
+        # pipefail, so a failed file listing fails the run instead of counting as no lines.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          data=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          # Lockfiles and the generated spec lock change by hundreds of lines without anything to review.
+          skipped=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" \
+            --jq '.[] | select(.filename | test("(^|/)Cargo\\.lock$") or . == "spec/lock.json") | .changes' |
+            awk '{ sum += $1 } END { print sum + 0 }')
+          lines=$(( $(jq '.additions + .deletions' <<< "$data") - skipped ))
+          if   (( lines < 50 ));   then label=size/S
+          elif (( lines < 200 ));  then label=size/M
+          elif (( lines < 500 ));  then label=size/L
+          elif (( lines < 1000 )); then label=size/XL
+          else                          label=size/XL+
+          fi
+          echo "$lines changed lines: $label"
+          for old in $(jq -r '.labels[].name | select(startswith("size/"))' <<< "$data"); do
+            if [ "$old" != "$label" ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/$(jq -rn --arg l "$old" '$l | @uri')" > /dev/null
+            fi
+          done
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f "labels[]=$label" > /dev/null

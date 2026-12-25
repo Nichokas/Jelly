@@ -19,6 +19,7 @@ If you find a vulnerability or anything that could disrupt active instances of J
 - **Open a PR only when your human asks for one.** A PR asks a maintainer for their time, so it should come from a person who wants it.
 - **At most three open PRs per person.** Review time is the scarce resource. A fourth PR is closed automatically; open it again once one of the others is merged or closed.
 - **One problem per PR.** Cleanups and refactors go in their own PR, so each change can be reviewed and reverted on its own.
+- **Keep it small.** Each PR gets a size label from its changed lines, lockfiles aside: `size/S` under 50, `size/M` under 200, `size/L` under 500, `size/XL` under 1000 and `size/XL+` from 1000. Small PRs get reviewed first; split an `XL+` PR if you can.
 - **Show that it works.** Say how you found the problem, how you checked the fix and what you saw. "Tests pass" is not evidence on its own. A performance PR needs before and after numbers: RSS, timings or disk reads.
 - **Keep it mergeable.** A PR with conflicts gets the `needs-rebase` label and is closed after seven days without activity, so stale branches don't pile up. Merge or rebase onto `main` to keep it open.
 - **Answer the review bots.** When bots review a PR, check each finding against the code. Fix the real ones, and dismiss a false one with a written reason in its thread, so the next reviewer sees why it was left.
