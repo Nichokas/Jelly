@@ -88,11 +88,21 @@ CREATE VIEW catalog_images AS
     SELECT owner,image_type,path,tag,size,0,position FROM artwork a
     WHERE NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=a.owner AND d.image_type=a.image_type)
     UNION ALL
-    SELECT entity_id,image_type,path,tag,size,3,0 FROM entity_images
+    SELECT entity_id,image_type,path,tag,size,3,0 FROM entity_images e
+    WHERE NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=e.entity_id AND a.image_type=e.image_type)
     UNION ALL
     SELECT x.owner,'Primary','extracted.jpg',x.tag,length(x.data),4,0 FROM extracted_images x
     WHERE NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=x.owner AND a.image_type='Primary')
-      AND NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=x.owner AND d.image_type='Primary');
+      AND NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=x.owner AND d.image_type='Primary')
+    UNION ALL
+    -- An album without a picture shows the cover in its first track that has one.
+    SELECT t.album_id,'Primary','extracted.jpg',x.tag,length(x.data),4,0
+    FROM music_tracks t JOIN extracted_images x ON x.owner=t.item_id
+    WHERE t.album_id IS NOT NULL
+      AND t.item_id=(SELECT s.item_id FROM music_tracks s JOIN extracted_images y ON y.owner=s.item_id
+                     WHERE s.album_id=t.album_id ORDER BY s.disc,s.track,s.item_id LIMIT 1)
+      AND NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=t.album_id AND a.image_type='Primary')
+      AND NOT EXISTS (SELECT 1 FROM entity_images e WHERE e.entity_id=t.album_id AND e.image_type='Primary');
 ";
 
 /// Creates the entity tables and rebuilds `catalog_images` over them. Run inside the schema
@@ -418,7 +428,8 @@ async fn download_pending(app: &App) -> ApiResult<()> {
                 continue;
             };
             let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM entity_images WHERE entity_id=? AND image_type=?)",
+                "SELECT EXISTS(SELECT 1 FROM entity_images WHERE entity_id=?1 AND image_type=?2
+                    UNION ALL SELECT 1 FROM artwork WHERE owner=?1 AND image_type=?2)",
             )
             .bind(&id)
             .bind(kind)

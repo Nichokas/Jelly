@@ -20,7 +20,8 @@ def run(check, directory):
         assert check.request(address, '/Users/Me', key)['Name'] == 'viewer'
         row, = check.request(address, keys, admin)['Items']
         assert row['AppName'] == 'Local player' and row['IsActive']
-        assert row['AccessToken'] != key
+        assert row['AccessToken'] == key
+        assert check.request(address, '/System/Info?ApiKey=' + key)['Id']
         check.request(address, '/Sessions/Logout', admin, method='POST', status=204)
     with check.server(directory, password, settings=settings) as (address, _):
         admin = check.login(address, password)

@@ -227,11 +227,12 @@ pub(super) async fn list(
     latest: bool,
 ) -> ApiResult<Option<Value>> {
     let parent = q.parent_id.replace('-', "").to_ascii_lowercase();
+    let only = |asked: &str, own: &str| {
+        !asked.is_empty() && asked.split(',').all(|value| contains(own, value))
+    };
     let global = parent.is_empty()
-        && !q.include_item_types.is_empty()
-        && q.include_item_types
-            .split(',')
-            .all(|v| contains("Book,Photo,PhotoAlbum", v));
+        && (only(&q.include_item_types, "Book,Photo,PhotoAlbum")
+            || q.include_item_types.is_empty() && only(&q.media_types, "Book,Photo"));
     if !global && (parent.is_empty() || !sqlx::query_scalar::<_,bool>(
         "SELECT EXISTS(SELECT 1 FROM virtual_folders WHERE id=?1 AND kind IN ('books','homevideos')
             UNION ALL SELECT 1 FROM active_library_files WHERE id=?1)")

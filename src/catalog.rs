@@ -2989,11 +2989,20 @@ async fn episodes(
     Path(id): Path<String>,
     mut query: Browse,
 ) -> Reply<Json<Value>> {
-    if !tv_item_exists(&app, &id, "Series").await? {
-        return Err((StatusCode::NOT_FOUND, Json("Series not found")).into_response());
-    }
-    if !query.season_id.is_empty() {
-        if !tv_item_exists(&app, &query.season_id, "Season").await? {
+    // As in Jellyfin, a season stands for itself, whatever the path names. Swiftfin repeats the season.
+    let series = if query.season_id.is_empty() {
+        tv_item_exists(&app, &id, "Series")
+            .await?
+            .then(|| id.to_ascii_lowercase())
+            .ok_or_else(|| (StatusCode::NOT_FOUND, Json("Series not found")).into_response())?
+    } else {
+        let series: Option<String> =
+            sqlx::query_scalar("SELECT series_id FROM entries WHERE id=? AND kind='Season'")
+                .bind(query.season_id.replace('-', "").to_ascii_lowercase())
+                .fetch_optional(&app.db)
+                .await
+                .map_err(ApiError::from)?;
+        let Some(series) = series else {
             let season = uuid::Uuid::parse_str(&query.season_id)
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
             return Err((
@@ -3001,10 +3010,11 @@ async fn episodes(
                 Json(format!("No season exists with Id {season}")),
             )
                 .into_response());
-        }
+        };
         query.season_id.make_ascii_lowercase();
-    }
-    query.series_id = id.to_ascii_lowercase();
+        series
+    };
+    query.series_id = series;
     Ok(browse(&app, &user, query, Page::Episodes).await?)
 }
 

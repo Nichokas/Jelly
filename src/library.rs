@@ -1,3 +1,5 @@
+pub mod albums;
+
 use crate::{
     artwork::local::{Pictures, Subject},
     naming::{self, Library},
@@ -779,7 +781,7 @@ pub async fn sync(
     // The rules for names changed. Entries can move between movies and shows.
     let renamed = new_artwork.is_some()
         && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names-3:%')",
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names-4:%')",
         )
         .fetch_one(&mut *db)
         .await?;

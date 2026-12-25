@@ -541,7 +541,7 @@ impl MusicTags {
     }
 }
 
-fn music_id(kind: &str, name: &str) -> String {
+pub(crate) fn music_id(kind: &str, name: &str) -> String {
     let key = format!("jelly:{kind}:{}", name.to_lowercase());
     Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
         .simple()
@@ -929,7 +929,7 @@ pub async fn scan_with_reset(
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
     library_files.save(app).await?;
     // Revisit existing entries once when the filename fallback changes.
-    let fingerprint = format!("jellyfin-names-3:{}", pictures.fingerprint());
+    let fingerprint = format!("jellyfin-names-4:{}", pictures.fingerprint());
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
             .fetch_optional(&app.db)
@@ -1160,6 +1160,8 @@ pub async fn scan_with_reset(
         .execute(&mut *tx)
         .await?;
     if synced {
+        crate::library::albums::save(&mut tx, &crate::artwork::local::Pictures::new(&pictures))
+            .await?;
         roles.save(&mut tx).await?;
     }
     if membership_changed || synced {
