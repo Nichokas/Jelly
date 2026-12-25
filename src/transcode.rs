@@ -726,7 +726,9 @@ fn audio(
         // Opus only knows its own rates, and FFmpeg picks the right one.
         rate: rate_limit
             .filter(|_| !copy && codec != "opus" && !within(track, "SampleRate", rate_limit))
-            .and_then(|rate| rate.try_into().ok()),
+            .and_then(|rate| u32::try_from(rate).ok())
+            // No encoder goes lower, and FFmpeg never finishes at a rate of a few hertz.
+            .map(|rate| rate.max(8000)),
         bitrate: if copy {
             let measured = track["BitRate"].as_u64().or_else(|| {
                 let alone = media.video().is_none();

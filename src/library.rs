@@ -471,18 +471,23 @@ impl Roles {
         }
         sqlx::query(
             "INSERT OR IGNORE INTO video_versions(alternate,main,found)
-             SELECT value->>0,value->>1,1 FROM json_each(?)",
+             SELECT value->>0,value->>1,1 FROM json_each(?)
+             WHERE NOT EXISTS (SELECT 1 FROM video_versions merged
+                WHERE merged.alternate=value->>1 AND merged.main=value->>0)",
         )
         .bind(json!(self.versions).to_string())
         .execute(&mut *db)
         .await?;
-        // A title someone merged into another brings the versions found beside it.
-        sqlx::query(
-            "UPDATE video_versions SET main=v.main FROM video_versions v
-             WHERE v.alternate=video_versions.main",
-        )
-        .execute(&mut *db)
-        .await?;
+        // A title someone merged into another brings the versions found beside it. One merged
+        // title can lead to another, but never back to itself.
+        for _ in 0..2 {
+            sqlx::query(
+                "UPDATE video_versions SET main=v.main FROM video_versions v
+                 WHERE v.alternate=video_versions.main AND v.main<>video_versions.alternate",
+            )
+            .execute(&mut *db)
+            .await?;
+        }
         sqlx::query(
             "INSERT OR REPLACE INTO extras(child,owner,kind,position)
              SELECT value->>0,value->>1,'Part',value->>2 FROM json_each(?)",
@@ -1009,4 +1014,51 @@ pub async fn sync(
         }
     }
     Ok(roles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn found_versions_follow_a_title_merged_the_other_way_round() -> sqlx::Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect(":memory:").await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut db)
+            .await?;
+        sqlx::raw_sql(
+            "PRAGMA foreign_keys=OFF;
+            INSERT INTO video_versions(alternate,main) VALUES ('high','low'),('other','last')",
+        )
+        .execute(&mut db)
+        .await?;
+        let pair = |alternate: &str, main: &str| (alternate.to_owned(), main.to_owned());
+        let roles = Roles {
+            versions: vec![
+                pair("low", "high"),
+                pair("middle", "high"),
+                pair("cut", "other"),
+                pair("last", "best"),
+            ],
+            ..Roles::default()
+        };
+        // Every scan after the merge does the same.
+        for _ in 0..2 {
+            roles.save(&mut db).await?;
+            let rows: Vec<(String, String)> =
+                sqlx::query_as("SELECT alternate,main FROM video_versions ORDER BY alternate")
+                    .fetch_all(&mut db)
+                    .await?;
+            let expected = [
+                pair("cut", "best"),
+                pair("high", "low"),
+                pair("last", "best"),
+                pair("middle", "low"),
+                pair("other", "best"),
+            ];
+            assert_eq!(rows, expected);
+        }
+        Ok(())
+    }
 }

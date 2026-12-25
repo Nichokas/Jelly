@@ -87,6 +87,10 @@ async fn split(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiR
         .bind(main)
         .execute(&mut *tx)
         .await?;
+    // The next scan groups the files again, as those found beside a split title belong to it.
+    sqlx::query("DELETE FROM settings WHERE key='artwork'")
+        .execute(&mut *tx)
+        .await?;
     catalog::refresh_library_roots(&mut tx).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

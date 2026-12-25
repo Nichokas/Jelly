@@ -3310,7 +3310,11 @@ async fn seasons(
     if !tv_item_exists(&app, &id, "Series").await? {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    if hides_missing(&app, &user).await? {
+    // The option of the account wins over a request for the missing ones alone.
+    if hides_missing(&app, &user).await?
+        || query.is_missing == Some(true)
+            && user.configuration(&app).await?["DisplayMissingEpisodes"] != true
+    {
         query.is_missing = Some(false);
     }
     query.series_id = id.to_ascii_lowercase();
