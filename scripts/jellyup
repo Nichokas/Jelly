@@ -790,8 +790,18 @@ def cpu_level():
 
 
 def cgroup(name):
-    value = Path('/sys/fs/cgroup', name).read_text().strip()
-    return None if value.startswith('max') else value
+    """A cgroup v2 limit of jelly.service, or of this process when Jelly has no service."""
+    group = output(*control('systemd', False), 'show', '--property', 'ControlGroup', '--value', 'jelly')
+    if not group:
+        line = next(line for line in Path('/proc/self/cgroup').read_text().splitlines() if line.startswith('0::'))
+        group = line[3:]
+    value = Path('/sys/fs/cgroup' + group.rstrip('/'), name).read_text().strip()
+    return 'none' if value.startswith('max') else value
+
+
+def memory_limit():
+    value = cgroup('memory.max')
+    return value if value == 'none' else size(int(value))
 
 
 def memory_type():
@@ -1060,7 +1070,7 @@ def report(args):
             ('Swap', f"{size(memory['SwapFree'])} free of {size(memory['SwapTotal'])}"
                      if 'SwapTotal' in memory else 'unknown'),
             ('zram', probe(zram)),
-            ('cgroup memory limit', 'see Container' if docker else probe(lambda: size(int(cgroup('memory.max'))))),
+            ('cgroup memory limit', 'see Container' if docker else probe(memory_limit)),
         ],
         'Library storage': [
             ('Disk', each(disk_kind)),
