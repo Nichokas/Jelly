@@ -838,14 +838,18 @@ def disk_kind(folder):
 
 
 def library_size(folder):
+    """Raises on any unreadable folder or file, so a partial total prints as unknown."""
+    if not Path(folder).is_dir():
+        return None
     total = files = 0
-    for root, _, names in os.walk(folder):
+
+    def fail(error):
+        raise error
+
+    for root, _, names in os.walk(folder, onerror=fail):
         for name in names:
-            try:
-                total += os.lstat(os.path.join(root, name)).st_size
-                files += 1
-            except OSError:
-                pass
+            total += os.lstat(os.path.join(root, name)).st_size
+            files += 1
     return f'{size(total)} in {files} files'
 
 

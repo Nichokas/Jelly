@@ -28,6 +28,8 @@ pub(crate) struct Usage {
     path: PathBuf,
     started: String,
     state: Mutex<State>,
+    // The timer and the shutdown path can flush at once, and both write the same temporary file.
+    writing: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -50,6 +52,7 @@ pub(crate) fn install() -> anyhow::Result<Option<Arc<Usage>>> {
         path,
         started: chrono::Utc::now().to_rfc3339(),
         state: Mutex::default(),
+        writing: Mutex::default(),
     });
     let _ = USAGE.set(usage.clone());
     let flushing = usage.clone();
@@ -110,6 +113,7 @@ impl Usage {
     }
 
     pub(crate) fn flush(&self) {
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let snapshot = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if !state.dirty {
@@ -196,6 +200,7 @@ mod tests {
             path: PathBuf::new(),
             started: String::new(),
             state: Mutex::default(),
+            writing: Mutex::default(),
         };
         for index in 0..MAX_KEYS + 5 {
             usage.count("/Items/{itemId}".into(), format!("client {index}"), 404);
