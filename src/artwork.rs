@@ -3,6 +3,7 @@ use crate::{
     auth::User,
     library,
     stream::{open_media, open_media_file},
+    web::{Precondition, Validators},
 };
 use axum::{
     Extension, Json, Router,
@@ -34,7 +35,7 @@ mod edits;
 mod entities;
 pub(crate) mod local;
 mod users;
-mod variants;
+pub(crate) mod variants;
 
 pub use edits::reset;
 
@@ -797,25 +798,35 @@ struct ImagePath {
     id: String,
     image_type: String,
     image_index: Option<i32>,
+    tag: Option<String>,
     format: Option<String>,
     max_width: Option<i32>,
     max_height: Option<i32>,
 }
 
-#[derive(Deserialize)]
-struct ImageQuery {
-    #[serde(rename = "imageIndex", alias = "ImageIndex")]
-    image_index: Option<i32>,
-    #[serde(rename = "maxWidth", alias = "MaxWidth")]
-    max_width: Option<i32>,
-    #[serde(rename = "maxHeight", alias = "MaxHeight")]
-    max_height: Option<i32>,
-    #[serde(alias = "Width")]
-    width: Option<i32>,
-    #[serde(alias = "Height")]
-    height: Option<i32>,
-    #[serde(alias = "Format")]
-    format: Option<String>,
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImageQuery {
+    pub image_index: Option<i32>,
+    /// The version the client knows from an item, which makes the picture cacheable for good.
+    pub tag: Option<String>,
+    pub format: Option<String>,
+    pub max_width: Option<i32>,
+    pub max_height: Option<i32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub fill_width: Option<i32>,
+    pub fill_height: Option<i32>,
+    pub quality: Option<i32>,
+}
+
+/// Whether the client named WebP among the pictures it reads.
+fn accepts_webp(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.contains("image/webp"))
 }
 
 fn image_format(path: &str, bytes: &[u8]) -> Option<ImageFormat> {
@@ -857,6 +868,7 @@ async fn image(
         image_type(&request.image_type)?
     };
     let query = ImageQuery {
+        tag: request.tag.or(query.tag),
         max_width: request.max_width.or(query.max_width),
         max_height: request.max_height.or(query.max_height),
         format: request.format.or(query.format),
@@ -1051,7 +1063,7 @@ async fn serve(
     app: &App,
     cache: variants::Cache,
     picture: Picture,
-    query: ImageQuery,
+    mut query: ImageQuery,
     method: &Method,
     headers: &HeaderMap,
 ) -> ApiResult<Response> {
@@ -1061,6 +1073,7 @@ async fn serve(
         size: length,
         name,
     } = picture;
+    let mut modified = None;
     let (source, local) = match &origin {
         Origin::Downloaded { path, .. } | Origin::Entity { path, .. } | Origin::Uploaded(path) => (
             ImageFormat::from_path(path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
@@ -1075,6 +1088,12 @@ async fn serve(
             if actual != length {
                 return Err(ApiError(StatusCode::NOT_FOUND));
             }
+            modified = file
+                .metadata()
+                .await
+                .and_then(|about| about.modified())
+                .ok()
+                .map(Validators::dated);
             let mut reader = BufReader::new(file);
             let prefix = reader
                 .fill_buf()
@@ -1084,15 +1103,39 @@ async fn serve(
             (source, Some(reader))
         }
     };
+    let known = query
+        .tag
+        .take()
+        .filter(|tag| !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_graphic() && b != b'"'));
+    if source == ImageFormat::WebP && query.format.is_none() && !accepts_webp(headers) {
+        query.format = Some("png".into());
+    }
     let variant = variants::Variant::new(&tag, source, query, name);
-    let etag = variant
-        .as_ref()
-        .map_or_else(|| format!("\"{tag}\""), variants::Variant::etag);
-    let response = Response::builder()
+    let policy = if known.is_some() {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public"
+    };
+    let etag = match (&known, &variant) {
+        (Some(known), _) => format!("\"{known}\""),
+        (None, Some(variant)) => variant.etag(),
+        (None, None) => format!("\"{tag}\""),
+    };
+    let mut response = Response::builder()
         .header(header::ETAG, &etag)
-        .header(header::CACHE_CONTROL, "private, no-cache")
+        .header(header::CACHE_CONTROL, policy)
+        .header(header::VARY, "Accept")
+        .header(header::CONTENT_DISPOSITION, "attachment")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-    if not_modified(headers, &etag) {
+    if let Some(modified) = &modified {
+        response = response.header(header::LAST_MODIFIED, modified.last_modified());
+    }
+    let unchanged = if headers.contains_key(header::IF_NONE_MATCH) {
+        not_modified(headers, &etag)
+    } else {
+        modified.is_some_and(|m| m.precondition(headers) == Precondition::NotModified)
+    };
+    if unchanged {
         return response
             .status(StatusCode::NOT_MODIFIED)
             .body(Body::empty())

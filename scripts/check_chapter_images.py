@@ -111,7 +111,7 @@ def run(check, directory):
         w, h, centre = pixel(small)
         assert (w, h) == (80, 45) and near(centre, BLUE), (w, h, centre)
         get(image + '/3', status=404)
-        get(f'/Items/{"0" * 32}/Images/Chapter/0', status=404)
+        get(f'/Items/{"0" * 32}/Images/Chapter/0', status=400)
 
         # The image is still subject to the user's library policy, even with a known tag.
         reader = get('/Users/New', data={'Name': 'Restricted', 'Password': password})

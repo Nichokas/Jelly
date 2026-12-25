@@ -1,4 +1,8 @@
-use crate::{ApiError, ApiResult, App, auth::User};
+use crate::{
+    ApiError, ApiResult, App,
+    artwork::{ImageQuery, variants},
+    auth::User,
+};
 use argon2::password_hash::Encoding;
 use axum::{
     Extension, Json, Router,
@@ -12,11 +16,6 @@ use image::ImageFormat;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{io::Cursor, sync::OnceLock};
-
-// The artwork decoder is private. Use the same limits, codecs and variant cache here.
-mod variants {
-    include!("artwork/variants.rs");
-}
 
 const BAD_REQUEST: ApiError = ApiError(StatusCode::BAD_REQUEST);
 const MAX_IMAGE: usize = 16 * 1024 * 1024;
@@ -135,22 +134,6 @@ async fn update(
 async fn css(state: State<App>) -> ApiResult<Response> {
     let css = configuration(state).await?.0.custom_css.unwrap_or_default();
     Ok(([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response())
-}
-
-#[derive(Default, Deserialize)]
-struct ImageQuery {
-    #[serde(alias = "Format")]
-    format: Option<String>,
-    #[serde(alias = "Tag")]
-    tag: Option<String>,
-    #[serde(skip)]
-    width: Option<i32>,
-    #[serde(skip)]
-    height: Option<i32>,
-    #[serde(skip)]
-    max_width: Option<i32>,
-    #[serde(skip)]
-    max_height: Option<i32>,
 }
 
 fn content_type(headers: &HeaderMap) -> ApiResult<String> {

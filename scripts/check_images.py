@@ -36,7 +36,13 @@ def run(check, directory):
 
         small = png('?maxWidth=32', (32, 48))
         assert small != raw['ETag']
-        assert png('/0?MaxWidth=32&tag=ignored', (32, 48)) == small
+        # The tag in the address names the version, and lets a client keep the picture for good.
+        assert png('/0?MaxWidth=32&tag=known', (32, 48)) == '"known"'
+        assert raw['Cache-Control'] == 'public' and raw['Vary'] == 'Accept' and raw['Last-Modified']
+        assert raw['Content-Disposition'] == 'attachment'
+        kept = get(f'{url}?tag={tag}')[0]
+        assert kept['Cache-Control'] == 'public, max-age=31536000, immutable' and kept['ETag'] == f'"{tag}"'
+        get(url, status=304, **{'If-Modified-Since': raw['Last-Modified']})
         assert png('?maxWidth=32&maxHeight=32', (21, 32)) != small
         png('?width=31', (31, 46))
         png('?Height=33', (22, 33))
@@ -44,6 +50,11 @@ def run(check, directory):
         png('?width=32&height=32&maxWidth=20', (20, 20))
         png('?maxWidth=256&maxHeight=256', (64, 96))
         png('?width=128&height=48', (64, 24))
+        # Android TV, Roku and Streamyfin name the box that the picture has to cover.
+        png('?fillWidth=32&fillHeight=32&quality=96', (32, 48))
+        png('?fillWidth=16&fillHeight=48', (32, 48))
+        png('?fillHeight=24', (16, 24))
+        png('?fillWidth=640&fillHeight=960', (64, 96))
         png(f'/0/{tag}/Png/0/24/0/0', (16, 24))
 
         long_path = f'{url}/0/{tag}/Jpg/32/48/0/0'
@@ -51,12 +62,12 @@ def run(check, directory):
         head, empty = check.request(address, long_path + '?api_key=' + token, method='HEAD')
         headers, jpg = check.request(address, long_path, Cookie=cookie)
         assert headers['Content-Type'] == 'image/jpeg' and jpg.startswith(b'\xff\xd8\xff')
-        assert headers['ETag'] not in (small, raw['ETag'])
+        assert headers['ETag'] == raw['ETag'] == f'"{tag}"'
         assert empty == b'' and int(head['Content-Length']) == len(jpg)
         for key in ['Content-Type', 'ETag', 'Cache-Control', 'X-Content-Type-Options']:
             assert head[key] == headers[key]
-        short = url + '?maxWidth=32&maxHeight=48&format=jpg'
-        same, data = get(short, **{'If-None-Match': raw['ETag']})
+        short = url + f'?maxWidth=32&maxHeight=48&format=jpg&tag={tag}'
+        same, data = get(short, **{'If-None-Match': small})
         assert data == jpg and same['ETag'] == headers['ETag']
         get(long_path, status=304, **{'If-None-Match': 'W/' + same['ETag']})
         get(f'{url}/1/{tag}/Png/32/48/0/0', status=404)
@@ -89,6 +100,10 @@ def run(check, directory):
             source.write_bytes(converted)
             get('/Library/Refresh', method='POST', status=204)
             assert png('?format=Png', size) != small
+            if suffix == '.webp':
+                # Only clients that name WebP get it. Others get a picture they can read.
+                png('', size)
+                assert get(url, Accept='image/webp,*/*')[1] == converted
             source.unlink()
             get(url + '?format=Png', status=404)
     print('PASS: item image dimensions, conversion, long paths, validators, cookies and refresh')
