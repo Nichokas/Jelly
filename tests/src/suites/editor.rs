@@ -50,7 +50,7 @@ pub fn run(directory: &Path) {
     edit(json!({"LockData": false, "LockedFields": [], "CriticRating": null, "ProviderIds": {}}), 204);
     edit(
         json!({"Name": "Edited title", "Overview": null, "Genres": ["Adventure"], "People": [],
-            "ProductionYear": 2025, "Id": "wrong", "Type": "Episode", "Path": "/outside"}),
+            "ProductionYear": 2025, "Id": "0".repeat(32), "Type": "Episode", "Path": "/outside"}),
         204,
     );
     // CanDelete and CanDownload follow the caller, so compare the editor's own view.
@@ -81,7 +81,8 @@ pub fn run(directory: &Path) {
     let editor = server.client(editor.token());
     assert_eq!(editor.get(&route), detail);
     for field in ["metadataRefreshMode", "imageRefreshMode"] {
-        for (mode, wording) in [("not-a-string", "not valid"), ("4", "not valid"), ("", "invalid")] {
+        // A number that names no member is `invalid`, a word is `not valid`, as ASP.NET Core says it.
+        for (mode, wording) in [("not-a-string", "not valid"), ("4", "invalid"), ("", "invalid")] {
             let path = format!("{route}/Refresh?{field}={mode}&replaceAllMetadata=true");
             let problem = editor.call("POST", path, 400).json();
             assert_eq!(problem["errors"], json!({field: [format!("The value '{mode}' is {wording}.")]}));
@@ -289,9 +290,17 @@ fn music_saver(directory: &Path, managed: &Launch, password: &str) {
     server.stop();
 
     remove(&artist_nfo);
+    remove(&album_nfo);
+    write(&album_nfo, "<album><review>File</review><country>France</country></album>");
     let server = managed.start();
-    edit(&server.client(client.token()), singer, json!({"Overview": "Offline"}));
+    let client = server.client(client.token());
+    edit(&client, singer, json!({"Overview": "Offline"}));
     assert!(!artist_nfo.exists());
+    // An edit wins over the file, which still tells the rest.
+    let shown = || client.get(format!("/Items/{}", light["Id"].str()));
+    assert_eq!(shown()["ProductionLocations"], json!(["France"]));
+    edit(&client, light, json!({"ProductionLocations": ["Spain"]}));
+    assert_eq!(shown()["ProductionLocations"], json!(["Spain"]));
 }
 
 /// The text of the first element at a path of child names.

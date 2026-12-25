@@ -114,7 +114,6 @@ pub fn run(directory: &Path) {
         ("Persons", "Ada Lovelace", "Primary/1"),  // index past the images
         ("Persons", "Ada Lovelace", "Backdrop/2"),
         ("Persons", "Ada Lovelace", "Disc"), // unsupported type
-        ("Persons", "Ada Lovelace", "Unknown"),
         ("Persons", "Ada Lovelace", "Primary/-1"),
         ("Studios", "Acme Films", "Primary"),
         ("Genres", "Noir", "Primary"),    // symlinked folder
@@ -129,6 +128,7 @@ pub fn run(directory: &Path) {
     ] {
         client.call("GET", url(prefix, name, kind), 404);
     }
+    client.call("GET", url("Persons", "Ada Lovelace", "Unknown"), 400);
     assert_eq!(server.anonymous().fetch(url("Persons", "Ada Lovelace", "Primary")).body, person);
 
     // Replacing, adding and removing files takes effect without a library refresh.

@@ -83,31 +83,46 @@ CREATE VIEW preferred_downloads AS
            AND NOT EXISTS(SELECT 1 FROM artwork a WHERE a.owner=d.owner AND a.image_type='Primary'))
        OR NOT EXISTS(SELECT 1 FROM episode_placeholders p WHERE p.owner=d.owner);
 CREATE VIEW catalog_images AS
-    SELECT owner,image_type,path,tag,size,1 AS downloaded FROM preferred_downloads
+    SELECT owner,image_type,path,tag,size,1 AS downloaded,0 AS position FROM preferred_downloads
     UNION ALL
-    SELECT owner,image_type,path,tag,size,0 FROM artwork a
+    SELECT owner,image_type,path,tag,size,0,position FROM artwork a
     WHERE NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=a.owner AND d.image_type=a.image_type)
     UNION ALL
-    SELECT entity_id,image_type,path,tag,size,3 FROM entity_images
+    SELECT entity_id,image_type,path,tag,size,3,0 FROM entity_images e
+    WHERE NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=e.entity_id AND a.image_type=e.image_type)
     UNION ALL
-    SELECT x.owner,'Primary','extracted.jpg',x.tag,length(x.data),4 FROM extracted_images x
+    SELECT x.owner,'Primary','extracted.jpg',x.tag,length(x.data),4,0 FROM extracted_images x
     WHERE NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=x.owner AND a.image_type='Primary')
-      AND NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=x.owner AND d.image_type='Primary');
+      AND NOT EXISTS (SELECT 1 FROM preferred_downloads d WHERE d.owner=x.owner AND d.image_type='Primary')
+    UNION ALL
+    -- An album without a picture shows the cover in its first track that has one.
+    SELECT t.album_id,'Primary','extracted.jpg',x.tag,length(x.data),4,0
+    FROM (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL) t
+    JOIN extracted_images x
+      ON x.owner=(SELECT s.item_id FROM music_tracks s JOIN extracted_images y ON y.owner=s.item_id
+                  WHERE s.album_id=t.album_id ORDER BY s.disc,s.track,s.item_id LIMIT 1)
+    WHERE NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=t.album_id AND a.image_type='Primary')
+      AND NOT EXISTS (SELECT 1 FROM entity_images e WHERE e.entity_id=t.album_id AND e.image_type='Primary');
 ";
 
 /// Creates the entity tables and rebuilds `catalog_images` over them. Run inside the schema
 /// transaction before `artwork::migrate`, whose `item_images` view reads `catalog_images`.
 pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
-    let tagged: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('music_tracks') WHERE name='provider_ids')",
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    if !tagged {
-        // Rows without the column are probed again on the next scan.
-        sqlx::query("ALTER TABLE music_tracks ADD COLUMN provider_ids TEXT")
+    // Rows without a value in these columns are probed again on the next scan.
+    for column in ["provider_ids", "released", "tagged_lyrics"] {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('music_tracks') WHERE name=?)",
+        )
+        .bind(column)
+        .fetch_one(&mut *db)
+        .await?;
+        if !present {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE music_tracks ADD COLUMN {column} TEXT"
+            )))
             .execute(&mut *db)
             .await?;
+        }
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *db).await?;
     sqlx::raw_sql(options::SCHEMA).execute(&mut *db).await?;
@@ -248,8 +263,8 @@ async fn checked(
     Ok(())
 }
 
-/// A derived item: a person, studio or genre from item metadata, or an artist or album from
-/// music tags.
+/// An item without a file: a person, studio or genre from item metadata, an artist or album from
+/// music tags, or a playlist or collection.
 pub(crate) struct Entity {
     pub id: String,
     pub kind: String,
@@ -265,6 +280,8 @@ impl Entity {
                 WHERE artist_id=?1 OR album_artist_id=?1
              UNION ALL SELECT 'MusicAlbum',album FROM music_tracks WHERE album_id=?1
              UNION ALL SELECT 'MusicGenre',genre FROM music_tracks WHERE genre_id=?1
+             UNION ALL SELECT 'Playlist',name FROM playlists WHERE id=?1
+             UNION ALL SELECT 'BoxSet',name FROM collections WHERE id=?1
              LIMIT 1",
         )
         .bind(&id)
@@ -314,10 +331,7 @@ pub(crate) async fn entity_details(
     .bind(json!(ids).to_string())
     .fetch_all(db)
     .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(id, details)| Some((id, serde_json::from_str(&details).ok()?)))
-        .collect())
+    Ok(metadata::parsed(rows))
 }
 
 /// Copies stored entity details onto entity DTOs.
@@ -332,13 +346,20 @@ pub(crate) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             continue;
         };
         for (key, value) in found.as_object().into_iter().flatten() {
-            if key == "ProviderIds" {
+            if key == "Name" {
+                // Kept with the item, where another route may have changed it since.
+            } else if key == "ProviderIds" {
                 for (name, id) in value.as_object().into_iter().flatten() {
                     item["ProviderIds"][name] = id.clone();
                 }
             } else {
                 item[key] = value.clone();
             }
+        }
+        if item["ExternalUrls"].is_array() {
+            let kind = item["Type"].as_str().unwrap_or_default();
+            item["ExternalUrls"] =
+                crate::catalog::dto::external_urls(kind, &item["ProviderIds"], None, (None, None));
         }
     }
     Ok(())
@@ -359,8 +380,11 @@ pub(crate) async fn merge_entity(
     if details["LockData"] == true {
         return Ok(());
     }
+    let file = metadata::music(&mut *db, &[id]).await?;
     for (key, value) in update.as_object().into_iter().flatten() {
-        if metadata::locked(&details, key) {
+        // A file beside the music comes before what a provider says.
+        let told = file.get(id).is_some_and(|file| !file[key].is_null());
+        if metadata::locked(&details, key) || told && key != "ProviderIds" {
             continue;
         }
         if key == "ProviderIds" {
@@ -424,7 +448,8 @@ async fn download_pending(app: &App) -> ApiResult<()> {
                 continue;
             };
             let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM entity_images WHERE entity_id=? AND image_type=?)",
+                "SELECT EXISTS(SELECT 1 FROM entity_images WHERE entity_id=?1 AND image_type=?2
+                    UNION ALL SELECT 1 FROM artwork WHERE owner=?1 AND image_type=?2)",
             )
             .bind(&id)
             .bind(kind)

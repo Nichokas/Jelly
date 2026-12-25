@@ -5,6 +5,8 @@ mod artwork;
 mod attachments;
 mod auth;
 mod backup;
+mod binding;
+mod body;
 mod branding;
 mod catalog;
 mod child;
@@ -17,6 +19,7 @@ mod editor;
 mod environment;
 mod extras;
 mod fonts;
+mod grouping;
 mod hls;
 mod image_store;
 mod import;
@@ -35,6 +38,7 @@ mod playback;
 mod plugins;
 mod providers;
 mod recordings;
+mod routes;
 mod saver;
 mod scan;
 mod segments;
@@ -47,7 +51,7 @@ mod tasks;
 mod tmdb;
 mod transcode;
 mod trickplay;
-mod validation;
+mod user_data;
 mod versions;
 mod web;
 
@@ -55,7 +59,7 @@ use anyhow::{Context, ensure};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -192,7 +196,7 @@ pub fn not_found(message: impl Into<String>) -> Response {
 pub fn exception(status: StatusCode) -> Response {
     (
         status,
-        [(axum::http::header::CONTENT_TYPE, "text/plain")],
+        [(header::CONTENT_TYPE, "text/plain")],
         "Error processing request.",
     )
         .into_response()
@@ -203,6 +207,10 @@ pub type Reply<T> = Result<T, Response>;
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        // ASP.NET forbids without a body.
+        if self.0 == StatusCode::FORBIDDEN {
+            return self.0.into_response();
+        }
         (self.0, Json(problem_details(self.0))).into_response()
     }
 }
@@ -262,9 +270,8 @@ async fn media_updated(
 }
 
 async fn utc_time() -> Json<Value> {
-    let received = jiff::Timestamp::now();
-    Json(json!({"RequestReceptionTime":dates::rfc3339(received),
-        "ResponseTransmissionTime":dates::rfc3339(jiff::Timestamp::now())}))
+    let now = || dates::zulu(jiff::Timestamp::now(), 7);
+    Json(json!({"RequestReceptionTime":now(), "ResponseTransmissionTime":now()}))
 }
 
 async fn ping() -> Json<&'static str> {
@@ -282,6 +289,17 @@ fn in_network(ip: std::net::IpAddr) -> bool {
             std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
             std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
         }
+}
+
+/// ASP.NET names the character set of every JSON body it writes.
+async fn json_charset(mut response: Response) -> Response {
+    const NAMED: HeaderValue = HeaderValue::from_static("application/json; charset=utf-8");
+    if let Some(kind) = response.headers_mut().get_mut(header::CONTENT_TYPE)
+        && kind == "application/json"
+    {
+        *kind = NAMED;
+    }
+    response
 }
 
 fn router(
@@ -317,6 +335,7 @@ fn router(
         .merge(subtitles::routes())
         .merge(syncplay::routes())
         .merge(tasks::routes())
+        .merge(user_data::routes())
         .merge(versions::routes())
         .route("/System/Info", get(configuration::authenticated_info))
         .route("/System/Endpoint", get(endpoint))
@@ -326,18 +345,23 @@ fn router(
         .route("/Library/Movies/Updated", post(media_updated))
         .route("/Library/Series/Added", post(media_updated))
         .route("/Library/Series/Updated", post(media_updated))
+        .route_layer(middleware::from_fn_with_state(app.clone(), body::bind))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
-    Router::new()
-        .merge(auth::public_routes())
+    let public = auth::public_routes()
         .merge(branding::public_routes())
         .merge(plugins::public_routes())
-        .merge(protected)
+        .route_layer(middleware::from_fn_with_state(app.clone(), body::bind));
+    Router::new()
+        .merge(public)
         .route("/System/Info/Public", get(configuration::info))
         .route("/System/Ping", get(ping).post(ping))
         .route("/GetUtcTime", get(utc_time))
         .route("/health", get(|| async { "Healthy" }))
+        .route_layer(middleware::from_fn(binding::check))
+        .merge(protected)
         .layer(axum::Extension(address))
-        .layer(middleware::map_response(validation::query_rejections))
+        .layer(middleware::from_fn(paths::methods))
+        .layer(middleware::map_response(json_charset))
         .with_state(app)
 }
 
@@ -483,6 +507,7 @@ async fn run() -> anyhow::Result<()> {
     let fresh: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)")
         .fetch_one(&mut *schema)
         .await?;
+    library::discard_outdated(&mut schema).await?;
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *schema)
         .await?;
@@ -494,6 +519,7 @@ async fn run() -> anyhow::Result<()> {
         .await?;
     diagnostics::activity::migrate(&mut schema).await?;
     providers::migrate(&mut schema).await?;
+    library::migrate(&mut schema).await?;
     artwork::migrate(&mut schema).await?;
     plugins::migrate(&mut schema).await?;
     let has_rating: bool = sqlx::query_scalar(
@@ -505,6 +531,27 @@ async fn run() -> anyhow::Result<()> {
         sqlx::query("ALTER TABLE progress ADD COLUMN rating REAL")
             .execute(&mut *schema)
             .await?;
+    }
+    for (column, definition) in [
+        ("rating", "REAL"),
+        ("played", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("play_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("position", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_played", "TEXT"),
+    ] {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entity_preferences') WHERE name=?)",
+        )
+        .bind(column)
+        .fetch_one(&mut *schema)
+        .await?;
+        if !present {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE entity_preferences ADD COLUMN {column} {definition}"
+            )))
+            .execute(&mut *schema)
+            .await?;
+        }
     }
     let has_year: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='year')",
@@ -526,11 +573,22 @@ async fn run() -> anyhow::Result<()> {
             .execute(&mut *schema)
             .await?;
     }
+    let has_found: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('video_versions') WHERE name='found')",
+    )
+    .fetch_one(&mut *schema)
+    .await?;
+    if !has_found {
+        sqlx::query("ALTER TABLE video_versions ADD COLUMN found INTEGER NOT NULL DEFAULT 0")
+            .execute(&mut *schema)
+            .await?;
+    }
     for (column, definition) in [
         ("has_embedded_subtitles", "INTEGER NOT NULL DEFAULT 0"),
         ("video_streams", "INTEGER NOT NULL DEFAULT 0"),
         ("video_width", "INTEGER"),
         ("video_height", "INTEGER"),
+        ("format", "TEXT NOT NULL DEFAULT ''"),
     ] {
         let present: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name=?)",
@@ -544,6 +602,10 @@ async fn run() -> anyhow::Result<()> {
             )))
             .execute(&mut *schema)
             .await?;
+            if column == "format" {
+                scan::name_formats(&mut schema).await?;
+                metadata::file_custom_ratings(&mut schema).await?;
+            }
         }
     }
     sqlx::raw_sql(

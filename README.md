@@ -105,6 +105,6 @@ The Jelly logo is adapted from the [Jellyfin logo](https://github.com/jellyfin/j
 
 ## License
 
-Jelly's code is under the [MIT License](LICENSE). Two sets of data files come from Jellyfin 12.4.0 and stay under the [GNU GPL version 2](LICENSE-GPL-2.0): the catalogs in `src/localization/` and the parental rating table `src/access/ratings.json`. Jelly compiles them into its binary, so anyone who redistributes the binary must also meet the GPL for them. They will be replaced with data under a permissive license. The logo keeps its CC BY-SA 4.0 license, as Credits says.
+Jelly's code is under the [MIT License](LICENSE). Two sets of data files come from Jellyfin 12.4.0 and stay under the [GNU GPL version 2](LICENSE-GPL-2.0): the catalogs in `src/localization/` and the parental rating table `src/access/ratings.json`. Jelly compiles them into its binary, so anyone who redistributes the binary must also meet the GPL for them. The name and type tables in `src/body/types.json`, `docs/routes.tsv` and `docs/enums.tsv` list the API’s fields, routes and options. They were generated from Jellyfin 12.4.0’s OpenAPI document and public signatures. They will be replaced with data under a permissive license. The logo keeps its CC BY-SA 4.0 license, as Credits says.
 
 The name Jelly and its logo are covered by the [trademark policy](TRADEMARK.md), not by the code licenses.

@@ -151,21 +151,28 @@ fn external_ids(kind: &str) -> Vec<Value> {
 
 async fn external_ids_route(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Vec<Value>>> {
-    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
-    Ok(Json(external_ids(target.kind())))
+    let kind = crate::catalog::item_kind(&app, &user, &id).await?;
+    let kind = kind.ok_or(ApiError(StatusCode::NOT_FOUND))?;
+    Ok(Json(external_ids(&kind)))
 }
 
-async fn editor(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+async fn editor(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let kind = crate::catalog::item_kind(&app, &user, &id).await?;
+    let kind = kind.ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let catalog = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
     // Library items inherit their library's content type, so Jellyfin offers no choice.
     Ok(Json(json!({
         "ParentalRatingOptions": catalog(include_str!("localization/ParentalRatings.json")),
         "Countries": catalog(include_str!("localization/Countries.json")),
         "Cultures": catalog(include_str!("localization/Cultures.json")),
-        "ExternalIdInfos": external_ids(target.kind()),
+        "ExternalIdInfos": external_ids(&kind),
         "ContentTypeOptions": [],
     })))
 }
@@ -332,8 +339,11 @@ async fn update(
                 .await?
                 .remove(&id)
                 .unwrap_or_else(|| json!({}));
+            let named = json!({"Name": update["Name"], "LockData": update["LockData"]});
             edit(&mut details, update)?;
-            if let Some(fields) = details.as_object_mut() {
+            if let "Playlist" | "BoxSet" = kind.as_str() {
+                rename(&mut tx, &id, &named).await?;
+            } else if let Some(fields) = details.as_object_mut() {
                 fields.retain(|key, _| ENTITY_FIELDS.contains(&key.as_str()));
             }
             providers::store_entity(&mut tx, &id, &details).await?;
@@ -345,6 +355,26 @@ async fn update(
     tx.commit().await?;
     providers::notify(&app);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Playlists and collections keep their name and lock in their own table, where other requests
+/// also change them. `details` has only what this request says.
+async fn rename(db: &mut SqliteConnection, id: &str, details: &Value) -> ApiResult<()> {
+    let name = details["Name"].as_str();
+    sqlx::query("UPDATE playlists SET name=coalesce(?,name) WHERE id=?")
+        .bind(name)
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "UPDATE collections SET name=coalesce(?,name),is_locked=coalesce(?,is_locked) WHERE id=?",
+    )
+    .bind(name)
+    .bind(details["LockData"].as_bool())
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 #[derive(Deserialize, Default)]

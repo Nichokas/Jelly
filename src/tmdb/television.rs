@@ -63,12 +63,13 @@ impl Target {
 pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
     let mut cursor = 0_i64;
     loop {
-        let batch: Vec<(i64, String, String, String)> = sqlx::query_as(
-            "SELECT child.rowid,child.id,child.kind,child.name FROM entries child
+        let batch: Vec<(i64, String, String, String, String)> = sqlx::query_as(
+            "SELECT child.rowid,child.id,child.kind,child.name,
+                coalesce((SELECT details FROM metadata WHERE owner=child.id),'{}') FROM entries child
              JOIN metadata parent ON child.series_id=parent.owner
              WHERE child.rowid>? AND child.kind IN ('Season','Episode')
              AND parent.details->'ProviderIds'->>'Tmdb' IS NOT NULL
-             AND NOT EXISTS(SELECT 1 FROM metadata WHERE owner=child.id)
+             AND NOT EXISTS(SELECT 1 FROM metadata WHERE owner=child.id AND fingerprint NOT LIKE 'path:%')
              ORDER BY child.rowid LIMIT 100",
         )
         .bind(cursor)
@@ -77,13 +78,13 @@ pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
         if batch.is_empty() {
             return Ok(());
         }
-        for (row, id, kind, fallback) in batch {
+        for (row, id, kind, fallback, details) in batch {
             cursor = row;
             let record = Record {
                 id,
                 kind,
                 fallback,
-                details: "{}".into(),
+                details,
             };
             match identify(app, &record, None, false).await {
                 Ok(())

@@ -110,7 +110,8 @@ static LANGUAGES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
 
 fn language(stream: &Value) -> String {
     match stream["Language"].as_str().map(str::trim) {
-        None | Some("" | "und") => "Undefined".into(),
+        None | Some("") => "Undefined".into(),
+        Some(code) if code.eq_ignore_ascii_case("und") => "Undetermined".into(),
         Some(code) => LANGUAGES
             .get(&code.to_ascii_lowercase())
             .cloned()
@@ -200,7 +201,10 @@ pub fn display_title(stream: &Value) -> Option<String> {
     match stream["Type"].as_str()? {
         "Audio" => {
             let mut attributes = Vec::new();
-            if !matches!(stream["Language"].as_str(), None | Some("" | "und")) {
+            if !matches!(
+                stream["Language"].as_str(),
+                None | Some("" | "und" | "mis" | "mul" | "zxx")
+            ) {
                 attributes.push(language(stream));
             }
             attributes.extend(audio_codec(stream));
@@ -216,10 +220,16 @@ pub fn display_title(stream: &Value) -> Option<String> {
             if flag("IsExternal") {
                 attributes.push("External".into());
             }
+            if flag("IsOriginal") {
+                attributes.push("Original".into());
+            }
             Some(titled(title, attributes, " - "))
         }
         "Subtitle" => {
             let mut attributes = vec![language(stream)];
+            if flag("IsHearingImpaired") {
+                attributes.push("Hearing Impaired".into());
+            }
             if flag("IsDefault") {
                 attributes.push("Default".into());
             }
@@ -241,14 +251,55 @@ pub fn display_title(stream: &Value) -> Option<String> {
             if let Some(range) = stream["VideoRange"].as_str().filter(|r| *r != "Unknown") {
                 attributes.push(range.to_owned());
             }
-            let joined = attributes.join(" ");
-            Some(match title.filter(|t| !t.trim().is_empty()) {
-                Some(title) if !joined.is_empty() => format!("{title} - {joined}"),
-                Some(title) => title.to_owned(),
-                None => joined,
-            })
+            Some(titled(title, attributes, " "))
         }
         _ => None,
+    }
+}
+
+/// A typical bitrate for an audio track that does not say its own.
+pub(crate) fn typical_audio_bitrate(track: &Value) -> Option<i64> {
+    let channels = track["Channels"].as_i64().filter(|n| *n >= 1)?;
+    let pair = |stereo, surround| if channels > 2 { surround } else { stereo };
+    let lossless = track["Profile"]
+        .as_str()
+        .is_some_and(|profile| profile.contains("HD MA"));
+    Some(match track["Codec"].as_str()? {
+        "aac" | "mp3" | "mp2" => pair(192_000, 320_000),
+        "ac3" | "eac3" => pair(192_000, 640_000),
+        "dts" | "dca" if lossless => channels * 700_000,
+        "dts" | "dca" => pair(768_000, 1_509_000),
+        "opus" => pair(128_000, 256_000),
+        "vorbis" => pair(160_000, 320_000),
+        "wmav1" | "wmav2" | "wmapro" => pair(192_000, 384_000),
+        "flac" | "alac" => channels * 480_000,
+        "truehd" | "mlp" => channels * 700_000,
+        _ => return None,
+    })
+}
+
+/// Fills the bitrates a video file leaves out: typical ones for audio, and what then remains of
+/// the whole file for its only video track.
+pub(crate) fn fill_bitrates(streams: &mut [Value], total: Option<i64>) {
+    let inside = |track: &Value| track["IsExternal"] != true;
+    for track in streams
+        .iter_mut()
+        .filter(|t| t["Type"] == "Audio" && t["BitRate"].is_null())
+    {
+        track["BitRate"] = typical_audio_bitrate(track).into();
+    }
+    let known = streams
+        .iter()
+        .filter(|t| inside(t) && t["Type"] == "Audio")
+        .all(|t| t["BitRate"].is_i64());
+    let others = streams.iter().filter(|t| inside(t) && t["Type"] != "Video");
+    let rest = total.map(|total| total - others.filter_map(|t| t["BitRate"].as_i64()).sum::<i64>());
+    let mut video = streams.iter_mut().filter(|t| t["Type"] == "Video");
+    if let (Some(only), None) = (video.next(), video.next())
+        && only["BitRate"].is_null()
+        && known
+    {
+        only["BitRate"] = rest.filter(|rest| *rest > 0).into();
     }
 }
 
@@ -265,12 +316,11 @@ pub fn label(streams: &mut [Value]) {
             } else {
                 stream["LocalizedOriginal"] = "Original".into();
             }
-            if let Some(code) = stream["Language"].as_str().filter(|code| !code.is_empty()) {
-                stream["LocalizedLanguage"] = if code == "und" {
-                    "Undetermined".into()
-                } else {
-                    Value::String(language(stream))
-                };
+            if stream["Language"]
+                .as_str()
+                .is_some_and(|code| !code.is_empty())
+            {
+                stream["LocalizedLanguage"] = Value::String(language(stream));
             }
         }
         if let Some(title) = display_title(stream) {

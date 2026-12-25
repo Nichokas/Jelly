@@ -131,7 +131,7 @@ const MEMBER: &str = "((?2=?3 AND ?1=CASE WHEN x.child IS NOT NULL THEN 'Video' 
               WHERE f.id=?2 AND f.options->>'Enabled'=1 AND instr(i.path,p.value||'/')=1
               AND ?1=CASE
                   WHEN x.child IS NOT NULL THEN 'Video'
-                  WHEN e.kind='Movie' AND f.kind='homevideos' THEN 'Video'
+                  WHEN e.kind='Video' THEN 'Video'
                   WHEN e.kind='Movie' AND f.kind='music' THEN 'MusicVideo'
                   WHEN f.kind='unknown' OR (e.kind='Movie' AND f.kind='movies')
                       OR (e.kind='Episode' AND f.kind='tvshows') OR (e.kind='Audio' AND f.kind='music')

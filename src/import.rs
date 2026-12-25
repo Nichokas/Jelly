@@ -771,11 +771,12 @@ impl Source {
             .await?
             .into_iter()
             .collect();
-        let described: HashSet<String> = sqlx::query_scalar("SELECT owner FROM metadata")
-            .fetch_all(&app.db)
-            .await?
-            .into_iter()
-            .collect();
+        let described: HashSet<String> =
+            sqlx::query_scalar("SELECT owner FROM metadata WHERE fingerprint NOT LIKE 'path:%'")
+                .fetch_all(&app.db)
+                .await?
+                .into_iter()
+                .collect();
         let (mut found, mut lost) = (HashMap::new(), 0);
         for item in &items {
             let kind = item.kind.rsplit('.').next().unwrap_or_default();
@@ -868,9 +869,19 @@ impl Source {
             if !ids.is_empty() {
                 set("ProviderIds", Value::Object(ids));
             }
+            let mut details = Value::Object(details);
             let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+            // What the path says, such as a 3D format, stays where Jellyfin tells nothing.
+            let facts: Option<String> =
+                sqlx::query_scalar("SELECT details FROM metadata WHERE owner=?")
+                    .bind(&id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if let Some(facts) = facts {
+                metadata::underlay(&mut details, serde_json::from_str(&facts)?);
+            }
             // Provider data stays until someone refreshes or edits the title.
-            metadata::store(&mut tx, &id, "tmdb", fallback, Value::Object(details)).await?;
+            metadata::store(&mut tx, &id, "tmdb", fallback, details).await?;
             tx.commit().await?;
             self.report.add("titles with metadata", 1);
         }

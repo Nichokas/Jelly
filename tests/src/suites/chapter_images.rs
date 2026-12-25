@@ -63,7 +63,10 @@ pub fn run(directory: &Path) {
     let item = listed();
     let detail = format!("/Items/{}", item["Id"].str());
     let image = format!("{detail}/Images/Chapter");
-    assert_eq!(item["Chapters"], json!([]));
+    // The chapters of the file show without pictures.
+    let plain = json!([[0, "Red"], [100_000_000, "Chapter 2"], [200_000_000, "Blue"]]);
+    assert_eq!(Json::from(item["Chapters"].cols(&["StartPositionTicks", "Name"])), plain);
+    assert!(item["Chapters"].iter().all(|chapter| !chapter.has("ImageTag")), "{item}");
     // Off by default: the task stores nothing and nothing is served.
     run_task();
     assert_eq!(rows(), []);
@@ -73,10 +76,7 @@ pub fn run(directory: &Path) {
     run_task();
     assert_eq!(rows(), [(0, "Red".into(), true), (1, "Chapter 2".into(), true), (2, "Blue".into(), true)]);
     let chapters = client.get(&detail)["Chapters"].clone();
-    assert_eq!(
-        Json::from(chapters.cols(&["StartPositionTicks", "Name"])),
-        json!([[0, "Red"], [100_000_000, "Chapter 2"], [200_000_000, "Blue"]])
-    );
+    assert_eq!(Json::from(chapters.cols(&["StartPositionTicks", "Name"])), plain);
     for chapter in &chapters {
         assert!(chapter["ImageTag"].len() == 32 && chapter["ImageDateModified"].str().ends_with('Z'), "{chapter}");
     }
@@ -94,7 +94,8 @@ pub fn run(directory: &Path) {
     let (width, height, centre) = pixel(&client.fetch(format!("{image}/2?maxWidth=80")).body);
     assert!((width, height) == (80, 45) && near(centre, BLUE), "{width}x{height} {centre:?}");
     client.call("GET", format!("{image}/3"), 404);
-    client.call("GET", format!("/Items/{}/Images/Chapter/0", "0".repeat(32)), 404);
+    client.call("GET", format!("/Items/{}/Images/Chapter/0", "0".repeat(32)), 400);
+    client.call("GET", format!("/Items/{}1/Images/Chapter/0", "0".repeat(31)), 404);
 
     // The image is still subject to the user's library policy, even with a known tag.
     let reader = client.post("/Users/New", json!({"Name": "Restricted", "Password": password}), 200).json();
@@ -110,7 +111,7 @@ pub fn run(directory: &Path) {
     // Disabling stops serving at once, and the next run forgets the images.
     extraction(false);
     client.call("GET", format!("{image}/0"), 404);
-    assert_eq!(client.get(&detail)["Chapters"], json!([]));
+    assert_eq!(client.get(&detail)["Chapters"], item["Chapters"]);
     run_task();
     assert_eq!(rows(), []);
     server.stop();

@@ -1,8 +1,10 @@
+mod ignored;
+
 use crate::App;
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use serde_json::{Value, json};
-use sqlx::QueryBuilder;
+use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
     collections::{BTreeSet, HashMap},
     process::Stdio,
@@ -43,6 +45,8 @@ struct Snapshot {
     known_nfos: HashMap<String, Nfo>,
     new_nfos: Vec<(String, Nfo)>,
     subtitles: BTreeSet<String>,
+    lyrics: BTreeSet<String>,
+    folders: crate::library::Folders,
     missing: HashMap<String, (i64, i64, bool)>,
     changes: crate::sessions::library::Changes,
     changed: Vec<MediaFile>,
@@ -66,8 +70,9 @@ fn nfo_stamp(metadata: &std::fs::Metadata) -> Option<String> {
             .duration_since(UNIX_EPOCH)
             .ok()?;
         (metadata.ctime() < i64::try_from(now.as_secs()).ok()? - 2).then(|| {
+            // Starts anew when the revision itself changes, see `nfo_revision`.
             format!(
-                "{}:{}.{}:{}.{}",
+                "2:{}:{}.{}:{}.{}",
                 metadata.size(),
                 metadata.mtime(),
                 metadata.mtime_nsec(),
@@ -90,6 +95,8 @@ fn nfo_revision(app: &App, path: &str) -> Option<String> {
         return None;
     }
     let mut hash = Sha256::new();
+    // Raised when the files are read differently, so that existing libraries follow.
+    hash.update(b"nfo-2");
     let read = std::io::copy(&mut file.take(MAX_NFO_BYTES + 1), &mut hash).ok()?;
     (read == size).then(|| format!("{:x}", hash.finalize()))
 }
@@ -109,6 +116,8 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         );
     }
 
+    let mut ignored = ignored::Ignored::default();
+    let mut with_videos = crate::library::Folders::new();
     let walk = WalkDir::new(root)
         .follow_root_links(false)
         .follow_links(false);
@@ -116,11 +125,19 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
     #[cfg(unix)]
     let walk = walk.sort_by_key(walkdir::DirEntryExt::ino);
     let walk = walk.into_iter().filter_entry(|entry| {
+        if ignored.hides(root, entry.path(), entry.file_type().is_dir()) {
+            return false;
+        }
         entry.depth() == 0
             || !entry
                 .file_name()
                 .to_str()
                 .is_some_and(crate::naming::ignored)
+            || (entry.file_type().is_dir()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(crate::artwork::local::is_picture_folder))
     });
     for entry in walk {
         let entry = match entry {
@@ -141,10 +158,18 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             }
             entry => entry?,
         };
+        let relative = entry.path().strip_prefix(root)?;
+        if entry.file_type().is_dir()
+            && let Some(parent) = relative.parent()
+            && !entry.file_name().to_str().is_some_and(|name| {
+                crate::extras::is_folder(name) || crate::artwork::local::is_picture_folder(name)
+            })
+        {
+            snapshot.folders.insert(parent.to_owned());
+        }
         if !entry.file_type().is_file() {
             continue;
         }
-        let relative = entry.path().strip_prefix(root)?;
         if relative.starts_with(".jelly/LiveTv/Recordings") {
             continue;
         }
@@ -155,6 +180,14 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             continue;
         };
         let container = extension.to_ascii_lowercase();
+        // Jellyfin ignores these directories, but shows the pictures right inside them.
+        let pictures_only = relative.parent().is_some_and(|dir| {
+            dir.components().any(|part| {
+                part.as_os_str()
+                    .to_str()
+                    .is_some_and(crate::artwork::local::is_picture_folder)
+            })
+        });
         let kind = match container.as_str() {
             "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "mpg" | "mpeg" | "ts"
             | "m2ts" | "ogv" | "flv" | "3gp" => "Movie",
@@ -163,26 +196,41 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             "jpg" | "jpeg" | "png" | "webp" => "Image",
             "epub" | "pdf" | "cbz" | "cbr" | "mobi" => "Book",
             "nfo" => "Nfo",
-            "srt" | "vtt" | "ass" | "ssa" => {
+            "srt" | "vtt" | "ass" | "ssa" if !pictures_only => {
                 snapshot.subtitles.insert(path.to_owned());
+                continue;
+            }
+            "lrc" | "elrc" | "txt" if !pictures_only => {
+                snapshot.lyrics.insert(path.to_owned());
                 continue;
             }
             _ => continue,
         };
+        if pictures_only && kind != "Image" {
+            continue;
+        }
+        if kind == "Movie"
+            && let Some(dir) = relative.parent()
+            && !with_videos.contains(dir)
+        {
+            with_videos.insert(dir.to_owned());
+        }
         let metadata = entry.metadata()?;
         let size = i64::try_from(metadata.len())?;
         let mtime_ns = match metadata.modified()?.duration_since(UNIX_EPOCH) {
             Ok(age) => i64::try_from(age.as_nanos())?,
             Err(before) => -i64::try_from(before.duration().as_nanos())?,
         };
-        if matches!(kind, "Image" | "Book") {
-            snapshot.library_files.add(relative, kind, size, mtime_ns);
+        if matches!(kind, "Image" | "Book" | "Movie") && !pictures_only {
+            snapshot.library_files.add(path, kind, size, mtime_ns);
             if kind == "Book" {
                 continue;
             }
         }
         if kind == "Image" {
-            snapshot.pictures.add(path, size, mtime_ns);
+            if size > 0 {
+                snapshot.pictures.add(path, size, mtime_ns);
+            }
             continue;
         }
         if kind == "Nfo" {
@@ -232,13 +280,140 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         });
     }
     snapshot.stats.removed = snapshot.missing.len();
+    // Only the names of videos depend on the directories beside them.
+    snapshot.folders.retain(|dir| with_videos.contains(dir));
     Ok(snapshot)
 }
 
-fn media_stream(track: &Value) -> Option<Value> {
+/// The common name of a picture shape, as Jellyfin labels it.
+fn aspect_ratio(width: f64, height: f64) -> String {
+    let ratio = width / height;
+    [
+        (1.777_777_778, 0.03, "16:9"),
+        (1.333_333_333_3, 0.05, "4:3"),
+        (1.41, 0.005, "1.41:1"),
+        (1.5, 0.005, "1.5:1"),
+        (1.6, 0.005, "1.6:1"),
+        (1.666_666_666_67, 0.005, "5:3"),
+        (1.85, 0.02, "1.85:1"),
+        (2.35, 0.025, "2.35:1"),
+        (2.4, 0.025, "2.40:1"),
+    ]
+    .into_iter()
+    .find(|(common, tolerance, _)| (ratio - common).abs() <= *tolerance)
+    .map_or_else(
+        || format!("{width}:{height}"),
+        |(_, _, name)| name.to_owned(),
+    )
+}
+
+fn ratio(text: &Value) -> Option<(f64, f64)> {
+    let (width, height) = text.as_str()?.split_once(':')?;
+    Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+/// The bitrate Matroska muxers write into the tags of a track.
+fn tagged_bitrate(tags: &Value) -> Option<i64> {
+    let tag = |name: &str| {
+        tags[format!("{name}-eng")]
+            .as_str()
+            .or(tags[name].as_str())
+            .map(str::to_owned)
+    };
+    if let Some(rate) = tag("BPS")
+        .and_then(|rate| rate.parse().ok())
+        .filter(|rate| *rate > 0)
+    {
+        return Some(rate);
+    }
+    let bytes: f64 = tag("NUMBER_OF_BYTES")?.parse().ok()?;
+    let seconds = tag("DURATION")?.split(':').try_fold(0.0, |total, part| {
+        Some(total * 60.0 + part.parse::<f64>().ok()?)
+    })?;
+    (seconds >= 1.0)
+        .then(|| (bytes * 8.0 / seconds).round_ties_even() as i64)
+        .filter(|rate| *rate > 0)
+}
+
+/// Dolby Vision and rotation, which FFprobe reports beside the stream.
+fn side_data(track: &Value, stream: &mut Value) {
+    for data in track["side_data_list"].as_array().into_iter().flatten() {
+        match data["side_data_type"].as_str() {
+            Some("DOVI configuration record") => {
+                for (key, name) in [
+                    ("DvVersionMajor", "dv_version_major"),
+                    ("DvVersionMinor", "dv_version_minor"),
+                    ("DvProfile", "dv_profile"),
+                    ("DvLevel", "dv_level"),
+                    ("RpuPresentFlag", "rpu_present_flag"),
+                    ("ElPresentFlag", "el_present_flag"),
+                    ("BlPresentFlag", "bl_present_flag"),
+                    ("DvBlSignalCompatibilityId", "dv_bl_signal_compatibility_id"),
+                ] {
+                    stream[key] = data[name].clone();
+                }
+            }
+            Some("Display Matrix") => stream["Rotation"] = data["rotation"].clone(),
+            Some("Frame Cropping") => stream["IsAnamorphic"] = json!(false),
+            _ => {}
+        }
+    }
+}
+
+/// `VideoRange` and `VideoRangeType` from the transfer curve and the Dolby Vision layers.
+fn video_range(stream: &Value) -> (&'static str, &'static str) {
+    let transfer = stream["ColorTransfer"].as_str().unwrap_or_default();
+    let base = match transfer {
+        "smpte2084" => ("HDR", "HDR10"),
+        "arib-std-b67" => ("HDR", "HLG"),
+        _ => ("SDR", "SDR"),
+    };
+    let profile = stream["DvProfile"].as_i64();
+    let compatible = stream["DvBlSignalCompatibilityId"].as_i64();
+    let layered = stream["RpuPresentFlag"] == 1
+        && stream["BlPresentFlag"] == 1
+        && matches!(profile, Some(5 | 7 | 8 | 10))
+        && matches!(compatible, Some(0 | 1 | 2 | 4 | 6));
+    let tagged = matches!(
+        stream["CodecTag"].as_str(),
+        Some("dovi" | "dvh1" | "dvhe" | "dav1")
+    );
+    if !layered && !tagged {
+        return base;
+    }
+    let (range, kind, curve) = match (profile, compatible) {
+        (Some(5), _) | (Some(10), Some(0)) => ("HDR", "DOVI", None),
+        (Some(7), _) => ("HDR", "DOVIWithEL", Some("smpte2084")),
+        (Some(8 | 10), Some(1)) => ("HDR", "DOVIWithHDR10", Some("smpte2084")),
+        (Some(8 | 10), Some(4)) => ("HDR", "DOVIWithHLG", Some("arib-std-b67")),
+        (Some(8 | 10), Some(2)) => ("SDR", "DOVIWithSDR", None),
+        (Some(8 | 10), _) => (base.0, "DOVIInvalid", None),
+        _ => ("SDR", "SDR", None),
+    };
+    let consistent = curve.is_none_or(|curve| {
+        transfer == curve
+            && stream["ColorSpace"] == "bt2020nc"
+            && stream["ColorPrimaries"] == "bt2020"
+    });
+    if consistent {
+        (range, kind)
+    } else {
+        (base.0, "DOVIInvalid")
+    }
+}
+
+fn media_stream(track: &Value, music: bool) -> Option<Value> {
     let disposition = &track["disposition"];
     let kind = match track["codec_type"].as_str()? {
-        "video" if disposition["attached_pic"] == 1 => "EmbeddedImage",
+        "video" if music || disposition["attached_pic"] == 1 => "EmbeddedImage",
+        "video"
+            if matches!(
+                track["codec_name"].as_str(),
+                Some("bmp" | "gif" | "png" | "webp")
+            ) =>
+        {
+            "EmbeddedImage"
+        }
         "video" => "Video",
         "audio" => "Audio",
         "subtitle" => "Subtitle",
@@ -252,16 +427,55 @@ fn media_stream(track: &Value) -> Option<Value> {
         let rate = frames.parse::<f64>().ok()? / seconds.parse::<f64>().ok()?;
         (rate.is_finite() && rate > 0.0).then_some(rate)
     };
+    let tags = &track["tags"];
+    let present = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    let title = [&tags["title"], &tags["name"], &tags["handler_name"]]
+        .into_iter()
+        .take(if matches!(kind, "Audio" | "Subtitle") {
+            3
+        } else {
+            1
+        })
+        .find(|title| present(title))
+        .filter(|title| {
+            kind != "EmbeddedImage"
+                && !["cc", "SoundHandler", "SubtitleHandler"]
+                    .iter()
+                    .any(|name| {
+                        title
+                            .as_str()
+                            .is_some_and(|title| title.eq_ignore_ascii_case(name))
+                    })
+        });
+    let layout = track["channel_layout"]
+        .as_str()
+        .and_then(|layout| layout.split('(').next());
+    let depth = ["bits_per_sample", "bits_per_raw_sample"]
+        .into_iter()
+        .find_map(|key| {
+            track[key]
+                .as_i64()
+                .map(|n| n as i32)
+                .or(number(key))
+                .filter(|bits| *bits > 0)
+        });
+    let bitrate = number("bit_rate").filter(|rate| *rate > 0).map(i64::from);
+    let tagged = || {
+        matches!(kind, "Audio" | "Video")
+            .then(|| tagged_bitrate(tags))
+            .flatten()
+    };
     let mut stream = json!({
         "Type": kind, "Index": track["index"].as_i64()?, "Codec": track["codec_name"],
-        "Title": track["tags"]["title"], "Language": track["tags"]["language"],
+        "Title": title, "Language": tags["language"], "Comment": tags["comment"],
         "IsDefault": disposition["default"] == 1, "IsForced": disposition["forced"] == 1,
         "IsHearingImpaired": disposition["hearing_impaired"] == 1, "IsExternal": false,
+        "IsOriginal": disposition["original"] == 1,
         "IsInterlaced": matches!(track["field_order"].as_str(), Some("tt" | "bb" | "tb" | "bt")),
         "Width": track["width"], "Height": track["height"], "PixelFormat": track["pix_fmt"],
-        "Profile": track["profile"], "BitRate": number("bit_rate"), "BitDepth": number("bits_per_raw_sample"),
+        "Profile": track["profile"], "BitRate": bitrate.or_else(tagged), "BitDepth": depth,
         "AverageFrameRate": rate("avg_frame_rate"), "RealFrameRate": rate("r_frame_rate"),
-        "Channels": track["channels"], "ChannelLayout": track["channel_layout"], "SampleRate": number("sample_rate"),
+        "Channels": track["channels"], "ChannelLayout": layout, "SampleRate": number("sample_rate"),
     });
     stream["TimeBase"] = track["time_base"].clone();
     if track["codec_tag_string"]
@@ -270,8 +484,15 @@ fn media_stream(track: &Value) -> Option<Value> {
     {
         stream["CodecTag"] = track["codec_tag_string"].clone();
     }
-    if kind == "Video" {
-        stream["AspectRatio"] = track["display_aspect_ratio"].clone();
+    if matches!(kind, "Video" | "EmbeddedImage") {
+        let size = || Some((track["width"].as_f64()?, track["height"].as_f64()?));
+        let shape = ratio(&track["display_aspect_ratio"]).filter(|(w, h)| *w > 0. && *h > 0.);
+        stream["AspectRatio"] = json!(
+            shape
+                .or_else(size)
+                .filter(|(w, h)| *w > 0. && *h > 0.)
+                .map(|(w, h)| aspect_ratio(w, h))
+        );
         if number("nal_length_size").is_some_and(|size| size > 0) {
             stream["NalLengthSize"] = track["nal_length_size"].clone();
         }
@@ -279,26 +500,29 @@ fn media_stream(track: &Value) -> Option<Value> {
         stream["ColorSpace"] = track["color_space"].clone();
         stream["ColorTransfer"] = track["color_transfer"].clone();
         stream["ColorPrimaries"] = track["color_primaries"].clone();
-        let (range, kind) = match track["color_transfer"].as_str() {
-            Some("arib-std-b67") => ("HDR", "HLG"),
-            Some("smpte2084") => ("HDR", "HDR10"),
-            _ => ("SDR", "SDR"),
-        };
-        stream["VideoRange"] = json!(range);
-        stream["VideoRangeType"] = json!(kind);
-        stream["Level"] = json!(track["level"].as_u64());
+        stream["Level"] = json!(track["level"].as_i64());
         stream["RefFrames"] = track["refs"].clone();
         stream["IsAVC"] = json!(
             track["is_avc"]
                 .as_str()
                 .and_then(|s| s.parse::<bool>().ok())
         );
-        let anamorphic = track["sample_aspect_ratio"].as_str().and_then(|ratio| {
-            let (width, height) = ratio.split_once(':')?;
-            let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
-            (width > 0 && height > 0).then_some(width != height)
+        let pixel = ratio(&track["sample_aspect_ratio"]);
+        stream["IsAnamorphic"] = json!(match (pixel, shape) {
+            (Some((width, height)), _) if width > 0. && height > 0. => {
+                (width / height - 1.).abs() > 0.01
+            }
+            // FFprobe writes 0:1 for a pixel shape it does not know.
+            (_, Some((w, h))) =>
+                size().is_some_and(|(x, y)| format!("{w}:{h}") != aspect_ratio(x, y)),
+            _ => false,
         });
-        stream["IsAnamorphic"] = json!(anamorphic);
+        side_data(track, &mut stream);
+        if kind == "Video" {
+            let (range, range_type) = video_range(&stream);
+            stream["VideoRange"] = json!(range);
+            stream["VideoRangeType"] = json!(range_type);
+        }
     }
     Some(stream)
 }
@@ -313,6 +537,9 @@ struct MusicTags {
     track: Option<i32>,
     disc: Option<i32>,
     year: Option<i32>,
+    /// The full date, when the tag has one.
+    day: Option<jiff::civil::Date>,
+    lyrics: Option<String>,
     track_gain: Option<f32>,
     /// MusicBrainz ids by Jellyfin provider key.
     ids: serde_json::Map<String, Value>,
@@ -335,6 +562,14 @@ const MUSICBRAINZ_TAGS: [(&str, &str); 12] = [
 ];
 
 impl MusicTags {
+    fn released(&self) -> String {
+        match (self.day, self.year) {
+            (Some(day), _) => day.to_string(),
+            (None, Some(year)) => format!("{year:04}-01-01"),
+            (None, None) => String::new(),
+        }
+    }
+
     fn parse(tags: &Value) -> Self {
         let mut music = Self::default();
         let number = |value: &str| value.split('/').next()?.trim().parse::<i32>().ok();
@@ -372,7 +607,17 @@ impl MusicTags {
                     music.year = value
                         .get(..4)
                         .and_then(|year| year.parse().ok())
-                        .or(music.year)
+                        .or(music.year);
+                    music.day = value
+                        .get(..10)
+                        .and_then(|day| day.parse().ok())
+                        .or(music.day);
+                }
+                // FFmpeg appends the language of an ID3 frame.
+                key if matches!(key, "lyrics" | "unsyncedlyrics" | "syncedlyrics")
+                    || key.starts_with("lyrics-") =>
+                {
+                    music.lyrics = Some(value.into())
                 }
                 _ => {}
             }
@@ -384,7 +629,7 @@ impl MusicTags {
     }
 }
 
-fn music_id(kind: &str, name: &str) -> String {
+pub(crate) fn music_id(kind: &str, name: &str) -> String {
     let key = format!("jelly:{kind}:{}", name.to_lowercase());
     Uuid::new_v5(&Uuid::NAMESPACE_URL, key.as_bytes())
         .simple()
@@ -394,12 +639,14 @@ fn music_id(kind: &str, name: &str) -> String {
 struct Probe {
     music: MusicTags,
     duration_ticks: Option<i64>,
+    format: String,
     streams: String,
     has_embedded_subtitles: bool,
     video_streams: i64,
     video_width: Option<i64>,
     video_height: Option<i64>,
     languages: Vec<(&'static str, String)>,
+    chapters: Option<String>,
 }
 
 struct StreamSummary {
@@ -584,8 +831,10 @@ fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe>
     let duration_ticks = Some(((seconds * 1_000_000.0).round() as i64).checked_mul(10)?);
     let music = MusicTags::parse(&Value::Object(tags));
     Some(Probe {
+        chapters: None,
         music,
         duration_ticks,
+        format: "flac".to_owned(),
         streams: serde_json::to_string(&[stream]).ok()?,
         has_embedded_subtitles: false,
         video_streams: 0,
@@ -595,12 +844,57 @@ fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe>
     })
 }
 
+/// FFmpeg's names of a format as Jellyfin shows them. WebM is Matroska with nothing but its codecs.
+fn format_names(names: &str, streams: &[Value]) -> String {
+    let webm = streams.iter().all(|track| {
+        let codec = track["Codec"].as_str().unwrap_or_default();
+        match track["Type"].as_str() {
+            Some("Video") => matches!(codec, "av1" | "vp8" | "vp9"),
+            Some("Audio") => matches!(codec, "opus" | "vorbis"),
+            kind => kind == Some("Attachment"),
+        }
+    });
+    let shown: Vec<_> = names
+        .split(',')
+        .filter(|name| webm || *name != "webm")
+        .map(|name| match name {
+            "matroska" => "mkv",
+            "mpegts" => "ts",
+            "mpegvideo" => "mpeg",
+            name => name,
+        })
+        .collect();
+    shown.join(",")
+}
+
+/// Names the formats of a library that was scanned before they were kept, by extension.
+pub async fn name_formats(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE items SET format=CASE
+            WHEN container IN ('mp4','m4a','m4b','m4v','mov','3gp') THEN 'mov,mp4,m4a,3gp,3g2,mj2'
+            WHEN container IN ('ts','m2ts','mts') THEN 'ts'
+            WHEN container IN ('mpg','mpeg','vob') THEN 'mpeg'
+            WHEN container IN ('wmv','wma','asf') THEN 'asf'
+            WHEN container IN ('ogg','oga','opus') THEN 'ogg'
+            WHEN container='aif' THEN 'aiff'
+            WHEN container NOT IN ('mkv','webm','mka') THEN container
+            WHEN EXISTS(SELECT 1 FROM json_each(streams) WHERE CASE value->>'Type'
+                WHEN 'Video' THEN value->>'Codec' NOT IN ('av1','vp8','vp9')
+                WHEN 'Audio' THEN value->>'Codec' NOT IN ('opus','vorbis')
+                ELSE value->>'Type'<>'Attachment' END) THEN 'mkv'
+            ELSE 'mkv,webm' END",
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     let data: Value = serde_json::from_slice(output).ok()?;
     let mut streams: Vec<_> = data["streams"]
         .as_array()?
         .iter()
-        .filter_map(media_stream)
+        .filter_map(|track| media_stream(track, file.kind == "Audio"))
         .collect();
     for track in streams
         .iter_mut()
@@ -637,7 +931,9 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     let summary = summarize_streams(&streams);
     Some(Probe {
         music,
+        chapters: crate::artwork::chapters::embedded(&data, duration_ticks),
         duration_ticks,
+        format: format_names(data["format"]["format_name"].as_str()?, &streams),
         streams: serde_json::to_string(&streams).ok()?,
         has_embedded_subtitles: summary.has_embedded_subtitles,
         video_streams: summary.video_streams,
@@ -705,7 +1001,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
-            "format=duration:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,filename,mimetype,comment:stream_disposition=default,forced,hearing_impaired,attached_pic",
+            "format=duration,format_name:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data:chapter=start_time:chapter_tags=title",
             "-of", "json", "-i"])
         .arg(path);
     let result = match timeout(Duration::from_secs(15), command.output()).await {
@@ -785,10 +1081,25 @@ async fn scan_holding(
 ) -> anyhow::Result<Stats> {
     let (upgrade, upgrade_video) = sqlx::query_as::<_, (bool, bool)>(
         "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE key='extras'),
-                NOT EXISTS(SELECT 1 FROM settings WHERE key='video_profiles')",
+                NOT EXISTS(SELECT 1 FROM settings WHERE key='chapters')",
     )
     .fetch_one(&app.db)
     .await?;
+    let from_files = crate::configuration::named::dates_from_files(app)
+        .await
+        .map_err(|_| anyhow::anyhow!("cannot read the metadata configuration"))?;
+    if from_files {
+        // Older versions dated everything by the scan that found it.
+        sqlx::query(
+            "UPDATE items SET added=mtime_ns/1000000000 WHERE added>mtime_ns/1000000000
+             AND NOT EXISTS(SELECT 1 FROM settings WHERE key='dated_by_file')",
+        )
+        .execute(&app.db)
+        .await?;
+    }
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('dated_by_file','1')")
+        .execute(&app.db)
+        .await?;
     let mut snapshot = Snapshot {
         library_files: crate::catalog::files::Index::new(app).await?,
         ..Snapshot::default()
@@ -796,7 +1107,7 @@ async fn scan_holding(
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
         "SELECT path,size,mtime_ns,CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM settings WHERE key='replay_gain')
-                AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND provider_ids IS NOT NULL)
+                AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND tagged_lyrics IS NOT NULL)
             ELSE NOT ? END FROM items",
     )
     .bind(upgrade_video)
@@ -822,6 +1133,8 @@ async fn scan_holding(
         known_nfos,
         new_nfos,
         subtitles,
+        lyrics,
+        folders,
         changed,
         mut changes,
         missing,
@@ -830,7 +1143,12 @@ async fn scan_holding(
     library_files.save(app).await?;
     save_nfo_revisions(app, known_nfos, new_nfos).await?;
     // Revisit existing entries once when the filename fallback changes.
-    let fingerprint = format!("jellyfin-names:{}", pictures.fingerprint());
+    let homes = crate::library::home_videos_fingerprint(&mut *app.db.acquire().await?).await?;
+    let fingerprint = format!(
+        "jellyfin-names-5:{}:{homes}{}",
+        pictures.fingerprint(),
+        crate::library::folders_fingerprint(&folders)
+    );
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='artwork'")
             .fetch_optional(&app.db)
@@ -841,22 +1159,29 @@ async fn scan_holding(
         .fetch_optional(&app.db)
         .await?;
     let membership_changed = upgrade || stats.added > 0 || stats.removed > 0;
-    let mut sources = (reset.is_some()
+    let new_nfos = reset.is_some()
         || previous.as_ref().is_some_and(|old| old != &nfo_key)
-        || (!nfos.is_empty() && (previous.is_none() || membership_changed)))
-        .then(|| crate::metadata::Sources::new(nfos));
+        || (!nfos.is_empty() && (previous.is_none() || membership_changed));
+    let mut sources = crate::metadata::Sources::new(nfos, new_nfos || new_artwork.is_some());
     let subtitle_key = crate::subtitles::fingerprint(&subtitles);
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='subtitles'")
             .fetch_optional(&app.db)
             .await?;
     let update_subtitles = previous.as_ref() != Some(&subtitle_key) || !changed.is_empty();
+    let lyrics_key = crate::subtitles::fingerprint(&lyrics);
+    let previous: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key='lyrics'")
+            .fetch_optional(&app.db)
+            .await?;
+    let update_lyrics = previous.as_ref() != Some(&lyrics_key) || !changed.is_empty();
     if !update_subtitles
+        && !update_lyrics
         && !upgrade
         && !upgrade_video
         && missing.is_empty()
         && new_artwork.is_none()
-        && sources.is_none()
+        && !new_nfos
         && reset_images.is_none()
     {
         return Ok(stats);
@@ -871,7 +1196,7 @@ async fn scan_holding(
     sqlx::query("DROP TABLE IF EXISTS temp.scanned")
         .execute(&mut *connection)
         .await?;
-    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height FROM items LIMIT 0")
+    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format FROM items LIMIT 0")
         .execute(&mut *connection).await?;
     sqlx::query("DROP TABLE IF EXISTS temp.scanned_languages")
         .execute(&mut *connection)
@@ -885,7 +1210,11 @@ async fn scan_holding(
     sqlx::query("CREATE TEMP TABLE scanned_music AS SELECT music_tracks.*, entries.name, search_name, joined_name, NULL AS track_gain
         FROM music_tracks, entries LIMIT 0")
         .execute(&mut *connection).await?;
+    let mut chapters = Vec::new();
     while let Some(batch) = files.try_next().await.map_err(|err| err.1)? {
+        chapters.extend(batch.iter().filter_map(|(file, result)| {
+            Some((file.id.clone(), result.as_ref()?.chapters.clone()?))
+        }));
         stats.probe_failures += batch.iter().filter(|(_, result)| result.is_none()).count();
         let mut query = QueryBuilder::new("INSERT INTO scanned ");
         query.push_values(&batch, |mut row, (file, result)| {
@@ -905,7 +1234,8 @@ async fn scan_holding(
                 )
                 .push_bind(result.as_ref().map_or(0, |probe| probe.video_streams))
                 .push_bind(result.as_ref().and_then(|probe| probe.video_width))
-                .push_bind(result.as_ref().and_then(|probe| probe.video_height));
+                .push_bind(result.as_ref().and_then(|probe| probe.video_height))
+                .push_bind(result.as_ref().map_or("", |probe| probe.format.as_str()));
         });
         query.build().execute(&mut *connection).await?;
 
@@ -940,7 +1270,7 @@ async fn scan_holding(
         let mut music = QueryBuilder::new(
             "INSERT INTO scanned_music(
             item_id,title,artist,album_artist,album,genre,track,disc,year,
-            artist_id,album_artist_id,album_id,genre_id,provider_ids,name,search_name,joined_name,track_gain) ",
+            artist_id,album_artist_id,album_id,genre_id,provider_ids,released,tagged_lyrics,name,search_name,joined_name,track_gain) ",
         );
         music.push_values(audio, |mut row, (file, result)| {
             let tags = result.as_ref().map_or(&empty, |probe| &probe.music);
@@ -969,6 +1299,8 @@ async fn scan_holding(
                         .map(|name| music_id("MusicGenre", name)),
                 )
                 .push_bind(Value::Object(tags.ids.clone()).to_string())
+                .push_bind(tags.released())
+                .push_bind(tags.lyrics.as_deref().unwrap_or_default())
                 .push_bind(name)
                 .push_bind(key)
                 .push_bind(joined)
@@ -979,7 +1311,7 @@ async fn scan_holding(
     use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
-    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('video_profiles','1'),('replay_gain','1')")
+    sqlx::query("INSERT OR IGNORE INTO settings VALUES ('chapters','1'),('replay_gain','1')")
         .execute(&mut *tx)
         .await?;
     if let Some(owner) = reset_images {
@@ -989,12 +1321,33 @@ async fn scan_holding(
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height)
+    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format)
         SELECT * FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
         size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams,
         has_embedded_subtitles=excluded.has_embedded_subtitles,video_streams=excluded.video_streams,
-        video_width=excluded.video_width,video_height=excluded.video_height")
+        video_width=excluded.video_width,video_height=excluded.video_height,format=excluded.format")
         .execute(&mut *tx).await?;
+    if from_files {
+        // The files read just now, new or changed. Nothing is newer than the scan.
+        sqlx::query(
+            "UPDATE items SET added=min(mtime_ns/1000000000,unixepoch())
+             WHERE id IN (SELECT id FROM scanned)",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query("DELETE FROM chapters WHERE item_id IN (SELECT id FROM scanned)")
+        .execute(&mut *tx)
+        .await?;
+    for chunk in chapters.chunks(500) {
+        QueryBuilder::new("INSERT INTO chapters ")
+            .push_values(chunk, |mut row, (id, list)| {
+                row.push_bind(id).push_bind(list);
+            })
+            .build()
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query("DELETE FROM item_languages WHERE owner IN (SELECT id FROM scanned)")
         .execute(&mut *tx)
         .await?;
@@ -1017,20 +1370,24 @@ async fn scan_holding(
         }
         query.push(")").build().execute(&mut *tx).await?;
     }
-    if new_artwork.is_some() || stats.added > 0 || stats.removed > 0 || sources.is_some() {
-        crate::library::sync(
+    let mut roles = crate::library::Roles::default();
+    let synced = new_artwork.is_some() || stats.added > 0 || stats.removed > 0 || new_nfos;
+    if synced {
+        roles = crate::library::sync(
             &mut tx,
             &pictures,
+            &folders,
             new_artwork,
             stats.removed > 0,
-            sources.as_mut(),
+            &mut sources,
         )
         .await?;
     }
     sqlx::query(
-        "INSERT OR REPLACE INTO music_tracks
+        "INSERT OR REPLACE INTO music_tracks(item_id,title,artist,album_artist,album,genre,track,disc,year,
+                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released,tagged_lyrics)
             SELECT item_id,title,artist,album_artist,album,genre,track,disc,year,
-                   artist_id,album_artist_id,album_id,genre_id,provider_ids FROM scanned_music",
+                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released,tagged_lyrics FROM scanned_music",
     )
     .execute(&mut *tx)
     .await?;
@@ -1054,10 +1411,26 @@ async fn scan_holding(
     )
     .execute(&mut *tx)
     .await?;
+    // Tracks sort by their disc and number, which `music_tracks` holds.
+    let retagged = sqlx::query(
+        "UPDATE entries SET sort_name='' WHERE id IN (SELECT item_id FROM scanned_music)",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
     sqlx::query("DROP TABLE temp.scanned_music")
         .execute(&mut *tx)
         .await?;
-    if membership_changed {
+    if synced || retagged {
+        let pictures = crate::artwork::local::Pictures::new(&pictures);
+        crate::library::albums::save(&mut tx, &pictures, &mut sources).await?;
+        sources.apply_music(&mut tx, &app.media_dir).await?;
+    }
+    if synced {
+        roles.save(&mut tx).await?;
+    }
+    if membership_changed || synced {
         extras.sync(&mut tx).await?;
         if upgrade {
             sqlx::query("INSERT INTO settings VALUES ('extras','1')")
@@ -1067,12 +1440,21 @@ async fn scan_holding(
     }
     // `library::sync` can also move entries when only the naming rules or NFO files changed.
     crate::catalog::refresh_library_roots(&mut tx).await?;
-    if let Some(sources) = sources {
+    if synced {
         sources.apply(&mut tx, &app.media_dir, reset).await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
             .bind(nfo_key)
             .execute(&mut *tx)
             .await?;
+    }
+    if synced || stats.updated > 0 {
+        // An NFO file knows better when its title was added.
+        sqlx::query(
+            "UPDATE items SET added=unixepoch(details->>'DateCreated') FROM metadata
+             WHERE owner=items.id AND unixepoch(details->>'DateCreated')>0",
+        )
+        .execute(&mut *tx)
+        .await?;
     }
     if update_subtitles {
         crate::subtitles::sync(&mut tx, &subtitles).await?;
@@ -1081,6 +1463,14 @@ async fn scan_holding(
             .execute(&mut *tx)
             .await?;
     }
+    if update_lyrics {
+        crate::lyrics::sync(&mut tx, &lyrics).await?;
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('lyrics',?)")
+            .bind(lyrics_key)
+            .execute(&mut *tx)
+            .await?;
+    }
+    crate::library::settle_sort_names(&mut tx).await?;
     sqlx::query("DROP TABLE temp.scanned")
         .execute(&mut *tx)
         .await?;
@@ -1092,7 +1482,8 @@ async fn scan_holding(
 
 #[cfg(test)]
 mod tests {
-    use super::probe_flac;
+    use super::{format_names, probe_flac};
+    use serde_json::json;
     use std::io::Cursor;
 
     /// One second of 44.1 kHz, 16-bit stereo with these vendor and comment lengths and bytes.
@@ -1114,6 +1505,27 @@ mod tests {
         bytes.extend_from_slice(&block);
         bytes.extend_from_slice(&[0xff, 0xf8]);
         Cursor::new(bytes)
+    }
+
+    #[test]
+    fn formats_have_the_names_of_jellyfin() {
+        let track = |kind: &str, codec: &str| json!({"Type":kind, "Codec":codec});
+        let (vp9, opus) = (track("Video", "vp9"), track("Audio", "opus"));
+        let h264 = track("Video", "h264");
+        for (names, streams, expected) in [
+            ("matroska,webm", vec![vp9.clone(), opus.clone()], "mkv,webm"),
+            ("matroska,webm", vec![h264, opus.clone()], "mkv"),
+            (
+                "matroska,webm",
+                vec![vp9, opus, track("Subtitle", "webvtt")],
+                "mkv",
+            ),
+            ("mpegts", vec![], "ts"),
+            ("mpegvideo", vec![], "mpeg"),
+            ("mov,mp4,m4a,3gp,3g2,mj2", vec![], "mov,mp4,m4a,3gp,3g2,mj2"),
+        ] {
+            assert_eq!(format_names(names, &streams), expected);
+        }
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Movie recommendations and upcoming episodes, built from the caller's own history.
-use super::{Browse, Item, Page, Projection, check_legacy_user, filtered};
+use super::{Browse, Item, Page, Projection, filtered};
 use crate::{ApiResult, App, artwork, dates};
 use axum::{
     Extension, Json, Router,
@@ -65,9 +65,6 @@ async fn recommendations(
     Query(limits): Query<Limits>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
-    }
     let category_limit = limits.category_limit.unwrap_or(5).min(20) as usize;
     let item_limit = limits.item_limit.unwrap_or(8).min(100);
     let mut tx = app.db.begin().await?;
@@ -224,10 +221,8 @@ async fn upcoming(
     Extension(user): Extension<User>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if super::anonymous(&app, &user, &query).await? {
+    if user.unknown {
         query.enable_user_data = Some(false);
-    } else if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
     }
     query.recursive = true;
     // Jellyfin counts anything that aired since the start of yesterday (UTC) as upcoming.
@@ -239,7 +234,7 @@ async fn upcoming(
             .push(">=")
             .push_bind(cutoff.clone());
     };
-    let limit = query.limit.unwrap_or(100).min(500);
+    let limit = query.limit.unwrap_or(u32::MAX);
     let mut sql = filtered(&query, &Page::Episodes, &user, Projection::Items);
     restrict(&mut sql);
     sql.push(" ORDER BY ")
@@ -272,21 +267,15 @@ async fn render(app: &App, user: &User, rows: &[Item], query: &Browse) -> ApiRes
         .iter()
         .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
-    if query.enable_images != Some(false) {
-        artwork::attach(app, &mut items).await?;
-        super::hide_unrequested_ratio(&mut items, &query.fields);
-    }
+    artwork::attach_selected(app, &mut items, query.images()).await?;
     for item in &mut items {
         let Some(fields) = item.as_object_mut() else {
             continue;
         };
-        if query.enable_images == Some(false) {
-            fields.remove("ImageTags");
-            fields.remove("BackdropImageTags");
-        }
         if query.enable_user_data == Some(false) {
             fields.remove("UserData");
         }
+        super::dto::project(item, &query.fields);
     }
     Ok(items)
 }

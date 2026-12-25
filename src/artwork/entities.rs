@@ -335,7 +335,11 @@ fn folder_name(media: &Dir, folder: &str, key: &str) -> Option<String> {
 }
 
 /// Adds entity image tags to entity items and `PrimaryImageTag` to `People` entries.
-pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
+pub(super) async fn attach(
+    app: &App,
+    items: &mut [Value],
+    options: super::ImageOptions<'_>,
+) -> ApiResult<()> {
     let entity = |item: &Value| {
         let kind = Kind::ALL
             .into_iter()
@@ -402,6 +406,9 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
     for item in items {
         if let Some(wanted) = entity(item) {
             for image in super::IMAGE_TYPES {
+                if options.limit(image) == 0 {
+                    continue;
+                }
                 let Some(tag) = tag(&wanted, image) else {
                     continue;
                 };
@@ -411,7 +418,7 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
                     item["ImageTags"][image] = json!(tag);
                 }
             }
-            super::refresh_blur_hashes(item, None);
+            super::refresh_blur_hashes(item);
         }
         for person in item["People"].as_array_mut().into_iter().flatten() {
             let wanted = (

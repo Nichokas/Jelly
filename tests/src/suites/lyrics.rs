@@ -6,7 +6,9 @@ use crate::harness::media::{ffmpeg, fixture};
 use crate::harness::*;
 use crate::json;
 
-const LOCAL: &str = "[ar:Ana]\n[ti:Sol]\n[offset:-20]\n[00:01.25][00:02.123]Día\n[00:01.50]Luz";
+const LOCAL: &str =
+    "[ar:Ana]\n[ti:Sol]\n[offset:-20]\n[00:01.25][00:02.123]Día\n[00:01.50]<00:01.50>Luz <00:01.80>sol<00:02.00>";
+const SONGS: &str = "/Items?includeItemTypes=Audio&fields=MediaStreams";
 const DOWNLOAD_TASK: &str = "26649fe0aad57557245351f220da916c";
 
 fn provider() -> Fake {
@@ -47,10 +49,32 @@ pub fn run(directory: &Path) {
     let ordinary = Launch::new(directory, &password);
     let admin = ordinary.clone().admin();
 
+    // Clients offer the lyrics button only when the track says that it has them.
+    let tagged = audio.with_file_name("Tagged.flac");
+    crate::harness::run(
+        ffmpeg().arg("-i").arg(&audio).args(["-c", "copy", "-metadata", "LYRICS=[00:01.00]Dentro"]).arg(&tagged),
+    );
     let server = ordinary.start();
     let reader = server.login("viewer", &password);
-    let songs = reader.get("/Items?includeItemTypes=Audio");
-    let song = songs["Items"].only()["Id"].str();
+    let songs = reader.get(SONGS);
+    for row in songs.items() {
+        let last = row["MediaStreams"].arr().last().expect("a track");
+        assert!(row["HasLyrics"].truthy() && last["Type"] == "Lyric", "{row}");
+    }
+    let inside = reader.get(format!("/Audio/{}/Lyrics", songs["Items"].find("Name", "Tagged")["Id"].str()));
+    assert_eq!(inside["Lyrics"], json!([{"Text": "Dentro", "Start": 10000000, "Cues": []}]));
+    server.stop();
+    remove(&tagged);
+
+    let server = ordinary.start();
+    let reader = server.login("viewer", &password);
+    let songs = reader.get(SONGS);
+    let song = songs["Items"].only();
+    // The file beside the song is enough for clients to show their lyrics button.
+    assert!(song["HasLyrics"].truthy());
+    let lyric = song["MediaStreams"].sole("Type", "Lyric");
+    assert_eq!(lyric["Path"], sidecar.to_str().unwrap());
+    let song = song["Id"].str();
     let path = format!("/Audio/{song}/Lyrics");
     let search = format!("/Audio/{song}/RemoteSearch/Lyrics");
     let preview = |id: &str| format!("/Providers/Lyrics/{id}");
@@ -72,11 +96,17 @@ pub fn run(directory: &Path) {
     reader.call("POST", apply("lrclib-17"), 403);
     server.anonymous().call("GET", &path, 401);
     let original = reader.get(&path);
-    assert_eq!(original["Metadata"], json!({"Artist": "Ana", "Title": "Sol", "Offset": -200000, "IsSynced": true}));
+    // LrcLyricParser reads the times of lines and words, and none of the tags.
+    assert_eq!(original["Metadata"], json!({}));
     assert_eq!(
         original["Lyrics"],
-        json!([{"Text": "Día", "Start": 12500000}, {"Text": "Luz", "Start": 15000000},
-            {"Text": "Día", "Start": 21230000}])
+        json!([
+            {"Text": "Día", "Start": 12500000, "Cues": []},
+            {"Text": "Luz sol", "Start": 15000000, "Cues": [
+                {"Position": 0, "EndPosition": 4, "Start": 15000000, "End": 18000000},
+                {"Position": 4, "EndPosition": 7, "Start": 18000000, "End": 20000000}]},
+            {"Text": "Día", "Start": 21230000, "Cues": []},
+        ])
     );
     upload(&reader, "track.txt", "Uno", 403);
     reader.call("DELETE", &path, 403);
@@ -87,12 +117,12 @@ pub fn run(directory: &Path) {
     assert!(client.get(&search).arr().is_empty());
     client.call("GET", preview("lrclib-17"), 404);
     let timed = saved(&client, "track.lrc", "[00:01.50]Primera");
-    assert_eq!(timed["Lyrics"], json!([{"Text": "Primera", "Start": 15000000}]));
+    assert_eq!(timed["Lyrics"], json!([{"Text": "Primera", "Start": 15000000, "Cues": []}]));
     assert_eq!(client.get(&path), timed);
     let plain = saved(&client, "track.txt", "Uno\r\nDos");
-    assert_eq!(plain["Metadata"]["IsSynced"], false);
+    assert!(plain["Lyrics"].iter().all(|line| !line.has("Start")), "{plain}");
     assert_eq!(plain["Lyrics"].col("Text"), ["Uno", "Dos"].map(Json::from));
-    upload(&client, "track.lrc", "[ar:Ana]", 400);
+    upload(&client, "track.lrc", " ", 400);
     upload(&client, "track.jpg", "Otra", 400);
     server.stop();
 
@@ -104,6 +134,8 @@ pub fn run(directory: &Path) {
     assert_eq!(read_text(&sidecar), LOCAL);
     remove(&sidecar);
     client.call("GET", &path, 404);
+    client.refresh();
+    assert!(!client.get(SONGS)["Items"].only()["HasLyrics"].truthy());
     client.call("DELETE", &path, 404);
     server.stop();
 
@@ -117,10 +149,10 @@ pub fn run(directory: &Path) {
     assert!(first["ProviderName"] == "LRCLIB" && first["Id"] == "lrclib-17");
     let timed = client.get(preview(first["Id"].str()));
     assert_eq!(timed, first["Lyrics"]);
-    assert_eq!(timed["Metadata"], json!({"Artist": "Luz", "Title": "Track", "Album": "Sol", "IsSynced": true}));
-    assert_eq!(timed["Lyrics"], json!([{"Start": 5000000, "Text": "Brillo"}]));
+    assert_eq!(timed["Metadata"], json!({"Artist": "Luz", "Title": "Track", "Album": "Sol"}));
+    assert_eq!(timed["Lyrics"], json!([{"Start": 5000000, "Text": "Brillo", "Cues": []}]));
     let plain = client.get(preview(second["Id"].str()));
-    assert!(plain == second["Lyrics"] && !plain["Metadata"]["IsSynced"].truthy());
+    assert_eq!(plain, second["Lyrics"]);
     assert_eq!(plain["Lyrics"][0]["Text"], "Nube");
     client.call("GET", &path, 404);
     assert_eq!(client.call("POST", apply(first["Id"].str()), 200).json(), timed);
@@ -128,11 +160,13 @@ pub fn run(directory: &Path) {
     client.call("POST", apply("lrclib-20"), 503);
     assert_eq!(lrclib.log().last().unwrap().path(), "/api/get/20");
     client.call("POST", apply("lrclib-21"), 404);
-    assert_eq!(client.get(&path), timed);
+    // Jellyfin stores a download as a file, whose tags it does not read.
+    let kept = timed.with("Metadata", json!({}));
+    assert_eq!(client.get(&path), kept);
     server.stop();
 
     let server = ordinary.start();
-    assert_eq!(server.login("viewer", &password).get(&path), timed);
+    assert_eq!(server.login("viewer", &password).get(&path), kept);
     server.stop();
 
     let tagged = audio.with_file_name("Another.flac");
@@ -158,6 +192,7 @@ pub fn run(directory: &Path) {
     download(&client);
     assert!(lrclib.log().is_empty());
     remove(tagged.with_extension("lrc"));
+    client.refresh();
     download(&client);
     let lookup = [("album_name", "Sol"), ("artist_name", "Luz"), ("duration", "2"), ("track_name", "Track")];
     assert_eq!(calls(&lrclib), [call("/api/get", &lookup)]);
@@ -166,6 +201,6 @@ pub fn run(directory: &Path) {
     let songs = client.get("/Items?includeItemTypes=Audio");
     assert_eq!(songs.items().len(), 2);
     for song in songs.items() {
-        assert_eq!(client.get(format!("/Audio/{}/Lyrics", song["Id"].str())), timed);
+        assert_eq!(client.get(format!("/Audio/{}/Lyrics", song["Id"].str())), kept);
     }
 }

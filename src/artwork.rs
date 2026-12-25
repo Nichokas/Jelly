@@ -3,6 +3,7 @@ use crate::{
     auth::User,
     library,
     stream::{open_media, open_media_file},
+    web::{Precondition, Validators},
 };
 use axum::{
     Extension, Json, Router,
@@ -32,8 +33,9 @@ pub(crate) mod cards;
 pub(crate) mod chapters;
 mod edits;
 mod entities;
+pub(crate) mod local;
 mod users;
-mod variants;
+pub(crate) mod variants;
 
 pub use edits::reset;
 
@@ -117,7 +119,6 @@ pub fn routes() -> Router<App> {
             "/Items/{id}/Images/{imageType}/{imageIndex}/Index",
             post(edits::reorder),
         )
-        .route("/Users/{userId}/Images/Primary", get(users::image))
         .route(
             "/UserImage",
             get(users::image).post(users::upload).delete(users::remove),
@@ -147,7 +148,16 @@ fn analyze_image(bytes: &[u8]) -> Option<ImageAnalysis> {
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    let Ok(image) = reader.decode() else {
+        // A picture too large to decode still has a shape.
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+        let (width, height) = reader.into_dimensions().ok()?;
+        return Some(ImageAnalysis {
+            hash: String::new(),
+            width,
+            height,
+        });
+    };
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
         return None;
@@ -170,8 +180,22 @@ fn analyze_image(bytes: &[u8]) -> Option<ImageAnalysis> {
     })
 }
 
+/// What is known of a picture that nothing here can read, so that no scan tries it again.
+const UNREADABLE: ImageAnalysis = ImageAnalysis {
+    hash: String::new(),
+    width: 0,
+    height: 0,
+};
+
+fn is_analyzed(tag: &str) -> bool {
+    IMAGE_ANALYSES
+        .lock()
+        .is_ok_and(|cache| cache.contains_key(tag))
+}
+
 fn cached_analysis(tag: &str) -> Option<ImageAnalysis> {
-    IMAGE_ANALYSES.lock().ok()?.get(tag).cloned()
+    let cache = IMAGE_ANALYSES.lock().ok()?;
+    cache.get(tag).filter(|found| found.height > 0).cloned()
 }
 
 async fn remember_analysis(app: &App, tag: &str, analysis: ImageAnalysis) {
@@ -208,8 +232,8 @@ pub async fn save_analysis(
 }
 
 async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis> {
-    if let Some(analysis) = cached_analysis(tag) {
-        return Some(analysis);
+    if is_analyzed(tag) {
+        return cached_analysis(tag);
     }
     let (media, path) = (app.media_dir.clone(), path.to_owned());
     let analysis = task::spawn_blocking(move || {
@@ -219,13 +243,13 @@ async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis
         }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).ok()?;
-        analyze_image(&bytes)
+        Some(analyze_image(&bytes).unwrap_or(UNREADABLE))
     })
     .await
     .ok()
     .flatten()?;
-    remember_analysis(app, tag, analysis.clone()).await;
-    Some(analysis)
+    remember_analysis(app, tag, analysis).await;
+    cached_analysis(tag)
 }
 
 async fn analyze_artwork(
@@ -239,8 +263,8 @@ async fn analyze_artwork(
     if origin == 0 {
         return Ok(analyze_local(app, path, tag).await);
     }
-    if let Some(analysis) = cached_analysis(tag) {
-        return Ok(Some(analysis));
+    if is_analyzed(tag) {
+        return Ok(cached_analysis(tag));
     }
     let bytes: Option<Vec<u8>> = match origin {
         1 | 3 => {
@@ -257,7 +281,7 @@ async fn analyze_artwork(
                 .await?
         }
         4 => {
-            sqlx::query_scalar("SELECT data FROM extracted_images WHERE owner=? AND tag=?")
+            sqlx::query_scalar(EXTRACTED)
                 .bind(owner)
                 .bind(tag)
                 .fetch_optional(&app.db)
@@ -292,7 +316,12 @@ async fn analyze_artwork(
 pub(crate) async fn analyze_new(app: &App) -> ApiResult<()> {
     let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
         "SELECT owner,image_type,tag,path,downloaded FROM catalog_images c
-         WHERE NOT EXISTS(SELECT 1 FROM image_analyses a WHERE a.tag=c.tag) ORDER BY path",
+         WHERE NOT EXISTS(SELECT 1 FROM image_analyses a WHERE a.tag=c.tag)
+         UNION
+         SELECT id,'Primary',tag,coalesce(cover,path),0 FROM active_library_files f
+         WHERE kind IN ('Photo','PhotoAlbum')
+             AND NOT EXISTS(SELECT 1 FROM image_analyses a WHERE a.tag=f.tag)
+         ORDER BY path",
     )
     .fetch_all(&app.db)
     .await?;
@@ -319,29 +348,22 @@ async fn analyze_half(
 /// it holds up a page for one picture at most.
 static PAGES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
-fn refresh_blur_hashes(item: &mut Value, inherited_primary: Option<&str>) {
+/// Adds the BlurHash of the picture with this tag to an item's `ImageBlurHashes`.
+fn add_hash(hashes: &mut Map<String, Value>, kind: &str, tag: &str) {
+    if let Some(analysis) = cached_analysis(tag).filter(|found| !found.hash.is_empty()) {
+        hashes.entry(kind.to_owned()).or_insert_with(|| json!({}))[tag] = json!(analysis.hash);
+    }
+}
+
+fn refresh_blur_hashes(item: &mut Value) {
     let mut hashes = Map::new();
-    let mut add = |kind: &str, tag: &str| {
-        if let Some(analysis) = cached_analysis(tag) {
-            hashes.entry(kind.to_owned()).or_insert_with(|| json!({}))[tag] = json!(analysis.hash);
-        }
-    };
     if let Some(images) = item["ImageTags"].as_object() {
         for (kind, tag) in images {
-            if let Some(tag) = tag.as_str() {
-                add(kind, tag);
-            }
+            add_hash(&mut hashes, kind, tag.as_str().unwrap_or_default());
         }
     }
-    if !item["ImageTags"]["Primary"].is_string()
-        && let Some(tag) = inherited_primary
-    {
-        add("Primary", tag);
-    }
-    if let Some(tags) = item["BackdropImageTags"].as_array() {
-        for tag in tags.iter().filter_map(Value::as_str) {
-            add("Backdrop", tag);
-        }
+    for tag in item["BackdropImageTags"].as_array().into_iter().flatten() {
+        add_hash(&mut hashes, "Backdrop", tag.as_str().unwrap_or_default());
     }
     item["ImageBlurHashes"] = Value::Object(hashes);
 }
@@ -438,13 +460,30 @@ pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) ->
                 tag = card;
             }
             view["ImageTags"]["Primary"] = json!(tag);
-            refresh_blur_hashes(view, None);
+            refresh_blur_hashes(view);
             if let Some(ratio) = cached_aspect(&tag) {
                 view["PrimaryImageAspectRatio"] = json!(ratio);
             }
         }
     }
     Ok(())
+}
+
+/// Shows a photo, or the album with this cover, with the shape and the colors of the picture.
+pub(crate) fn describe_photo(item: &mut Value, tag: &str) {
+    let Some(analysis) = cached_analysis(tag) else {
+        return;
+    };
+    if !analysis.hash.is_empty() {
+        item["ImageBlurHashes"]["Primary"][tag] = json!(analysis.hash);
+    }
+    if let Some(ratio) = cached_aspect(tag) {
+        item["PrimaryImageAspectRatio"] = json!(ratio);
+    }
+    if item["Type"] == "Photo" {
+        item["Width"] = json!(analysis.width);
+        item["Height"] = json!(analysis.height);
+    }
 }
 
 pub(crate) fn cached_aspect(tag: &str) -> Option<f64> {
@@ -458,10 +497,126 @@ struct Tags {
     backdrops: Vec<String>,
 }
 
+/// A picture taken from a file. An album shows that of one of its tracks.
+const EXTRACTED: &str = "SELECT data FROM extracted_images WHERE tag=?2
+    AND owner IN (SELECT ?1 UNION ALL SELECT item_id FROM music_tracks WHERE album_id=?1)";
+
+/// The images a request wants, Jellyfin's `DtoOptions.GetImageLimit`.
+#[derive(Clone, Copy)]
+pub(crate) struct ImageOptions<'a> {
+    pub enabled: bool,
+    pub types: &'a str,
+    pub limit: usize,
+}
+
+impl ImageOptions<'_> {
+    pub const ALL: ImageOptions<'static> = ImageOptions {
+        enabled: true,
+        types: "",
+        limit: usize::MAX,
+    };
+
+    fn limit(&self, kind: &str) -> usize {
+        let listed = self.types.is_empty()
+            || self
+                .types
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case(kind));
+        if self.enabled && listed {
+            self.limit
+        } else {
+            0
+        }
+    }
+}
+
 pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
+    attach_selected(app, items, ImageOptions::ALL).await
+}
+
+/// The items an item takes missing artwork from, nearest first, with whether each is a series.
+fn image_parents(item: &Value) -> Vec<(&str, bool)> {
+    let artist = &item["AlbumArtists"][0]["Id"];
+    let parents: &[(&Value, bool)] = match item["Type"].as_str() {
+        Some("Episode") => &[(&item["SeasonId"], false), (&item["SeriesId"], true)],
+        Some("Season") => &[(&item["SeriesId"], true)],
+        Some("Audio") => &[(&item["AlbumId"], false), (artist, false)],
+        Some("MusicAlbum") => &[(artist, false)],
+        _ => &[],
+    };
+    parents
+        .iter()
+        .filter_map(|(id, series)| Some((id.as_str()?, *series)))
+        .collect()
+}
+
+/// Sets the artwork an item shows from its parents, as `DtoService.AddInheritedImages` does.
+fn inherit(
+    item: &mut Value,
+    hashes: &mut Map<String, Value>,
+    by_owner: &HashMap<String, Tags>,
+    options: ImageOptions<'_>,
+) {
+    let parents: Vec<(String, bool)> = image_parents(item)
+        .into_iter()
+        .map(|(id, series)| (id.to_owned(), series))
+        .collect();
+    let lacks =
+        |item: &Value, kind: &str| options.limit(kind) > 0 && item["ImageTags"].get(kind).is_none();
+    let (logo, thumb) = (lacks(item, "Logo"), lacks(item, "Thumb"));
+    let mut backdrop = options.limit("Backdrop") > 0
+        && item["BackdropImageTags"]
+            .as_array()
+            .is_none_or(Vec::is_empty);
+    for (index, (id, series)) in parents.iter().enumerate() {
+        if !(logo || thumb || index > 0 && *series) {
+            break;
+        }
+        let Some(tags) = by_owner.get(id) else {
+            continue;
+        };
+        for (kind, wanted) in [
+            ("Logo", logo && item.get("ParentLogoItemId").is_none()),
+            // A series thumb replaces that of its season.
+            (
+                "Thumb",
+                thumb && (*series || item.get("ParentThumbItemId").is_none()),
+            ),
+        ] {
+            if wanted && let Some(tag) = tags.images.get(kind).and_then(Value::as_str) {
+                item[format!("Parent{kind}ItemId")] = json!(id);
+                item[format!("Parent{kind}ImageTag")] = json!(tag);
+                add_hash(hashes, kind, tag);
+            }
+        }
+        if backdrop && !tags.backdrops.is_empty() {
+            let shown: Vec<_> = tags
+                .backdrops
+                .iter()
+                .take(options.limit("Backdrop"))
+                .collect();
+            for tag in &shown {
+                add_hash(hashes, "Backdrop", tag);
+            }
+            item["ParentBackdropItemId"] = json!(id);
+            item["ParentBackdropImageTags"] = json!(shown);
+            backdrop = false;
+        }
+    }
+}
+
+/// Attaches the artwork `options` selects, the item's own and what it inherits.
+pub(crate) async fn attach_selected(
+    app: &App,
+    items: &mut [Value],
+    options: ImageOptions<'_>,
+) -> ApiResult<()> {
     let owners: HashSet<_> = items
         .iter()
-        .flat_map(|item| ["Id", "SeriesId", "SeasonId"].map(|key| item[key].as_str()))
+        .flat_map(|item| {
+            std::iter::once(item["Id"].as_str())
+                .chain(image_parents(item).into_iter().map(|(id, _)| Some(id)))
+        })
         .flatten()
         .collect();
     if owners.is_empty() {
@@ -495,15 +650,12 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             params.push_bind(owner);
         }
         query
-            .push(") ORDER BY owner, image_type")
+            .push(") ORDER BY owner, image_type, position")
             .build_query_as::<(String, String, String, String, i64)>()
             .fetch_all(&app.db)
             .await?
     };
-    if rows
-        .iter()
-        .any(|(_, _, tag, ..)| cached_analysis(tag).is_none())
-    {
+    if rows.iter().any(|(_, _, tag, ..)| !is_analyzed(tag)) {
         let _turn = PAGES.read().await;
         // Two at a time, so the disk reads one picture while the processor decodes another.
         tokio::try_join!(analyze_half(app, &rows, 0), analyze_half(app, &rows, 1))?;
@@ -525,61 +677,91 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             .and_then(|id| by_owner.get(id))
             .unwrap_or(&empty)
     };
+    let primary = |id: &Value| {
+        lookup(id)
+            .images
+            .get("Primary")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
     for item in items.iter_mut() {
         let tags = lookup(&item["Id"]);
-        item["ImageTags"] = Value::Object(tags.images.clone());
-        item["BackdropImageTags"] = json!(tags.backdrops);
-        let series_primary = lookup(&item["SeriesId"]).images.get("Primary").cloned();
-        let series_primary_tag = series_primary
-            .as_ref()
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        if let Some(primary) = &series_primary {
-            item["SeriesPrimaryImageTag"] = primary.clone();
+        let mut hashes = Map::new();
+        let images: Map<String, Value> = tags
+            .images
+            .iter()
+            .filter(|(kind, _)| options.limit(kind) > 0)
+            .map(|(kind, tag)| (kind.clone(), tag.clone()))
+            .collect();
+        for (kind, tag) in &images {
+            add_hash(&mut hashes, kind, tag.as_str().unwrap_or_default());
         }
-        if item["Type"] == "Episode"
-            && !tags.images.contains_key("Thumb")
-            && let Some(primary) = tags.images.get("Primary")
+        let backdrops: Vec<_> = tags
+            .backdrops
+            .iter()
+            .take(options.limit("Backdrop"))
+            .collect();
+        for tag in &backdrops {
+            add_hash(&mut hashes, "Backdrop", tag);
+        }
+        item["BackdropImageTags"] = json!(backdrops);
+        let mut ratio = primary(&item["Id"]).as_deref().and_then(cached_aspect);
+        let shows_primary = images.contains_key("Primary");
+        item["ImageTags"] = Value::Object(images);
+        inherit(item, &mut hashes, &by_owner, options);
+        let kind = item["Type"].as_str().unwrap_or_default().to_owned();
+        if kind == "Audio"
+            && let Some(tag) = primary(&item["AlbumId"])
         {
-            // Web prefers the series backdrop over an episode's Primary on the home screen.
-            item["ImageTags"]["Thumb"] = primary.clone();
+            add_hash(&mut hashes, "Primary", &tag);
+            item["AlbumPrimaryImageTag"] = json!(tag);
         }
-        if matches!(
-            item["Type"].as_str(),
-            Some("Season" | "Episode" | "Series" | "Movie")
-        ) {
-            let primary = tags
-                .images
-                .get("Primary")
-                .and_then(Value::as_str)
-                .or(series_primary_tag.as_deref());
-            if let Some(tag) = primary
-                && let Some(ratio) = cached_aspect(tag)
-            {
-                item["PrimaryImageAspectRatio"] = json!(ratio);
+        if matches!(kind.as_str(), "Episode" | "Season") {
+            let series = primary(&item["SeriesId"]);
+            if !shows_primary {
+                ratio = series.as_deref().and_then(cached_aspect);
             }
-            if item["Type"] == "Episode"
-                && !tags.images.contains_key("Primary")
-                && series_primary.is_some()
-            {
-                item["ParentPrimaryImageItemId"] = item["SeriesId"].clone();
-                item["ParentPrimaryImageTag"] = json!(series_primary_tag);
+            if let Some(tag) = &series {
+                add_hash(&mut hashes, "Primary", tag);
+                item["SeriesPrimaryImageTag"] = json!(tag);
             }
-        }
-        refresh_blur_hashes(item, series_primary_tag.as_deref());
-        if tags.backdrops.is_empty() {
-            for key in ["SeasonId", "SeriesId"] {
-                let backdrops = &lookup(&item[key]).backdrops;
-                if !backdrops.is_empty() {
-                    item["ParentBackdropItemId"] = item[key].clone();
-                    item["ParentBackdropImageTags"] = json!(backdrops);
-                    break;
+            if kind == "Episode" && options.limit("Primary") > 0 {
+                let season = primary(&item["SeasonId"]).map(|tag| ("SeasonId", tag));
+                if let Some((owner, tag)) = season.or(series.map(|tag| ("SeriesId", tag))) {
+                    add_hash(&mut hashes, "Primary", &tag);
+                    item["ParentPrimaryImageItemId"] = item[owner].clone();
+                    item["ParentPrimaryImageTag"] = json!(tag);
                 }
             }
         }
+        if kind == "Episode"
+            && options.limit("Thumb") > 0
+            && item["ImageTags"].get("Thumb").is_none()
+            && let Some(tag) = primary(&item["Id"])
+        {
+            // Web prefers the series backdrop over an episode's Primary on the home screen.
+            add_hash(&mut hashes, "Thumb", &tag);
+            item["ImageTags"]["Thumb"] = json!(tag);
+        }
+        if let Some(ratio) = ratio {
+            item["PrimaryImageAspectRatio"] = json!(ratio);
+        }
+        item["ImageBlurHashes"] = Value::Object(hashes);
     }
     chapters::attach(app, items).await?;
-    entities::attach(app, items).await
+    entities::attach(app, items, options).await?;
+    for item in items.iter_mut() {
+        let Some(fields) = item.as_object_mut() else {
+            continue;
+        };
+        if !options.enabled {
+            fields.remove("ImageTags");
+        }
+        if options.limit("Backdrop") == 0 {
+            fields.remove("BackdropImageTags");
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_image_options(items: &mut [Value], enable_images: Option<bool>, types: &str) {
@@ -641,7 +823,11 @@ fn owner_id(id: String) -> String {
         .unwrap_or(id)
 }
 
-async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
+async fn infos(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<Value>>> {
     let owner = owner_id(id);
     #[derive(sqlx::FromRow)]
     struct Image {
@@ -660,15 +846,9 @@ async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json
     .bind(&owner)
     .fetch_all(&app.db)
     .await?;
-    if rows.is_empty()
-        && !matches!(
-            owner.as_str(),
-            library::MOVIES | library::MUSIC | library::TV
-        )
-        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?)")
-            .bind(&owner)
-            .fetch_one(&app.db)
-            .await?
+    if crate::catalog::item_kind(&app, &user, &owner)
+        .await?
+        .is_none()
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
@@ -701,37 +881,45 @@ struct ImagePath {
     id: String,
     image_type: String,
     image_index: Option<i32>,
+    tag: Option<String>,
     format: Option<String>,
     max_width: Option<i32>,
     max_height: Option<i32>,
 }
 
-#[derive(Deserialize)]
-struct ImageQuery {
-    #[serde(rename = "imageIndex", alias = "ImageIndex")]
-    image_index: Option<i32>,
-    #[serde(rename = "maxWidth", alias = "MaxWidth")]
-    max_width: Option<i32>,
-    #[serde(rename = "maxHeight", alias = "MaxHeight")]
-    max_height: Option<i32>,
-    #[serde(alias = "Width")]
-    width: Option<i32>,
-    #[serde(alias = "Height")]
-    height: Option<i32>,
-    #[serde(alias = "Format")]
-    format: Option<String>,
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImageQuery {
+    pub image_index: Option<i32>,
+    /// The version the client knows from an item, which makes the picture cacheable for good.
+    pub tag: Option<String>,
+    pub format: Option<String>,
+    pub max_width: Option<i32>,
+    pub max_height: Option<i32>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub fill_width: Option<i32>,
+    pub fill_height: Option<i32>,
+    pub quality: Option<i32>,
 }
 
-fn image_format(path: &str, bytes: &[u8]) -> Option<ImageFormat> {
-    let extension = std::path::Path::new(path).extension()?.to_str()?;
-    match extension.to_ascii_lowercase().as_str() {
-        "jpeg" | "jpg" if bytes.starts_with(b"\xff\xd8\xff") => Some(ImageFormat::Jpeg),
-        "png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Some(ImageFormat::Png),
-        "webp" if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => {
-            Some(ImageFormat::WebP)
-        }
-        _ => None,
-    }
+/// Whether the client named WebP among the pictures it reads.
+fn accepts_webp(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.contains("image/webp"))
+}
+
+/// By content, since many posters are saved with the extension of another format.
+fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
+    image::guess_format(bytes).ok().filter(|format| {
+        matches!(
+            format,
+            ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP
+        )
+    })
 }
 
 fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
@@ -761,6 +949,7 @@ async fn image(
         image_type(&request.image_type)?
     };
     let query = ImageQuery {
+        tag: request.tag.or(query.tag),
         max_width: request.max_width.or(query.max_width),
         max_height: request.max_height.or(query.max_height),
         format: request.format.or(query.format),
@@ -812,10 +1001,10 @@ async fn image(
             if kind == "Primary"
                 && index == 0
                 && let Some(file) = crate::catalog::files::get(&app, &user, &owner).await?
-                && file.kind == "Photo"
+                && let Some(path) = file.picture()
             {
                 let picture = Picture {
-                    origin: Origin::Local(file.path),
+                    origin: Origin::Local(path.to_owned()),
                     tag: file.tag,
                     size: file.size as u64,
                     name: None,
@@ -885,15 +1074,13 @@ async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> Api
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?
     } else {
-        if index != 0 {
-            return Err(ApiError(StatusCode::NOT_FOUND));
-        }
         sqlx::query_as(
             "SELECT path, tag, size, downloaded FROM catalog_images
-             WHERE owner = ? AND image_type = ?",
+             WHERE owner = ? AND image_type = ? AND position = ?",
         )
         .bind(&owner)
         .bind(kind)
+        .bind(index)
         .fetch_optional(&app.db)
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?
@@ -958,7 +1145,7 @@ async fn serve(
     app: &App,
     cache: variants::Cache,
     picture: Picture,
-    query: ImageQuery,
+    mut query: ImageQuery,
     method: &Method,
     headers: &HeaderMap,
 ) -> ApiResult<Response> {
@@ -968,6 +1155,7 @@ async fn serve(
         size: length,
         name,
     } = picture;
+    let mut modified = None;
     let (source, local) = match &origin {
         Origin::Downloaded { path, .. } | Origin::Entity { path, .. } | Origin::Uploaded(path) => (
             ImageFormat::from_path(path).map_err(|_| ApiError(StatusCode::NOT_FOUND))?,
@@ -982,24 +1170,55 @@ async fn serve(
             if actual != length {
                 return Err(ApiError(StatusCode::NOT_FOUND));
             }
+            modified = file
+                .metadata()
+                .await
+                .and_then(|about| about.modified())
+                .ok()
+                .map(Validators::dated);
             let mut reader = BufReader::new(file);
             let prefix = reader
                 .fill_buf()
                 .await
                 .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-            let source = image_format(path, prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
+            let source = image_format(prefix).ok_or(ApiError(StatusCode::NOT_FOUND))?;
             (source, Some(reader))
         }
     };
+    let known = query
+        .tag
+        .take()
+        .filter(|tag| !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_graphic() && b != b'"'));
+    if source == ImageFormat::WebP && query.format.is_none() && !accepts_webp(headers) {
+        query.format = Some("png".into());
+    }
     let variant = variants::Variant::new(&tag, source, query, name);
-    let etag = variant
-        .as_ref()
-        .map_or_else(|| format!("\"{tag}\""), variants::Variant::etag);
-    let response = Response::builder()
+    // Jellyfin says `public`, as its pictures need no account. Here only some may see them.
+    let policy = if known.is_some() {
+        "private, max-age=31536000, immutable"
+    } else {
+        "private"
+    };
+    let etag = match (&known, &variant) {
+        (Some(known), _) => format!("\"{known}\""),
+        (None, Some(variant)) => variant.etag(),
+        (None, None) => format!("\"{tag}\""),
+    };
+    let mut response = Response::builder()
         .header(header::ETAG, &etag)
-        .header(header::CACHE_CONTROL, "private, no-cache")
+        .header(header::CACHE_CONTROL, policy)
+        .header(header::VARY, "Accept")
+        .header(header::CONTENT_DISPOSITION, "attachment")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-    if not_modified(headers, &etag) {
+    if let Some(modified) = &modified {
+        response = response.header(header::LAST_MODIFIED, modified.last_modified());
+    }
+    let unchanged = if headers.contains_key(header::IF_NONE_MATCH) {
+        not_modified(headers, &etag)
+    } else {
+        modified.is_some_and(|m| m.precondition(headers) == Precondition::NotModified)
+    };
+    if unchanged {
         return response
             .status(StatusCode::NOT_MODIFIED)
             .body(Body::empty())
@@ -1021,10 +1240,7 @@ async fn serve(
             Origin::Uploaded(_) => {
                 sqlx::query_scalar::<_, Vec<u8>>("SELECT data FROM image_blobs WHERE tag=?")
             }
-            Origin::Extracted(owner) => sqlx::query_scalar::<_, Vec<u8>>(
-                "SELECT data FROM extracted_images WHERE owner=? AND tag=?",
-            )
-            .bind(owner),
+            Origin::Extracted(owner) => sqlx::query_scalar::<_, Vec<u8>>(EXTRACTED).bind(owner),
             Origin::Chapter { owner, index } => sqlx::query_scalar::<_, Vec<u8>>(
                 "SELECT data FROM chapter_images WHERE item_id=? AND idx=? AND tag=?",
             )
@@ -1074,4 +1290,20 @@ async fn serve(
         .header(header::CONTENT_LENGTH, length)
         .body(body)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_what_its_content_says() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        assert_eq!(image_format(png), Some(ImageFormat::Png));
+        assert_eq!(
+            image_format(b"\xff\xd8\xff\xe0\0\x10JFIF"),
+            Some(ImageFormat::Jpeg)
+        );
+        assert_eq!(image_format(b"<html>"), None);
+    }
 }

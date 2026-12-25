@@ -44,9 +44,38 @@ pub fn run(directory: &Path) {
 
     let created = admin.post("/Users/New", json!({"Name": "reader", "Password": password}), 200).json();
     let reader = server.login("reader", &password);
-    // The account in the path is checked like the `userId` parameter of the current route.
-    call(&reader, "POST", &played, None, 404);
+    // Another account needs an administrator, whichever way it is named, before the item is looked up.
+    let nothing = "f".repeat(32);
+    for path in [
+        format!("/Users/{me}/Items/{item}"),
+        format!("/Items/{item}?userId={me}"),
+        format!("/Users/{me}/Items"),
+        format!("/UserViews?userId={me}"),
+        format!("/Shows/NextUp?UserId={me}"),
+        format!("/Items/{nothing}/Similar?userId={me}"),
+    ] {
+        assert_eq!(call(&reader, "GET", &path, None, 403).body, b"Error processing request.", "{path}");
+    }
+    call(&reader, "POST", &format!("/LiveStreams/Open?userId={me}"), None, 403);
+    call(&reader, "POST", &played, None, 403);
     assert!(!is_played());
+    // An administrator acts for the account: its history, its limits, its own missing items.
+    let viewer = created["Id"].str();
+    assert!(ask("POST", &format!("/Users/{viewer}/PlayedItems/{item}"))["Played"].truthy());
+    assert!(reader.get(format!("/UserItems/{item}/UserData"))["Played"].truthy());
+    assert!(!is_played());
+    assert!(admin.get(format!("/Items/{item}?userId={viewer}"))["UserData"]["Played"].truthy());
+    let policy = admin.get(format!("/Users/{viewer}"))["Policy"].clone();
+    let limit = |policy: Json| call(&admin, "POST", &format!("/Users/{viewer}/Policy"), Some(policy), 204);
+    limit(policy.with("BlockUnratedItems", json!(["Movie"])));
+    call(&admin, "GET", &format!("/Users/{viewer}/Items/{item}"), None, 404);
+    call(&admin, "GET", &format!("/Items/{item}"), None, 200);
+    limit(policy);
+    // The empty GUID is the caller. An account that does not exist has nothing.
+    call(&reader, "GET", &format!("/Items/{item}?userId={}", "0".repeat(32)), None, 200);
+    call(&admin, "GET", &format!("/Items/{item}?userId={nothing}"), None, 404);
+    let refused = call(&admin, "GET", &format!("/Items?userId={nothing}"), None, 404);
+    assert_eq!(refused.body, b"Error processing request.");
     let changed = secret();
     let change = |new: &str| Some(json!({"CurrentPw": password, "NewPw": new}));
     call(&reader, "POST", &format!("/Users/{me}/Password"), change("x"), 403);

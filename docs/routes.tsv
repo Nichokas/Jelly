@@ -1,0 +1,420 @@
+method	path	policy	account	body	parameters
+GET	/Albums/{itemId}/InstantMix	default	account	-	/itemId:guid! userId:guid? limit:int? fields:ItemFields, enableImages:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType,
+GET	/Albums/{itemId}/Similar	default	account	-	/itemId:guid! excludeArtistIds:guid, userId:guid? limit:int? fields:ItemFields,
+GET	/Artists	default	account	-	minCommunityRating:double? startIndex:int? limit:int? searchTerm:string? parentId:guid? fields:ItemFields, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, filters:ItemFilter, isFavorite:bool? mediaTypes:MediaType, genres:string| genreIds:guid, officialRatings:string| tags:string| years:int, enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, person:string? personIds:guid, personTypes:string, studios:string| studioIds:guid, userId:guid? nameStartsWithOrGreater:string? nameStartsWith:string? nameLessThan:string? sortBy:ItemSortBy, sortOrder:SortOrder, enableImages:bool? enableTotalRecordCount:bool
+GET	/Artists/AlbumArtists	default	account	-	minCommunityRating:double? startIndex:int? limit:int? searchTerm:string? parentId:guid? fields:ItemFields, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, filters:ItemFilter, isFavorite:bool? mediaTypes:MediaType, genres:string| genreIds:guid, officialRatings:string| tags:string| years:int, enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, person:string? personIds:guid, personTypes:string, studios:string| studioIds:guid, userId:guid? nameStartsWithOrGreater:string? nameStartsWith:string? nameLessThan:string? sortBy:ItemSortBy, sortOrder:SortOrder, enableImages:bool? enableTotalRecordCount:bool
+GET	/Artists/InstantMix	default	account	-	id:guid! userId:guid? limit:int? fields:ItemFields, enableImages:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType,
+GET	/Artists/{itemId}/InstantMix	default	account	-	/itemId:guid! userId:guid? limit:int? fields:ItemFields, enableImages:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType,
+GET	/Artists/{itemId}/Similar	default	account	-	/itemId:guid! excludeArtistIds:guid, userId:guid? limit:int? fields:ItemFields,
+GET	/Artists/{name}	default	account	-	/name:string! userId:guid?
+GET	/Artists/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? /imageIndex:int!
+HEAD	/Artists/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? /imageIndex:int!
+DELETE	/Audio/{itemId}/Lyrics	LyricManagement	-	-	/itemId:guid!
+GET	/Audio/{itemId}/Lyrics	default	-	-	/itemId:guid!
+POST	/Audio/{itemId}/Lyrics	LyricManagement	-	-	/itemId:guid! fileName:string!
+GET	/Audio/{itemId}/RemoteSearch/Lyrics	LyricManagement	-	-	/itemId:guid!
+POST	/Audio/{itemId}/RemoteSearch/Lyrics/{lyricId}	LyricManagement	-	-	/itemId:guid! /lyricId:string!
+GET	/Audio/{itemId}/hls/{segmentId}/stream.aac	-	-	-	/itemId:string! /segmentId:string!
+GET	/Audio/{itemId}/hls/{segmentId}/stream.mp3	-	-	-	/itemId:string! /segmentId:string!
+GET	/Audio/{itemId}/hls1/{playlistId}/{segmentId}.{container}	default	-	-	/itemId:guid! /playlistId:string! /segmentId:int! /container:string!~container runtimeTicks:long! actualSegmentLengthTicks:long! static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? maxStreamingBitrate:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAudioVbrEncoding:bool
+GET	/Audio/{itemId}/main.m3u8	default	-	-	/itemId:guid! static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? maxStreamingBitrate:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAudioVbrEncoding:bool
+GET	/Audio/{itemId}/master.m3u8	default	-	-	/itemId:guid! static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string! deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? maxStreamingBitrate:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAdaptiveBitrateStreaming:bool enableAudioVbrEncoding:bool
+HEAD	/Audio/{itemId}/master.m3u8	default	-	-	/itemId:guid! static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string! deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? maxStreamingBitrate:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAdaptiveBitrateStreaming:bool enableAudioVbrEncoding:bool
+GET	/Audio/{itemId}/stream	-	-	-	/itemId:guid! container:string?~container static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary? enableAudioVbrEncoding:bool
+HEAD	/Audio/{itemId}/stream	-	-	-	/itemId:guid! container:string?~container static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary? enableAudioVbrEncoding:bool
+GET	/Audio/{itemId}/stream.{container}	-	-	-	/itemId:guid! /container:string!~container static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary? enableAudioVbrEncoding:bool
+HEAD	/Audio/{itemId}/stream.{container}	-	-	-	/itemId:guid! /container:string!~container static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary? enableAudioVbrEncoding:bool
+GET	/Audio/{itemId}/universal	default	account	-	/itemId:guid! container:string, mediaSourceId:string? deviceId:string? userId:guid? audioCodec:string?~container maxAudioChannels:int? transcodingAudioChannels:int? maxStreamingBitrate:int? audioBitRate:int? startTimeTicks:long? transcodingContainer:string?~container transcodingProtocol:MediaStreamProtocol? maxAudioSampleRate:int? maxAudioBitDepth:int? enableRemoteMedia:bool? enableAudioVbrEncoding:bool enableRedirection:bool
+HEAD	/Audio/{itemId}/universal	default	account	-	/itemId:guid! container:string, mediaSourceId:string? deviceId:string? userId:guid? audioCodec:string?~container maxAudioChannels:int? transcodingAudioChannels:int? maxStreamingBitrate:int? audioBitRate:int? startTimeTicks:long? transcodingContainer:string?~container transcodingProtocol:MediaStreamProtocol? maxAudioSampleRate:int? maxAudioBitDepth:int? enableRemoteMedia:bool? enableAudioVbrEncoding:bool enableRedirection:bool
+GET	/Auth/Keys	RequiresElevation	-	-	
+POST	/Auth/Keys	RequiresElevation	-	-	app:string!
+DELETE	/Auth/Keys/{key}	RequiresElevation	-	-	/key:string!
+GET	/Auth/PasswordResetProviders	RequiresElevation	-	-	
+GET	/Auth/Providers	RequiresElevation	-	-	
+GET	/Backup	RequiresElevation	-	-	
+POST	/Backup/Create	RequiresElevation	-	json	
+GET	/Backup/Manifest	RequiresElevation	-	-	path:string!!
+POST	/Backup/Restore	RequiresElevation	-	json	
+GET	/Branding/Configuration	-	-	-	
+GET	/Branding/Css	-	-	-	
+GET	/Branding/Css.css	-	-	-	
+DELETE	/Branding/Splashscreen	RequiresElevation	-	-	
+GET	/Branding/Splashscreen	-	-	-	tag:string? format:ImageFormat?
+POST	/Branding/Splashscreen	RequiresElevation	-	-	
+GET	/Channels	default	account	-	userId:guid? startIndex:int? limit:int? supportsLatestItems:bool? supportsMediaDeletion:bool? isFavorite:bool?
+GET	/Channels/Features	default	-	-	
+GET	/Channels/Items/Latest	default	account	-	userId:guid? startIndex:int? limit:int? filters:ItemFilter, fields:ItemFields, channelIds:guid,
+GET	/Channels/{channelId}/Features	default	-	-	/channelId:guid!
+GET	/Channels/{channelId}/Items	default	account	-	/channelId:guid! folderId:guid? userId:guid? startIndex:int? limit:int? sortOrder:SortOrder, filters:ItemFilter, sortBy:ItemSortBy, fields:ItemFields,
+POST	/ClientLog/Document	default	-	-	
+POST	/Collections	CollectionManagement	-	-	name:string? ids:string, parentId:guid? isLocked:bool
+DELETE	/Collections/{collectionId}/Items	CollectionManagement	-	-	/collectionId:guid! ids:guid,!
+POST	/Collections/{collectionId}/Items	CollectionManagement	-	-	/collectionId:guid! ids:guid,!
+DELETE	/Devices	RequiresElevation	-	-	id:string*
+GET	/Devices	RequiresElevation	-	-	userId:guid?
+GET	/Devices/Info	RequiresElevation	-	-	id:string!
+GET	/Devices/Options	RequiresElevation	-	-	id:string!
+POST	/Devices/Options	RequiresElevation	-	json	id:string!
+GET	/DisplayPreferences/{displayPreferencesId}	default	account	-	/displayPreferencesId:string! userId:guid? client:string!
+POST	/DisplayPreferences/{displayPreferencesId}	default	account	json	/displayPreferencesId:string! userId:guid? client:string!
+GET	/Environment/DefaultDirectoryBrowser	FirstTimeSetupOrElevated	-	-	
+GET	/Environment/DirectoryContents	FirstTimeSetupOrElevated	-	-	path:string! includeFiles:bool includeDirectories:bool
+GET	/Environment/Drives	FirstTimeSetupOrElevated	-	-	
+GET	/Environment/ParentPath	FirstTimeSetupOrElevated	-	-	path:string!
+POST	/Environment/ValidatePath	FirstTimeSetupOrElevated	-	json	
+GET	/FallbackFont/Fonts	default	-	-	
+GET	/FallbackFont/Fonts/{name}	default	-	-	/name:string!
+GET	/Genres	default	account	-	startIndex:int? limit:int? searchTerm:string? parentId:guid? fields:ItemFields, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, isFavorite:bool? imageTypeLimit:int? enableImageTypes:ImageType, userId:guid? nameStartsWithOrGreater:string? nameStartsWith:string? nameLessThan:string? sortBy:ItemSortBy, sortOrder:SortOrder, enableImages:bool? enableTotalRecordCount:bool
+GET	/Genres/{genreName}	default	account	-	/genreName:string! userId:guid?
+GET	/Genres/{name}/Images/{imageType}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+HEAD	/Genres/{name}/Images/{imageType}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+GET	/Genres/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+HEAD	/Genres/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+GET	/GetUtcTime	-	-	-	
+DELETE	/Items	default	-	-	ids:guid,
+GET	/Items	default	account	-	userId:guid? maxOfficialRating:string? hasThemeSong:bool? hasThemeVideo:bool? hasSubtitles:bool? hasSpecialFeature:bool? hasTrailer:bool? adjacentTo:guid? indexNumber:int? parentIndexNumber:int? hasParentalRating:bool? isHd:bool? is4K:bool? locationTypes:LocationType, excludeLocationTypes:LocationType, isMissing:bool? isUnaired:bool? minCommunityRating:double? minCriticRating:double? minPremiereDate:date? minDateLastSaved:date? minDateLastSavedForUser:date? maxPremiereDate:date? hasOverview:bool? hasImdbId:bool? hasTmdbId:bool? hasTvdbId:bool? isMovie:bool? isSeries:bool? isNews:bool? isKids:bool? isSports:bool? excludeItemIds:guid, startIndex:int? limit:int? recursive:bool? searchTerm:string? sortOrder:SortOrder, parentId:guid? fields:ItemFields, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, filters:ItemFilter, isFavorite:bool? mediaTypes:MediaType, imageTypes:ImageType, sortBy:ItemSortBy, isPlayed:bool? genres:string| officialRatings:string| tags:string| years:int, enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, person:string? personIds:guid, personTypes:string, studios:string| artists:string| excludeArtistIds:guid, artistIds:guid, albumArtistIds:guid, contributingArtistIds:guid, albums:string| albumIds:guid, ids:guid, videoTypes:VideoType, minOfficialRating:string? isLocked:bool? isPlaceHolder:bool? hasOfficialRating:bool? collapseBoxSetItems:bool? minWidth:int? minHeight:int? maxWidth:int? maxHeight:int? is3D:bool? seriesStatus:SeriesStatus, nameStartsWithOrGreater:string? nameStartsWith:string? nameLessThan:string? studioIds:guid, genreIds:guid, audioLanguages:string, subtitleLanguages:string, enableTotalRecordCount:bool enableImages:bool?
+GET	/Items/Counts	default	account	-	userId:guid? isFavorite:bool?
+GET	/Items/Filters	default	account	-	userId:guid? parentId:guid? includeItemTypes:BaseItemKind, mediaTypes:MediaType,
+GET	/Items/Filters2	default	account	-	userId:guid? parentId:guid? includeItemTypes:BaseItemKind, isAiring:bool? isMovie:bool? isSports:bool? isKids:bool? isNews:bool? isSeries:bool? recursive:bool?
+GET	/Items/Latest	default	account	-	userId:guid? parentId:guid? fields:ItemFields, includeItemTypes:BaseItemKind, isPlayed:bool? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, enableUserData:bool? limit:int groupItems:bool
+POST	/Items/RemoteSearch/Apply/{itemId}	default RequiresElevation	-	json	/itemId:guid! replaceAllImages:bool
+POST	/Items/RemoteSearch/Book	default	-	json	
+POST	/Items/RemoteSearch/BoxSet	default	-	json	
+POST	/Items/RemoteSearch/Movie	default	-	json	
+POST	/Items/RemoteSearch/MusicAlbum	default	-	json	
+POST	/Items/RemoteSearch/MusicArtist	default	-	json	
+POST	/Items/RemoteSearch/MusicVideo	default	-	json	
+POST	/Items/RemoteSearch/Person	default RequiresElevation	-	json	
+POST	/Items/RemoteSearch/Series	default	-	json	
+POST	/Items/RemoteSearch/Trailer	default	-	json	
+GET	/Items/Root	default	account	-	userId:guid?
+GET	/Items/Suggestions	default	account	-	userId:guid? mediaType:MediaType, type:BaseItemKind, startIndex:int? limit:int? enableTotalRecordCount:bool
+DELETE	/Items/{itemId}	default	-	-	/itemId:guid
+GET	/Items/{itemId}	default	account	-	userId:guid? /itemId:guid!
+POST	/Items/{itemId}	RequiresElevation	-	json	/itemId:guid!
+GET	/Items/{itemId}/Ancestors	default	account	-	/itemId:guid! userId:guid?
+GET	/Items/{itemId}/Collections	default	account	-	/itemId:guid! userId:guid? startIndex:int? limit:int? fields:ItemFields,
+POST	/Items/{itemId}/ContentType	RequiresElevation	-	-	/itemId:guid! contentType:string?
+GET	/Items/{itemId}/Download	Download	-	-	/itemId:guid!
+GET	/Items/{itemId}/ExternalIdInfos	default RequiresElevation	-	-	/itemId:guid!
+GET	/Items/{itemId}/File	default	-	-	/itemId:guid!
+GET	/Items/{itemId}/Images	default	-	-	/itemId:guid!
+DELETE	/Items/{itemId}/Images/{imageType}	RequiresElevation	-	-	/itemId:guid! /imageType:ImageType! imageIndex:int?
+GET	/Items/{itemId}/Images/{imageType}	-	-	-	/itemId:guid! /imageType:ImageType! maxWidth:int? maxHeight:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? tag:string? format:ImageFormat? percentPlayed:double? unplayedCount:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+HEAD	/Items/{itemId}/Images/{imageType}	-	-	-	/itemId:guid! /imageType:ImageType! maxWidth:int? maxHeight:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? tag:string? format:ImageFormat? percentPlayed:double? unplayedCount:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+POST	/Items/{itemId}/Images/{imageType}	RequiresElevation	-	-	/itemId:guid! /imageType:ImageType!
+DELETE	/Items/{itemId}/Images/{imageType}/{imageIndex}	RequiresElevation	-	-	/itemId:guid! /imageType:ImageType! /imageIndex:int
+GET	/Items/{itemId}/Images/{imageType}/{imageIndex}	-	-	-	/itemId:guid! /imageType:ImageType! /imageIndex:int maxWidth:int? maxHeight:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? tag:string? format:ImageFormat? percentPlayed:double? unplayedCount:int? blur:int? backgroundColor:string? foregroundLayer:string?
+HEAD	/Items/{itemId}/Images/{imageType}/{imageIndex}	-	-	-	/itemId:guid! /imageType:ImageType! /imageIndex:int maxWidth:int? maxHeight:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? tag:string? format:ImageFormat? percentPlayed:double? unplayedCount:int? blur:int? backgroundColor:string? foregroundLayer:string?
+POST	/Items/{itemId}/Images/{imageType}/{imageIndex}	RequiresElevation	-	-	/itemId:guid! /imageType:ImageType! /imageIndex:int
+POST	/Items/{itemId}/Images/{imageType}/{imageIndex}/Index	RequiresElevation	-	-	/itemId:guid! /imageType:ImageType! /imageIndex:int! newIndex:int!
+GET	/Items/{itemId}/Images/{imageType}/{imageIndex}/{tag}/{format}/{maxWidth}/{maxHeight}/{percentPlayed}/{unplayedCount}	-	-	-	/itemId:guid! /imageType:ImageType! /maxWidth:int! /maxHeight:int! width:int? height:int? quality:int? fillWidth:int? fillHeight:int? /tag:string! /format:ImageFormat! /percentPlayed:double! /unplayedCount:int! blur:int? backgroundColor:string? foregroundLayer:string? /imageIndex:int!
+HEAD	/Items/{itemId}/Images/{imageType}/{imageIndex}/{tag}/{format}/{maxWidth}/{maxHeight}/{percentPlayed}/{unplayedCount}	-	-	-	/itemId:guid! /imageType:ImageType! /maxWidth:int! /maxHeight:int! width:int? height:int? quality:int? fillWidth:int? fillHeight:int? /tag:string! /format:ImageFormat! /percentPlayed:double! /unplayedCount:int! blur:int? backgroundColor:string? foregroundLayer:string? /imageIndex:int!
+GET	/Items/{itemId}/InstantMix	default	account	-	/itemId:guid! userId:guid? limit:int? fields:ItemFields, enableImages:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType,
+GET	/Items/{itemId}/Intros	default	account	-	userId:guid? /itemId:guid!
+GET	/Items/{itemId}/LocalTrailers	default	account	-	userId:guid? /itemId:guid!
+GET	/Items/{itemId}/MetadataEditor	RequiresElevation	-	-	/itemId:guid!
+GET	/Items/{itemId}/PlaybackInfo	default	account	-	/itemId:guid! userId:guid?
+POST	/Items/{itemId}/PlaybackInfo	default	account	json?	/itemId:guid! userId:guid? maxStreamingBitrate:int? startTimeTicks:long? audioStreamIndex:int? subtitleStreamIndex:int? maxAudioChannels:int? mediaSourceId:string? liveStreamId:string? autoOpenLiveStream:bool? enableDirectPlay:bool? enableDirectStream:bool? enableTranscoding:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool?
+POST	/Items/{itemId}/Refresh	RequiresElevation	-	-	/itemId:guid! metadataRefreshMode:MetadataRefreshMode imageRefreshMode:MetadataRefreshMode replaceAllMetadata:bool replaceAllImages:bool regenerateTrickplay:bool
+GET	/Items/{itemId}/RemoteImages	default	-	-	/itemId:guid! type:ImageType? startIndex:int? limit:int? providerName:string? includeAllLanguages:bool
+POST	/Items/{itemId}/RemoteImages/Download	RequiresElevation	-	-	/itemId:guid! type:ImageType! imageUrl:string?
+GET	/Items/{itemId}/RemoteImages/Providers	default	-	-	/itemId:guid!
+GET	/Items/{itemId}/RemoteSearch/Subtitles/{language}	SubtitleManagement	-	-	/itemId:guid! /language:string! isPerfectMatch:bool?
+POST	/Items/{itemId}/RemoteSearch/Subtitles/{subtitleId}	SubtitleManagement	-	-	/itemId:guid! /subtitleId:string!
+GET	/Items/{itemId}/Similar	default	account	-	/itemId:guid! excludeArtistIds:guid, userId:guid? limit:int? fields:ItemFields,
+GET	/Items/{itemId}/SpecialFeatures	default	account	-	userId:guid? /itemId:guid!
+GET	/Items/{itemId}/ThemeMedia	default	account	-	/itemId:guid! userId:guid? inheritFromParent:bool sortBy:ItemSortBy,? sortOrder:SortOrder,?
+GET	/Items/{itemId}/ThemeSongs	default	account	-	/itemId:guid! userId:guid? inheritFromParent:bool sortBy:ItemSortBy,? sortOrder:SortOrder,?
+GET	/Items/{itemId}/ThemeVideos	default	account	-	/itemId:guid! userId:guid? inheritFromParent:bool sortBy:ItemSortBy,? sortOrder:SortOrder,?
+GET	/Libraries/AvailableOptions	FirstTimeSetupOrDefault	-	-	libraryContentType:CollectionType? isNewLibrary:bool
+POST	/Library/Media/Updated	default	-	json	
+GET	/Library/MediaFolders	RequiresElevation	-	-	isHidden:bool?
+POST	/Library/Movies/Added	default	-	-	tmdbId:string? imdbId:string?
+POST	/Library/Movies/Updated	default	-	-	tmdbId:string? imdbId:string?
+GET	/Library/PhysicalPaths	RequiresElevation	-	-	
+POST	/Library/Refresh	RequiresElevation	-	-	
+POST	/Library/Series/Added	default	-	-	tvdbId:string?
+POST	/Library/Series/Updated	default	-	-	tvdbId:string?
+DELETE	/Library/VirtualFolders	FirstTimeSetupOrElevated	-	-	name:string! refreshLibrary:bool
+GET	/Library/VirtualFolders	FirstTimeSetupOrElevated	-	-	
+POST	/Library/VirtualFolders	FirstTimeSetupOrElevated	-	json?	name:string!~library collectionType:CollectionTypeOptions? paths:string, refreshLibrary:bool
+POST	/Library/VirtualFolders/LibraryOptions	FirstTimeSetupOrElevated	-	json	
+POST	/Library/VirtualFolders/Name	FirstTimeSetupOrElevated	-	-	name:string? newName:string? refreshLibrary:bool
+DELETE	/Library/VirtualFolders/Paths	FirstTimeSetupOrElevated	-	-	name:string! path:string! refreshLibrary:bool
+POST	/Library/VirtualFolders/Paths	FirstTimeSetupOrElevated	-	json	refreshLibrary:bool
+POST	/Library/VirtualFolders/Paths/Update	FirstTimeSetupOrElevated	-	json	
+POST	/LiveStreams/Close	default	-	-	liveStreamId:string!
+POST	/LiveStreams/Open	default	account	json?	openToken:string? userId:guid? playSessionId:string? maxStreamingBitrate:int? startTimeTicks:long? audioStreamIndex:int? subtitleStreamIndex:int? maxAudioChannels:int? itemId:guid? enableDirectPlay:bool? enableDirectStream:bool? alwaysBurnInSubtitleWhenTranscoding:bool?
+GET	/LiveTv/ChannelMappingOptions	RequiresElevation	-	-	providerId:string?
+POST	/LiveTv/ChannelMappings	RequiresElevation	-	json	
+GET	/LiveTv/Channels	LiveTvAccess	account	-	type:ChannelType? userId:guid? startIndex:int? isMovie:bool? isSeries:bool? isNews:bool? isKids:bool? isSports:bool? limit:int? isFavorite:bool? isLiked:bool? isDisliked:bool? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, fields:ItemFields, enableUserData:bool? sortBy:ItemSortBy, sortOrder:SortOrder? enableFavoriteSorting:bool addCurrentProgram:bool
+GET	/LiveTv/Channels/{channelId}	LiveTvAccess	account	-	/channelId:guid! userId:guid?
+GET	/LiveTv/GuideInfo	LiveTvAccess	-	-	
+GET	/LiveTv/Info	LiveTvAccess	-	-	
+DELETE	/LiveTv/ListingProviders	RequiresElevation	-	-	id:string?
+POST	/LiveTv/ListingProviders	RequiresElevation	-	json	pw:string? validateListings:bool validateLogin:bool
+GET	/LiveTv/ListingProviders/Default	LiveTvAccess	-	-	
+GET	/LiveTv/ListingProviders/Lineups	LiveTvAccess	-	-	id:string? type:string? location:string? country:string?
+GET	/LiveTv/ListingProviders/SchedulesDirect/Countries	RequiresElevation	-	-	
+GET	/LiveTv/LiveRecordings/{recordingId}/stream	-	-	-	/recordingId:string!
+GET	/LiveTv/LiveStreamFiles/{streamId}/stream.{container}	-	-	-	/streamId:string! /container:string!~container
+GET	/LiveTv/Programs	LiveTvAccess	account	-	channelIds:guid, userId:guid? minStartDate:date? hasAired:bool? isAiring:bool? maxStartDate:date? minEndDate:date? maxEndDate:date? isMovie:bool? isSeries:bool? isNews:bool? isKids:bool? isSports:bool? startIndex:int? limit:int? sortBy:ItemSortBy, sortOrder:SortOrder, genres:string| genreIds:guid, enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, enableUserData:bool? seriesTimerId:string? librarySeriesId:guid? fields:ItemFields, enableTotalRecordCount:bool
+POST	/LiveTv/Programs	LiveTvAccess	-	json	
+GET	/LiveTv/Programs/Recommended	LiveTvAccess	account	-	userId:guid? startIndex:int? limit:int? isAiring:bool? hasAired:bool? isSeries:bool? isMovie:bool? isNews:bool? isKids:bool? isSports:bool? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, genreIds:guid, fields:ItemFields, enableUserData:bool? enableTotalRecordCount:bool
+GET	/LiveTv/Programs/{programId}	LiveTvAccess	account	-	/programId:string! userId:guid?
+GET	/LiveTv/Recordings	LiveTvAccess	account	-	channelId:string? userId:guid? startIndex:int? limit:int? status:RecordingStatus? isInProgress:bool? seriesTimerId:string? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, fields:ItemFields, enableUserData:bool? isMovie:bool? isSeries:bool? isKids:bool? isSports:bool? isNews:bool? isLibraryItem:bool? enableTotalRecordCount:bool
+GET	/LiveTv/Recordings/Folders	LiveTvAccess	account	-	userId:guid?
+GET	/LiveTv/Recordings/Groups	LiveTvAccess	-	-	userId:guid?
+GET	/LiveTv/Recordings/Series	LiveTvAccess	-	-	channelId:string? userId:guid? groupId:string? startIndex:int? limit:int? status:RecordingStatus? isInProgress:bool? seriesTimerId:string? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, fields:ItemFields, enableUserData:bool? enableTotalRecordCount:bool
+DELETE	/LiveTv/Recordings/{recordingId}	LiveTvManagement	-	-	/recordingId:guid!
+GET	/LiveTv/Recordings/{recordingId}	LiveTvAccess	account	-	/recordingId:guid! userId:guid?
+GET	/LiveTv/SeriesTimers	LiveTvAccess	-	-	sortBy:string? sortOrder:SortOrder?
+POST	/LiveTv/SeriesTimers	LiveTvManagement	-	json	
+DELETE	/LiveTv/SeriesTimers/{timerId}	LiveTvManagement	-	-	/timerId:string!
+GET	/LiveTv/SeriesTimers/{timerId}	LiveTvAccess	-	-	/timerId:string!
+POST	/LiveTv/SeriesTimers/{timerId}	LiveTvManagement	-	json	/timerId:string!
+GET	/LiveTv/Timers	LiveTvAccess	-	-	channelId:string? seriesTimerId:string? isActive:bool? isScheduled:bool?
+POST	/LiveTv/Timers	LiveTvManagement	-	json	
+GET	/LiveTv/Timers/Defaults	LiveTvAccess	-	-	programId:string?
+DELETE	/LiveTv/Timers/{timerId}	LiveTvManagement	-	-	/timerId:string!
+GET	/LiveTv/Timers/{timerId}	LiveTvAccess	-	-	/timerId:string!
+POST	/LiveTv/Timers/{timerId}	LiveTvManagement	-	json	/timerId:string!
+DELETE	/LiveTv/TunerHosts	RequiresElevation	-	-	id:string?
+POST	/LiveTv/TunerHosts	RequiresElevation	-	json	
+GET	/LiveTv/TunerHosts/Types	LiveTvAccess	-	-	
+GET	/LiveTv/Tuners/Discover	RequiresElevation	-	-	newDevicesOnly:bool
+GET	/LiveTv/Tuners/Discvover	RequiresElevation	-	-	newDevicesOnly:bool
+POST	/LiveTv/Tuners/{tunerId}/Reset	RequiresElevation	-	-	/tunerId:string!
+GET	/Localization/Countries	FirstTimeSetupOrDefault	-	-	
+GET	/Localization/Cultures	FirstTimeSetupOrDefault	-	-	
+GET	/Localization/Options	FirstTimeSetupOrDefault	-	-	
+GET	/Localization/ParentalRatings	FirstTimeSetupOrDefault	-	-	
+GET	/MediaSegments/{itemId}	default	-	-	/itemId:guid! includeSegmentTypes:MediaSegmentType*?
+GET	/Movies/Recommendations	default	account	-	userId:guid? parentId:guid? fields:ItemFields, categoryLimit:int itemLimit:int
+GET	/Movies/{itemId}/Similar	default	account	-	/itemId:guid! excludeArtistIds:guid, userId:guid? limit:int? fields:ItemFields,
+GET	/MusicGenres	default	account	-	startIndex:int? limit:int? searchTerm:string? parentId:guid? fields:ItemFields, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, isFavorite:bool? imageTypeLimit:int? enableImageTypes:ImageType, userId:guid? nameStartsWithOrGreater:string? nameStartsWith:string? nameLessThan:string? sortBy:ItemSortBy, sortOrder:SortOrder, enableImages:bool? enableTotalRecordCount:bool
+GET	/MusicGenres/InstantMix	default	account	-	id:guid! userId:guid? limit:int? fields:ItemFields, enableImages:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType,
+GET	/MusicGenres/{genreName}	default	account	-	/genreName:string! userId:guid?
+GET	/MusicGenres/{name}/Images/{imageType}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+HEAD	/MusicGenres/{name}/Images/{imageType}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+GET	/MusicGenres/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+HEAD	/MusicGenres/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+GET	/MusicGenres/{name}/InstantMix	default	account	-	/name:string! userId:guid? limit:int? fields:ItemFields, enableImages:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType,
+GET	/Packages	RequiresElevation	-	-	
+POST	/Packages/Installed/{name}	RequiresElevation	-	-	/name:string! assemblyGuid:guid? version:string? repositoryUrl:string?
+DELETE	/Packages/Installing/{packageId}	RequiresElevation	-	-	/packageId:guid!
+GET	/Packages/{name}	RequiresElevation	-	-	/name:string! assemblyGuid:guid?
+GET	/Persons	default	account	-	startIndex:int? limit:int? searchTerm:string? nameStartsWith:string? nameLessThan:string? nameStartsWithOrGreater:string? fields:ItemFields, filters:ItemFilter, isFavorite:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, excludePersonTypes:string, personTypes:string, parentId:guid? appearsInItemId:guid? userId:guid? enableImages:bool?
+GET	/Persons/{name}	default	account	-	/name:string! userId:guid?
+GET	/Persons/{name}/Images/{imageType}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+HEAD	/Persons/{name}/Images/{imageType}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+GET	/Persons/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+HEAD	/Persons/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+GET	/Playback/BitrateTest	default	-	-	size:int~size
+DELETE	/PlayingItems/{itemId}	default	-	-	/itemId:guid! mediaSourceId:string? nextMediaType:string? positionTicks:long? liveStreamId:string? playSessionId:string?
+POST	/PlayingItems/{itemId}	default	-	-	/itemId:guid! mediaSourceId:string? audioStreamIndex:int? subtitleStreamIndex:int? playMethod:PlayMethod? liveStreamId:string? playSessionId:string? canSeek:bool
+POST	/PlayingItems/{itemId}/Progress	default	-	-	/itemId:guid! mediaSourceId:string? positionTicks:long? audioStreamIndex:int? subtitleStreamIndex:int? volumeLevel:int? playMethod:PlayMethod? liveStreamId:string? playSessionId:string? repeatMode:RepeatMode? isPaused:bool isMuted:bool
+POST	/Playlists	default	account	json?	name:string? ids:guid, userId:guid? mediaType:MediaType?
+GET	/Playlists/{itemId}/InstantMix	default	account	-	/itemId:guid! userId:guid? limit:int? fields:ItemFields, enableImages:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType,
+GET	/Playlists/{playlistId}	default	-	-	/playlistId:guid!
+POST	/Playlists/{playlistId}	default	-	json	/playlistId:guid!
+DELETE	/Playlists/{playlistId}/Items	default	-	-	/playlistId:string! entryIds:string,
+GET	/Playlists/{playlistId}/Items	default	account	-	/playlistId:guid! userId:guid? startIndex:int? limit:int? fields:ItemFields, enableImages:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType,
+POST	/Playlists/{playlistId}/Items	default	account	-	/playlistId:guid! ids:guid, position:int? userId:guid?
+POST	/Playlists/{playlistId}/Items/{itemId}/Move/{newIndex}	default	-	-	/playlistId:string! /itemId:string! /newIndex:int!
+GET	/Playlists/{playlistId}/Users	default	-	-	/playlistId:guid!
+DELETE	/Playlists/{playlistId}/Users/{userId}	default	-	-	/playlistId:guid! /userId:guid!
+GET	/Playlists/{playlistId}/Users/{userId}	default	-	-	/playlistId:guid! /userId:guid!
+POST	/Playlists/{playlistId}/Users/{userId}	default	-	json?	/playlistId:guid! /userId:guid!
+GET	/Plugins	RequiresElevation	-	-	
+DELETE	/Plugins/{pluginId}	RequiresElevation	-	-	/pluginId:guid!
+GET	/Plugins/{pluginId}/Configuration	RequiresElevation	-	-	/pluginId:guid!
+POST	/Plugins/{pluginId}/Configuration	RequiresElevation	-	-	/pluginId:guid!
+POST	/Plugins/{pluginId}/Manifest	RequiresElevation	-	-	/pluginId:guid!
+DELETE	/Plugins/{pluginId}/{version}	RequiresElevation	-	-	/pluginId:guid! /version:version!
+POST	/Plugins/{pluginId}/{version}/Disable	RequiresElevation	-	-	/pluginId:guid! /version:version!
+POST	/Plugins/{pluginId}/{version}/Enable	RequiresElevation	-	-	/pluginId:guid! /version:version!
+GET	/Plugins/{pluginId}/{version}/Image	-	-	-	/pluginId:guid! /version:version!
+GET	/Providers/Lyrics/{lyricId}	LyricManagement	-	-	/lyricId:string!
+GET	/Providers/Subtitles/Subtitles/{subtitleId}	SubtitleManagement	-	-	/subtitleId:string!
+POST	/QuickConnect/Authorize	default	-	-	code:string! userId:guid?
+GET	/QuickConnect/Connect	-	-	-	secret:string!
+GET	/QuickConnect/Enabled	-	-	-	
+POST	/QuickConnect/Initiate	-	-	-	
+GET	/Repositories	RequiresElevation	-	-	
+POST	/Repositories	RequiresElevation	-	json	
+GET	/ScheduledTasks	RequiresElevation	-	-	isHidden:bool? isEnabled:bool?
+DELETE	/ScheduledTasks/Running/{taskId}	RequiresElevation	-	-	/taskId:string!
+POST	/ScheduledTasks/Running/{taskId}	RequiresElevation	-	-	/taskId:string!
+GET	/ScheduledTasks/{taskId}	RequiresElevation	-	-	/taskId:string!
+POST	/ScheduledTasks/{taskId}/Triggers	RequiresElevation	-	json	/taskId:string!
+GET	/Search/Hints	default	account	-	startIndex:int? limit:int? userId:guid? searchTerm:string! includeItemTypes:BaseItemKind, excludeItemTypes:BaseItemKind, mediaTypes:MediaType, parentId:guid? isMovie:bool? isSeries:bool? isNews:bool? isKids:bool? isSports:bool? includePeople:bool includeMedia:bool includeGenres:bool includeStudios:bool includeArtists:bool
+GET	/Sessions	default	-	-	controllableByUserId:guid? deviceId:string? activeWithinSeconds:int?
+POST	/Sessions/Capabilities	default	-	-	id:string? playableMediaTypes:MediaType, supportedCommands:GeneralCommandType, supportsMediaControl:bool supportsPersistentIdentifier:bool
+POST	/Sessions/Capabilities/Full	default	-	json	id:string?
+POST	/Sessions/Logout	default	-	-	
+POST	/Sessions/Playing	default	-	json	
+POST	/Sessions/Playing/Ping	default	-	-	playSessionId:string!
+POST	/Sessions/Playing/Progress	default	-	json	
+POST	/Sessions/Playing/Stopped	default	-	json	
+POST	/Sessions/Viewing	default	-	-	sessionId:string? itemId:string!
+POST	/Sessions/{sessionId}/Command	default	-	json	/sessionId:string!
+POST	/Sessions/{sessionId}/Command/{command}	default	-	-	/sessionId:string! /command:GeneralCommandType!
+POST	/Sessions/{sessionId}/Message	default	-	json	/sessionId:string!
+POST	/Sessions/{sessionId}/Playing	default	-	-	/sessionId:string! playCommand:PlayCommand! itemIds:guid,! startPositionTicks:long? mediaSourceId:string? audioStreamIndex:int? subtitleStreamIndex:int? startIndex:int?
+POST	/Sessions/{sessionId}/Playing/{command}	default	-	-	/sessionId:string! /command:PlaystateCommand! seekPositionTicks:long? controllingUserId:string?
+POST	/Sessions/{sessionId}/System/{command}	default	-	-	/sessionId:string! /command:GeneralCommandType!
+DELETE	/Sessions/{sessionId}/User/{userId}	default	-	-	/sessionId:string! /userId:guid!
+POST	/Sessions/{sessionId}/User/{userId}	default	-	-	/sessionId:string! /userId:guid!
+POST	/Sessions/{sessionId}/Viewing	default	-	-	/sessionId:string! itemType:BaseItemKind! itemId:string! itemName:string!
+GET	/Shows/NextUp	default	account	-	userId:guid? startIndex:int? limit:int? fields:ItemFields, seriesId:guid? parentId:guid? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, enableUserData:bool? nextUpDateCutoff:date? enableTotalRecordCount:bool enableResumable:bool enableRewatching:bool
+GET	/Shows/Upcoming	default	account	-	userId:guid? startIndex:int? limit:int? fields:ItemFields, parentId:guid? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, enableUserData:bool?
+GET	/Shows/{itemId}/Similar	default	account	-	/itemId:guid! excludeArtistIds:guid, userId:guid? limit:int? fields:ItemFields,
+GET	/Shows/{seriesId}/Episodes	default	account	-	/seriesId:guid! userId:guid? fields:ItemFields, season:int? seasonId:guid? isMissing:bool? adjacentTo:guid? startItemId:guid? startIndex:int? limit:int? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, enableUserData:bool? sortBy:ItemSortBy?
+GET	/Shows/{seriesId}/Seasons	default	account	-	/seriesId:guid! userId:guid? fields:ItemFields, isSpecialSeason:bool? isMissing:bool? adjacentTo:guid? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, enableUserData:bool?
+GET	/Songs/{itemId}/InstantMix	default	account	-	/itemId:guid! userId:guid? limit:int? fields:ItemFields, enableImages:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType,
+POST	/Startup/Complete	FirstTimeSetupOrElevated	-	-	
+GET	/Startup/Configuration	FirstTimeSetupOrElevated	-	-	
+POST	/Startup/Configuration	FirstTimeSetupOrElevated	-	json	
+GET	/Startup/FirstUser	FirstTimeSetupOrElevated	-	-	
+POST	/Startup/RemoteAccess	FirstTimeSetupOrElevated	-	json	
+GET	/Startup/User	FirstTimeSetupOrElevated	-	-	
+POST	/Startup/User	FirstTimeSetupOrElevated	-	json	
+GET	/Studios	default	account	-	startIndex:int? limit:int? searchTerm:string? parentId:guid? fields:ItemFields, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, isFavorite:bool? enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, userId:guid? nameStartsWithOrGreater:string? nameStartsWith:string? nameLessThan:string? enableImages:bool? enableTotalRecordCount:bool
+GET	/Studios/{name}	default	account	-	/name:string! userId:guid?
+GET	/Studios/{name}/Images/{imageType}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+HEAD	/Studios/{name}/Images/{imageType}	-	-	-	/name:string! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+GET	/Studios/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+HEAD	/Studios/{name}/Images/{imageType}/{imageIndex}	-	-	-	/name:string! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+POST	/SyncPlay/Buffering	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/Join	SyncPlayHasAccess SyncPlayJoinGroup	-	json	
+POST	/SyncPlay/Leave	SyncPlayHasAccess SyncPlayIsInGroup	-	-	
+GET	/SyncPlay/List	SyncPlayHasAccess SyncPlayJoinGroup	-	-	
+POST	/SyncPlay/MovePlaylistItem	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/New	SyncPlayHasAccess SyncPlayCreateGroup	-	json	
+POST	/SyncPlay/NextItem	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/Pause	SyncPlayHasAccess SyncPlayIsInGroup	-	-	
+POST	/SyncPlay/Ping	SyncPlayHasAccess	-	json	
+POST	/SyncPlay/PreviousItem	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/Queue	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/Ready	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/RemoveFromPlaylist	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/Seek	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/SetIgnoreWait	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/SetNewQueue	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/SetPlaylistItem	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/SetRepeatMode	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/SetShuffleMode	SyncPlayHasAccess SyncPlayIsInGroup	-	json	
+POST	/SyncPlay/Stop	SyncPlayHasAccess SyncPlayIsInGroup	-	-	
+POST	/SyncPlay/Unpause	SyncPlayHasAccess SyncPlayIsInGroup	-	-	
+GET	/SyncPlay/{id:guid}	SyncPlayHasAccess SyncPlayJoinGroup	-	-	/id:guid
+GET	/System/ActivityLog/Entries	RequiresElevation	-	-	startIndex:int? limit:int? minDate:date? maxDate:date? hasUserId:bool? name:string? overview:string? shortOverview:string? type:string? itemId:guid? username:string? severity:LogLevel? sortBy:ActivityLogSortBy*? sortOrder:SortOrder*?
+GET	/System/Configuration	default	-	-	
+POST	/System/Configuration	default RequiresElevation	-	json	
+POST	/System/Configuration/Branding	default RequiresElevation	-	json	
+GET	/System/Configuration/MetadataOptions/Default	default RequiresElevation	-	-	
+GET	/System/Configuration/{key}	default	-	-	/key:string!
+POST	/System/Configuration/{key}	default RequiresElevation	-	json	/key:string!
+GET	/System/Endpoint	default	-	-	
+GET	/System/Info	FirstTimeSetupOrIgnoreParentalControl	-	-	
+GET	/System/Info/Public	-	-	-	
+GET	/System/Info/Storage	RequiresElevation	-	-	
+GET	/System/Logs	RequiresElevation	-	-	
+GET	/System/Logs/Log	RequiresElevation	-	-	name:string!
+GET	/System/Ping	-	-	-	
+POST	/System/Ping	-	-	-	
+POST	/System/Restart	LocalAccessOrRequiresElevation	-	-	
+POST	/System/Shutdown	RequiresElevation	-	-	
+GET	/Trailers	default	account	-	userId:guid? maxOfficialRating:string? hasThemeSong:bool? hasThemeVideo:bool? hasSubtitles:bool? hasSpecialFeature:bool? hasTrailer:bool? adjacentTo:guid? parentIndexNumber:int? hasParentalRating:bool? isHd:bool? is4K:bool? locationTypes:LocationType, excludeLocationTypes:LocationType, isMissing:bool? isUnaired:bool? minCommunityRating:double? minCriticRating:double? minPremiereDate:date? minDateLastSaved:date? minDateLastSavedForUser:date? maxPremiereDate:date? hasOverview:bool? hasImdbId:bool? hasTmdbId:bool? hasTvdbId:bool? isMovie:bool? isSeries:bool? isNews:bool? isKids:bool? isSports:bool? excludeItemIds:guid, startIndex:int? limit:int? recursive:bool? searchTerm:string? sortOrder:SortOrder, parentId:guid? fields:ItemFields, excludeItemTypes:BaseItemKind, filters:ItemFilter, isFavorite:bool? mediaTypes:MediaType, imageTypes:ImageType, sortBy:ItemSortBy, isPlayed:bool? genres:string| officialRatings:string| tags:string| years:int, enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, person:string? personIds:guid, personTypes:string, studios:string, artists:string, excludeArtistIds:guid, artistIds:guid, albumArtistIds:guid, contributingArtistIds:guid, albums:string, albumIds:guid, ids:guid, videoTypes:VideoType, minOfficialRating:string? isLocked:bool? isPlaceHolder:bool? hasOfficialRating:bool? collapseBoxSetItems:bool? minWidth:int? minHeight:int? maxWidth:int? maxHeight:int? is3D:bool? seriesStatus:SeriesStatus, nameStartsWithOrGreater:string? nameStartsWith:string? nameLessThan:string? studioIds:guid, genreIds:guid, audioLanguages:string, subtitleLanguages:string, enableTotalRecordCount:bool enableImages:bool?
+GET	/Trailers/{itemId}/Similar	default	account	-	/itemId:guid! excludeArtistIds:guid, userId:guid? limit:int? fields:ItemFields,
+DELETE	/UserFavoriteItems/{itemId}	default	account	-	userId:guid? /itemId:guid!
+POST	/UserFavoriteItems/{itemId}	default	account	-	userId:guid? /itemId:guid!
+DELETE	/UserImage	default	-	-	userId:guid?
+GET	/UserImage	-	-	-	userId:guid? tag:string? format:ImageFormat?
+HEAD	/UserImage	-	-	-	userId:guid? tag:string? format:ImageFormat?
+POST	/UserImage	default	-	-	userId:guid?
+GET	/UserItems/Resume	default	account	-	userId:guid? startIndex:int? limit:int? searchTerm:string? parentId:guid? fields:ItemFields, mediaTypes:MediaType, enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, enableTotalRecordCount:bool enableImages:bool? excludeActiveSessions:bool
+DELETE	/UserItems/{itemId}/Rating	default	account	-	userId:guid? /itemId:guid!
+POST	/UserItems/{itemId}/Rating	default	account	-	userId:guid? /itemId:guid! likes:bool?
+GET	/UserItems/{itemId}/UserData	default	account	-	userId:guid? /itemId:guid!
+POST	/UserItems/{itemId}/UserData	default	account	json	userId:guid? /itemId:guid!
+DELETE	/UserPlayedItems/{itemId}	default	account	-	userId:guid? /itemId:guid!
+POST	/UserPlayedItems/{itemId}	default	account	-	userId:guid? /itemId:guid! datePlayed:legacydate?
+GET	/UserViews	default	account	-	userId:guid? includeExternalContent:bool? presetViews:CollectionType, includeHidden:bool
+GET	/UserViews/GroupingOptions	default	account	-	userId:guid?
+GET	/Users	default	-	-	isHidden:bool? isDisabled:bool?
+POST	/Users	default	-	json	userId:guid?
+POST	/Users/AuthenticateByName	-	-	json	
+POST	/Users/AuthenticateWithQuickConnect	-	-	json	
+POST	/Users/Configuration	default	-	json	userId:guid?
+POST	/Users/ForgotPassword	-	-	json	
+POST	/Users/ForgotPassword/Pin	-	-	json	
+GET	/Users/Me	default	-	-	
+POST	/Users/New	RequiresElevation	-	json	
+POST	/Users/Password	default	-	json	userId:guid?
+GET	/Users/Public	-	-	-	
+DELETE	/Users/{userId}	RequiresElevation	-	-	/userId:guid!
+GET	/Users/{userId}	IgnoreParentalControl	-	-	/userId:guid!
+POST	/Users/{userId}	default	-	json	/userId:guid!
+POST	/Users/{userId}/Authenticate	-	-	-	/userId:guid! pw:string!
+POST	/Users/{userId}/Configuration	default	-	json	/userId:guid!
+DELETE	/Users/{userId}/FavoriteItems/{itemId}	default	account	-	/userId:guid! /itemId:guid!
+POST	/Users/{userId}/FavoriteItems/{itemId}	default	account	-	/userId:guid! /itemId:guid!
+GET	/Users/{userId}/GroupingOptions	default	account	-	/userId:guid!
+DELETE	/Users/{userId}/Images/{imageType}	default	-	-	/userId:guid! /imageType:ImageType! index:int?
+GET	/Users/{userId}/Images/{imageType}	-	-	-	/userId:guid! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+HEAD	/Users/{userId}/Images/{imageType}	-	-	-	/userId:guid! /imageType:ImageType! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string? imageIndex:int?
+POST	/Users/{userId}/Images/{imageType}	default	-	-	/userId:guid! /imageType:ImageType!
+GET	/Users/{userId}/Images/{imageType}/{imageIndex}	-	-	-	/userId:guid! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+HEAD	/Users/{userId}/Images/{imageType}/{imageIndex}	-	-	-	/userId:guid! /imageType:ImageType! /imageIndex:int! tag:string? format:ImageFormat? maxWidth:int? maxHeight:int? percentPlayed:double? unplayedCount:int? width:int? height:int? quality:int? fillWidth:int? fillHeight:int? blur:int? backgroundColor:string? foregroundLayer:string?
+DELETE	/Users/{userId}/Images/{imageType}/{index}	default	-	-	/userId:guid! /imageType:ImageType! /index:int
+POST	/Users/{userId}/Images/{imageType}/{index}	default	-	-	/userId:guid! /imageType:ImageType! /index:int
+GET	/Users/{userId}/Items	default	account	-	/userId:guid maxOfficialRating:string? hasThemeSong:bool? hasThemeVideo:bool? hasSubtitles:bool? hasSpecialFeature:bool? hasTrailer:bool? adjacentTo:guid? parentIndexNumber:int? hasParentalRating:bool? isHd:bool? is4K:bool? locationTypes:LocationType, excludeLocationTypes:LocationType, isMissing:bool? isUnaired:bool? minCommunityRating:double? minCriticRating:double? minPremiereDate:date? minDateLastSaved:date? minDateLastSavedForUser:date? maxPremiereDate:date? hasOverview:bool? hasImdbId:bool? hasTmdbId:bool? hasTvdbId:bool? isMovie:bool? isSeries:bool? isNews:bool? isKids:bool? isSports:bool? excludeItemIds:guid, startIndex:int? limit:int? recursive:bool? searchTerm:string? sortOrder:SortOrder, parentId:guid? fields:ItemFields, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, filters:ItemFilter, isFavorite:bool? mediaTypes:MediaType, imageTypes:ImageType, sortBy:ItemSortBy, isPlayed:bool? genres:string| officialRatings:string| tags:string| years:int, enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, person:string? personIds:guid, personTypes:string, studios:string| artists:string| excludeArtistIds:guid, artistIds:guid, albumArtistIds:guid, contributingArtistIds:guid, albums:string| albumIds:guid, ids:guid, videoTypes:VideoType, minOfficialRating:string? isLocked:bool? isPlaceHolder:bool? hasOfficialRating:bool? collapseBoxSetItems:bool? minWidth:int? minHeight:int? maxWidth:int? maxHeight:int? is3D:bool? seriesStatus:SeriesStatus, nameStartsWithOrGreater:string? nameStartsWith:string? nameLessThan:string? studioIds:guid, genreIds:guid, enableTotalRecordCount:bool enableImages:bool?
+GET	/Users/{userId}/Items/Latest	default	account	-	/userId:guid! parentId:guid? fields:ItemFields, includeItemTypes:BaseItemKind, isPlayed:bool? enableImages:bool? imageTypeLimit:int? enableImageTypes:ImageType, enableUserData:bool? limit:int groupItems:bool
+GET	/Users/{userId}/Items/Resume	default	account	-	/userId:guid! startIndex:int? limit:int? searchTerm:string? parentId:guid? fields:ItemFields, mediaTypes:MediaType, enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, enableTotalRecordCount:bool enableImages:bool? excludeActiveSessions:bool
+GET	/Users/{userId}/Items/Root	default	account	-	/userId:guid!
+GET	/Users/{userId}/Items/{itemId}	default	account	-	/userId:guid! /itemId:guid!
+GET	/Users/{userId}/Items/{itemId}/Intros	default	account	-	/userId:guid! /itemId:guid!
+GET	/Users/{userId}/Items/{itemId}/LocalTrailers	default	account	-	/userId:guid! /itemId:guid!
+DELETE	/Users/{userId}/Items/{itemId}/Rating	default	account	-	/userId:guid! /itemId:guid!
+POST	/Users/{userId}/Items/{itemId}/Rating	default	account	-	/userId:guid! /itemId:guid! likes:bool?
+GET	/Users/{userId}/Items/{itemId}/SpecialFeatures	default	account	-	/userId:guid! /itemId:guid!
+GET	/Users/{userId}/Items/{itemId}/UserData	default	account	-	/userId:guid! /itemId:guid!
+POST	/Users/{userId}/Items/{itemId}/UserData	default	account	json	/userId:guid! /itemId:guid!
+POST	/Users/{userId}/Password	default	-	json	/userId:guid!
+DELETE	/Users/{userId}/PlayedItems/{itemId}	default	account	-	/userId:guid! /itemId:guid!
+POST	/Users/{userId}/PlayedItems/{itemId}	default	account	-	/userId:guid! /itemId:guid! datePlayed:legacydate?
+DELETE	/Users/{userId}/PlayingItems/{itemId}	default	-	-	/userId:guid! /itemId:guid! mediaSourceId:string? nextMediaType:string? positionTicks:long? liveStreamId:string? playSessionId:string?
+POST	/Users/{userId}/PlayingItems/{itemId}	default	-	-	/userId:guid! /itemId:guid! mediaSourceId:string? audioStreamIndex:int? subtitleStreamIndex:int? playMethod:PlayMethod? liveStreamId:string? playSessionId:string? canSeek:bool
+POST	/Users/{userId}/PlayingItems/{itemId}/Progress	default	-	-	/userId:guid! /itemId:guid! mediaSourceId:string? positionTicks:long? audioStreamIndex:int? subtitleStreamIndex:int? volumeLevel:int? playMethod:PlayMethod? liveStreamId:string? playSessionId:string? repeatMode:RepeatMode? isPaused:bool isMuted:bool
+POST	/Users/{userId}/Policy	RequiresElevation	-	json	/userId:guid!
+GET	/Users/{userId}/Suggestions	default	account	-	/userId:guid! mediaType:MediaType, type:BaseItemKind, startIndex:int? limit:int? enableTotalRecordCount:bool
+GET	/Users/{userId}/Views	default	account	-	/userId:guid! includeExternalContent:bool? presetViews:CollectionType, includeHidden:bool
+DELETE	/Videos/ActiveEncodings	default	-	-	deviceId:string! playSessionId:string!
+POST	/Videos/MergeVersions	RequiresElevation	-	-	ids:guid,!
+GET	/Videos/{itemId}/AdditionalParts	default	account	-	/itemId:guid! userId:guid?
+DELETE	/Videos/{itemId}/AlternateSources	RequiresElevation	-	-	/itemId:guid!
+POST	/Videos/{itemId}/Subtitles	SubtitleManagement	-	json	/itemId:guid!
+DELETE	/Videos/{itemId}/Subtitles/{index}	RequiresElevation	-	-	/itemId:guid! /index:int!
+GET	/Videos/{itemId}/Trickplay/{width}/tiles.m3u8	default	-	-	/itemId:guid! /width:int! mediaSourceId:guid?
+GET	/Videos/{itemId}/Trickplay/{width}/{index}.jpg	default	-	-	/itemId:guid! /width:int! /index:int! mediaSourceId:guid?
+GET	/Videos/{itemId}/hls/{playlistId}/stream.m3u8	default	-	-	/itemId:string! /playlistId:string!
+GET	/Videos/{itemId}/hls/{playlistId}/{segmentId}.{segmentContainer}	-	-	-	/itemId:string! /playlistId:string! /segmentId:string! /segmentContainer:string!
+GET	/Videos/{itemId}/hls1/{playlistId}/{segmentId}.{container}	default	-	-	/itemId:guid! /playlistId:string! /segmentId:int! /container:string!~container runtimeTicks:long! actualSegmentLengthTicks:long! static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? maxWidth:int? maxHeight:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAudioVbrEncoding:bool alwaysBurnInSubtitleWhenTranscoding:bool
+GET	/Videos/{itemId}/live.m3u8	default	-	-	/itemId:guid! container:string?~container static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary maxWidth:int? maxHeight:int? enableSubtitlesInManifest:bool? enableAudioVbrEncoding:bool alwaysBurnInSubtitleWhenTranscoding:bool
+GET	/Videos/{itemId}/main.m3u8	default	-	-	/itemId:guid! static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? maxWidth:int? maxHeight:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAudioVbrEncoding:bool alwaysBurnInSubtitleWhenTranscoding:bool
+GET	/Videos/{itemId}/master.m3u8	default	-	-	/itemId:guid! static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string! deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? maxWidth:int? maxHeight:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAdaptiveBitrateStreaming:bool enableTrickplay:bool enableAudioVbrEncoding:bool alwaysBurnInSubtitleWhenTranscoding:bool
+HEAD	/Videos/{itemId}/master.m3u8	default	-	-	/itemId:guid! static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string! deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? maxWidth:int? maxHeight:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAdaptiveBitrateStreaming:bool enableTrickplay:bool enableAudioVbrEncoding:bool alwaysBurnInSubtitleWhenTranscoding:bool
+GET	/Videos/{itemId}/stream	-	-	-	/itemId:guid! container:string?~container static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? maxWidth:int? maxHeight:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAudioVbrEncoding:bool
+HEAD	/Videos/{itemId}/stream	-	-	-	/itemId:guid! container:string?~container static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? maxWidth:int? maxHeight:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAudioVbrEncoding:bool
+GET	/Videos/{itemId}/stream.{container}	-	-	-	/itemId:guid! /container:string!~container static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? maxWidth:int? maxHeight:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAudioVbrEncoding:bool
+HEAD	/Videos/{itemId}/stream.{container}	-	-	-	/itemId:guid! /container:string!~container static:bool? params:string? tag:string? deviceProfileId:string? playSessionId:string? segmentContainer:string?~container segmentLength:int? minSegments:int? mediaSourceId:string? deviceId:string? audioCodec:string?~container enableAutoStreamCopy:bool? allowVideoStreamCopy:bool? allowAudioStreamCopy:bool? audioSampleRate:int? maxAudioBitDepth:int? audioBitRate:int? audioChannels:int? maxAudioChannels:int? profile:string? level:string?~level framerate:float? maxFramerate:float? copyTimestamps:bool? startTimeTicks:long? width:int? height:int? maxWidth:int? maxHeight:int? videoBitRate:int? subtitleStreamIndex:int? subtitleMethod:SubtitleDeliveryMethod? maxRefFrames:int? maxVideoBitDepth:int? requireAvc:bool? deInterlace:bool? requireNonAnamorphic:bool? transcodingMaxAudioChannels:int? cpuCoreLimit:int? liveStreamId:string? enableMpegtsM2TsMode:bool? videoCodec:string?~container subtitleCodec:string?~container transcodeReasons:string? audioStreamIndex:int? videoStreamIndex:int? context:EncodingContext? streamOptions:dictionary enableAudioVbrEncoding:bool
+GET	/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/subtitles.m3u8	default	-	-	/itemId:guid! /index:int! /mediaSourceId:string! segmentLength:int!
+GET	/Videos/{routeItemId}/{routeMediaSourceId}/Subtitles/{routeIndex}/Stream.{routeFormat}	-	-	-	/routeItemId:guid! /routeMediaSourceId:string! /routeIndex:int! /routeFormat:string! itemId:guid? mediaSourceId:string? index:int? format:string? endPositionTicks:long? copyTimestamps:bool addVttTimeMap:bool startPositionTicks:long
+GET	/Videos/{routeItemId}/{routeMediaSourceId}/Subtitles/{routeIndex}/{routeStartPositionTicks}/Stream.{routeFormat}	-	-	-	/routeItemId:guid! /routeMediaSourceId:string! /routeIndex:int! /routeStartPositionTicks:long! /routeFormat:string! itemId:guid? mediaSourceId:string? index:int? startPositionTicks:long? format:string? endPositionTicks:long? copyTimestamps:bool addVttTimeMap:bool
+GET	/Videos/{videoId}/{mediaSourceId}/Attachments/{index}	-	-	-	/videoId:guid! /mediaSourceId:string! /index:int!
+GET	/Years	default	account	-	startIndex:int? limit:int? sortOrder:SortOrder, parentId:guid? fields:ItemFields, excludeItemTypes:BaseItemKind, includeItemTypes:BaseItemKind, mediaTypes:MediaType, sortBy:ItemSortBy, enableUserData:bool? imageTypeLimit:int? enableImageTypes:ImageType, userId:guid? recursive:bool enableImages:bool?
+GET	/Years/{year}	default	account	-	/year:int! userId:guid?
+GET	/web/ConfigurationPage	-	-	-	name:string?
+GET	/web/ConfigurationPages	RequiresElevation	-	-	enableInMainMenu:bool?

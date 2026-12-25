@@ -4,7 +4,6 @@ use axum::{
     extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
-    routing::get,
 };
 use serde_json::{Value, json};
 use std::{
@@ -20,7 +19,7 @@ static EXTRACTORS: Semaphore = Semaphore::const_new(2);
 pub fn routes() -> Router<App> {
     Router::new().route(
         "/Videos/{videoId}/{mediaSourceId}/Attachments/{index}",
-        get(download),
+        crate::stream::get_only(download),
     )
 }
 
@@ -68,18 +67,20 @@ async fn download(
     let id = video.replace('-', "").to_ascii_lowercase();
     match attachment(app.clone(), video, source.clone(), index).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
-            let known: Option<String> = sqlx::query_scalar("SELECT kind FROM entries WHERE id=?")
-                .bind(id)
-                .fetch_optional(&app.db)
+            let media: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM items WHERE id=?)")
+                .bind(&id)
+                .fetch_one(&app.db)
                 .await
                 .map_err(ApiError::from)?;
-            Err(match known.as_deref() {
-                Some("Series" | "Season") => crate::exception(StatusCode::BAD_REQUEST),
-                Some(_) => crate::not_found(format!(
+            Err(if media {
+                crate::not_found(format!(
                     "MediaSource {} has no attachment with stream index {index}",
                     source.replace('-', "")
-                )),
-                None => ApiError(StatusCode::NOT_FOUND).into(),
+                ))
+            } else if crate::artwork::owner_name(&app, &id).await?.is_some() {
+                crate::exception(StatusCode::BAD_REQUEST)
+            } else {
+                ApiError(StatusCode::NOT_FOUND).into()
             })
         }
         result => Ok(result?),
@@ -89,16 +90,17 @@ async fn download(
 async fn attachment(app: App, video: String, source: String, index: i32) -> ApiResult<Response> {
     let missing = || ApiError(StatusCode::NOT_FOUND);
     let id = Uuid::parse_str(&video).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
-    if Uuid::parse_str(&source).ok() != Some(id) || !(0..128).contains(&index) {
+    if !(0..128).contains(&index) {
         return Err(missing());
     }
+    let id = crate::versions::resolve(&app, &id.simple().to_string(), Some(&source)).await?;
     let (path, size, modified, bytes): (String, i64, i64, i64) = sqlx::query_as(
         "SELECT items.path, size, mtime_ns, value->>'Size'
          FROM items, json_each(items.streams)
          WHERE items.id=? AND kind='Movie' AND container IN ('mkv','webm')
          AND value->>'Type'='Attachment' AND value->>'Index'=?",
     )
-    .bind(id.simple().to_string())
+    .bind(id)
     .bind(index)
     .fetch_optional(&app.db)
     .await?

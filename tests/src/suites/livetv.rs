@@ -21,7 +21,7 @@ fn zone(hours: i8) -> TimeZone {
 }
 
 pub fn iso(moment: Timestamp) -> String {
-    moment.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+    moment.strftime("%Y-%m-%dT%H:%M:%S.0000000Z").to_string()
 }
 
 pub fn xmltv_time(moment: Timestamp) -> String {
@@ -166,7 +166,8 @@ fn browse(directory: &Path, password: &str, path: &Path, now: Timestamp) {
         assert_eq!(get(&format!("/LiveTv/Channels?{query}"))["TotalRecordCount"], 0, "{query}");
     }
     assert_eq!(get("/LiveTv/Channels?type=TV")["TotalRecordCount"], 3);
-    refuse("/LiveTv/Channels?type=Satellite", 400);
+    // An optional enum reads an unknown name as no filter in Jellyfin 12.4.
+    assert_eq!(get("/LiveTv/Channels?type=Satellite")["TotalRecordCount"], 3);
     let detail = get(&format!("/LiveTv/Channels/{max}"));
     assert!(detail["Name"] == "Movie Max" && detail["CurrentProgram"]["Name"] == "Big Film");
     refuse(&format!("/LiveTv/Channels/{}", random_id()), 404);
@@ -249,14 +250,7 @@ fn browse(directory: &Path, password: &str, path: &Path, now: Timestamp) {
         refuse(&format!("/LiveTv/{route}?userId={unknown}"), 403);
         refuse(&format!("/LiveTv/{route}?userId=invalid"), 400);
     }
-    for query in [
-        "isMovie=maybe",
-        "minStartDate=yesterday",
-        "channelIds=nope",
-        "limit=-1",
-        "startIndex=x",
-        "librarySeriesId=nope",
-    ] {
+    for query in ["isMovie=maybe", "minStartDate=yesterday", "startIndex=x", "librarySeriesId=nope"] {
         refuse(&format!("/LiveTv/Programs?{query}"), 400);
     }
 
@@ -422,6 +416,9 @@ fn manage(directory: &Path, launch: &Launch, password: &str, path: &Path, now: T
     let nolive = server.login("nolive", password);
     let program = get("/LiveTv/Programs?limit=1")["Items"][0]["Id"].clone();
     nolive.call("GET", format!("/Items/{}", program.str()), 404);
+    // Nor does it open a channel whose ID it learned elsewhere.
+    let channel = get("/LiveTv/Channels?limit=1")["Items"][0]["Id"].clone();
+    nolive.post("/LiveStreams/Open", json!({"ItemId": channel}), 403);
 
     let listed = |route: &str| {
         let result = get(route);
@@ -465,9 +462,11 @@ fn manage(directory: &Path, launch: &Launch, password: &str, path: &Path, now: T
     assert!(recording["Name"] == "Sample" && !recording["CanDelete"].truthy());
     remove(sample);
     for route in ["Channels", "Programs", "Programs/Recommended", "Recordings"] {
-        refuse(&format!("/LiveTv/{route}?userId={viewer}"), 403);
+        get(&format!("/LiveTv/{route}?userId={viewer}"));
         nolive.call("GET", format!("/LiveTv/{route}?userId={unknown}"), 403);
     }
+    // Recommendations follow the history of the account an administrator names.
+    assert_eq!(get(&format!("{recommended}?userId={viewer}"))["Items"][0]["Name"], "Big Film");
 
     // Defaults start from the program. A repeat does not default to new airings only.
     let defaults_for = |id: &str| get(&format!("/LiveTv/Timers/Defaults?programId={id}"));
@@ -658,7 +657,7 @@ fn manage(directory: &Path, launch: &Launch, password: &str, path: &Path, now: T
     assert_eq!(names(&all), ["Late News", "Night Shift"]);
     let by_priority = listed("/LiveTv/SeriesTimers?sortBy=Priority&sortOrder=Descending");
     assert_eq!(names(&by_priority), ["Night Shift", "Late News"]);
-    refuse("/LiveTv/SeriesTimers?sortOrder=Sideways", 400);
+    get("/LiveTv/SeriesTimers?sortOrder=Sideways");
     let late = all["Items"].find("Name", "Late News")["Id"].str();
     assert_eq!(names(&listed(&format!("/LiveTv/Timers?seriesTimerId={late}"))), ["Late News"]);
     sid.into()

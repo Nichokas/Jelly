@@ -42,8 +42,9 @@ async fn create(
         version: String::new(),
     };
     let opened = grant(&mut tx, &user.id, &client, None).await?;
-    sqlx::query("INSERT INTO app_keys(session_id) VALUES (?)")
+    sqlx::query("INSERT INTO app_keys(session_id,token) VALUES (?,?)")
         .bind(&opened.session_id)
+        .bind(&opened.token)
         .execute(&mut *tx)
         .await?;
     sqlx::query("UPDATE sessions SET expires_at=253402300799 WHERE id=?")
@@ -64,10 +65,11 @@ async fn create(
 
 async fn list(_: Admin, State(app): State<App>) -> ApiResult<Json<Value>> {
     let rows:Vec<(i64,String,String,String,String,String)>=sqlx::query_as(
-        "SELECT k.id,s.id,s.client,s.user_id,datetime(k.created,'unixepoch'),datetime(s.last_activity,'unixepoch')
+        "SELECT k.id,coalesce(k.token,s.id),s.client,s.user_id,datetime(k.created,'unixepoch'),datetime(s.last_activity,'unixepoch')
          FROM app_keys k JOIN sessions s ON s.id=k.session_id ORDER BY k.id"
     ).fetch_all(&app.db).await?;
-    // Only the digest is stored. The public session id doubles as a revocation handle.
+    // Clients such as Seerr create a key and read it here. Keys from before Jelly kept the token
+    // show the session id, which still revokes them.
     let items:Vec<_>=rows.into_iter().map(|(id,session,name,user,created,active)|json!({
         "Id":id,"AccessToken":session,"AppName":name,"UserId":user,"IsActive":true,
         "DateCreated":created.replace(' ',"T")+"Z","DateLastActivity":active.replace(' ',"T")+"Z"
@@ -82,17 +84,18 @@ async fn revoke(
     State(app): State<App>,
     Path(key): Path<String>,
 ) -> ApiResult<StatusCode> {
-    let session: String = sqlx::query_scalar(
+    let session: Option<String> = sqlx::query_scalar(
         "DELETE FROM sessions WHERE id IN (SELECT session_id FROM app_keys)
          AND (id=? OR token_hash=?) RETURNING id",
     )
     .bind(&key)
     .bind(Sha256::digest(key.as_bytes()).to_vec())
     .fetch_optional(&app.db)
-    .await?
-    .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    app.auth_cache.invalidate();
-    app.sessions.revoke(&session);
-    crate::syncplay::session_ended(&app, &session).await;
+    .await?;
+    if let Some(session) = session {
+        app.auth_cache.invalidate();
+        app.sessions.revoke(&session);
+        crate::syncplay::session_ended(&app, &session).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }

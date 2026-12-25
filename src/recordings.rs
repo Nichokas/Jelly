@@ -54,8 +54,6 @@ fn folder_id(key: &str) -> String {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct Filter {
-    #[serde(alias = "UserId")]
-    user_id: Option<String>,
     #[serde(alias = "StartIndex")]
     start_index: u32,
     #[serde(alias = "Limit")]
@@ -89,15 +87,6 @@ fn same_id(a: &str, b: &str) -> bool {
 }
 
 impl Filter {
-    fn check_user(&self, user: &User) -> ApiResult<()> {
-        if let Some(id) = &self.user_id
-            && !same_id(id, &user.id)
-        {
-            return Err(MISSING);
-        }
-        Ok(())
-    }
-
     fn matches_dvr(&self, r: &Dvr) -> bool {
         let in_progress = r.status == "InProgress";
         self.status
@@ -187,7 +176,7 @@ struct Dvr {
 }
 
 fn iso(seconds: i64) -> String {
-    crate::dates::zulu(crate::dates::from_seconds(seconds), 0)
+    crate::catalog::dto::date(crate::dates::utc(crate::dates::from_seconds(seconds)))
 }
 
 fn stream_url(id: &str) -> String {
@@ -418,7 +407,7 @@ async fn list(
     Extension(user): Extension<User>,
     Query(q): Query<Filter>,
 ) -> ApiResult<Json<Value>> {
-    let viewer = crate::livetv::viewer(&app, &user, q.user_id.as_deref()).await?;
+    let viewer = (!user.unknown).then_some(&user);
     let mut items: Vec<Value> = dvr_recordings(&app)
         .await?
         .iter()
@@ -436,30 +425,19 @@ async fn list(
     let items: Vec<_> = items
         .into_iter()
         .skip(q.start_index as usize)
-        .take(q.limit.unwrap_or(500).min(500) as usize)
+        .take(q.limit.unwrap_or(u32::MAX) as usize)
         .collect();
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":total,"StartIndex":q.start_index}),
     ))
 }
 
-async fn empty(
-    Extension(user): Extension<User>,
-    Query(q): Query<Filter>,
-) -> ApiResult<Json<Value>> {
-    q.check_user(&user)?;
-    Ok(Json(
-        json!({"Items":[],"TotalRecordCount":0,"StartIndex":0}),
-    ))
+async fn empty() -> Json<Value> {
+    Json(json!({"Items":[],"TotalRecordCount":0,"StartIndex":0}))
 }
 
 /// The recording folders that exist, sorted by name as Jellyfin sorts them.
-async fn folders(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Query(q): Query<Filter>,
-) -> ApiResult<Json<Value>> {
-    q.check_user(&user)?;
+async fn folders(State(app): State<App>) -> ApiResult<Json<Value>> {
     let options = Options::load(&app).await?;
     let candidates = [
         (
@@ -507,9 +485,7 @@ async fn detail(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
-    Query(q): Query<Filter>,
 ) -> ApiResult<Json<Value>> {
-    q.check_user(&user)?;
     if let Some(recording) = dvr_recording(&app, &id).await? {
         return Ok(Json(recording.dto(&app, Some(&user))));
     }
@@ -533,10 +509,15 @@ pub async fn playback_sources(app: &App, user: &User, id: &str) -> ApiResult<Vec
 /// serves what has been written so far.
 async fn play(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<String>,
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    // Jellyfin serves only running recordings here. Jelly also serves the finished ones.
+    if !user.watches_live_tv(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     let (dir, filename, container) = match dvr_recording(&app, &id).await? {
         Some(recording) => (
             (*app.media_dir).try_clone().map_err(|_| UNAVAILABLE)?,

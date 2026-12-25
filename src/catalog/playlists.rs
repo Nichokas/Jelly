@@ -9,7 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{FromRow, SqliteConnection};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use uuid::Uuid;
 
 pub fn routes() -> Router<App> {
@@ -74,7 +74,7 @@ pub(super) const VISIBLE: &str = "SELECT p.*, coalesce(u.can_edit,0) can_edit,
     LEFT JOIN playlist_users u ON p.id=u.playlist_id AND u.user_id=?1
     WHERE (p.owner_id=?1 OR p.is_public OR u.user_id IS NOT NULL)";
 
-pub(super) const FOLDER: &str = "bf79f3055bed4a178d65bcf7439fde81";
+pub(crate) const FOLDER: &str = "bf79f3055bed4a178d65bcf7439fde81";
 
 pub(super) async fn has_visible(app: &App, user: &User) -> ApiResult<bool> {
     if !user.sees_folder(FOLDER) {
@@ -142,23 +142,17 @@ impl Playlist {
     }
 
     async fn share(&self, db: &mut SqliteConnection, share: Share) -> ApiResult<()> {
-        let id = uuid(&share.user_id)?;
-        if self.owner_id == id {
-            return Err(BAD_REQUEST);
-        }
-        let result = sqlx::query(
+        // Clients also list the owner. Jellyfin keeps accounts it does not know, which nobody can use.
+        sqlx::query(
             "INSERT INTO playlist_users(playlist_id,user_id,can_edit)
             SELECT ?,id,? FROM users WHERE id=?
             ON CONFLICT(playlist_id,user_id) DO UPDATE SET can_edit=excluded.can_edit",
         )
         .bind(&self.id)
         .bind(share.can_edit)
-        .bind(id)
+        .bind(uuid(&share.user_id)?)
         .execute(db)
         .await?;
-        if result.rows_affected() == 0 {
-            return Err(NOT_FOUND);
-        }
         Ok(())
     }
 
@@ -199,6 +193,28 @@ impl Playlist {
 struct Entry {
     entry_id: String,
     item_id: String,
+}
+
+impl Entry {
+    /// Jellyfin identifies an entry by its item, so a client may send either id. Jelly gives a
+    /// title that is listed twice two ids, so one of them can be moved or removed.
+    fn is(&self, id: &str) -> bool {
+        self.entry_id == id || self.item_id == id
+    }
+}
+
+/// The files `ids` stand for: an album, artist, genre, show or folder adds what is in it.
+/// Jellyfin skips ids that it does not know.
+async fn expand(app: &App, user: &User, ids: &[String]) -> ApiResult<Vec<String>> {
+    let mut files = Vec::new();
+    for id in ids {
+        match crate::user_data::files(app, user, &uuid(id)?).await {
+            Ok(found) => files.extend(found),
+            Err(ApiError(StatusCode::NOT_FOUND)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(files)
 }
 
 fn replace(previous: Vec<Entry>, ids: Vec<String>) -> ApiResult<Vec<Entry>> {
@@ -263,30 +279,16 @@ struct Options {
     image_types: Vec<String>,
 }
 
-fn check_user(user: &User, requested: Option<&str>) -> ApiResult<()> {
-    if let Some(id) = requested
-        && uuid(id)? != user.id
-    {
-        return Err(FORBIDDEN);
-    }
-    Ok(())
-}
-
 impl FromRequestParts<App> for Options {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _: &App) -> ApiResult<Self> {
-        let user = parts
-            .extensions
-            .get::<User>()
-            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
         let Query(pairs) =
             Query::<Vec<(String, String)>>::try_from_uri(&parts.uri).map_err(|_| BAD_REQUEST)?;
         let mut options = Self::default();
         for (key, value) in pairs {
             let values = || value.split(',').map(|s| s.trim().to_owned());
             match key.to_ascii_lowercase().as_str() {
-                "userid" => check_user(user, Some(&value))?,
                 "name" => options.name = Some(value),
                 "mediatype" => options.media_type = Some(value),
                 "ids" => options.ids.extend(values()),
@@ -341,6 +343,8 @@ async fn create(
             "Name",
         ));
     }
+    let named = body.as_ref().and_then(|Json(dto)| dto.user_id.as_deref());
+    let user = user.acting_for(&app, named).await?;
     Ok(create_playlist(app, user, query, body).await?)
 }
 
@@ -350,9 +354,15 @@ async fn create_playlist(
     query: Options,
     body: Option<Json<Changes>>,
 ) -> ApiResult<Json<Value>> {
+    // A playlist is public unless the body says otherwise, and private without a body.
+    let public = body.is_some();
     let changes = body.map(|Json(dto)| dto).unwrap_or_default();
-    check_user(&user, changes.user_id.as_deref())?;
-    let entries = replace(vec![], changes.ids.unwrap_or(query.ids))?;
+    let ids = if query.ids.is_empty() {
+        changes.ids.unwrap_or_default()
+    } else {
+        query.ids
+    };
+    let entries = replace(vec![], expand(&app, &user, &ids).await?)?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let media_type = match changes.media_type.or(query.media_type) {
         Some(value) => ["Unknown", "Video", "Audio", "Photo", "Book"]
@@ -377,7 +387,7 @@ async fn create_playlist(
         .bind(&user.id)
         .bind(name(&changes.name.or(query.name).ok_or(BAD_REQUEST)?)?)
         .bind(media_type)
-        .bind(changes.is_public.unwrap_or(true))
+        .bind(changes.is_public.unwrap_or(public))
         .execute(&mut *tx)
         .await?;
     let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
@@ -416,14 +426,27 @@ async fn update(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     Json(changes): Json<Changes>,
-) -> ApiResult<StatusCode> {
-    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let access = if changes.users.is_some() || changes.is_public.is_some() {
-        Access::Owner
-    } else {
-        Access::Edit
+) -> Reply<StatusCode> {
+    let ids = match &changes.ids {
+        Some(ids) => Some(expand(&app, &user, ids).await?),
+        None => None,
     };
-    let playlist = Playlist::load(&mut tx, &user, &id, access).await?;
+    let mut tx = app
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(ApiError::from)?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Edit)
+        .await
+        .map_err(missing_playlist)?;
+    // Unlike Jellyfin, only the owner decides who sees the playlist. Clients send the
+    // visibility along with a new name, so one that stays the same is fine.
+    let opens = changes
+        .is_public
+        .is_some_and(|value| value != playlist.is_public);
+    if playlist.owner_id != user.id && (opens || changes.users.is_some()) {
+        return Err(FORBIDDEN.into());
+    }
     sqlx::query(
         "UPDATE playlists SET name=coalesce(?,name),is_public=coalesce(?,is_public) WHERE id=?",
     )
@@ -431,8 +454,9 @@ async fn update(
     .bind(changes.is_public)
     .bind(&playlist.id)
     .execute(&mut *tx)
-    .await?;
-    if let Some(ids) = changes.ids {
+    .await
+    .map_err(ApiError::from)?;
+    if let Some(ids) = ids {
         let entries = replace(playlist.entries(&mut tx).await?, ids)?;
         playlist.save_entries(&mut tx, &entries).await?;
     }
@@ -440,7 +464,8 @@ async fn update(
         sqlx::query("DELETE FROM playlist_users WHERE playlist_id=?")
             .bind(&playlist.id)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(ApiError::from)?;
         for share in shares {
             playlist.share(&mut tx, share).await?;
         }
@@ -455,6 +480,10 @@ pub(super) async fn delete(db: &mut SqliteConnection, user: &User, id: &str) -> 
         .bind(&playlist.id)
         .execute(&mut *db)
         .await?;
+    sqlx::query("DELETE FROM entity_metadata WHERE entity_id=?")
+        .bind(&playlist.id)
+        .execute(&mut *db)
+        .await?;
     sqlx::query("DELETE FROM playlists WHERE id=?")
         .bind(playlist.id)
         .execute(db)
@@ -465,42 +494,30 @@ pub(super) async fn delete(db: &mut SqliteConnection, user: &User, id: &str) -> 
 enum Edit {
     Add(Vec<Entry>, Option<usize>),
     Move(String, usize),
-    Remove(HashSet<String>),
+    Remove(Vec<String>),
 }
 
 impl Edit {
-    async fn apply(self, app: &App, user: &User, id: &str) -> ApiResult<StatusCode> {
-        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-        let playlist = Playlist::load(&mut tx, user, id, Access::Edit).await?;
+    async fn apply(self, app: &App, user: &User, id: &str) -> Reply<StatusCode> {
+        let begin = app.db.begin_with("BEGIN IMMEDIATE").await;
+        let mut tx = begin.map_err(ApiError::from)?;
+        let playlist = Playlist::load(&mut tx, user, id, Access::Edit)
+            .await
+            .map_err(missing_playlist)?;
         let mut entries = playlist.entries(&mut tx).await?;
         match self {
             Edit::Add(new, position) => {
-                let index = position.unwrap_or(entries.len());
-                if new.is_empty() || index > entries.len() {
-                    return Err(BAD_REQUEST);
-                }
+                let index = position.unwrap_or(entries.len()).min(entries.len());
                 entries.splice(index..index, new);
             }
-            Edit::Move(entry_id, index) => {
-                let current = entries
-                    .iter()
-                    .position(|entry| entry.entry_id == entry_id)
-                    .ok_or(NOT_FOUND)?;
-                if index >= entries.len() {
-                    return Err(BAD_REQUEST);
-                }
+            Edit::Move(id, index) => {
+                let Some(current) = entries.iter().position(|entry| entry.is(&id)) else {
+                    return Ok(StatusCode::NO_CONTENT);
+                };
                 let entry = entries.remove(current);
-                entries.insert(index, entry);
+                entries.insert(index.min(entries.len()), entry);
             }
-            Edit::Remove(mut ids) => {
-                if ids.is_empty() {
-                    return Err(BAD_REQUEST);
-                }
-                entries.retain(|entry| !ids.remove(&entry.entry_id));
-                if !ids.is_empty() {
-                    return Err(NOT_FOUND);
-                }
-            }
+            Edit::Remove(ids) => entries.retain(|entry| !ids.iter().any(|id| entry.is(id))),
         }
         playlist.save_entries(&mut tx, &entries).await?;
         tx.commit().await.map_err(ApiError::from)?;
@@ -513,8 +530,9 @@ async fn add(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     query: Options,
-) -> ApiResult<StatusCode> {
-    Edit::Add(replace(vec![], query.ids)?, query.position)
+) -> Reply<StatusCode> {
+    let files = expand(&app, &user, &query.ids).await?;
+    Edit::Add(replace(vec![], files)?, query.position)
         .apply(&app, &user, &id)
         .await
 }
@@ -523,8 +541,8 @@ async fn move_entry(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path((id, entry, index)): Path<(String, String, usize)>,
-) -> ApiResult<StatusCode> {
-    Edit::Move(uuid(&entry)?, index)
+) -> Reply<StatusCode> {
+    Edit::Move(entry.replace('-', "").to_ascii_lowercase(), index)
         .apply(&app, &user, &id)
         .await
 }
@@ -534,13 +552,10 @@ async fn remove(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     query: Options,
-) -> ApiResult<StatusCode> {
-    let ids = query
-        .entry_ids
-        .iter()
-        .map(|id| uuid(id))
-        .collect::<ApiResult<_>>()?;
-    Edit::Remove(ids).apply(&app, &user, &id).await
+) -> Reply<StatusCode> {
+    let ids = query.entry_ids.iter();
+    let ids = ids.map(|id| id.replace('-', "").to_ascii_lowercase());
+    Edit::Remove(ids.collect()).apply(&app, &user, &id).await
 }
 
 async fn users(
@@ -562,18 +577,17 @@ async fn permission(
     Extension(user): Extension<User>,
     Path((id, target)): Path<(String, String)>,
 ) -> Reply<Json<Share>> {
-    let user_id = uuid(&target)?;
-    let access = if user_id == user.id {
-        Access::Read
-    } else {
-        Access::Owner
-    };
+    let mut user_id = uuid(&target)?;
     let mut tx = app.db.begin().await.map_err(ApiError::from)?;
-    let playlist = Playlist::load(&mut tx, &user, &id, access)
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Read)
         .await
         .map_err(missing_playlist)?;
-    let can_edit = if user_id == playlist.owner_id {
+    let can_edit = if playlist.owner_id == user.id {
+        // Whoever the owner asks about, Jellyfin answers with the owner.
+        user_id.clone_from(&user.id);
         true
+    } else if !playlist.can_edit && user_id != user.id {
+        return Err(FORBIDDEN.into());
     } else {
         sqlx::query_scalar("SELECT can_edit FROM playlist_users WHERE playlist_id=? AND user_id=?")
             .bind(playlist.id)
@@ -581,7 +595,7 @@ async fn permission(
             .fetch_optional(&mut *tx)
             .await
             .map_err(ApiError::from)?
-            .ok_or(NOT_FOUND)?
+            .ok_or_else(|| crate::not_found("User permissions not found"))?
     };
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(Share { user_id, can_edit }))
@@ -601,9 +615,8 @@ async fn set_user(
 ) -> ApiResult<StatusCode> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
-    if let Some(can_edit) = update.can_edit {
-        playlist.share(&mut tx, Share { user_id, can_edit }).await?;
-    }
+    let can_edit = update.can_edit.unwrap_or(false);
+    playlist.share(&mut tx, Share { user_id, can_edit }).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -612,18 +625,25 @@ async fn remove_user(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path((id, target)): Path<(String, String)>,
-) -> ApiResult<StatusCode> {
-    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner).await?;
+) -> Reply<StatusCode> {
+    let mut tx = app
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(ApiError::from)?;
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Edit)
+        .await
+        .map_err(missing_playlist)?;
     let result = sqlx::query("DELETE FROM playlist_users WHERE playlist_id=? AND user_id=?")
         .bind(playlist.id)
         .bind(uuid(&target)?)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(ApiError::from)?;
     if result.rows_affected() == 0 {
-        return Err(NOT_FOUND);
+        return Err(crate::not_found("User permissions not found"));
     }
-    tx.commit().await?;
+    tx.commit().await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -655,17 +675,13 @@ pub(super) async fn mix_from_item(
     id: &str,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    let anonymous = super::anonymous(app, user, &query).await?;
-    if !anonymous {
-        check_user(user, query.user_id.as_deref())?;
-    }
     let options = Options {
         start: query.start_index,
         image_type_limit: query.image_type_limit,
         image_types: vec![query.enable_image_types],
         fields: query.fields,
         limit: query.limit,
-        enable_user_data: if anonymous {
+        enable_user_data: if user.unknown {
             Some(false)
         } else {
             query.enable_user_data
@@ -740,7 +756,13 @@ async fn tracks(
         .bind(user.visibility())
         .fetch_all(&mut *tx)
         .await?;
-    super::music::attach(&mut tx, user, rows.iter_mut().map(|row| &mut row.item)).await?;
+    super::music::attach(
+        &mut tx,
+        user,
+        rows.iter_mut().map(|row| &mut row.item),
+        false,
+    )
+    .await?;
     let total = if mix && query.start == 0 && (rows.len() as i64) < limit {
         rows.len() as i64
     } else if mix {
@@ -774,15 +796,18 @@ async fn tracks(
         }
         items.push(dto);
     }
-    for chunk in items.chunks_mut(500) {
-        artwork::attach(app, chunk).await?;
-    }
-    let enable_images = if query.image_type_limit == Some(0) {
-        Some(false)
-    } else {
-        query.enable_images
+    let types = query.image_types.join(",");
+    let images = artwork::ImageOptions {
+        enabled: query.enable_images != Some(false),
+        types: &types,
+        limit: query.image_type_limit.map_or(usize::MAX, |n| n as usize),
     };
-    artwork::apply_image_options(&mut items, enable_images, &query.image_types.join(","));
+    for chunk in items.chunks_mut(500) {
+        artwork::attach_selected(app, chunk, images).await?;
+    }
+    for item in &mut items {
+        super::dto::project(item, &query.fields);
+    }
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start,"TotalRecordCount":total}),
     ))
@@ -795,15 +820,22 @@ struct Summary {
     child_count: i64,
     ticks: i64,
     favorite: bool,
+    created: i64,
 }
 
 impl Summary {
     fn dto(&self, app: &App, user: &User, include_user_data: bool) -> Value {
         let p = &self.playlist;
         let mut dto = json!({"Id":p.id,"Name":p.name,"Type":"Playlist","IsFolder":true,"MediaType":p.media_type,
-            "ServerId":app.server_id,"ParentId":FOLDER,"ChildCount":self.child_count,"RunTimeTicks":self.ticks,
+            "ServerId":app.server_id,"ParentId":FOLDER,"ChannelId":null,"LocationType":"FileSystem",
+            "RecursiveItemCount":self.child_count,"CumulativeRunTimeTicks":self.ticks,"Etag":p.id,
+            "SortName":p.name.to_lowercase(),"ImageBlurHashes":{},"ChildCount":self.child_count,"RunTimeTicks":self.ticks,
             "DisplayPreferencesId":p.id,"ImageTags":{},"BackdropImageTags":[],
             "CanDelete":user.id==p.owner_id,"CanDownload":false,"PlayAccess":"Full"});
+        if let Ok(created) = jiff::Timestamp::from_second(self.created) {
+            dto["DateCreated"] = json!(super::dto::date(crate::dates::utc(created)));
+            dto["DateLastMediaAdded"] = dto["DateCreated"].clone();
+        }
         if include_user_data {
             dto["UserData"] = user_data(&p.id, self.favorite);
         }
@@ -826,7 +858,30 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
         .bind(id.replace('-', "").to_ascii_lowercase())
         .fetch_optional(&app.db)
         .await?;
-    Ok(row.map(|row| Json(row.dto(app, user, true))))
+    let Some(row) = row else { return Ok(None) };
+    let mut item = [row.dto(app, user, true)];
+    crate::providers::attach(app, &mut item).await?;
+    let [item] = item;
+    Ok(Some(Json(item)))
+}
+
+/// Rows of a playlist list with the fields the request asks for.
+async fn rows(app: &App, user: &User, query: &Browse, rows: &[Summary]) -> ApiResult<Vec<Value>> {
+    let mut items: Vec<_> = rows
+        .iter()
+        .skip(query.start_index as usize)
+        .take(query.limit.unwrap_or(u32::MAX) as usize)
+        .map(|row| row.dto(app, user, query.enable_user_data != Some(false)))
+        .collect();
+    if query.fields == "*" || contains(&query.fields, "Genres") {
+        let mut db = app.db.acquire().await?;
+        super::hierarchy::playlist_genres(&mut db, user, &mut items).await?;
+    }
+    artwork::attach_selected(app, &mut items, query.images()).await?;
+    for item in &mut items {
+        super::dto::project(item, &query.fields);
+    }
+    Ok(items)
 }
 
 /// Other playlists the caller can see, ranked by how many media items they share with `id`, or
@@ -867,12 +922,7 @@ pub(super) async fn similar(
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
-    let items: Vec<_> = rows
-        .iter()
-        .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user, query.enable_user_data != Some(false)))
-        .collect();
+    let items = self::rows(app, user, query, &rows).await?;
     Ok(Some(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
     )))
@@ -915,12 +965,12 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
             && (query.media_types.is_empty() || contains(&query.media_types, &p.media_type))
             && !contains(&query.exclude_item_types, "Playlist")
     });
-    let items: Vec<_> = rows
-        .iter()
-        .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user, query.enable_user_data != Some(false)))
-        .collect();
+    let found = super::matching(app, user, query, "Playlist").await?;
+    rows.retain(|row| found.contains(&row.playlist.id));
+    if super::special_order(query) {
+        rows.sort_by_key(|row| found.iter().position(|id| *id == row.playlist.id));
+    }
+    let items = self::rows(app, user, query, &rows).await?;
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
     ))

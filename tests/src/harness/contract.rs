@@ -19,6 +19,8 @@ pub struct Contract {
     operations: BTreeMap<Key, (Regex, Json)>,
     /// Literal routes come first, so `/Items/Counts` wins over `/Items/{itemId}`.
     routes: Vec<Key>,
+    /// Media types that Jellyfin 12.4 sends and the document leaves out, by path.
+    other_types: [(Regex, Vec<&'static str>); 2],
     seen: Mutex<BTreeSet<Key>>,
 }
 
@@ -49,14 +51,25 @@ impl Contract {
             let pattern = parameter.replace_all(&regex::escape(route), "[^/]+").into_owned();
             for (method, operation) in methods.obj() {
                 if operation.get("operationId").is_some() {
-                    let pattern = Regex::new(&format!("^(?:{pattern})$")).unwrap();
+                    let pattern = Regex::new(&format!("(?i)^(?:{pattern})$")).unwrap();
                     operations.insert((method.to_uppercase(), route.clone()), (pattern, operation.clone()));
                 }
             }
         }
         let mut routes: Vec<Key> = operations.keys().cloned().collect();
         routes.sort_by_key(|(_, route)| (route.matches('{').count(), usize::MAX - route.len()));
-        Contract { document, operations, routes, seen: Mutex::default() }
+        // Jellyfin 12.4 names subtitle files by their own types, although its document promises text/*
+        // for them. The document also knows only the audio of the universal route, and not its playlist.
+        let playlist = "application/vnd.apple.mpegurl";
+        let other_types = [
+            (
+                r"(?i)^/Videos/[^/]+/[^/]+/Subtitles/\d+/(\d+/)?[^/]+$",
+                vec!["application/x-subrip", "application/json", playlist],
+            ),
+            (r"(?i)^/Audio/[^/]+/universal$", vec![playlist]),
+        ]
+        .map(|(route, types)| (Regex::new(route).unwrap(), types));
+        Contract { document, operations, routes, other_types, seen: Mutex::default() }
     }
 
     #[cfg(test)]
@@ -90,6 +103,10 @@ impl Contract {
         let declared = operation["responses"].get(&response.status.to_string());
         let declared = declared.ok_or_else(|| format!("undeclared status {}", response.status))?;
         let media_type = response.headers.media_type();
+        if self.other_types.iter().any(|(route, types)| route.is_match(path) && types.contains(&media_type.as_str())) {
+            self.seen().insert(key.clone());
+            return Ok(());
+        }
         let empty = json!({});
         let content = declared.get("content").unwrap_or(&empty).obj();
         let bare = |name: &str| name.split(';').next().unwrap_or("").to_ascii_lowercase();

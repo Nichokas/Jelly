@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use regex::Regex;
+
 use crate::harness::media::fixture;
 use crate::harness::*;
 use crate::json;
@@ -29,10 +31,20 @@ pub fn run(directory: &Path) {
     let play = |data: Json| client.post(&info, data, 200).json();
     let universal = format!("/Audio/{track}/universal");
     let mp3 = format!("{universal}?container=mp3&transcodingContainer=mp3&audioCodec=mp3");
-    let convert = json!({"EnableDirectPlay": false});
-    let ts = play(convert.clone())["MediaSources"][0]["TranscodingUrl"].str().to_string();
+    let convert = json!({"EnableDirectPlay": false, "DeviceProfile": {"TranscodingProfiles": [
+        {"Type": "Video", "Container": "ts", "VideoCodec": "h264", "AudioCodec": "aac", "Protocol": "http"}]}});
+    let session = Regex::new("PlaySessionId=[0-9a-f]+").unwrap();
+    // The conversion on offer, as a URL that must encode.
+    let offered = || {
+        let info = play(convert.clone());
+        let source = info["MediaSources"].only();
+        assert!(source["SupportsDirectPlay"] == false && source["SupportsTranscoding"] == true, "{source}");
+        session.replace_all(source["TranscodingUrl"].str(), "").into_owned() + "&EnableAutoStreamCopy=false"
+    };
+    let ts = offered();
     for (audio, video) in [(false, true), (true, false), (false, false)] {
-        admin.post(format!("/Users/{}/Policy", guest["Id"].str()), json!({AUDIO: audio, VIDEO: video}), 204);
+        let policy = guest["Policy"].merged(json!({AUDIO: audio, VIDEO: video}));
+        admin.post(format!("/Users/{}/Policy", guest["Id"].str()), policy, 204);
         let current = client.get("/Users/Me")["Policy"].clone();
         assert!(current[AUDIO] == audio && current[VIDEO] == video, "{current}");
         let original = client.fetch(format!("/Videos/{film}/stream.mp4"));
@@ -44,19 +56,16 @@ pub fn run(directory: &Path) {
         let direct = play(json!({"EnableTranscoding": false}));
         let direct = direct["MediaSources"].only();
         assert!(direct["SupportsTranscoding"] == video && !direct.has("TranscodingUrl"));
-        let disabled = play(json!({"EnableTranscoding": false, "EnableDirectPlay": false}));
-        assert_eq!(disabled["ErrorCode"], "NoCompatibleStream");
-        // Jellyfin reports the permission for a file played as it is, whatever the profile.
+        // Without a conversion profile there is nothing to offer beside the file itself.
         let profiled = play(json!({"DeviceProfile": {
             "DirectPlayProfiles": [{"Container": "mp4", "Type": "Video"}]}}));
         let profiled = profiled["MediaSources"].only();
-        assert!(profiled["SupportsDirectPlay"] == true && profiled["SupportsTranscoding"] == video);
-        let converted = play(convert.clone());
+        assert!(profiled["SupportsDirectPlay"] == true && profiled["SupportsTranscoding"] == false);
+        // Remuxing is still allowed, so the account gets a URL that must not encode.
+        assert_eq!(offered(), ts);
         if video {
-            assert_eq!(converted["MediaSources"][0]["TranscodingUrl"], ts);
             assert!(!client.fetch(&ts).body.is_empty());
         } else {
-            assert_eq!(converted["ErrorCode"], "NoCompatibleStream");
             client.call("GET", &ts, 403);
         }
         if audio {

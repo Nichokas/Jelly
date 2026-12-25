@@ -79,10 +79,13 @@ fn kotlin(client: &Client, film: &Json, password: &str) {
     };
     let (listed, mp4) = (&film["MediaSources"][0], played("mp4"));
     assert_eq!(film["Container"], "mov,mp4,m4a,3gp,3g2,mj2");
-    assert!(mp4["Container"] == "mp4" && listed["Container"] == "mp4");
+    assert_eq!(mp4["Container"], "mp4");
     for unprofiled in [get(&playback), client.post(&playback, json!({}), 200).json()] {
         assert_eq!(unprofiled["MediaSources"].only()["Container"], film["Container"]);
     }
+    // Finamp names JSON on a GET without a body.
+    let named = client.request("GET", &playback).header("Content-Type", "application/json").expect(200).json();
+    assert_eq!(named["MediaSources"][0]["Id"], film["Id"]);
     assert_eq!(played("mp4,mov")["Container"], "mov");
     for source in [listed, &mp4] {
         for key in [
@@ -144,9 +147,11 @@ fn legacy_routes(client: &Client, movie: &Path, film: &str, series: &str, user: 
     let (status, views) = raw("GET", &format!("{legacy}/Views"));
     assert_eq!((status, &views), (200, &get("/UserViews")));
     assert_eq!(old(&format!("/users/{user}/views")), views);
-    assert_eq!(raw("GET", "/Users/00000000000000000000000000000001/Views").0, 404);
+    assert_eq!(raw("GET", "/Users/00000000000000000000000000000001/Views").0, 403);
     assert_eq!(old(&format!("{legacy}/GroupingOptions")), get("/UserViews/GroupingOptions"));
     assert_eq!(old(&format!("{legacy}/Items/Root")), get("/Items/Root"));
+    // The empty id is the root folder too.
+    assert_eq!(old(&format!("{legacy}/Items/{}", "0".repeat(32))), get("/Items/Root"));
     assert_eq!(old(&format!("{legacy}/Items/Latest?limit=5")), get("/Items/Latest?limit=5"));
     // Each request reshuffles the candidates. Compare the complete sets on this small library.
     let suggested = old(&format!("{legacy}/Suggestions"));
@@ -295,6 +300,15 @@ pub fn run(directory: &Path) {
     assert_eq!(Json::from(root["Items"].col("Name")), ["Movies", "TV Shows", "Playlists"]);
     let filtered = get("/Items?includeItemTypes=Movie");
     assert!(filtered["Items"].truthy() && filtered["Items"].iter().all(|item| item["Type"] == "Movie"));
+
+    // A root folder carries the requested fields like any other item, and an ID finds it in a list.
+    let folder = &root["Items"][0];
+    assert!(["ChildCount", "PlayAccess", "ParentId"].iter().all(|key| !folder.has(key)), "{folder}");
+    let asked = get("/Items?fields=ChildCount,PlayAccess")["Items"][0].clone();
+    assert!(asked["ChildCount"] == 2 && asked["PlayAccess"] == "Full", "{asked}");
+    let folder = asked["Id"].str();
+    let found = get(&format!("/Items?ids={film},{folder}"));
+    assert_eq!(Json::from(found["Items"].col("Id")), [film, folder]);
 
     // D7: the year moves from the series folder name to ProductionYear, as for movies.
     let show = get(&format!("/Items/{series}"));

@@ -35,7 +35,9 @@ pub fn run(directory: &Path, password: &str) {
     // 12.4 negotiates all subtitle tracks, including those not selected.
     // An Embed profile only works for the internal track, even when both are SRT.
     let embed = device("h264", "ts", "Embed", &["srt"]);
-    assert_eq!(play(embed.clone(), 0, false)["ErrorCode"], "NoCompatibleStream");
+    let refused = play(embed.clone(), 0, false)["MediaSources"].only().clone();
+    assert!(refused["SupportsDirectPlay"] == false, "{refused}");
+    assert_eq!(refused["MediaStreams"][0]["DeliveryMethod"], "Encode");
     let (source, track) = selected(embed, 4);
     assert!(source["SupportsDirectPlay"] == true && track["DeliveryMethod"] == "Encode", "{source}");
     assert_eq!(source["MediaStreams"][4]["DeliveryMethod"], "Embed");
@@ -49,7 +51,7 @@ pub fn run(directory: &Path, password: &str) {
         let (source, track) = selected(device("h264", "ts", "External", &[format, "vtt", "srt"]), 0);
         assert!(source["SupportsDirectPlay"] == true && track["DeliveryMethod"] == "External", "{source}");
         let url = track["DeliveryUrl"].str();
-        assert!(url.ends_with(&format!("/0/Stream.{format}")), "{url}");
+        assert!(path_of(url).ends_with(&format!("/0/Stream.{format}")), "{url}");
         let text = call(&client, "GET", url, 200).text().to_string();
         assert!(text.contains("Sidecar"), "{text}");
         assert_eq!(text.starts_with("WEBVTT"), format.ends_with("vtt"), "{format} {text}");
@@ -83,7 +85,7 @@ pub fn run(directory: &Path, password: &str) {
         let link = line.split_once(r#"URI=""#).unwrap().1.split('"').next().unwrap();
         let playlist = join_url(url, link);
         let manifest = fetch_text(&client, &playlist);
-        let cue = manifest.lines().find(|line| line.starts_with("Stream.vtt")).expect("a subtitle segment");
+        let cue = manifest.lines().find(|line| line.starts_with("stream.vtt")).expect("a subtitle segment");
         let segment = join_url(&playlist, cue);
         let subtitles = fetch_text(&client, &segment);
         let map = format!("X-TIMESTAMP-MAP=MPEGTS:{},LOCAL:00:00:00.000", offset as i64 * 90_000);

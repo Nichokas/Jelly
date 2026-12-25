@@ -3,18 +3,18 @@
 //! Both serve the original media file of a library item, looked up by id only.
 //! The path comes from the database and opens through `open_media`, so a
 //! request can never name a file. `Download` adds an attachment disposition
-//! with the file's own name, as Jellyfin does. Both need the account's
-//! `EnableContentDownloading` policy and answer 403 without it, before any
-//! lookup, so a denied account learns nothing about which ids exist.
+//! with the file's own name, as Jellyfin does, and needs the account's
+//! `EnableContentDownloading` policy. Players such as Finamp stream from
+//! `File`, so that one needs only the right to play. Both answer 403 before
+//! any lookup, so a denied account learns nothing about which ids exist.
 
-use super::{mime, open_media, send_file};
+use super::{get_only, mime, open_media, send_file};
 use crate::{ApiError, App, auth::User};
 use axum::{
     Extension, Router,
     extract::{Path, State},
     http::{HeaderMap, Method, StatusCode, header},
     response::Response,
-    routing::get,
 };
 use tokio::task;
 use uuid::Uuid;
@@ -29,11 +29,11 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route(
             "/Items/{itemId}/Download",
-            get(serve).layer(Extension(Disposition::Attachment)),
+            get_only(serve).layer(Extension(Disposition::Attachment)),
         )
         .route(
             "/Items/{itemId}/File",
-            get(serve).layer(Extension(Disposition::Inline)),
+            get_only(serve).layer(Extension(Disposition::Inline)),
         )
 }
 
@@ -45,7 +45,11 @@ async fn serve(
     method: Method,
     headers: HeaderMap,
 ) -> crate::Reply<Response> {
-    if !user.can_download(&app) {
+    let allowed = match disposition {
+        Disposition::Attachment => user.can_download(&app),
+        Disposition::Inline => user.can_play(),
+    };
+    if !allowed {
         return Err(ApiError(StatusCode::FORBIDDEN).into());
     }
     let id = Uuid::parse_str(&id)
@@ -61,7 +65,7 @@ async fn serve(
     let row = match row {
         None => crate::catalog::files::get(&app, &user, &id)
             .await?
-            .filter(|file| file.kind != "PhotoAlbum")
+            .filter(|file| !matches!(file.kind.as_str(), "PhotoAlbum" | "Folder"))
             .map(|file| (file.path.clone(), file.container())),
         row => row,
     };
@@ -101,15 +105,22 @@ async fn serve(
     Ok(response)
 }
 
-/// RFC 6266 value with an ASCII fallback and an RFC 8187 UTF-8 name.
+/// RFC 6266 value with an ASCII fallback, quoted only when it has to be, and an RFC 8187 UTF-8 name.
 fn attachment(name: &str) -> String {
+    let name = &name.replace('"', "");
     let fallback: String = name
         .chars()
         .map(|c| match c {
-            ' '..='~' if c != '"' && c != '\\' => c,
+            ' '..='~' if c != '\\' => c,
             _ => '_',
         })
         .collect();
+    let token = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
+    let fallback = if !fallback.is_empty() && fallback.bytes().all(token) {
+        fallback
+    } else {
+        format!("\"{fallback}\"")
+    };
     let mut encoded = String::new();
     for byte in name.bytes() {
         if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
@@ -118,7 +129,7 @@ fn attachment(name: &str) -> String {
             encoded.push_str(&format!("%{byte:02X}"));
         }
     }
-    format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+    format!("attachment; filename={fallback}; filename*=UTF-8''{encoded}")
 }
 
 #[cfg(test)]
@@ -133,7 +144,7 @@ mod tests {
         );
         assert_eq!(
             attachment("Ça \"va\"\\.flac"),
-            "attachment; filename=\"_a _va__.flac\"; filename*=UTF-8''%C3%87a%20%22va%22%5C.flac"
+            "attachment; filename=\"_a va_.flac\"; filename*=UTF-8''%C3%87a%20va%5C.flac"
         );
     }
 }

@@ -1,5 +1,9 @@
 use super::{Browse, contains};
-use crate::{ApiError, ApiResult, App, auth::User, library::search_key};
+use crate::{
+    ApiError, ApiResult, App,
+    auth::User,
+    library::{search_key, sort_name},
+};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -43,7 +47,6 @@ struct Params {
     name: Option<String>,
     ids: Vec<String>,
     is_locked: bool,
-    user_id: Option<String>,
     start: i32,
     limit: Option<i32>,
     fields: Vec<String>,
@@ -62,7 +65,6 @@ impl Params {
                     }
                 }
                 "islocked" => params.is_locked = value.parse().map_err(|_| BAD_REQUEST)?,
-                "userid" => params.user_id = Some(uuid(&value)?),
                 "fields" => params.fields.push(value),
                 "startindex" => params.start = number(&value)?,
                 "limit" => params.limit = Some(number(&value)?),
@@ -218,11 +220,11 @@ fn summary(user: &User) -> String {
 impl Summary {
     fn dto(&self, app: &App, user: &User) -> Value {
         json!({"Id":self.id,"Name":self.name,"ServerId":app.server_id,"Type":"BoxSet",
-            "IsFolder":true,"MediaType":"Unknown","LocationType":"FileSystem",
-            "ParentId":FOLDER,"ChildCount":self.child_count,"DisplayPreferencesId":self.id,"LockData":self.is_locked,
+            "IsFolder":true,"MediaType":"Unknown","LocationType":"FileSystem","ChannelId":null,
+            "DisplayOrder":"PremiereDate","ImageBlurHashes":{},"ParentId":FOLDER,"ChildCount":self.child_count,"DisplayPreferencesId":self.id,"LockData":self.is_locked,
             "CanDelete":user.is_admin(app),"CanDownload":false,"PlayAccess":"Full",
             "ImageTags":{},"BackdropImageTags":[],
-            "UserData":{"Key":self.id,"ItemId":self.id,"PlaybackPositionTicks":0,"PlayCount":0,
+            "UserData":{"Key":super::dto::dashed(&self.id),"ItemId":self.id,"PlaybackPositionTicks":0,"PlayCount":0,
                 "IsFavorite":self.favorite,"Played":false}})
     }
 }
@@ -232,6 +234,7 @@ impl Summary {
 struct Membership {
     id: String,
     name: String,
+    is_locked: bool,
     created: i64,
     ratings: String,
     premiere: Option<String>,
@@ -259,11 +262,6 @@ impl Membership {
     fn dto(&self, app: &App, user: &User, fields: &str) -> Value {
         let wants = |field| fields == "*" || contains(fields, field);
         let mut data = super::blank_user_data(&self.id);
-        data["Key"] = json!(
-            Uuid::parse_str(&self.id)
-                .map(|id| id.to_string())
-                .unwrap_or_else(|_| self.id.clone())
-        );
         data["IsFavorite"] = json!(self.favorite);
         data["Played"] = json!(self.played == self.total);
         data["PlayedPercentage"] = json!(100.0 * self.played as f64 / self.total as f64);
@@ -301,6 +299,12 @@ impl Membership {
             ("CanDownload", json!(false)),
             ("ProviderIds", json!({})),
             ("ChildCount", json!(self.total)),
+            ("DateLastMediaAdded", json!("0001-01-01T00:00:00Z")),
+            ("Etag", json!(self.id)),
+            (
+                "PlayAccess",
+                json!(if user.can_play() { "Full" } else { "None" }),
+            ),
             ("RecursiveItemCount", json!(self.total)),
             ("ParentId", json!(FOLDER)),
             ("DisplayPreferencesId", json!(self.id)),
@@ -311,6 +315,9 @@ impl Membership {
         }
         if wants("SortName") {
             dto["SortName"] = json!(self.sort_name());
+        }
+        if wants("Settings") {
+            dto["LockData"] = json!(self.is_locked);
         }
         if wants("DateCreated")
             && let Ok(date) = jiff::Timestamp::from_second(self.created)
@@ -329,12 +336,10 @@ enum Scope<'a> {
 async fn memberships(
     db: &mut SqliteConnection,
     user: &User,
-    user_id: &str,
-    target_hidden: Option<&std::sync::Arc<str>>,
     scope: Scope<'_>,
 ) -> ApiResult<Vec<Membership>> {
     let mut sql = sqlx::QueryBuilder::new(
-        "WITH visible AS (SELECT c.id,c.name,c.created,e.id member,
+        "WITH visible AS (SELECT c.id,c.name,c.is_locked,c.created,e.id member,
             m.summary->>'PremiereDate' premiere,coalesce(m.summary->>'ProductionYear',e.year) year,
             m.summary->>'OfficialRating' rating,
             count(*) OVER (PARTITION BY c.id) total,
@@ -344,7 +349,7 @@ async fn memberships(
          LEFT JOIN metadata m ON m.owner=e.id
          LEFT JOIN progress p ON p.item_id=e.id AND p.user_id=",
     );
-    sql.push_bind(user_id).push(" WHERE c.id IN (");
+    sql.push_bind(&user.id).push(" WHERE c.id IN (");
     match scope {
         Scope::Containing(id) => {
             sql.push("SELECT collection_id FROM collection_items WHERE entry_id=")
@@ -358,10 +363,9 @@ async fn memberships(
     }
     sql.push(")");
     crate::access::restrict(&mut sql, user.hidden(), "e.id");
-    crate::access::restrict(&mut sql, target_hidden, "e.id");
-    sql.push(") SELECT id,name,created,total,played,min(premiere) premiere,
+    sql.push(") SELECT id,name,is_locked,created,total,played,min(premiere) premiere,
         EXISTS(SELECT 1 FROM entity_favorites WHERE user_id=")
-        .push_bind(user_id)
+        .push_bind(&user.id)
         .push(" AND entity_id=visible.id) favorite,
         json_group_array(DISTINCT rating) FILTER (WHERE rating<>'') ratings,
         -- MetadataService.UpdatePremiereDate: a premiere decides the year, else every member's year.
@@ -393,7 +397,7 @@ pub(super) async fn attach(
         return Ok(());
     }
     let page = Scope::Page(json!(ids).to_string());
-    let mut sets: std::collections::HashMap<_, _> = memberships(db, user, &user.id, None, page)
+    let mut sets: std::collections::HashMap<_, _> = memberships(db, user, page)
         .await?
         .into_iter()
         .map(|row| (row.id.clone(), row))
@@ -414,27 +418,9 @@ async fn containing(
 ) -> crate::Reply<Json<Value>> {
     let params = Params::parse(pairs)?;
     let id = uuid(&id).map_err(|_| NOT_FOUND)?;
-    let user_id = params.user_id.as_deref().unwrap_or(&user.id);
     let empty = || Json(json!({"Items":[],"TotalRecordCount":0,"StartIndex":params.start}));
-    let mut target_hidden = None;
-    if user_id != user.id {
-        if !user.is_admin(&app) {
-            return Err(crate::exception(StatusCode::FORBIDDEN));
-        }
-        let limits: crate::access::Limits = sqlx::query_as(
-            "SELECT all_folders,enabled_folders,max_parental_rating,max_parental_sub_rating,
-                block_unrated_items,blocked_tags,allowed_tags FROM users WHERE id=?",
-        )
-        .bind(user_id)
-        .fetch_optional(&app.db)
-        .await
-        .map_err(ApiError::from)?
-        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-        if !limits.folder(FOLDER) {
-            return Ok(empty());
-        }
-        target_hidden = limits.document(&app.db).await.map_err(ApiError::from)?;
-        crate::access::check(&app.db, target_hidden.as_ref(), &id).await?;
+    if super::item_kind(&app, &user, &id).await?.is_none() {
+        return Err(NOT_FOUND.into());
     }
     if !user.sees_folder(FOLDER) {
         return Ok(empty());
@@ -442,27 +428,9 @@ async fn containing(
     let mut rows = memberships(
         &mut *app.db.acquire().await.map_err(ApiError::from)?,
         &user,
-        user_id,
-        target_hidden.as_ref(),
         Scope::Containing(&id),
     )
     .await?;
-    if rows.is_empty() {
-        // A valid item can be outside all collections.
-        let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 UNION ALL SELECT 1 FROM collections WHERE id=?1)")
-            .bind(&id).fetch_one(&app.db).await.map_err(ApiError::from)?;
-        return if known
-            || super::files::get(&app, &user, &id).await?.is_some()
-            || super::playlists::detail(&app, &user, &id).await?.is_some()
-            || super::music::detail(&app, &user, &id, false)
-                .await?
-                .is_some()
-        {
-            Ok(empty())
-        } else {
-            Err(NOT_FOUND.into())
-        };
-    }
     rows.sort_by_cached_key(|row| (row.sort_name(), row.id.clone()));
     let total = rows.len();
     let fields = params.fields.join(",");
@@ -497,7 +465,38 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
     .bind(id)
     .fetch_optional(&app.db)
     .await?;
-    Ok(row.map(|row| Json(row.dto(app, user))))
+    let Some(row) = row else { return Ok(None) };
+    let mut item = [row.dto(app, user)];
+    crate::providers::attach(app, &mut item).await?;
+    let [item] = item;
+    Ok(Some(Json(item)))
+}
+
+/// Rows of a collection list with the fields the request asks for.
+async fn rows(app: &App, user: &User, query: &Browse, rows: &[Summary]) -> ApiResult<Vec<Value>> {
+    let mut items: Vec<_> = rows
+        .iter()
+        .skip(query.start_index as usize)
+        .take(query.limit.unwrap_or(u32::MAX) as usize)
+        .map(|row| row.dto(app, user))
+        .collect();
+    let mut db = app.db.acquire().await?;
+    attach(&mut db, app, user, &query.fields, &mut items).await?;
+    drop(db);
+    crate::artwork::attach_selected(app, &mut items, query.images()).await?;
+    for item in &mut items {
+        super::dto::project(item, &query.fields);
+        let Some(fields) = item.as_object_mut() else {
+            continue;
+        };
+        if !contains(&query.fields, "ChildCount") {
+            fields.remove("ChildCount");
+        }
+        if query.enable_user_data == Some(false) {
+            fields.remove("UserData");
+        }
+    }
+    Ok(items)
 }
 
 /// Other collections ranked by how many entries they share with `id`, or `None` when `id` is not
@@ -530,12 +529,7 @@ pub(super) async fn similar(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let items: Vec<_> = rows
-        .iter()
-        .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user))
-        .collect();
+    let items = self::rows(app, user, query, &rows).await?;
     Ok(Some(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
     )))
@@ -573,12 +567,30 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
             && (ids.is_empty() || contains(&ids, &row.id))
             && !contains(&query.exclude_item_types, "BoxSet")
     });
-    let items: Vec<_> = rows
-        .iter()
-        .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user))
-        .collect();
+    // The year of a collection comes from its titles, which the catalog query does not see.
+    let others = Browse {
+        years: String::new(),
+        ..query.clone()
+    };
+    let found = super::matching(app, user, &others, "BoxSet").await?;
+    rows.retain(|row| found.contains(&row.id));
+    if !query.years.is_empty() {
+        let page = Scope::Page(json!(found).to_string());
+        let mut db = app.db.acquire().await?;
+        let years: std::collections::HashMap<_, _> = memberships(&mut db, user, page)
+            .await?
+            .into_iter()
+            .map(|set| (set.id, set.year))
+            .collect();
+        rows.retain(|row| {
+            let year = years.get(&row.id).copied().flatten();
+            year.is_some_and(|year| contains(&query.years, &year.to_string()))
+        });
+    }
+    if super::special_order(query) {
+        rows.sort_by_key(|row| found.iter().position(|id| *id == row.id));
+    }
+    let items = self::rows(app, user, query, &rows).await?;
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
     ))
@@ -752,17 +764,6 @@ pub(super) async fn group(
     Ok(())
 }
 
-/// Jellyfin's sort name for a title: the search key without a leading article.
-fn sort_name(name: &str) -> String {
-    let name = search_key(name);
-    for article in ["the ", "an ", "a "] {
-        if let Some(title) = name.strip_prefix(article) {
-            return title.to_owned();
-        }
-    }
-    name
-}
-
 pub(super) async fn delete(
     db: &mut SqliteConnection,
     app: &App,
@@ -778,6 +779,10 @@ pub(super) async fn delete(
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     }
     sqlx::query("DELETE FROM entity_preferences WHERE entity_id=?")
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("DELETE FROM entity_metadata WHERE entity_id=?")
         .bind(id)
         .execute(&mut *db)
         .await?;

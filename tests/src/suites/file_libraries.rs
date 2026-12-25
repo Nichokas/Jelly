@@ -28,14 +28,20 @@ pub fn run(directory: &Path) {
     let views = get("/UserViews")["Items"].clone();
     let view = |name: &str| views.find("Name", name)["Id"].str();
     let (books, photos) = (view("Books"), view("Photos"));
+    let root = get("/Items/Root")["Id"].clone();
+    for id in [books, photos] {
+        let view = get(&format!("/Items/{id}"));
+        assert!(view["ParentId"] == root && view["ChildCount"] == 1, "{view}");
+        assert!(view["UserData"]["ItemId"] == id && view["CanDelete"] == false && view["Tags"] == json!([]), "{view}");
+    }
     let counts = get("/Items/Counts");
     assert!(counts["BookCount"] == 1 && counts["ItemCount"] == 5, "{counts}");
-    let children = |parent: &str| get(&format!("/Items?parentId={parent}"))["Items"].clone();
+    let children = |parent: &str| get(&format!("/Items?fields=ParentId&parentId={parent}"))["Items"].clone();
     let volume = children(books).only().clone();
     let album = children(photos).only().clone();
     let photo = children(album["Id"].str()).only().clone();
     let photo_id = photo["Id"].str();
-    let inside = |query: &str| get(&format!("/Items?parentId={photos}&recursive=true&{query}"));
+    let inside = |query: &str| get(&format!("/Items?fields=ParentId&parentId={photos}&recursive=true&{query}"));
     assert_eq!(inside(&format!("ids={photo_id}"))["Items"], [&photo]);
     assert_eq!(inside(&format!("excludeItemIds={photo_id}"))["Items"], [&album]);
     let page = inside("limit=1&startIndex=1");

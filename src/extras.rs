@@ -1,10 +1,8 @@
 use futures_util::TryStreamExt;
-use regex_lite::Regex;
 use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::LazyLock,
 };
 use uuid::Uuid;
 
@@ -12,7 +10,60 @@ struct Candidate<'a> {
     dir: &'a Path,
     stem: Option<String>,
     kind: &'static str,
-    position: u32,
+    /// Whether the folder around the file says so, not its name.
+    inside: bool,
+}
+
+/// Directories whose files belong to the title next to them. Jellyfin 12.4 knows all but the
+/// last five, which older libraries still use.
+const FOLDERS: [(&str, &str); 20] = [
+    ("trailers", "Trailer"),
+    ("backdrops", "ThemeVideo"),
+    ("behind the scenes", "BehindTheScenes"),
+    ("deleted scenes", "DeletedScene"),
+    ("interviews", "Interview"),
+    ("scenes", "Scene"),
+    ("samples", "Sample"),
+    ("sample", "Sample"),
+    ("shorts", "Short"),
+    ("featurettes", "Featurette"),
+    ("extras", "Unknown"),
+    ("extra", "Unknown"),
+    ("other", "Unknown"),
+    ("clips", "Clip"),
+    ("theme-music", "ThemeSong"),
+    ("theme-videos", "ThemeVideo"),
+    ("intros", "Intro"),
+    ("behindthescenes", "BehindTheScenes"),
+    ("deletedscenes", "DeletedScene"),
+    ("special features", "Unknown"),
+];
+
+const SUFFIXES: [(&str, &str); 18] = [
+    ("-trailer", "Trailer"),
+    (".trailer", "Trailer"),
+    ("_trailer", "Trailer"),
+    ("- trailer", "Trailer"),
+    ("-sample", "Sample"),
+    (".sample", "Sample"),
+    ("_sample", "Sample"),
+    ("- sample", "Sample"),
+    ("-scene", "Scene"),
+    ("-clip", "Clip"),
+    ("-interview", "Interview"),
+    ("-behindthescenes", "BehindTheScenes"),
+    ("-deleted", "DeletedScene"),
+    ("-deletedscene", "DeletedScene"),
+    ("-featurette", "Featurette"),
+    ("-short", "Short"),
+    ("-extra", "Unknown"),
+    ("-other", "Unknown"),
+];
+
+/// Whether a directory holds extras of the title next to it.
+pub fn is_folder(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "soundtrack" || FOLDERS.iter().any(|(folder, _)| *folder == name)
 }
 
 fn classify(path: &Path, audio: bool) -> Option<Candidate<'_>> {
@@ -22,86 +73,56 @@ fn classify(path: &Path, audio: bool) -> Option<Candidate<'_>> {
         .and_then(|name| name.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let name = path.file_stem()?.to_str()?.to_ascii_lowercase();
-    let grouped = match (audio, folder.as_str()) {
-        (true, "theme-music") => "ThemeSong",
-        (true, "soundtrack") => "Soundtrack",
-        (false, "backdrops" | "theme-videos") => "ThemeVideo",
-        (false, "trailers") => "Trailer",
-        (false, "intros") => "Intro",
-        (false, "behind the scenes" | "behindthescenes") => "BehindTheScenes",
-        (false, "deleted scenes" | "deletedscenes") => "DeletedScene",
-        (false, "interviews") => "Interview",
-        (false, "scenes") => "Scene",
-        (false, "samples") => "Sample",
-        (false, "shorts") => "Short",
-        (false, "featurettes") => "Featurette",
-        (false, "clips") => "Clip",
-        (false, "extras" | "special features") => "Unknown",
-        _ => "",
+    // A library can itself be called "trailers" or "extras".
+    let nested = dir
+        .parent()
+        .is_some_and(|parent| parent.file_name().is_some());
+    let grouped = match folder.as_str() {
+        "soundtrack" if audio => Some("Soundtrack"),
+        name => FOLDERS
+            .iter()
+            .find(|(folder, kind)| *folder == name && (*kind == "ThemeSong") == audio)
+            .map(|(_, kind)| *kind),
     };
-    if !grouped.is_empty() {
+    if let Some(kind) = grouped.filter(|_| nested) {
         return Some(Candidate {
             dir: dir.parent()?,
             stem: None,
-            kind: grouped,
-            position: 0,
+            kind,
+            inside: true,
         });
     }
-    let mut candidate = Candidate {
+    let name = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    let name = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let kind = match (name, audio) {
+        ("theme", true) => "ThemeSong",
+        (_, true) => return None,
+        ("trailer", false) => "Trailer",
+        ("sample", false) => "Sample",
+        _ => {
+            let (stem, kind) = SUFFIXES
+                .iter()
+                .find_map(|(suffix, kind)| Some((name.strip_suffix(suffix)?, *kind)))?;
+            return Some(Candidate {
+                dir,
+                stem: Some(stem.trim_end().to_owned()),
+                kind,
+                inside: false,
+            });
+        }
+    };
+    Some(Candidate {
         dir,
         stem: None,
-        kind: "ThemeSong",
-        position: 0,
-    };
-    if audio {
-        return (name == "theme").then_some(candidate);
-    }
-    if name == "trailer" {
-        candidate.kind = "Trailer";
-        return Some(candidate);
-    }
-    if let Some((stem, suffix)) = name.rsplit_once('-') {
-        let kind = match suffix.trim() {
-            "trailer" => "Trailer",
-            "featurette" => "Featurette",
-            "behindthescenes" => "BehindTheScenes",
-            "deleted" => "DeletedScene",
-            "interview" => "Interview",
-            "scene" => "Scene",
-            "short" => "Short",
-            "sample" => "Sample",
-            "clip" => "Clip",
-            _ => "",
-        };
-        if !kind.is_empty() && !stem.trim().is_empty() {
-            static EPISODE_TITLE: LazyLock<Regex> = LazyLock::new(|| {
-                Regex::new(r"(?:^|[ ._-])s[0-9]{1,3}e[0-9]{1,4} - [^-]+$").unwrap()
-            });
-            if EPISODE_TITLE.is_match(&name) {
-                return None;
-            }
-            candidate.kind = kind;
-            candidate.stem = Some(stem.trim_end().to_owned());
-            return Some(candidate);
-        }
-    }
-    static PART: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(.+ - (?:cd|disc|disk|part|pt) *0*)([1-9][0-9]?)$").unwrap()
-    });
-    let parts = PART.captures(&name)?;
-    let position = parts[2].parse().ok()?;
-    if position < 2 {
-        return None;
-    }
-    candidate.stem = Some(format!("{}1", &parts[1]));
-    candidate.kind = "Part";
-    candidate.position = position;
-    Some(candidate)
+        kind,
+        inside: false,
+    })
 }
 
-pub fn is_candidate(path: &Path, audio: bool) -> bool {
-    classify(path, audio).is_some()
+/// Whether the name of a file says it is an extra. Between home videos, a folder called `Clips`
+/// or `Scenes` is one like any other.
+pub fn is_candidate(path: &Path, audio: bool, home: bool) -> bool {
+    classify(path, audio).is_some_and(|candidate| !(home && candidate.inside))
 }
 
 #[derive(Default)]
@@ -120,7 +141,9 @@ impl Owner {
 #[derive(Default)]
 pub struct Index {
     targets: HashMap<PathBuf, HashMap<Option<String>, Owner>>,
-    candidates: HashMap<String, (PathBuf, Option<String>, &'static str, u32)>,
+    candidates: HashMap<String, (PathBuf, Option<String>, &'static str)>,
+    /// The files that only their folder makes extras, with that folder.
+    inside: Vec<(PathBuf, String)>,
 }
 
 impl Index {
@@ -136,24 +159,33 @@ impl Index {
             .or_default()
             .entry(candidate.stem.clone())
             .or_default();
+        if candidate.inside
+            && let Some(folder) = path.parent()
+        {
+            self.inside.push((folder.to_owned(), id.clone()));
+        }
         self.candidates.insert(
             id,
-            (
-                candidate.dir.to_owned(),
-                candidate.stem,
-                candidate.kind,
-                candidate.position,
-            ),
+            (candidate.dir.to_owned(), candidate.stem, candidate.kind),
         );
     }
 
     pub async fn sync(mut self, db: &mut SqliteConnection) -> sqlx::Result<()> {
-        sqlx::query("DELETE FROM extras").execute(&mut *db).await?;
+        sqlx::query("DELETE FROM extras WHERE kind<>'Part'")
+            .execute(&mut *db)
+            .await?;
+        let homes = crate::library::home_videos(db).await?;
+        for (folder, id) in &self.inside {
+            if homes.iter().any(|home| folder.starts_with(&home.root)) {
+                self.candidates.remove(id);
+            }
+        }
         if self.candidates.is_empty() {
             return Ok(());
         }
         let mut files=sqlx::query_as::<_,(String,String,String,Option<String>,String)>(
-            "SELECT i.id,i.path,e.kind,e.series_id,e.parent_id FROM items i JOIN entries e ON e.id=i.id WHERE i.kind='Movie'")
+            "SELECT i.id,i.path,e.kind,e.series_id,e.parent_id FROM items i JOIN entries e ON e.id=i.id WHERE i.kind='Movie'
+             AND i.id NOT IN (SELECT child FROM extras) AND i.id NOT IN (SELECT alternate FROM video_versions)")
             .fetch(&mut *db);
         while let Some((id, path, kind, series, parent)) = files.try_next().await? {
             if self.candidates.contains_key(&id) {
@@ -206,20 +238,20 @@ impl Index {
         let links: Vec<_> = self
             .candidates
             .into_iter()
-            .filter_map(|(child, (dir, stem, kind, position))| {
+            .filter_map(|(child, (dir, stem, kind))| {
                 let Owner(Some(owner), false) = self.targets.get(&dir)?.get(&stem)? else {
                     return None;
                 };
-                Some((child, owner, kind, position))
+                Some((child, owner, kind))
             })
             .collect();
         for batch in links.chunks(256) {
             let mut insert = QueryBuilder::new("INSERT INTO extras(child,owner,kind,position) ");
-            insert.push_values(batch, |mut row, (child, owner, kind, position)| {
+            insert.push_values(batch, |mut row, (child, owner, kind)| {
                 row.push_bind(child)
                     .push_bind(*owner)
                     .push_bind(*kind)
-                    .push_bind(*position);
+                    .push_bind(0);
             });
             insert.build().execute(&mut *db).await?;
         }
@@ -237,6 +269,11 @@ mod tests {
         sqlx::raw_sql(include_str!("schema.sql"))
             .execute(&mut db)
             .await?;
+        add_files(&mut db, paths).await?;
+        Ok(db)
+    }
+
+    async fn add_files(db: &mut SqliteConnection, paths: &[&str]) -> sqlx::Result<()> {
         let mut index = Index::default();
         for path in paths {
             let file = Path::new(path);
@@ -245,18 +282,19 @@ mod tests {
                 .bind(Uuid::new_v5(&Uuid::NAMESPACE_URL, path.as_bytes()).simple().to_string())
                 .bind(path)
                 .bind(file.file_stem().unwrap().to_str().unwrap())
-                .execute(&mut db).await?;
+                .execute(&mut *db).await?;
         }
-        crate::library::sync(
-            &mut db,
+        let roles = crate::library::sync(
+            db,
+            &Default::default(),
             &Default::default(),
             Some(String::new()),
             false,
-            None,
+            &mut crate::metadata::Sources::new(Default::default(), true),
         )
         .await?;
-        index.sync(&mut db).await?;
-        Ok(db)
+        roles.save(db).await?;
+        index.sync(db).await
     }
 
     #[tokio::test]
@@ -277,6 +315,35 @@ mod tests {
         .fetch_one(&mut db)
         .await?;
         assert_eq!(owner, "S01E01 - Interview");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn folders_of_home_videos_hold_no_extras() -> sqlx::Result<()> {
+        let mut db = SqliteConnection::connect(":memory:").await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut db)
+            .await?;
+        sqlx::query(
+            "INSERT INTO virtual_folders(id,name,kind,options,paths) VALUES('h','Photos','homevideos','{}','[\"Photos\"]')",
+        )
+        .execute(&mut db)
+        .await?;
+        add_files(
+            &mut db,
+            &["Photos/Birthday.mp4", "Photos/Clips/Walk (2015).mp4"],
+        )
+        .await?;
+        let videos: Vec<(String, String)> =
+            sqlx::query_as("SELECT kind,name FROM entries ORDER BY name")
+                .fetch_all(&mut db)
+                .await?;
+        let video = |name: &str| ("Video".to_owned(), name.to_owned());
+        assert_eq!(videos, [video("Birthday"), video("Walk (2015)")]);
+        let extras: i64 = sqlx::query_scalar("SELECT count(*) FROM extras")
+            .fetch_one(&mut db)
+            .await?;
+        assert_eq!(extras, 0);
         Ok(())
     }
 
@@ -305,7 +372,7 @@ mod tests {
         ])
         .await?;
         let links: Vec<String> = sqlx::query_scalar(
-            "SELECT extras.kind FROM extras JOIN entries ON owner=id WHERE name='One - Part 1' ORDER BY extras.kind"
+            "SELECT extras.kind FROM extras JOIN entries ON owner=id WHERE name='One' ORDER BY extras.kind"
         ).fetch_all(&mut db).await?;
         assert_eq!(links, ["Part", "Trailer"]);
         Ok(())

@@ -528,7 +528,7 @@ async fn item_summary(app: &App, id: &str) -> ApiResult<Option<Value>> {
     Ok(row.map(|(id, name, kind, parent, series, duration)| {
         let media_type = match kind.as_str() {
             "Audio" => "Audio",
-            "Movie" | "Episode" => "Video",
+            "Movie" | "Video" | "Episode" => "Video",
             _ => "Unknown",
         };
         json!({
@@ -988,6 +988,7 @@ pub enum Report {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct PlaybackInfo {
+    #[serde(default)]
     pub item_id: String,
     pub position_ticks: Option<i64>,
     pub failed: Option<bool>,
@@ -1015,11 +1016,16 @@ impl PlaybackInfo {
 
 /// Records a playback report from the caller's own session as its now-playing state.
 pub async fn report(app: &App, user: &User, kind: Report, info: PlaybackInfo) -> ApiResult<()> {
-    let item = item_key(&info.item_id)?;
+    let now = jiff::Timestamp::now().as_second();
+    let item = item_key(&info.item_id).unwrap_or_default();
+    // A report may leave the item out. It still shows that the session is alive.
     if item_summary(app, &item).await?.is_none() {
+        app.sessions.update(user.session_id(), |activity| {
+            activity.last_playback_check_in = Some(now);
+            activity.playing = None;
+        });
         return Ok(());
     }
-    let now = jiff::Timestamp::now().as_second();
     let short = |text: Option<String>| text.map(|text| capped(&text, 128));
     let state = PlayState {
         position_ticks: info.position_ticks,
@@ -1071,7 +1077,6 @@ pub async fn report(app: &App, user: &User, kind: Report, info: PlaybackInfo) ->
     Ok(())
 }
 
-/// Records that the caller's session is still playing.
 /// Closes the WebSockets and SyncPlay membership of every live session whose row is gone.
 /// Call after a change commits that deletes sessions, so revoked clients disconnect at once.
 pub async fn reconcile(app: &App) {
@@ -1095,6 +1100,13 @@ pub async fn reconcile(app: &App) {
     }
 }
 
+/// The accounts watching along in the caller's session.
+pub fn additional_users(app: &App, user: &User) -> Vec<String> {
+    let view = app.sessions.view(user.session_id());
+    view.map_or_else(Vec::new, |view| view.activity.additional_users)
+}
+
+/// Records that the caller's session is still playing.
 pub fn ping(app: &App, user: &User) {
     let now = jiff::Timestamp::now().as_second();
     app.sessions.update(user.session_id(), |activity| {

@@ -42,14 +42,12 @@ pub fn run(directory: &Path) {
     let admin = server.login("viewer", &password);
     admin.post(UPDATE, &options, 204);
     upload(&admin, encoded.clone(), 204, "image/png");
-    for invalid in [
-        json!([]),
-        json!({"SplashscreenEnabled": "true"}),
-        json!({"CustomCss": []}),
-        json!({"SplashscreenLocation": "/etc/passwd"}),
-    ] {
+    for invalid in [json!([]), json!({"SplashscreenEnabled": "true"}), json!({"CustomCss": []})] {
         admin.post(UPDATE, invalid, 400);
     }
+    // The body may name a file, as in Jellyfin 12.4, but Jelly never reads it.
+    admin.post(UPDATE, options.with("SplashscreenLocation", "/etc/passwd"), 204);
+    assert_eq!(server.anonymous().fetch(SPLASH).body, png);
     upload(&admin, &png[..32], 400, "image/png");
     upload(&admin, png.clone(), 400, "image/jpeg");
     upload(&admin, encoded, 400, "image/jpeg");

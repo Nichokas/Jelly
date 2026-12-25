@@ -1,4 +1,7 @@
-use crate::{ApiError, ApiResult, App};
+use crate::{
+    ApiError, ApiResult, App,
+    web::{Precondition, Validators},
+};
 use axum::{
     Extension, Router,
     body::Body,
@@ -8,7 +11,6 @@ use axum::{
     routing::get,
 };
 use cap_std::fs::{Dir, Metadata};
-use http_range_header::{RangeUnsatisfiableError, parse_range_header};
 use std::{io::SeekFrom, ops::RangeInclusive, path::Component};
 use tokio::{
     fs::File,
@@ -26,11 +28,11 @@ pub fn routes() -> Router<App> {
         .route("/Playback/BitrateTest", get(bitrate_test))
         .route(
             "/Videos/{itemId}/{source}/Subtitles/{index}/{resource}",
-            get(crate::subtitles::stream),
+            get_only(crate::subtitles::stream),
         )
         .route(
             "/Videos/{itemId}/{source}/Subtitles/{index}/{start}/{resource}",
-            get(crate::subtitles::stream),
+            get_only(crate::subtitles::stream),
         )
         .route(
             "/Videos/{itemId}/{resource}",
@@ -111,17 +113,67 @@ pub(crate) fn open_media_file(root: &Dir, path: &str) -> ApiResult<(std::fs::Fil
     Ok((file.into_std(), actual.len()))
 }
 
-fn single_range(headers: &HeaderMap, size: u64) -> Option<RangeInclusive<u64>> {
+/// What a `Range` header asks for, read as ASP.NET reads it.
+#[derive(Debug, PartialEq)]
+enum Slice {
+    /// No usable range: several at once, or a malformed one, get the whole file.
+    Whole,
+    Part(RangeInclusive<u64>),
+    Outside,
+}
+
+fn requested_slice(headers: &HeaderMap, size: u64) -> Slice {
     let mut values = headers.get_all(header::RANGE).iter();
-    let value = values.next()?.to_str().ok()?;
-    if size == 0 || values.next().is_some() || value.contains(',') {
-        return None;
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return Slice::Whole;
+    };
+    let range = || {
+        let (unit, range) = value.to_str().ok()?.split_once('=')?;
+        let (start, end) = range.trim().split_once('-')?;
+        let number = |text: &str| match text.trim() {
+            "" => Some(None),
+            digits if digits.bytes().all(|byte| byte.is_ascii_digit()) => {
+                digits.parse::<u64>().ok().map(Some)
+            }
+            _ => None,
+        };
+        let (start, end) = (number(start)?, number(end)?);
+        let ordered = start.zip(end).is_none_or(|(start, end)| start <= end);
+        (!unit.trim().is_empty() && ordered && start.or(end).is_some()).then_some((start, end))
+    };
+    match range() {
+        None => Slice::Whole,
+        Some((None, Some(0))) => Slice::Outside,
+        Some((None, Some(last))) if size > 0 => Slice::Part(size - last.min(size)..=size - 1),
+        Some((Some(start), end)) if start < size => {
+            Slice::Part(start..=end.unwrap_or(size - 1).min(size - 1))
+        }
+        Some(_) => Slice::Outside,
     }
-    match parse_range_header(value).ok()?.validate(size) {
-        Ok(mut ranges) => ranges.pop(),
-        Err(RangeUnsatisfiableError::FileSuffixOutOfBounds) => Some(0..=size - 1),
-        Err(_) => None,
-    }
+}
+
+/// A route Jellyfin declares for GET alone. Axum would answer HEAD from the same handler.
+pub(crate) fn get_only<H, T>(handler: H) -> axum::routing::MethodRouter<App>
+where
+    H: axum::handler::Handler<T, App>,
+    T: 'static,
+{
+    get(handler).head(|| async { (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]) })
+}
+
+/// The answer for an ID without media: a folder, person or genre exists but has no sources.
+pub(crate) async fn without_media(app: &App, id: &str) -> ApiResult<Response> {
+    let id = id.replace('-', "").to_ascii_lowercase();
+    let known = crate::artwork::owner_name(app, &id).await?.is_some()
+        || sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE id=?)")
+            .bind(&id)
+            .fetch_one(&app.db)
+            .await?;
+    Ok(crate::exception(if known {
+        StatusCode::BAD_REQUEST
+    } else {
+        StatusCode::NOT_FOUND
+    }))
 }
 
 async fn stream(
@@ -152,33 +204,41 @@ async fn stream(
             r"The field level must match the regular expression '-?[0-9]+(?:\.[0-9]+)?'.".into(),
         ));
     }
-    let id = crate::versions::resolve(&app, &id, params.get("MediaSourceId")).await?;
+    let original = params
+        .get("static")
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+    let id = match crate::versions::resolve(&app, &id, params.get("MediaSourceId")).await {
+        // Jellyfin finds the item but not the source, and refuses the empty argument.
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            return Err(crate::exception(StatusCode::BAD_REQUEST));
+        }
+        id => id?,
+    };
     let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT path, container, kind FROM items WHERE id = ? AND (kind = ? OR ? = 'Audio')",
+        "SELECT path, container, kind FROM items WHERE id = ?1 AND (?3 OR kind = ?2 OR ?2 = 'Audio')",
     )
-    .bind(id.replace('-', ""))
+    .bind(&id)
     .bind(kind)
-    .bind(kind)
+    .bind(original)
     .fetch_optional(&app.db)
     .await
     .map_err(ApiError::from)?;
     let Some((path, container, source_kind)) = row else {
-        // Jellyfin's stream helper throws: an argument error for a folder, otherwise a
-        // missing resource.
-        let id = id.replace('-', "");
-        let playable: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM items WHERE id=?)")
-            .bind(&id)
-            .fetch_one(&app.db)
-            .await
-            .map_err(ApiError::from)?;
-        let folder = !playable && crate::artwork::owner_name(&app, &id).await?.is_some();
-        return Err(crate::exception(if folder {
-            StatusCode::BAD_REQUEST
-        } else {
-            StatusCode::NOT_FOUND
-        }));
+        return Err(without_media(&app, &id).await?);
     };
     let extension = resource.strip_prefix("stream.");
+    if original && (resource == "stream" || extension.is_some()) {
+        // The name in the URL only labels the original file.
+        let label = extension.or(params.get("Container")).and_then(known_mime);
+        return serve_original(
+            &app,
+            path,
+            label.unwrap_or_else(|| mime(&container)),
+            &method,
+            &headers,
+        )
+        .await;
+    }
     let alias = |ext: &str| {
         kind == "Movie"
             && container == "mp4"
@@ -235,6 +295,14 @@ async fn stream(
                 .iter()
                 .any(|name| params.get(name).is_some())
         });
+    // `stream.mp3` of a FLAC file asks for that format.
+    let converts = extension.is_some_and(|ext| {
+        kind == "Audio" && (requested == Some(true) || !ext.eq_ignore_ascii_case(&container))
+    });
+    if let Some(ext) = extension.filter(|_| converts && can_convert) {
+        params.0.insert(0, ("Container".into(), ext.into()));
+        return Ok(universal::progressive(&app, &user, &id, &params, method, &headers).await?);
+    }
     if negotiate && kind == "Audio" {
         return Ok(universal::progressive(&app, &user, &id, &params, method, &headers).await?);
     }
@@ -274,40 +342,51 @@ async fn stream(
     {
         return Err(ApiError(StatusCode::NOT_FOUND).into());
     }
-    let (file, size) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
-        .await
-        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
-    Ok(send_file(
-        file,
-        size,
-        if extension
-            .or_else(|| params.get("Container"))
-            .is_some_and(|c| alias(c) && c.eq_ignore_ascii_case("mov"))
-        {
-            mime("mov")
-        } else {
-            mime(&container)
-        },
+    let label = extension
+        .or_else(|| params.get("Container"))
+        .filter(|c| alias(c) && c.eq_ignore_ascii_case("mov"));
+    serve_original(
+        &app,
+        path,
+        mime(label.unwrap_or(&container)),
         &method,
         &headers,
-        Response::builder(),
     )
-    .await?)
+    .await
+}
+
+async fn serve_original(
+    app: &App,
+    path: String,
+    mime: &'static str,
+    method: &Method,
+    headers: &HeaderMap,
+) -> crate::Reply<Response> {
+    let root = app.media_dir.clone();
+    let (file, size) = task::spawn_blocking(move || open_media(&root, &path))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))??;
+    Ok(send_file(file, size, mime, method, headers, Response::builder()).await?)
 }
 
 pub(crate) fn mime(container: &str) -> &'static str {
-    match container {
+    known_mime(container).unwrap_or("application/octet-stream")
+}
+
+fn known_mime(container: &str) -> Option<&'static str> {
+    Some(match container.to_ascii_lowercase().as_str() {
         "cbz" => "application/vnd.comicbook+zip",
         "cbr" => "application/vnd.comicbook-rar",
         "m4a" | "m4b" => "audio/mp4",
-        "ts" | "m2ts" => "video/mp2t",
+        "ts" | "m2ts" | "mpegts" => "video/mp2t",
+        "aac" => "audio/aac",
+        "ac3" => "audio/ac3",
         "alac" => "audio/alac",
         "ape" => "audio/x-ape",
+        "flac" => "audio/flac",
         "wv" => "audio/x-wavpack",
-        _ => mime_guess::from_ext(container)
-            .first_raw()
-            .unwrap_or("application/octet-stream"),
-    }
+        name => return mime_guess::from_ext(name).first_raw(),
+    })
 }
 
 /// Answers GET or HEAD for an opened media file, honoring one byte range.
@@ -320,23 +399,56 @@ pub(crate) async fn send_file(
     headers: &HeaderMap,
     response: axum::http::response::Builder,
 ) -> ApiResult<Response> {
+    let failure = |_| ApiError(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = response.header(header::ACCEPT_RANGES, "bytes");
-    let (start, length) = if headers.contains_key(header::RANGE) {
-        let Some(range) = single_range(headers, size) else {
+    let mut slice = requested_slice(headers, size);
+    // Web files bring validators of their own, which were checked before this.
+    if response
+        .headers_ref()
+        .is_some_and(|sent| !sent.contains_key(header::LAST_MODIFIED))
+    {
+        let modified = file
+            .metadata()
+            .await
+            .and_then(|found| found.modified())
+            .map_err(failure)?;
+        let validators = Validators::dated(modified);
+        response = response.header(header::LAST_MODIFIED, validators.last_modified());
+        match validators.precondition(headers) {
+            Precondition::Process => {}
+            Precondition::NotModified => {
+                return response
+                    .status(StatusCode::NOT_MODIFIED)
+                    .body(Body::empty())
+                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+            }
+            Precondition::Failed => return Err(ApiError(StatusCode::PRECONDITION_FAILED)),
+        }
+        let since = headers
+            .get(header::IF_RANGE)
+            .and_then(|value| value.to_str().ok());
+        if since.is_some_and(|value| !validators.allows_range(value.trim())) {
+            slice = Slice::Whole;
+        }
+    }
+    let (start, length) = match slice {
+        Slice::Whole => (0, size),
+        Slice::Outside => {
             return response
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header(header::CONTENT_RANGE, format!("bytes */{size}"))
                 .header(header::CONTENT_LENGTH, 0)
+                .header(header::CONTENT_TYPE, mime)
                 .body(Body::empty())
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
-        };
-        let (start, end) = range.into_inner();
-        response = response
-            .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
-        (start, end - start + 1)
-    } else {
-        (0, size)
+        }
+        Slice::Part(range) => {
+            let (start, end) = range.into_inner();
+            response = response
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+            (start, end - start + 1)
+        }
     };
     let body = if method == Method::HEAD {
         Body::empty()
@@ -353,4 +465,28 @@ pub(crate) async fn send_file(
         .header(header::CONTENT_LENGTH, length)
         .body(body)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_follow_the_reference_server() {
+        let ask = |range: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, range.parse().unwrap());
+            requested_slice(&headers, 100)
+        };
+        assert_eq!(ask("bytes=0-0"), Slice::Part(0..=0));
+        assert_eq!(ask("bytes=90-"), Slice::Part(90..=99));
+        assert_eq!(ask("bytes=-9"), Slice::Part(91..=99));
+        assert_eq!(ask("bytes=-900"), Slice::Part(0..=99));
+        assert_eq!(ask("bytes=0-900"), Slice::Part(0..=99));
+        for ignored in ["bytes=5-2", "bytes=0-1,4-5", "bytes=x", "bytes=-", "5-9"] {
+            assert_eq!(ask(ignored), Slice::Whole, "{ignored}");
+        }
+        assert_eq!(ask("bytes=100-"), Slice::Outside);
+        assert_eq!(ask("bytes=-0"), Slice::Outside);
+    }
 }

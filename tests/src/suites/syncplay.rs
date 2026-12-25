@@ -104,7 +104,7 @@ pub fn run(directory: &Path) {
     a.expect(["GroupDoesNotExist"]);
     a.client.call("GET", format!("/SyncPlay/{}", Uuid::new_v4()), 404);
     a.client.call("GET", "/SyncPlay/not-a-guid", 404);
-    a.send("Bogus", json!({}), 404);
+    a.send("Bogus", json!({}), 405);
     a.send("New", json!({"GroupName": "x".repeat(201)}), 400);
     a.send("Seek", json!({"PositionTicks": "soon"}), 400);
     a.send("SetRepeatMode", json!({"Mode": "Forever"}), 400);

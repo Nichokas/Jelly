@@ -81,12 +81,24 @@ pub async fn styled(app: &App, id: &str, index: u32) -> ApiResult<Option<Arc<str
     text(app, id, index, "ass", &condition).await
 }
 
+const PGS: &str = "items.kind='Movie' AND items.container IN ('mkv','webm')
+    AND EXISTS(SELECT 1 FROM json_each(items.streams)
+        WHERE value->>'Index'=?2 AND value->>'Codec'='hdmv_pgs_subtitle')";
+
+/// Whether the track is one [`images`] can copy out.
+pub async fn is_image(app: &App, id: &str, index: u32) -> ApiResult<bool> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM items WHERE id=?1 AND {PGS})"
+    )))
+    .bind(id)
+    .bind(index)
+    .fetch_one(&app.db)
+    .await?)
+}
+
 /// Streams an embedded PGS track as a `.sup` file. A film's track can take tens of megabytes, and
 /// FFmpeg reads the whole container to collect it, so the client receives it as it is found.
 pub async fn images(app: &App, id: &str, index: u32) -> ApiResult<Response> {
-    const PGS: &str = "items.kind='Movie' AND items.container IN ('mkv','webm')
-        AND EXISTS(SELECT 1 FROM json_each(items.streams)
-            WHERE value->>'Index'=?2 AND value->>'Codec'='hdmv_pgs_subtitle')";
     let (file, _, _) = open(app, id, index, PGS)
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;

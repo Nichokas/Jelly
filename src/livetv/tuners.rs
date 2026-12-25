@@ -708,21 +708,27 @@ pub(crate) async fn channel_sources(
     Ok(sources)
 }
 
-/// Opens a guide channel by `ItemId`, or one host's channel by `OpenToken`. Query values
-/// win over the body. Hosts are tried in the order they were added.
 async fn open(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Query(query): Query<OpenRequest>,
     body: Option<Json<OpenRequest>>,
-) -> ApiResult<Json<Value>> {
-    let body = body.map(|Json(body)| body).unwrap_or_default();
-    let present = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
-    if let Some(id) = present(query.user_id.or(body.user_id))
-        && uuid(&id)? != user.id
-    {
-        return Err(ApiError(StatusCode::FORBIDDEN));
+) -> crate::Reply<Json<Value>> {
+    // Jellyfin opens a channel for any account. The stream needs none, so this is the last check.
+    if !user.watches_live_tv(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN).into());
     }
+    let body = body.map(|Json(body)| body).unwrap_or_default();
+    if query.user_id.is_none() {
+        user.acting_for(&app, body.user_id.as_deref()).await?;
+    }
+    Ok(open_channel(app, query, body).await?)
+}
+
+/// Opens a guide channel by `ItemId`, or one host's channel by `OpenToken`. Query values
+/// win over the body. Hosts are tried in the order they were added.
+async fn open_channel(app: App, query: OpenRequest, body: OpenRequest) -> ApiResult<Json<Value>> {
+    let present = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
     let item = present(query.item_id.or(body.item_id))
         .map(|id| uuid(&id))
         .transpose()?;

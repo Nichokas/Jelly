@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Default)]
 pub(super) struct Hierarchy {
+    pub files: Option<super::files::Files>,
     pub nodes: Vec<Value>,
     pub music: bool,
     pub global_suggestions: bool,
@@ -73,6 +74,24 @@ pub(super) async fn roots(app: &App, user: Option<&User>) -> ApiResult<Vec<Value
         roots.push(folder("collections", collections::FOLDER));
     }
     Ok(roots)
+}
+
+/// Names the directory a title sits in where Jelly files it under the library view.
+pub(super) async fn physical_parents(app: &App, items: &mut [Value]) -> ApiResult<()> {
+    let filed = |item: &Value| {
+        !matches!(item["Type"].as_str(), Some("Folder" | "CollectionFolder"))
+            && matches!(item["ParentId"].as_str(), Some(MOVIES | MUSIC | TV))
+    };
+    if !items.iter().any(filed) {
+        return Ok(());
+    }
+    let roots = roots(app, None).await?;
+    for item in items.iter_mut().filter(|item| filed(item)) {
+        if let Some(root) = roots.iter().find(|root| root["parent"] == item["ParentId"]) {
+            item["ParentId"] = root["id"].clone();
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn known(app: &App, id: &str) -> ApiResult<bool> {
@@ -271,7 +290,7 @@ pub(super) async fn hydrate(
     user: &User,
     rows: &mut [super::Item],
 ) -> ApiResult<()> {
-    let mut counts = std::collections::HashMap::<String, (i64, i64)>::new();
+    let mut counts = std::collections::HashMap::<String, (i64, i64, Option<i64>)>::new();
     let mut other = Vec::new();
     for r in rows
         .iter()
@@ -311,7 +330,7 @@ pub(super) async fn hydrate(
                 );
             crate::access::restrict(&mut played_sql, user.hidden(), "e.id");
             let played: i64 = played_sql.build_query_scalar().fetch_one(&mut *db).await?;
-            counts.insert(r.id.clone(), (total, played));
+            counts.insert(r.id.clone(), (total, played, None));
         } else {
             other.push(json!({"id":r.id,"kind":r.kind,"parent":r.parent_id}));
         }
@@ -331,7 +350,8 @@ pub(super) async fn hydrate(
             .push(
                 " WHERE p.kind='Folder'
             UNION ALL SELECT p.id,pe.item_id FROM page p JOIN playlist_entries pe ON p.id=pe.playlist_id)
-            SELECT l.id,count(*),count(*) FILTER (WHERE pr.played)
+            SELECT l.id,count(*),count(*) FILTER (WHERE pr.played),
+                sum((SELECT duration_ticks FROM items WHERE id=l.item))
             FROM leaves l LEFT JOIN progress pr ON pr.item_id=l.item AND pr.user_id=",
             )
             .push_bind(&user.id)
@@ -341,21 +361,23 @@ pub(super) async fn hydrate(
             );
         crate::access::restrict(&mut sql, user.hidden(), "l.item");
         sql.push(" GROUP BY l.id");
-        for (id, n, played) in sql
-            .build_query_as::<(String, i64, i64)>()
+        for (id, n, played, ticks) in sql
+            .build_query_as::<(String, i64, i64, Option<i64>)>()
             .fetch_all(&mut *db)
             .await?
         {
-            counts.insert(id, (n, played));
+            counts.insert(id, (n, played, ticks));
         }
     }
     if counts.is_empty() {
         return Ok(());
     }
     for row in rows {
-        if let Some(&(n, played)) = counts.get(&row.id) {
+        if let Some(&(n, played, ticks)) = counts.get(&row.id) {
             row.child_count = Some(n);
-            if row.kind != "Playlist" {
+            if row.kind == "Playlist" {
+                row.duration_ticks = ticks;
+            } else {
                 row.episode_counts = Some((n, played));
                 row.played = n == played;
             }

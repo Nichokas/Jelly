@@ -1,9 +1,16 @@
-use crate::naming::{self, Library};
+pub mod albums;
+
+use crate::{
+    artwork::local::{Pictures, Subject},
+    naming::{self, Library},
+};
 use futures_util::TryStreamExt;
+use jiff::civil::Date;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet, hash_map},
     path::{Path, PathBuf},
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -51,6 +58,263 @@ pub fn title_keys(name: &str) -> (String, Option<String>) {
     (key, joined)
 }
 
+/// Jellyfin's `SortName` for a title: no articles, no punctuation, and digits padded so that
+/// `Part 2` comes before `Part 10`.
+pub fn sort_name(title: &str) -> String {
+    let mut name = title.trim().to_lowercase();
+    for word in ["the", "a", "an"] {
+        if let Some(rest) = name.strip_prefix(&format!("{word} ")) {
+            name = rest.to_owned();
+        }
+        name = name.replace(&format!(" {word} "), " ");
+        if let Some(rest) = name.strip_suffix(&format!(" {word}")) {
+            name = rest.to_owned();
+        }
+    }
+    name.retain(|c| !matches!(c, ',' | '&' | '-' | '{' | '}' | '\''));
+    let name = name.replace(['.', '+', '%'], " ");
+    let mut key = String::with_capacity(name.len() + 10);
+    let mut digits = String::new();
+    for c in name.chars().map(Some).chain([None]) {
+        if let Some(digit) = c.filter(char::is_ascii_digit) {
+            digits.push(digit);
+            continue;
+        }
+        if !digits.is_empty() {
+            key.push_str(&format!("{digits:0>10}"));
+            digits.clear();
+        }
+        for letter in c
+            .into_iter()
+            .flat_map(|c| c.nfd())
+            .filter(|c| !is_combining_mark(*c))
+        {
+            match letter {
+                'ß' => key.push_str("ss"),
+                'æ' => key.push_str("ae"),
+                'œ' => key.push_str("oe"),
+                'ø' => key.push('o'),
+                'ł' => key.push('l'),
+                'đ' | 'ð' => key.push('d'),
+                'þ' => key.push_str("th"),
+                'ı' => key.push('i'),
+                _ => key.push(letter),
+            }
+        }
+    }
+    if key.is_ascii() { key } else { latin(&key) }
+}
+
+/// Spells a title of another script in Latin letters, close to what ICU gives Jellyfin, so that
+/// it sorts between the others and answers for a letter.
+fn latin(name: &str) -> String {
+    let mut spelled = String::with_capacity(name.len() * 2);
+    for letter in name.chars() {
+        // ICU sets each Chinese character apart from what precedes it.
+        if matches!(letter, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{3ffff}')
+            && !spelled.is_empty()
+            && !spelled.ends_with(' ')
+        {
+            spelled.push(' ');
+        }
+        spelled.push_str(&any_ascii::any_ascii_char(letter).to_ascii_lowercase());
+    }
+    spelled.retain(|c| !c.is_ascii_punctuation() || "$+<=>^`|~".contains(c));
+    spelled
+}
+
+/// Drops tables of an older shape that the next scan fills again. Run before `schema.sql`.
+pub async fn discard_outdated(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    let outdated: bool = sqlx::query_scalar(
+        "SELECT count(*)>0 AND NOT max(name='position') FROM pragma_table_info('artwork')",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    if outdated {
+        sqlx::query("DROP TABLE artwork").execute(&mut *db).await?;
+    }
+    let outdated: bool = sqlx::query_scalar(
+        "SELECT count(*)>0 AND NOT max(name='search_name') FROM pragma_table_info('library_files')",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    if outdated {
+        sqlx::raw_sql("DROP VIEW active_library_files; DROP TABLE library_files;")
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Lets older `entries` tables hold the kind `Video`. A check does not change what is stored, so
+/// this follows SQLite's own recipe for it, which keeps every row, index and reference in place.
+async fn allow_videos(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    const OLD: &str = "kind IN ('Movie','Audio',";
+    let outdated: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='entries' AND instr(sql,?))",
+    )
+    .bind(OLD)
+    .fetch_one(&mut *db)
+    .await?;
+    if !outdated {
+        return Ok(());
+    }
+    let version: i64 = sqlx::query_scalar("PRAGMA schema_version")
+        .fetch_one(&mut *db)
+        .await?;
+    sqlx::query("PRAGMA writable_schema=ON")
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "UPDATE sqlite_schema SET sql=replace(sql,?,?) WHERE type='table' AND name='entries'",
+    )
+    .bind(OLD)
+    .bind("kind IN ('Movie','Video','Audio',")
+    .execute(&mut *db)
+    .await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "PRAGMA schema_version={}; PRAGMA writable_schema=OFF;",
+        version + 1
+    )))
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
+/// Prepares `entries.sort_name` for a database of any age. Older ones computed it in SQL.
+pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    allow_videos(db).await?;
+    let generated: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('entries') WHERE name='sort_name' AND hidden<>0)",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    if generated {
+        sqlx::raw_sql(
+            "DROP INDEX IF EXISTS entry_name;
+             DROP INDEX IF EXISTS entry_parent;
+             DROP INDEX IF EXISTS entry_kind_sort;
+             DROP INDEX IF EXISTS entry_episode_sort;
+             ALTER TABLE entries DROP COLUMN sort_name;
+             ALTER TABLE entries ADD COLUMN sort_name TEXT NOT NULL DEFAULT '';",
+        )
+        .execute(&mut *db)
+        .await?;
+    }
+    sqlx::raw_sql(
+        "CREATE INDEX IF NOT EXISTS entry_name ON entries(sort_name,name,id);
+         CREATE INDEX IF NOT EXISTS entry_parent ON entries(parent_id,sort_name,name,id);
+         CREATE INDEX IF NOT EXISTS entry_kind_sort ON entries(kind,sort_name,name,id);
+         CREATE TRIGGER IF NOT EXISTS sort_name_stale AFTER UPDATE OF name,season_number,episode_number ON entries BEGIN
+             UPDATE entries SET sort_name='' WHERE rowid=new.rowid;
+         END;",
+    )
+    .execute(&mut *db)
+    .await?;
+    let spelled: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key='latin_sort_names')")
+            .fetch_one(&mut *db)
+            .await?;
+    if !spelled {
+        sqlx::raw_sql(
+            "UPDATE entries SET sort_name='' WHERE sort_name GLOB '*[^ -~]*';
+             INSERT INTO settings VALUES ('latin_sort_names','1');",
+        )
+        .execute(&mut *db)
+        .await?;
+    }
+    settle_sort_names(db).await
+}
+
+/// Stores the sort names of the albums, artists and genres that tracks name for the first time.
+async fn settle_group_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    let groups: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id,min(name) FROM (
+            SELECT album_id id,album name FROM music_tracks
+            UNION SELECT artist_id,artist FROM music_tracks
+            UNION SELECT album_artist_id,album_artist FROM music_tracks
+            UNION SELECT genre_id,genre FROM music_tracks)
+         WHERE id IS NOT NULL AND name IS NOT NULL AND id NOT IN (SELECT id FROM group_names)
+         GROUP BY id",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    let names: Vec<_> = groups
+        .iter()
+        .map(|(id, name)| (id, sort_name(name)))
+        .collect();
+    if !names.is_empty() {
+        sqlx::query(
+            "INSERT OR REPLACE INTO group_names SELECT value->>0,value->>1 FROM json_each(?)",
+        )
+        .bind(json!(names).to_string())
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Fills every sort name that a new or renamed entry left empty, those of music groups too.
+pub async fn settle_sort_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    settle_group_names(&mut *db).await?;
+    settle_entry_names(db).await
+}
+
+/// Leaves music groups out, because finding new ones reads every track.
+pub async fn settle_entry_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    type Row = (
+        i64,
+        String,
+        String,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+    );
+    loop {
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT e.rowid,e.kind,e.name,(SELECT details->>'SortName' FROM metadata WHERE owner=e.id),
+                coalesce(e.season_number,t.disc),coalesce(e.episode_number,t.track)
+             FROM entries e LEFT JOIN music_tracks t ON t.item_id=e.id WHERE e.sort_name='' LIMIT 500",
+        )
+        .fetch_all(&mut *db)
+        .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let number = |value: Option<i64>, width: usize| {
+            value.map_or(String::new(), |n| format!("{n:0width$} - "))
+        };
+        let names: Vec<_> = rows
+            .into_iter()
+            .map(|(row, kind, name, forced, outer, inner)| {
+                let sorted = match (forced.filter(|name| !name.is_empty()), kind.as_str(), outer) {
+                    (Some(forced), ..) => sort_name(&forced),
+                    (None, "Episode", _) => number(outer, 3) + &number(inner, 4) + &name,
+                    (None, "Audio", _) => number(outer, 4) + &number(inner, 4) + &name,
+                    (None, "Season", Some(season)) => format!("{season:04}"),
+                    (None, "Season", None) => name.clone(),
+                    _ => sort_name(&name),
+                };
+                // A title of nothing but articles or punctuation still needs a value here.
+                (
+                    row,
+                    if sorted.is_empty() {
+                        " ".to_owned()
+                    } else {
+                        sorted
+                    },
+                )
+            })
+            .collect();
+        sqlx::query(
+            "UPDATE entries SET sort_name=value->>1 FROM json_each(?) WHERE entries.rowid=value->>0",
+        )
+        .bind(json!(names).to_string())
+        .execute(&mut *db)
+        .await?;
+    }
+}
+
 /// Where an episode's file sits: the directory of its show, and of its season if there is one.
 pub struct Place<'a> {
     pub show: &'a Path,
@@ -90,48 +354,235 @@ fn name_of(path: &Path) -> std::borrow::Cow<'_, str> {
     path.file_name().unwrap_or_default().to_string_lossy()
 }
 
-/// Directories that hold one movie and nothing else but its extras. Jellyfin names the movie
-/// after them.
-#[derive(Default)]
-struct MovieFolders(HashMap<PathBuf, (usize, bool)>);
+/// Directories that hold others, apart from those for extras. Jellyfin then takes the videos
+/// inside one by one instead of naming a movie after the directory.
+pub type Folders = std::collections::HashSet<PathBuf>;
 
-impl MovieFolders {
-    async fn load(db: &mut SqliteConnection) -> sqlx::Result<Self> {
-        let mut folders = Self::default();
-        let mut paths =
-            sqlx::query_scalar::<_, String>("SELECT path FROM items WHERE kind='Movie'").fetch(db);
-        while let Some(path) = paths.try_next().await? {
+/// Changes when a directory with videos gets its first directory inside or loses the last, as
+/// that decides what gives the videos their names.
+pub fn folders_fingerprint(folders: &Folders) -> String {
+    if folders.is_empty() {
+        return String::new();
+    }
+    let mut list: Vec<_> = folders.iter().map(|dir| dir.to_string_lossy()).collect();
+    list.sort_unstable();
+    let hash = Uuid::new_v5(&Uuid::NAMESPACE_URL, json!(list).to_string().as_bytes());
+    format!(":{}", hash.simple())
+}
+
+/// What a video file is once the files around it are known.
+enum Role {
+    /// A title of its own: its name when the files or their directory give one, and whether
+    /// other titles share the directory.
+    Main { name: Option<String>, mixed: bool },
+    /// A later part or another version of a title.
+    Member,
+}
+
+/// The roles of every video, and the rows that tie parts and versions to their title.
+#[derive(Default)]
+pub struct Roles {
+    roles: HashMap<PathBuf, Role>,
+    versions: Vec<(String, String)>,
+    parts: Vec<(String, String, usize)>,
+    home: Vec<HomeVideos>,
+}
+
+impl Roles {
+    async fn load(db: &mut SqliteConnection, folders: &Folders) -> sqlx::Result<Self> {
+        let home = home_videos(db).await?;
+        let mut directories: BTreeMap<PathBuf, Vec<(String, String)>> = BTreeMap::new();
+        let mut extras: HashMap<PathBuf, usize> = HashMap::new();
+        let mut files =
+            sqlx::query_as::<_, (String, String)>("SELECT id,path FROM items WHERE kind='Movie'")
+                .fetch(db);
+        while let Some((id, path)) = files.try_next().await? {
             let path = Path::new(&path);
-            if crate::extras::is_candidate(path, false) {
+            let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+                continue;
+            };
+            let at_home = home.iter().any(|home| dir.starts_with(&home.root));
+            if crate::extras::is_candidate(path, false, at_home) {
+                *extras.entry(dir.to_owned()).or_default() += 1;
                 continue;
             }
-            for (depth, dir) in path.ancestors().skip(1).enumerate() {
-                let (films, nested) = folders.0.entry(dir.to_owned()).or_default();
-                if depth == 0 {
-                    *films += 1;
+            let name = name.to_string_lossy().into_owned();
+            directories
+                .entry(dir.to_owned())
+                .or_default()
+                .push((name, id));
+        }
+        let mut found = Self::default();
+        for (dir, files) in directories {
+            let library = if home.iter().any(|home| dir.starts_with(&home.root)) {
+                Some(Library::HomeVideos)
+            } else {
+                naming::library(&dir)
+            };
+            let names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
+            let titles = crate::grouping::group(&dir, &names, library);
+            let extras = extras.get(&dir).copied().unwrap_or_default();
+            let depth = dir.components().count();
+            // Without a library that Jelly recognizes by name, a top folder can be a movie's own.
+            let root = depth < if library.is_some() { 2 } else { 1 }
+                || home.iter().any(|home| home.root == dir);
+            for title in &titles {
+                let alone = titles.len() == 1 && !folders.contains(&dir);
+                let folder = name_of(&dir);
+                let first_word = |text: &str| search_key(text).split(' ').next().map(str::to_owned);
+                let own = match library {
+                    Some(Library::Movies) => alone && !root,
+                    // A directory at the top may be a library Jelly does not recognize by name.
+                    // An episode never takes the name of its season's folder.
+                    None => {
+                        alone
+                            && !naming::is_numbered(names[title.main])
+                            && (depth >= 2
+                                || depth == 1
+                                    && first_word(&folder)
+                                        == first_word(&naming::title(names[title.main]).name))
+                    }
+                    Some(Library::Shows | Library::HomeVideos) => false,
+                };
+                let name = if own {
+                    Some(folder.into_owned())
                 } else {
-                    *nested = true;
-                }
+                    title
+                        .name
+                        .clone()
+                        .filter(|_| library != Some(Library::HomeVideos))
+                };
+                let mixed = !own && (root || titles.len() + extras > 1);
+                found
+                    .roles
+                    .insert(dir.join(names[title.main]), Role::Main { name, mixed });
+                found.link(&dir, &files, title);
             }
         }
-        Ok(folders)
+        found.home = home;
+        Ok(found)
     }
 
-    fn name(&self, path: &Path, title: &str) -> Option<String> {
-        let dir = path.parent()?;
-        if self.0.get(dir) != Some(&(1, false)) {
-            return None;
+    fn link(&mut self, dir: &Path, files: &[(String, String)], title: &crate::grouping::Title) {
+        let main = &files[title.main].1;
+        for (position, part) in title.parts.iter().enumerate() {
+            let (name, id) = &files[*part];
+            self.roles.insert(dir.join(name), Role::Member);
+            self.parts.push((id.clone(), main.clone(), position + 2));
         }
-        let name = name_of(dir).into_owned();
-        let depth = dir.components().count();
-        let first_word = |text: &str| search_key(text).split(' ').next().map(str::to_owned);
-        // A directory at the top may be a library Jelly does not recognize by name.
-        let own = match naming::library(path) {
-            Some(_) => depth >= 2,
-            None => depth >= 2 || (depth == 1 && first_word(&name) == first_word(title)),
-        };
-        own.then_some(name)
+        for version in &title.versions {
+            let (name, id) = &files[version.main];
+            self.roles.insert(dir.join(name), Role::Member);
+            self.versions.push((id.clone(), main.clone()));
+            self.link(dir, files, version);
+        }
     }
+
+    /// Replaces the parts and versions an earlier scan found. Versions people merged stay.
+    pub async fn save(&self, db: &mut SqliteConnection) -> sqlx::Result<()> {
+        for stale in [
+            "DELETE FROM extras WHERE kind='Part'",
+            "DELETE FROM video_versions WHERE found",
+        ] {
+            sqlx::query(stale).execute(&mut *db).await?;
+        }
+        // A title someone merged into another brings the versions found beside it. One merged
+        // title can lead to another, but never back to itself: that would show none of them.
+        let merged: Vec<(String, String)> =
+            sqlx::query_as("SELECT alternate,main FROM video_versions")
+                .fetch_all(&mut *db)
+                .await?;
+        let mut mains: HashMap<&str, &str> = (merged.iter())
+            .map(|(alternate, main)| (alternate.as_str(), main.as_str()))
+            .collect();
+        let mut found = Vec::new();
+        for (alternate, main) in &self.versions {
+            if !mains.contains_key(alternate.as_str()) && shown(&mains, main) != alternate {
+                mains.insert(alternate, main);
+                found.push(alternate.as_str());
+            }
+        }
+        let place = |alternate| (alternate, shown(&mains, alternate));
+        let found: Vec<_> = found.into_iter().map(place).collect();
+        let merged: Vec<_> = (merged.iter())
+            .map(|(alternate, _)| place(alternate))
+            .collect();
+        sqlx::query(
+            "INSERT INTO video_versions(alternate,main,found)
+             SELECT value->>0,value->>1,1 FROM json_each(?)",
+        )
+        .bind(json!(found).to_string())
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(
+            "UPDATE video_versions SET main=value->>1 FROM json_each(?)
+             WHERE alternate=value->>0 AND main<>value->>1",
+        )
+        .bind(json!(merged).to_string())
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO extras(child,owner,kind,position)
+             SELECT value->>0,value->>1,'Part',value->>2 FROM json_each(?)",
+        )
+        .bind(json!(self.parts).to_string())
+        .execute(&mut *db)
+        .await?;
+        Ok(())
+    }
+}
+
+/// The title that stands for `id` when each version of `mains` goes under another one.
+fn shown<'a>(mains: &HashMap<&'a str, &'a str>, mut id: &'a str) -> &'a str {
+    for _ in 0..mains.len() {
+        let Some(main) = mains.get(id) else { break };
+        id = main;
+    }
+    id
+}
+
+/// Finds the parts and versions again from the files the last scan saw.
+pub async fn regroup(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    // Directories inside others only change names.
+    Roles::load(db, &Folders::new()).await?.save(db).await
+}
+
+/// A directory of a library that holds home videos.
+pub struct HomeVideos {
+    library: String,
+    pub root: PathBuf,
+}
+
+/// The directories of the libraries that hold home videos.
+pub async fn home_videos(db: &mut SqliteConnection) -> sqlx::Result<Vec<HomeVideos>> {
+    let roots: Vec<(String, String)> = sqlx::query_as(
+        "SELECT f.id,p.value FROM virtual_folders f JOIN json_each(f.paths) p
+         WHERE f.kind='homevideos' ORDER BY f.id,p.value",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(roots
+        .into_iter()
+        .map(|(library, root)| HomeVideos {
+            library,
+            root: root.into(),
+        })
+        .collect())
+}
+
+/// Changes when a library of home videos comes, goes or moves, which gives its videos other
+/// kinds and parents.
+pub async fn home_videos_fingerprint(db: &mut SqliteConnection) -> sqlx::Result<String> {
+    let homes = home_videos(db).await?;
+    let list: Vec<_> = homes
+        .iter()
+        .map(|home| format!("{}\0{}", home.library, home.root.display()))
+        .collect();
+    Ok(
+        Uuid::new_v5(&Uuid::NAMESPACE_URL, list.join("\n").as_bytes())
+            .simple()
+            .to_string(),
+    )
 }
 
 struct Entry {
@@ -144,8 +595,6 @@ struct Entry {
     episode: Option<i64>,
     episode_end: Option<i64>,
     year: Option<i64>,
-    /// The name an earlier scan stored before the year moved out of it.
-    previous_name: Option<String>,
 }
 
 pub struct Sidecar {
@@ -199,114 +648,193 @@ impl Sidecars {
         self.0.get(path.to_str()?)
     }
 
-    fn find(&self, dir: &Path, stem: &str) -> Option<&Sidecar> {
-        ["jpg", "jpeg", "png", "webp"]
-            .iter()
-            .find_map(|ext| self.get(dir, stem, ext))
+    pub fn iter(&self) -> impl Iterator<Item = &Sidecar> {
+        self.0.values()
     }
+}
+
+/// The provider ids Jellyfin reads from the names of shows. Seasons lack the first, and
+/// episodes have only those before the fifth.
+const SERIES_IDS: [&str; 7] = [
+    "Imdb",
+    "Tvdb",
+    "TvMaze",
+    "Tmdb",
+    "AniDB",
+    "AniList",
+    "AniSearch",
+];
+
+fn subject<'a>(kind: &'static str, dir: &'a Path, stem: &'a str, mixed: bool) -> Subject<'a> {
+    Subject {
+        kind,
+        dir,
+        stem,
+        mixed,
+        show: None,
+    }
+}
+
+/// Item details that come from a path.
+fn facts(ids: Map<String, Value>, year: Option<i64>, date: Option<Date>) -> Value {
+    let mut facts = json!({});
+    if !ids.is_empty() {
+        facts["ProviderIds"] = Value::Object(ids);
+    }
+    if let Some(year) = year {
+        facts["ProductionYear"] = json!(year);
+    }
+    if let Some(date) = date {
+        facts["PremiereDate"] = json!(format!("{date}T00:00:00Z"));
+    }
+    facts
 }
 
 #[derive(Default)]
 struct Batch<'a> {
-    folders: Option<&'a MovieFolders>,
+    roles: Option<&'a Roles>,
     entries: Vec<Entry>,
-    images: Vec<(String, &'static str, &'a Sidecar)>,
+    images: Vec<(String, &'static str, usize, &'a Sidecar)>,
+    /// Shows and seasons come up once for every episode. The value says that the item still has
+    /// no directory of its own.
+    seen: HashMap<String, bool>,
     sources: Option<&'a mut crate::metadata::Sources>,
 }
 
 impl<'a> Batch<'a> {
-    fn index(
-        &mut self,
-        file: Entry,
-        dir: &Path,
-        prefix: &str,
-        folder_art: bool,
-        pictures: &'a Sidecars,
-    ) {
-        if let Some(sources) = &mut self.sources {
-            sources.index(&file.id, file.kind, &file.name, dir, prefix, folder_art);
+    /// Queues an item with the sidecar and pictures that belong to it.
+    fn index(&mut self, item: Entry, at: Subject, facts: Value, pictures: &Pictures<'a>) {
+        // A season with loose episodes gets its directory from a later one.
+        let late = match self.seen.entry(item.id.clone()) {
+            hash_map::Entry::Vacant(entry) => {
+                entry.insert(at.mixed);
+                false
+            }
+            hash_map::Entry::Occupied(mut entry) => {
+                if at.mixed || !entry.insert(false) {
+                    return;
+                }
+                true
+            }
+        };
+        if late {
+            self.images.retain(|(owner, ..)| *owner != item.id);
+            self.entries.retain(|entry| entry.id != item.id);
         }
-        if !pictures.0.is_empty() {
-            let primary = if file.kind == "Episode" {
-                "thumb"
+        if let Some(sources) = &mut self.sources {
+            let place = (at.dir, at.stem, !at.mixed);
+            sources.index(&item.id, at.kind, &item.name, place, facts);
+        }
+        let mut found = Vec::new();
+        if let (Some(show), Some(number)) = (at.show, item.season) {
+            found = pictures.of_season(show, number);
+        }
+        found.extend(pictures.of(&at));
+        let mut backdrops = HashSet::new();
+        let mut kinds = HashSet::new();
+        for (kind, picture) in found {
+            let position = backdrops.len();
+            let wanted = if kind == "Backdrop" {
+                backdrops.insert(&picture.path)
             } else {
-                "poster"
+                kinds.insert(kind)
             };
-            for (kind, suffix) in [
-                ("Primary", primary),
-                ("Backdrop", "backdrop"),
-                ("Thumb", "thumb"),
-                ("Logo", "logo"),
-                ("Banner", "banner"),
-            ] {
-                if file.kind == "Episode" && kind != "Primary" {
-                    continue;
-                }
-                let mut picture = None;
-                if !prefix.is_empty() {
-                    picture = pictures.find(dir, &format!("{prefix}-{suffix}"));
-                    if kind == "Primary" && picture.is_none() {
-                        picture = pictures.find(dir, prefix);
-                    }
-                }
-                if folder_art && picture.is_none() {
-                    picture = pictures.find(dir, suffix);
-                }
-                if let Some(picture) = picture {
-                    self.images.push((file.id.clone(), kind, picture));
-                }
+            if wanted {
+                let position = if kind == "Backdrop" { position } else { 0 };
+                self.images.push((item.id.clone(), kind, position, picture));
             }
         }
-        self.entries.push(file);
+        self.entries.push(item);
     }
 
-    fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &'a Sidecars) {
+    fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &Pictures<'a>) {
         let dir = path.parent().unwrap_or(Path::new(""));
-        let extra = crate::extras::is_candidate(path, audio);
+        let home = self
+            .roles
+            .filter(|_| !audio)
+            .and_then(|roles| roles.home.iter().find(|home| dir.starts_with(&home.root)));
+        let extra = crate::extras::is_candidate(path, audio, home.is_some());
+        // The folder that shows a home video, which is the library itself at its top.
+        let home = home
+            .filter(|_| !extra)
+            .map(|home| crate::catalog::files::folder_id(&home.library, &home.root, dir));
         let place = place(dir);
         let episode = !audio
             && !extra
+            && home.is_none()
             && place.show.file_name().is_some()
             && match naming::library(path) {
                 Some(Library::Shows) => true,
-                Some(Library::Movies) => false,
+                Some(Library::Movies | Library::HomeVideos) => false,
                 None => naming::is_numbered(&name),
             };
         if !episode {
-            let title = if audio || extra {
+            let role = self.roles.and_then(|roles| roles.roles.get(path));
+            let (given, mixed) = match role {
+                Some(Role::Main { name, mixed }) => (name.clone(), *mixed),
+                Some(Role::Member) => (None, true),
+                None => (None, extra),
+            };
+            // A home video keeps the name of its file.
+            let title = if audio || extra || home.is_some() {
                 naming::Title {
                     name: name.clone(),
                     year: None,
                 }
             } else {
                 let found = naming::title(&name);
-                let folder = self.folders.and_then(|f| f.name(path, &found.name));
                 naming::Title {
-                    year: found
-                        .year
-                        .or_else(|| naming::title(folder.as_deref().unwrap_or_default()).year),
-                    name: folder.unwrap_or(found.name),
+                    year: found.year.or_else(|| {
+                        let folder = name_of(dir);
+                        let parent = (!mixed).then_some(folder.as_ref());
+                        [given.as_deref(), parent]
+                            .into_iter()
+                            .flatten()
+                            .find_map(|n| naming::title(n).year)
+                    }),
+                    name: given.unwrap_or(found.name),
                 }
+            };
+            let facts = if audio || extra {
+                Value::Null
+            } else {
+                let mut ids = naming::ids(&path.to_string_lossy(), &["Imdb"]);
+                let folder = name_of(dir);
+                let names = [(!mixed).then_some(folder.as_ref()), Some(name.as_str())];
+                for name in names.into_iter().flatten() {
+                    for (key, id) in naming::ids(name, &["Tmdb", "Tvdb"]) {
+                        ids.entry(key).or_insert(id);
+                    }
+                }
+                let mut facts = facts(ids, title.year, None);
+                if let Some(format) = naming::format_3d(&path.to_string_lossy()) {
+                    facts["Video3DFormat"] = json!(format);
+                }
+                facts
             };
             let file = Entry {
                 id,
                 name: title.name,
-                kind: if audio { "Audio" } else { "Movie" },
-                parent: if audio { MUSIC } else { MOVIES }.into(),
+                kind: match (audio, &home) {
+                    (true, _) => "Audio",
+                    (false, Some(_)) => "Video",
+                    (false, None) => "Movie",
+                },
+                parent: home.unwrap_or_else(|| if audio { MUSIC } else { MOVIES }.into()),
                 series: None,
                 season: None,
                 episode: None,
                 episode_end: None,
                 year: title.year,
-                previous_name: Some(name.clone()),
             };
-            self.index(
-                file,
+            let place = Subject {
+                kind: if audio { "Audio" } else { "Movie" },
                 dir,
-                &name,
-                !extra && dir.file_name().is_some(),
-                pictures,
-            );
+                stem: &name,
+                mixed,
+                show: None,
+            };
+            self.index(file, place, facts, pictures);
             return;
         }
         let file = path.to_string_lossy();
@@ -336,9 +864,15 @@ impl<'a> Batch<'a> {
             .simple()
             .to_string();
         let series_id = series.simple().to_string();
-        let folder = name_of(place.show).into_owned();
+        let folder = name_of(place.show);
         let show = naming::series(&folder);
-        let title = naming::title(&name);
+        let mut title = naming::title(&name);
+        if let Some(Role::Main {
+            name: Some(name), ..
+        }) = self.roles.and_then(|roles| roles.roles.get(path))
+        {
+            title.name.clone_from(name);
+        }
         let entry = Entry {
             id: series_id.clone(),
             name: show.name,
@@ -349,9 +883,15 @@ impl<'a> Batch<'a> {
             episode: None,
             episode_end: None,
             year: show.year,
-            previous_name: Some(folder),
         };
-        self.index(entry, place.show, "", true, pictures);
+        let ids = naming::ids(&folder, &SERIES_IDS);
+        let known = facts(ids, show.year, None);
+        self.index(
+            entry,
+            subject("Series", place.show, &folder, false),
+            known,
+            pictures,
+        );
         let entry = Entry {
             id: season_id.clone(),
             name: season_name(season),
@@ -362,18 +902,26 @@ impl<'a> Batch<'a> {
             episode: None,
             episode_end: None,
             year: None,
-            previous_name: None,
         };
         if let Some(dir) = place.season.filter(|_| place.number == Some(season)) {
-            self.index(entry, dir, "", true, pictures);
+            let name = name_of(dir);
+            let ids = naming::ids(&name, &SERIES_IDS[1..]);
+            let place = Subject {
+                show: Some(place.show),
+                ..subject("Season", dir, &name, false)
+            };
+            self.index(entry, place, facts(ids, None, None), pictures);
         } else {
-            let prefix = format!("season{season:02}");
-            self.index(entry, place.show, &prefix, false, pictures);
+            let place = Subject {
+                show: Some(place.show),
+                // Nothing in the directory of the show is the season's own.
+                ..subject("Season", Path::new(""), "", true)
+            };
+            self.index(entry, place, Value::Null, pictures);
         }
         let entry = Entry {
             id,
             name: title.name,
-            previous_name: Some(name.clone()),
             kind: "Episode",
             parent: season_id,
             series: Some(series_id),
@@ -384,7 +932,12 @@ impl<'a> Batch<'a> {
                 .year
                 .or_else(|| numbers.date.map(|date| i64::from(date.year()))),
         };
-        self.index(entry, dir, &name, false, pictures);
+        let ids = naming::ids(&name, &SERIES_IDS[..4]);
+        let mut known = facts(ids, entry.year, numbers.date);
+        if let Some(format) = naming::format_3d(&file) {
+            known["Video3DFormat"] = json!(format);
+        }
+        self.index(entry, subject("Episode", dir, &name, true), known, pictures);
     }
 
     async fn save(&self, db: &mut SqliteConnection) -> sqlx::Result<()> {
@@ -417,34 +970,43 @@ impl<'a> Batch<'a> {
             .build()
             .execute(&mut *db)
             .await?;
-        for entry in &self.entries {
-            // Older indexes used the raw file or folder name.
-            if let Some(previous) = entry
-                .previous_name
-                .as_ref()
-                .filter(|previous| **previous != entry.name)
-            {
+        // Files that came or went can give an item another name. Metadata keeps its own.
+        let names: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.kind != "Audio")
+            .map(|entry| {
                 let (key, joined) = title_keys(&entry.name);
-                sqlx::query(
-                    "UPDATE entries SET name=?,search_name=?,joined_name=? WHERE id=? AND name=? COLLATE BINARY AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id)",
-                )
-                .bind(&entry.name)
-                .bind(key)
-                .bind(joined)
-                .bind(&entry.id)
-                .bind(previous)
-                .execute(&mut *db)
-                .await?;
-            }
-        }
-        if !self.images.is_empty() {
+                (&entry.id, &entry.name, key, joined)
+            })
+            .collect();
+        sqlx::query(
+            "UPDATE entries SET name=value->>1,search_name=value->>2,joined_name=value->>3
+             FROM json_each(?) WHERE entries.id=value->>0 AND name<>value->>1 COLLATE BINARY
+             AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id
+                AND (fingerprint NOT LIKE 'path:%' OR fingerprint LIKE 'path:named:%'))",
+        )
+        .bind(json!(names).to_string())
+        .execute(&mut *db)
+        .await?;
+        // An item that loses its metadata goes back to the name its files give it now.
+        sqlx::query(
+            "UPDATE metadata SET fallback=value->>1 FROM json_each(?)
+             WHERE owner=value->>0 AND fallback<>value->>1 COLLATE BINARY",
+        )
+        .bind(json!(names).to_string())
+        .execute(&mut *db)
+        .await?;
+        // One title can have any number of backdrops, and SQLite limits the values of a statement.
+        for chunk in self.images.chunks(500) {
             let mut images = QueryBuilder::new("INSERT OR IGNORE INTO artwork ");
-            images.push_values(&self.images, |mut row, (owner, kind, picture)| {
+            images.push_values(chunk, |mut row, (owner, kind, position, picture)| {
                 row.push_bind(owner)
                     .push_bind(kind)
                     .push_bind(&picture.path)
                     .push_bind(&picture.tag)
-                    .push_bind(picture.size);
+                    .push_bind(picture.size)
+                    .push_bind(*position as i64);
             });
             images.build().execute(&mut *db).await?;
         }
@@ -455,26 +1017,30 @@ impl<'a> Batch<'a> {
 pub async fn sync(
     db: &mut SqliteConnection,
     pictures: &Sidecars,
+    folders: &Folders,
     new_artwork: Option<String>,
     removed: bool,
-    mut sources: Option<&mut crate::metadata::Sources>,
-) -> sqlx::Result<()> {
+    sources: &mut crate::metadata::Sources,
+) -> sqlx::Result<Roles> {
     // The rules for names changed. Entries can move between movies and shows.
     let renamed = new_artwork.is_some()
         && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names:%')",
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names-5:%')",
         )
         .fetch_one(&mut *db)
         .await?;
-    let folders = MovieFolders::load(db).await?;
-    let source = if let Some(fingerprint) = new_artwork {
+    let roles = Roles::load(db, folders).await?;
+    let pictures = &Pictures::new(pictures);
+    if new_artwork.is_some() || sources.is_full() {
         sqlx::query("DELETE FROM artwork").execute(&mut *db).await?;
+    }
+    let source = if let Some(fingerprint) = new_artwork {
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('artwork',?)")
             .bind(fingerprint)
             .execute(&mut *db)
             .await?;
         "items"
-    } else if sources.is_some() {
+    } else if sources.is_full() {
         "items"
     } else {
         "temp.scanned"
@@ -494,8 +1060,8 @@ pub async fn sync(
             break;
         }
         let mut batch = Batch {
-            folders: Some(&folders),
-            sources: sources.as_deref_mut(),
+            roles: Some(&roles),
+            sources: Some(&mut *sources),
             ..Default::default()
         };
         for (rowid, id, path, name, audio) in files {
@@ -511,5 +1077,81 @@ pub async fn sync(
             sqlx::query("DELETE FROM entries WHERE kind=? AND NOT EXISTS (SELECT 1 FROM entries child WHERE child.parent_id=entries.id)").bind(kind).execute(&mut *db).await?;
         }
     }
-    Ok(())
+    Ok(roles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn found_versions_follow_a_title_merged_the_other_way_round() -> sqlx::Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect(":memory:").await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut db)
+            .await?;
+        sqlx::raw_sql(
+            "PRAGMA foreign_keys=OFF;
+            INSERT INTO video_versions(alternate,main) VALUES ('high','low'),('other','last')",
+        )
+        .execute(&mut db)
+        .await?;
+        let pair = |alternate: &str, main: &str| (alternate.to_owned(), main.to_owned());
+        let roles = Roles {
+            versions: vec![
+                pair("low", "high"),
+                pair("middle", "high"),
+                pair("cut", "other"),
+                pair("last", "best"),
+            ],
+            ..Roles::default()
+        };
+        // Every scan after the merge does the same.
+        for _ in 0..2 {
+            roles.save(&mut db).await?;
+            let rows: Vec<(String, String)> =
+                sqlx::query_as("SELECT alternate,main FROM video_versions ORDER BY alternate")
+                    .fetch_all(&mut db)
+                    .await?;
+            let expected = [
+                pair("cut", "best"),
+                pair("high", "low"),
+                pair("last", "best"),
+                pair("middle", "low"),
+                pair("other", "best"),
+            ];
+            assert_eq!(rows, expected);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn merges_that_lead_in_a_circle_leave_one_title_to_show() -> sqlx::Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect(":memory:").await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut db)
+            .await?;
+        sqlx::raw_sql(
+            "PRAGMA foreign_keys=OFF;
+            INSERT INTO video_versions(alternate,main) VALUES ('a','b2'),('b','a2')",
+        )
+        .execute(&mut db)
+        .await?;
+        let roles = Roles {
+            versions: vec![("a2".into(), "a".into()), ("b2".into(), "b".into())],
+            ..Roles::default()
+        };
+        for _ in 0..2 {
+            roles.save(&mut db).await?;
+            let rows: Vec<(String, String)> =
+                sqlx::query_as("SELECT alternate,main FROM video_versions ORDER BY alternate")
+                    .fetch_all(&mut db)
+                    .await?;
+            let under = |alternate: &str| (alternate.to_owned(), "b2".to_owned());
+            assert_eq!(rows, [under("a"), under("a2"), under("b")]);
+        }
+        Ok(())
+    }
 }

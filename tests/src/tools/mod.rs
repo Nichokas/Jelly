@@ -9,6 +9,7 @@ mod client_outcomes;
 mod client_report;
 mod compare_clients;
 mod diff_params;
+mod extract_bodies;
 mod extract_ratings;
 mod figures;
 mod fuzz_auth;
@@ -21,6 +22,7 @@ mod parameter_outcomes;
 mod proc;
 mod provider_icons;
 mod response_contract;
+mod route_table;
 mod search_parity;
 mod slow_disk;
 mod spec_drift;
@@ -58,4 +60,6 @@ pub const TOOLS: &[(&str, &str, ToolMain)] = &[
     ("figures", "draw the README and findings figures", figures::main),
     ("provider-icons", "draw the metadata provider tiles", provider_icons::main),
     ("extract-ratings", "rebuild src/access/ratings.json from a Jellyfin release", extract_ratings::main),
+    ("extract-bodies", "rebuild src/body/types.json from a Jellyfin release", extract_bodies::main),
+    ("route-table", "rebuild docs/routes.tsv from decompiled controllers", route_table::main),
 ];

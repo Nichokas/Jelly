@@ -1,5 +1,5 @@
 //! A local channel groups existing catalog videos without duplicating their playback history.
-use super::{Browse, Page, browse, check_legacy_user, contains};
+use super::{Browse, Page, browse, contains};
 use crate::{ApiError, ApiResult, App, auth::User, stream::open_media};
 use axum::{
     Extension, Json, Router,
@@ -137,15 +137,9 @@ struct Options {
 
 async fn channels(
     State(app): State<App>,
-    Extension(user): Extension<User>,
     Query(options): Query<Options>,
     q: Browse,
 ) -> crate::Reply<Json<Value>> {
-    if let Some(id) = &q.user_id
-        && !super::unknown_user(&app, &user, id).await?
-    {
-        check_legacy_user(&user, id)?;
-    }
     let feed = if options.supports_latest_items == Some(false)
         || options.supports_media_deletion == Some(true)
         || q.is_favorite == Some(true)
@@ -230,7 +224,7 @@ async fn latest(
     mut q: Browse,
 ) -> ApiResult<Json<Value>> {
     // An admin querying a missing user has no channel history to display.
-    if super::anonymous(&app, &user, &q).await? {
+    if user.unknown {
         return Ok(super::no_items());
     }
     let ids: HashSet<_> = parameters
@@ -249,9 +243,6 @@ async fn latest(
 }
 
 async fn videos(app: &App, user: &User, q: Browse, feed: Vec<Channel>) -> ApiResult<Json<Value>> {
-    if let Some(id) = &q.user_id {
-        check_legacy_user(user, id)?;
-    }
     // Keep the first channel when several feeds link the same item.
     let paths: Vec<_> = feed.iter().map(|channel| &channel.items).collect();
     let rows: Vec<(String, i64)> = sqlx::query_as(

@@ -13,7 +13,6 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::SqliteConnection;
-use uuid::Uuid;
 
 pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
     for column in [
@@ -155,15 +154,16 @@ async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Query(query): Query<ListQuery>,
-) -> ApiResult<Json<Value>> {
+) -> crate::Reply<Json<Value>> {
     require_admin(&app, &user)?;
     let owner = match query.user_id.as_deref().filter(|id| !id.is_empty()) {
-        Some(id) => Some(
-            Uuid::parse_str(id)
-                .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?
-                .simple()
-                .to_string(),
-        ),
+        Some(id) => {
+            let target = user.acting_for(&app, Some(id)).await?;
+            if target.unknown {
+                return Err(crate::exception(StatusCode::NOT_FOUND));
+            }
+            Some(target.id)
+        }
         None => None,
     };
     let devices: Vec<Device> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -172,7 +172,8 @@ async fn list(
     )))
     .bind(owner)
     .fetch_all(&app.db)
-    .await?;
+    .await
+    .map_err(ApiError::from)?;
     let total = devices.len();
     let items: Vec<Value> = devices.into_iter().map(Device::dto).collect();
     Ok(Json(

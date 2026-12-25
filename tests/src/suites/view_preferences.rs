@@ -82,4 +82,12 @@ pub fn run(directory: &Path) {
     assert!(latest("").is_empty());
     configure(&[], &[], true);
     assert_eq!(latest(""), all_unplayed);
+
+    // A library hidden from the home screen stays reachable by its link.
+    let hidden = get("/Users/Me")["Configuration"].with("MyMediaExcludes", [dashed(movies)]);
+    client.post("/Users/Configuration", hidden, 204);
+    assert_eq!(view_order(), ["Aardvark", "Music", "Playlists", "TV Shows"]);
+    assert_eq!(get("/UserViews?includeHidden=true")["Items"].len(), 5);
+    assert_eq!(get(&format!("/Items/{movies}"))["Name"], "Movies");
+    assert_eq!(get(&format!("/Items?parentId={movies}"))["TotalRecordCount"], 2);
 }

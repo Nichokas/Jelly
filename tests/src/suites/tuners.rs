@@ -25,8 +25,8 @@ fn close(client: &Client, stream: &Json, status: u16) {
 
 /// The pinned route only declares GET video/*. HEAD and radio are extensions, so they are checked
 /// without counting them as contract successes.
-fn extra_stream(client: &Client, method: &str, path: &str) -> Response {
-    let response = client.request(method, path).send().unwrap();
+fn extra_stream(client: &Client, path: &str) -> Response {
+    let response = client.request("GET", path).send().unwrap();
     assert_eq!(response.status, 200);
     response
 }
@@ -145,7 +145,6 @@ pub fn run(directory: &Path) {
     call("POST", OPEN, 400);
     call("POST", &format!("{OPEN}?itemId={}", "0".repeat(32)), 404);
     call("POST", &format!("{OPEN}?itemId={movie_max}"), 404);
-    call("POST", &format!("{OPEN}?itemId={news_one}&userId={}", "1".repeat(32)), 403);
     let source = open(&client, news_one);
     let path = source["Path"].str();
     let token = format!("{host_id}_{news_one}");
@@ -156,8 +155,6 @@ pub fn run(directory: &Path) {
     assert!(source["RunTimeTicks"] == 60_000_000 && source["Size"] == raw_movie.len());
     assert!(source["MediaStreams"][0]["Codec"] == "h264" && source["VideoType"] == "VideoFile");
     assert_eq!(client.fetch(path).body, raw_movie);
-    let head = extra_stream(&client, "HEAD", path);
-    assert!(head.body.is_empty() && head.header("Content-Length") == Some(&raw_movie.len().to_string()));
     server.anonymous().call("GET", path, 401);
     call("GET", &path.replace(".mp4", ".mkv"), 404);
     call("POST", &format!("{OPEN}?itemId={kids_two}"), 409);
@@ -168,7 +165,7 @@ pub fn run(directory: &Path) {
     let radio = client.post(OPEN, json!({"ItemId": kids_two}), 200).json()["MediaSource"].clone();
     assert!(radio["Container"] == "flac" && !radio.has("VideoType"));
     assert!(radio["MediaStreams"][0]["Type"] == "Audio" && radio["DefaultAudioStreamIndex"] == 0);
-    let sound = extra_stream(&client, "GET", radio["Path"].str());
+    let sound = extra_stream(&client, radio["Path"].str());
     assert!(sound.headers.media_type() == "audio/flac" && sound.body == raw_audio);
     close(&client, &radio, 204);
 

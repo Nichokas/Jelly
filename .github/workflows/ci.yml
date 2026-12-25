@@ -31,14 +31,15 @@ jobs:
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Unit tests
-        env:
-          JFRS_CONTRACT: target/openapi.json
+      - name: Download the OpenAPI specification
         run: |
           mkdir -p target
-          curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o "$JFRS_CONTRACT"
-          echo "$(jq -r .sha256 spec/lock.json)  $JFRS_CONTRACT" | sha256sum -c -
-          cargo test --locked --workspace
+          curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o target/openapi.json
+          echo "$(jq -r .sha256 spec/lock.json)  target/openapi.json" | sha256sum -c -
+      - run: cargo test --locked --workspace
+        env:
+          # Cargo runs the tests of a package inside it.
+          JFRS_CONTRACT: ${{ github.workspace }}/target/openapi.json
       - name: Check jellyup against fake services
         run: cargo e2e jellyup
 

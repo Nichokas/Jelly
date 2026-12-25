@@ -136,6 +136,11 @@ fn remember(ask: Ask) -> (String, i64) {
     report(both.clone());
     assert_eq!(defaults(), (audio, subtitle.into()));
     assert!(source()["MediaStreams"].iter().all(|track| !track.has("Score")));
+    // A client that describes itself starts with the same subtitle.
+    let device = json!({"DeviceProfile": {"DirectPlayProfiles": [{"Type": "Video"}],
+        "SubtitleProfiles": [{"Format": "srt", "Method": "External"}]}});
+    let described = ask(&info, Some(device));
+    assert_eq!(described["MediaSources"].only()["DefaultSubtitleStreamIndex"], subtitle);
     for mode in ["None", "OnlyForced"] {
         configure(true, true, mode);
         assert_eq!(defaults(), (audio, Json::Null), "{mode}");
@@ -188,8 +193,11 @@ pub fn run(directory: &Path) {
     let movies = client.get("/Items?includeItemTypes=Movie");
     let item = movies["Items"].only()["Id"].str();
     let info = format!("/Items/{item}/PlaybackInfo");
+    // A stream index only counts for the media source the request names.
+    let conversion = json!({"EnableDirectPlay": false, "MediaSourceId": item, "DeviceProfile": {"TranscodingProfiles": [
+        {"Type": "Video", "Container": "ts", "VideoCodec": "h264", "AudioCodec": "aac", "Protocol": "http"}]}});
     let convert = |query: &str, index: i64| {
-        let body = json!({"EnableDirectPlay": false, "AudioStreamIndex": index});
+        let body = conversion.with("AudioStreamIndex", index);
         client.post(format!("{info}{query}"), body, 200).json()["MediaSources"].only().clone()
     };
     let source = convert("?audioStreamIndex=4&subtitleStreamIndex=-1", 5);
@@ -197,15 +205,14 @@ pub fn run(directory: &Path) {
         Json::from(source["MediaStreams"].cols(&["Type", "Index"])),
         json!([["Subtitle", 0], ["Subtitle", 1], ["Subtitle", 2], ["Video", 3], ["Audio", 4], ["Audio", 5]])
     );
-    assert_eq!(source["DefaultAudioStreamIndex"], 4);
-    assert!(source.get("DefaultSubtitleStreamIndex").is_none_or(Json::is_null), "{source}");
-    assert!(source["TranscodingUrl"].str().contains("audioStreamIndex=4"));
+    assert!(source["DefaultAudioStreamIndex"] == 4 && source["DefaultSubtitleStreamIndex"] == -1, "{source}");
+    assert!(source["TranscodingUrl"].str().contains("AudioStreamIndex=4"));
     for (index, expected) in [(4, 440.0), (5, 880.0)] {
         let measured = frequency(&client.fetch(convert("", index)["TranscodingUrl"].str()).body);
         assert!((measured - expected).abs() < 25.0, "{index} {measured}");
     }
     let (info, audio) = remember(&ask);
-    let explicit = ask(&format!("{info}?audioStreamIndex=4"), Some(json!({})));
+    let explicit = ask(&format!("{info}?audioStreamIndex=4"), Some(conversion.clone()));
     assert_eq!(explicit["MediaSources"][0]["DefaultAudioStreamIndex"], 4);
     server.stop();
 

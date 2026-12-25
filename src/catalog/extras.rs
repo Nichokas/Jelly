@@ -1,6 +1,4 @@
-use super::{
-    Browse, COLUMNS, Item, Page, STREAMS, browse, check_legacy_user, collections, playlists,
-};
+use super::{Browse, COLUMNS, Item, Page, STREAMS, browse};
 use crate::{ApiError, ApiResult, App, artwork, auth::User};
 use axum::{
     Extension, Json, Router,
@@ -24,16 +22,6 @@ enum Group {
 
 pub(super) fn routes() -> Router<App> {
     let mut router = Router::new().route("/Trailers", get(trailers));
-    for (path, group) in [
-        ("/Users/{userId}/Items/{id}/Intros", Group::Intros),
-        (
-            "/Users/{userId}/Items/{id}/SpecialFeatures",
-            Group::Features,
-        ),
-        ("/Users/{userId}/Items/{id}/LocalTrailers", Group::Trailers),
-    ] {
-        router = router.route(path, get(legacy_related).layer(Extension(group)));
-    }
     for (path, group) in [
         ("/Items/{id}/ThemeMedia", Group::Themes),
         ("/Items/{id}/ThemeSongs", Group::Songs),
@@ -80,10 +68,11 @@ pub(super) fn restrict(sql: &mut QueryBuilder<Sqlite>, query: &Browse) {
 }
 
 pub(super) fn describe(dto: &mut Value, kind: &str) {
+    dto["ParentId"] = Value::Null;
     if kind == "Part" {
+        dto["Type"] = json!("Video");
         return;
     }
-    dto["ParentId"] = Value::Null;
     if kind != "Soundtrack" && kind != "Intro" {
         dto["ExtraType"] = json!(kind);
     }
@@ -93,9 +82,7 @@ pub(super) fn describe(dto: &mut Value, kind: &str) {
         _ => "Video",
     });
     let name = dto["Name"].as_str().unwrap_or_default();
-    if kind == "ThemeSong" && name.eq_ignore_ascii_case("theme") {
-        dto["Name"] = json!("Theme Song");
-    } else if kind == "Trailer" && name.to_ascii_lowercase().ends_with("-trailer") {
+    if kind == "Trailer" && name.to_ascii_lowercase().ends_with("-trailer") {
         dto["Name"] = json!("Trailer");
         if dto["SortName"].is_string() {
             dto["SortName"] = json!("trailer");
@@ -103,18 +90,26 @@ pub(super) fn describe(dto: &mut Value, kind: &str) {
     }
 }
 
-pub(super) async fn counts(app: &App, dto: &mut Value) -> ApiResult<()> {
+/// Adds the trailers, special features and further parts of every item, in one query.
+pub(super) async fn counts(app: &App, items: &mut [Value]) -> ApiResult<()> {
+    let ids: Vec<&Value> = items.iter().map(|item| &item["Id"]).collect();
     let sql = format!(
-        "SELECT count(*) FILTER (WHERE kind='Trailer'), count(*) FILTER (WHERE {FEATURE}), count(*) FILTER (WHERE kind='Part') FROM extras WHERE owner=?"
+        "SELECT owner,count(*) FILTER (WHERE kind='Trailer'),count(*) FILTER (WHERE {FEATURE}),
+            count(*) FILTER (WHERE kind='Part')
+         FROM extras WHERE owner IN (SELECT value FROM json_each(?)) GROUP BY owner"
     );
-    let (trailers, features, parts): (i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(dto["Id"].as_str())
-        .fetch_one(&app.db)
+    let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(json!(ids).to_string())
+        .fetch_all(&app.db)
         .await?;
-    dto["LocalTrailerCount"] = json!(trailers);
-    dto["SpecialFeatureCount"] = json!(features);
-    if parts > 0 {
-        dto["PartCount"] = json!(parts + 1);
+    for item in items {
+        let found = rows.iter().find(|(owner, ..)| item["Id"] == *owner);
+        let (trailers, features, parts) = found.map_or((0, 0, 0), |(_, t, f, p)| (*t, *f, *p));
+        item["LocalTrailerCount"] = json!(trailers);
+        item["SpecialFeatureCount"] = json!(features);
+        if parts > 0 {
+            item["PartCount"] = json!(parts + 1);
+        }
     }
     Ok(())
 }
@@ -128,17 +123,6 @@ async fn trailers(
     browse(&app, &user, query, Page::Library).await
 }
 
-async fn legacy_related(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    group: Extension<Group>,
-    Path((user_id, id)): Path<(String, String)>,
-    query: Browse,
-) -> ApiResult<Json<Value>> {
-    check_legacy_user(&user, &user_id)?;
-    related(State(app), Extension(user), group, Path(id), query).await
-}
-
 async fn related(
     State(app): State<App>,
     Extension(user): Extension<User>,
@@ -146,13 +130,6 @@ async fn related(
     Path(id): Path<String>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    let anonymous = matches!(
-        group,
-        Group::Songs | Group::Videos | Group::Themes | Group::Parts
-    ) && super::anonymous(&app, &user, &query).await?;
-    if !anonymous && let Some(requested) = &query.user_id {
-        check_legacy_user(&user, requested)?;
-    }
     let id = id.replace('-', "").to_ascii_lowercase();
     let mut owners = vec![id.clone()];
     let parents: Option<(String, Option<String>)> =
@@ -167,17 +144,10 @@ async fn related(
             }
             owners.push(series.clone());
         }
-    } else if parents.is_none()
-        && super::files::get(&app, &user, &id).await?.is_none()
-        && collections::detail(&app, &user, &id).await?.is_none()
-        && playlists::detail(&app, &user, &id).await?.is_none()
-        && super::music::detail(&app, &user, &id, false)
-            .await?
-            .is_none()
-    {
+    } else if parents.is_none() && super::item_kind(&app, &user, &id).await?.is_none() {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
-    let order = query.ordering(true);
+    let order = query.ordering();
     let condition = match group {
         Group::Themes => "kind IN ('ThemeSong','ThemeVideo','Soundtrack')",
         Group::Songs => "kind='ThemeSong'",
@@ -207,7 +177,10 @@ async fn related(
         .map(|item| item.dto(&app, &user, "*"))
         .collect::<ApiResult<Vec<_>>>()?;
     artwork::attach(&app, &mut items).await?;
-    if anonymous {
+    for item in &mut items {
+        super::dto::project(item, "*");
+    }
+    if user.unknown {
         for item in &mut items {
             super::strip_user_fields(item);
         }

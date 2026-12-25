@@ -1,14 +1,16 @@
-//! Jellyfin's HLS video routes: master and media playlists, segments and encoding cleanup.
+//! Jellyfin's HLS routes for video and audio: master and media playlists, segments and encoding cleanup.
 mod bitrate;
+mod codecs;
 use crate::{
     ApiError, ApiResult, App,
     auth::User,
+    paths::ClientQuery,
     transcode::{Media, Output, Params, Plan},
 };
 use axum::{
     Extension, Router,
     body::Body,
-    extract::{Path, Query, RawQuery, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::Response,
     routing::{delete, get},
@@ -20,6 +22,9 @@ pub fn routes() -> Router<App> {
         .route("/Videos/{itemId}/master.m3u8", get(master))
         .route("/Videos/{itemId}/main.m3u8", get(main))
         .route("/Videos/{itemId}/hls1/{playlistId}/{segment}", get(segment))
+        .route("/Audio/{itemId}/master.m3u8", get(master))
+        .route("/Audio/{itemId}/main.m3u8", get(main))
+        .route("/Audio/{itemId}/hls1/{playlistId}/{segment}", get(segment))
         .route("/Videos/ActiveEncodings", delete(stop))
 }
 
@@ -46,31 +51,41 @@ async fn prepare(
     query: Vec<(String, String)>,
 ) -> ApiResult<Prepared> {
     let encodings = app.encoder.clone().ok_or(ApiError(StatusCode::FORBIDDEN))?;
-    if !user.can_play() || !(user.video_transcoding || user.can_remux()) {
+    if !user.can_play() {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     let params = Params(query);
     let media = Media::load(app, id, params.get("MediaSourceId")).await?;
+    let denied = Err(ApiError(StatusCode::FORBIDDEN));
+    let music = media.video().is_none();
+    if !music && !(user.video_transcoding || user.can_remux()) {
+        return denied;
+    }
     let output = Output::segments(params.get("SegmentContainer"))?;
     let mut plan = Plan::configured(app, &media, &params, output).await?;
     let length = params
         .number::<f64>("SegmentLength")?
-        .unwrap_or_else(|| plan.default_segment_length(&media));
+        .unwrap_or_else(|| plan.default_segment_length());
     if !length.is_finite() {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
     let length = length.clamp(1.0, 30.0);
     let (boundaries, mux_length) = encodings.boundaries(app, &media, &mut plan, length).await?;
     // Sparse keyframes can turn a remux into a video encode.
-    if !user.video_transcoding && (!plan.video.copy || plan.audio.as_ref().is_some_and(|a| !a.copy))
-    {
-        return Err(ApiError(StatusCode::FORBIDDEN));
+    let encodes_audio = plan.audio.as_ref().is_some_and(|audio| !audio.copy);
+    let allowed = if music {
+        user.audio_transcoding || !encodes_audio
+    } else {
+        user.video_transcoding || (plan.copies_video() && !encodes_audio)
+    };
+    if !allowed {
+        return denied;
     }
     // Apply the level after keyframe analysis, which may turn a copy into an encode.
-    if !plan.video.copy
+    if let Some(video) = plan.video.as_mut().filter(|video| !video.copy)
         && let Some(level) = params.get("h264-level").and_then(|v| v.parse().ok())
     {
-        plan.video.constrain_avc_level(level);
+        video.constrain_avc_level(level);
     }
     Ok(Prepared {
         media,
@@ -82,23 +97,9 @@ async fn prepare(
     })
 }
 
-pub(crate) async fn can_prepare(
-    app: &App,
-    user: &User,
-    id: &str,
-    query: Vec<(String, String)>,
-) -> ApiResult<bool> {
-    match prepare(app, user, id, query).await {
-        Ok(_) => Ok(true),
-        Err(ApiError(StatusCode::FORBIDDEN | StatusCode::BAD_REQUEST)) => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 fn playlist(body: String) -> ApiResult<Response> {
     Response::builder()
         .header(header::CONTENT_TYPE, PLAYLIST)
-        .header(header::CACHE_CONTROL, "no-cache")
         .body(Body::from(body))
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
 }
@@ -113,10 +114,21 @@ async fn master(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     Query(query): Query<Vec<(String, String)>>,
-    RawQuery(raw): RawQuery,
+    ClientQuery(raw): ClientQuery,
 ) -> ApiResult<Response> {
-    let prepared = prepare(&app, &user, &id, query).await?;
-    let (plan, video) = (&prepared.plan, &prepared.plan.video);
+    variant(&app, &user, &id, query, &raw).await
+}
+
+/// The master playlist, whose media playlist repeats the query `raw`.
+pub(crate) async fn variant(
+    app: &App,
+    user: &User,
+    id: &str,
+    query: Vec<(String, String)>,
+    raw: &str,
+) -> ApiResult<Response> {
+    let prepared = prepare(app, user, id, query).await?;
+    let plan = &prepared.plan;
     let bandwidth = bitrate::bandwidth(&prepared);
     let mut body = String::from("#EXTM3U\n");
     let mut subtitles = "";
@@ -153,16 +165,63 @@ async fn master(
         writeln!(body, "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"{name}\",DEFAULT=YES,FORCED={forced},AUTOSELECT=YES,URI=\"{owner}/Subtitles/{index}/subtitles.m3u8?segmentLength={length}{container}{key}\"").unwrap();
         subtitles = ",SUBTITLES=\"subs\"";
     }
-    playlist(format!(
-        "{body}#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},\
-         VIDEO-RANGE={},CODECS=\"{}\",RESOLUTION={}x{},FRAME-RATE={}{subtitles}\nmain.m3u8?{}\n",
-        video.range,
-        plan.codecs(),
-        video.width,
-        video.height,
-        rate(video.frame_rate),
-        raw.unwrap_or_default()
-    ))
+    let entry = |shown: &Prepared, codecs: &str, query: &str| {
+        let (range, picture) = shown
+            .plan
+            .video
+            .as_ref()
+            .map_or_else(Default::default, |video| {
+                (
+                    format!("VIDEO-RANGE={},", video.range),
+                    format!(
+                        ",RESOLUTION={}x{},FRAME-RATE={}",
+                        video.width,
+                        video.height,
+                        rate(video.frame_rate)
+                    ),
+                )
+            });
+        format!(
+            "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},\
+             {range}CODECS=\"{codecs}\"{picture}{subtitles}\nmain.m3u8?{query}\n",
+        )
+    };
+    let codecs = codecs::field(&prepared);
+    body.push_str(&entry(&prepared, &codecs, raw));
+    let copied = plan.video.as_ref().filter(|video| video.copy);
+    if copied.is_some_and(|video| video.range != "SDR") {
+        // A screen without HDR gets an entry it can show.
+        let (query, raw) = sdr_fallback(prepared.params.0.clone(), raw);
+        if let Ok(fallback) = prepare(app, user, id, query).await {
+            body.push_str(&entry(&fallback, &codecs::field(&fallback), &raw));
+        }
+    } else if let Some(video) = copied.filter(|video| video.codec == "hevc" && video.level > 150) {
+        // Apple devices refuse higher levels than 5.0 by name, although they play them.
+        let lower = codecs.replace(&format!(".L{}.", video.level), ".L150.");
+        body.push_str(&entry(&prepared, &lower, raw));
+    }
+    playlist(body)
+}
+
+/// The same request for an H.264 encode, as parameters and as a query.
+fn sdr_fallback(mut query: Vec<(String, String)>, raw: &str) -> (Vec<(String, String)>, String) {
+    const CHANGED: [(&str, &str); 2] = [("VideoCodec", "h264"), ("AllowVideoStreamCopy", "false")];
+    let replaced = |key: &str| {
+        CHANGED
+            .iter()
+            .any(|(name, _)| key.eq_ignore_ascii_case(name))
+    };
+    query.retain(|(key, _)| !replaced(key));
+    let mut pairs: Vec<String> = raw
+        .split('&')
+        .filter(|pair| !replaced(pair.split('=').next().unwrap_or_default()))
+        .map(str::to_owned)
+        .collect();
+    for (name, value) in CHANGED {
+        query.push((name.into(), value.into()));
+        pairs.push(format!("{name}={value}"));
+    }
+    (query, pairs.join("&"))
 }
 
 async fn main(
@@ -170,7 +229,7 @@ async fn main(
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     Query(query): Query<Vec<(String, String)>>,
-    RawQuery(raw): RawQuery,
+    ClientQuery(written): ClientQuery,
 ) -> ApiResult<Response> {
     let prepared = prepare(&app, &user, &id, query).await?;
     let duration = prepared.media.seconds().unwrap_or_default();
@@ -183,7 +242,6 @@ async fn main(
     let target = lengths.iter().copied().fold(0.0, f64::max).ceil();
     let fmp4 = prepared.plan.output == Output::Fmp4;
     let extension = prepared.plan.output.extension();
-    let query = raw.unwrap_or_default();
     let mut body = format!(
         "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-VERSION:{}\n#EXT-X-TARGETDURATION:{target}\n\
          #EXT-X-MEDIA-SEQUENCE:0\n",
@@ -192,7 +250,7 @@ async fn main(
     if fmp4 {
         writeln!(
             body,
-            "#EXT-X-MAP:URI=\"hls1/main/-1.{extension}?{query}&runtimeTicks=0&actualSegmentLengthTicks=0\""
+            "#EXT-X-MAP:URI=\"hls1/main/-1.{extension}?{written}&runtimeTicks=0&actualSegmentLengthTicks=0\""
         )
         .unwrap();
     }
@@ -200,7 +258,7 @@ async fn main(
         let ticks = |seconds: f64| (seconds * 1e7).round() as i64;
         write!(
             body,
-            "#EXTINF:{length:.6}, nodesc\nhls1/main/{index}.{extension}?{query}\
+            "#EXTINF:{length:.6}, nodesc\nhls1/main/{index}.{extension}?{written}\
              &runtimeTicks={}&actualSegmentLengthTicks={}\n",
             ticks(*start),
             ticks(*length)
@@ -262,6 +320,7 @@ async fn segment(
         if fmp4 { "video/mp4" } else { "video/mp2t" },
         &method,
         &headers,
+        // The token can come in a header that shared caches do not look at.
         Response::builder().header(header::CACHE_CONTROL, "no-store"),
     )
     .await

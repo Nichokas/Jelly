@@ -7,7 +7,8 @@
 //! An account without limits gets no document, and its queries are unchanged.
 //!
 //! The rules follow Jellyfin 12.4, administrators included. An item uses its own
-//! `OfficialRating`, else its season's, else its series'. Tags add up the same way, and extras use
+//! `CustomRating`, else its season's, else its series', and only then `OfficialRating` in the same
+//! order. Tags add up the same way, and extras use
 //! their owner's. Movies belong to the Movies library, songs to Music, and shows to TV Shows. An
 //! extra library holds the files under its paths.
 
@@ -76,9 +77,12 @@ impl Limits {
             && self.allowed_tags.is_empty()
     }
 
-    /// Whether a library view, the Collections folder included, is open to the account.
+    /// Whether a library view, the Collections folder included, is open to the account. Playlists
+    /// have rights of their own, so their folder always is.
     pub fn folder(&self, id: &str) -> bool {
-        self.all_folders || self.enabled_folders.iter().any(|folder| folder == id)
+        self.all_folders
+            || id == crate::catalog::PLAYLISTS
+            || self.enabled_folders.iter().any(|folder| folder == id)
     }
 
     /// The document `HIDDEN` reads, or `None` when every entry is visible. Rating names are
@@ -89,9 +93,11 @@ impl Limits {
         }
         let names: Vec<String> =
             if self.max_parental_rating.is_some() || !self.block_unrated_items.is_empty() {
-                sqlx::query_scalar("SELECT DISTINCT name FROM facets WHERE kind='OfficialRating'")
-                    .fetch_all(db)
-                    .await?
+                sqlx::query_scalar(
+                "SELECT DISTINCT name FROM facets WHERE kind IN ('OfficialRating','CustomRating')",
+            )
+            .fetch_all(db)
+            .await?
             } else {
                 Vec::new()
             };
@@ -130,15 +136,20 @@ impl Limits {
 
 // The entries hidden by the document bound between HEAD and TAIL. `x.chain` lists the entry, the
 // extra's owner, the season and the series, whose tags the entry inherits. `x.rating` is the first
-// rating along that chain.
+// custom rating along that chain, else the first official one.
 const HEAD: &str = "SELECT x.id FROM (SELECT e.id, p.doc, coalesce(o.kind,e.kind) subject,
     CASE WHEN ex.kind='Trailer' THEN 'Trailer' WHEN ex.child IS NOT NULL THEN 'Other'
         WHEN e.kind IN ('Series','Season','Episode') THEN 'Series'
-        WHEN e.kind='Audio' THEN 'Music' ELSE 'Movie' END unrated,
+        WHEN e.kind='Audio' THEN 'Music' WHEN e.kind='Video' THEN 'Other' ELSE 'Movie' END unrated,
     json_array(e.id, o.id,
         CASE WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END,
         coalesce(o.series_id,e.series_id)) chain,
-    coalesce((SELECT name FROM facets WHERE owner=e.id AND kind='OfficialRating'),
+    coalesce((SELECT name FROM facets WHERE owner=e.id AND kind='CustomRating'),
+        (SELECT name FROM facets WHERE owner=o.id AND kind='CustomRating'),
+        (SELECT name FROM facets WHERE kind='CustomRating' AND owner=CASE
+            WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END),
+        (SELECT name FROM facets WHERE owner=coalesce(o.series_id,e.series_id) AND kind='CustomRating'),
+        (SELECT name FROM facets WHERE owner=e.id AND kind='OfficialRating'),
         (SELECT name FROM facets WHERE owner=o.id AND kind='OfficialRating'),
         (SELECT name FROM facets WHERE kind='OfficialRating' AND owner=CASE
             WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END),
@@ -150,13 +161,14 @@ static TAIL: LazyLock<String> = LazyLock::new(|| {
     format!(
         " AS doc) p) x WHERE (
     (json_type(x.doc,'$.folders')='array'
-        AND CASE x.subject WHEN 'Movie' THEN '{MOVIES}' WHEN 'Audio' THEN '{MUSIC}' ELSE '{TV}' END
+        AND CASE x.subject WHEN 'Movie' THEN '{MOVIES}' WHEN 'Video' THEN '' WHEN 'Audio' THEN '{MUSIC}' ELSE '{TV}' END
             NOT IN (SELECT value FROM json_each(x.doc,'$.folders'))
         AND NOT EXISTS(SELECT 1 FROM virtual_folders f JOIN json_each(f.paths) path
             JOIN entries m ON m.id=x.id OR m.series_id=x.id OR m.parent_id=x.id
             JOIN items i ON i.id=m.id AND instr(i.path,path.value || '/')=1
             WHERE f.id IN (SELECT value FROM json_each(x.doc,'$.folders')) AND f.options->>'Enabled'=1
             AND (f.kind='unknown' OR f.kind='movies' AND m.kind='Movie'
+                OR f.kind='homevideos' AND m.kind='Video'
                 OR f.kind='music' AND m.kind='Audio' OR f.kind='tvshows' AND m.kind='Episode')))
     OR EXISTS(SELECT 1 FROM json_each(x.chain) c JOIN facets t ON t.owner=c.value AND t.kind='Tag'
         WHERE t.entity_id IN (SELECT value FROM json_each(x.doc,'$.blocked')))
@@ -259,5 +271,40 @@ mod tests {
         ] {
             assert_eq!(path_item(path), None, "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_custom_rating_decides_before_the_official_one() -> sqlx::Result<()> {
+        use sqlx::Connection;
+        let mut db = sqlx::SqliteConnection::connect(":memory:").await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut db)
+            .await?;
+        sqlx::raw_sql(
+            "INSERT INTO entries(id,name,search_name,kind,parent_id,series_id) VALUES
+                ('plain','Plain','','Movie','m',NULL), ('strict','Strict','','Movie','m',NULL),
+                ('lenient','Lenient','','Movie','m',NULL), ('show','Show','','Series','t',NULL),
+                ('episode','Episode','','Episode','season','show');
+            INSERT INTO metadata(owner,fingerprint,fallback,summary,details)
+                SELECT id,'','','{}','{}' FROM entries;
+            INSERT INTO facets(owner,kind,name,entity_id,person_type) VALUES
+                ('plain','OfficialRating','PG','',''),
+                ('strict','OfficialRating','PG','',''), ('strict','CustomRating','R','',''),
+                ('lenient','OfficialRating','R','',''), ('lenient','CustomRating','PG','',''),
+                ('show','CustomRating','R','',''), ('episode','OfficialRating','PG','','')",
+        )
+        .execute(&mut db)
+        .await?;
+        let limits = Limits {
+            max_parental_rating: Some(10),
+            ..Limits::default()
+        };
+        let document = limits.document(&mut db).await?;
+        let mut sql = QueryBuilder::new("SELECT id FROM entries entry WHERE 1");
+        restrict(&mut sql, document.as_ref(), "entry.id");
+        sql.push(" ORDER BY id");
+        let shown: Vec<String> = sql.build_query_scalar().fetch_all(&mut db).await?;
+        assert_eq!(shown, ["lenient", "plain"]);
+        Ok(())
     }
 }

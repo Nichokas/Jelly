@@ -86,6 +86,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "any_ascii"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90c6333e01ba7235575b6ab53e5af10f1c327927fd97c36462917e289557ea64"
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1006,12 +1012,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "http-range-header"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
-
-[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1273,6 +1273,7 @@ name = "jelly"
 version = "0.1.0-alpha.1"
 dependencies = [
  "ab_glyph_rasterizer",
+ "any_ascii",
  "anyhow",
  "argon2",
  "axum",
@@ -1282,7 +1283,6 @@ dependencies = [
  "fancy-regex",
  "flate2",
  "futures-util",
- "http-range-header",
  "hyper",
  "hyper-util",
  "image",

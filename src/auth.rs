@@ -4,7 +4,7 @@ mod quick_connect;
 mod users;
 
 use crate::diagnostics::activity;
-use crate::{ApiError, ApiResult, App};
+use crate::{ApiError, ApiResult, App, routes::Route};
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{Error, SaltString},
@@ -124,6 +124,10 @@ pub struct User {
     /// The library visibility document for `access`, `None` when the account sees everything.
     #[sqlx(skip)]
     hidden: Option<std::sync::Arc<str>>,
+    /// The request names an account that does not exist. Jellyfin 12.4 answers as if no user had
+    /// asked, so nothing of this account may show, though its rights still apply.
+    #[sqlx(skip)]
+    pub unknown: bool,
 }
 
 /// Client identity from the `MediaBrowser` authorization header, capped for storage.
@@ -297,9 +301,9 @@ async fn authentication(
 
 #[derive(Deserialize)]
 struct Credentials {
-    #[serde(alias = "Username", alias = "UserName", alias = "userName")]
-    username: String,
-    #[serde(alias = "Pw", alias = "Password", alias = "password")]
+    #[serde(alias = "Username")]
+    username: Option<String>,
+    #[serde(default, alias = "Pw")]
     pw: String,
 }
 
@@ -458,11 +462,14 @@ pub async fn import_key(
     let Some(session) = import_session(db, owner, token, client, created).await? else {
         return Ok(());
     };
-    sqlx::query("INSERT INTO app_keys(session_id,created) VALUES (?,coalesce(?,unixepoch()))")
-        .bind(session)
-        .bind(created)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO app_keys(session_id,created,token) VALUES (?,coalesce(?,unixepoch()),?)",
+    )
+    .bind(session)
+    .bind(created)
+    .bind(token)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -485,7 +492,8 @@ pub async fn migrate(db: &SqlitePool) -> anyhow::Result<()> {
         CREATE TABLE IF NOT EXISTS app_keys (
             id INTEGER PRIMARY KEY,
             session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
-            created INTEGER NOT NULL DEFAULT (unixepoch())
+            created INTEGER NOT NULL DEFAULT (unixepoch()),
+            token TEXT
         );
         CREATE TABLE IF NOT EXISTS preferences (
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -504,6 +512,16 @@ pub async fn migrate(db: &SqlitePool) -> anyhow::Result<()> {
     )
     .execute(&mut *transaction)
     .await?;
+    let kept: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_keys') WHERE name='token')",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    if !kept {
+        sqlx::query("ALTER TABLE app_keys ADD COLUMN token TEXT")
+            .execute(&mut *transaction)
+            .await?;
+    }
     devices::migrate(&mut transaction).await?;
     sqlx::raw_sql(include_str!("auth/retained_progress.sql"))
         .execute(&mut *transaction)
@@ -571,6 +589,7 @@ pub fn public_routes() -> Router<App> {
     let authenticate = post(login).layer(DefaultBodyLimit::max(16 * 1024));
     Router::new()
         .route("/Users/AuthenticateByName", authenticate)
+        .route("/Users/{userId}/Authenticate", post(login_by_id))
         .merge(users::public_routes())
         .merge(quick_connect::public_routes())
 }
@@ -603,13 +622,14 @@ async fn providers(
     ))
 }
 
-/// Password reset is not supported, so `Policy.PasswordResetProviderId` is "Disabled".
+/// Password reset is not supported, so `Policy.PasswordResetProviderId` is "Disabled". Jellyfin
+/// Web saves an account with the first provider listed here, and a policy must name one.
 async fn password_reset_providers(
     State(app): State<App>,
     Extension(user): Extension<User>,
 ) -> ApiResult<Json<Value>> {
     devices::require_admin(&app, &user)?;
-    Ok(Json(json!([])))
+    Ok(Json(json!([{"Name": "Disabled", "Id": "Disabled"}])))
 }
 
 #[derive(Deserialize)]
@@ -720,12 +740,58 @@ fn header_parameter<'header>(
         })
 }
 
+#[derive(Deserialize)]
+struct Password {
+    pw: String,
+}
+
+/// The obsolete `POST /Users/{userId}/Authenticate?pw=`.
+async fn login_by_id(
+    State(app): State<App>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(Password { pw }): Query<Password>,
+) -> ApiResult<Response> {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=?")
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await?;
+    match name {
+        Some(username) => {
+            sign_in(
+                app,
+                peer,
+                headers,
+                Credentials {
+                    username: Some(username),
+                    pw,
+                },
+            )
+            .await
+        }
+        None => Ok(crate::not_found("User not found")),
+    }
+}
+
 async fn login(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
 ) -> ApiResult<Response> {
+    sign_in(app, peer, headers, credentials).await
+}
+
+async fn sign_in(
+    app: App,
+    peer: SocketAddr,
+    headers: HeaderMap,
+    credentials: Credentials,
+) -> ApiResult<Response> {
+    let Some(username) = credentials.username.filter(|name| !name.is_empty()) else {
+        return Ok(crate::exception(StatusCode::BAD_REQUEST));
+    };
     // Infuse signs in four to six times at once. Jellyfin answers each, so a sign-in waits for
     // a password check slot and gives up only when the queue stays full.
     let permit = tokio::time::timeout(
@@ -737,7 +803,7 @@ async fn login(
     .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
     let account: Option<(String, String, bool)> =
         sqlx::query_as("SELECT id, password_hash, remote_access FROM users WHERE name = ?")
-            .bind(credentials.username)
+            .bind(username)
             .fetch_optional(&app.db)
             .await?;
     let stored = account.as_ref().map(|(_, hash, _)| hash.clone());
@@ -786,61 +852,25 @@ enum Credential {
     Asset(String),
 }
 
-fn stream_key(request: &Request, legacy: bool) -> Option<Credential> {
-    #[derive(Deserialize)]
-    struct StreamQuery {
-        #[serde(rename = "ApiKey", alias = "apiKey")]
-        key: Option<String>,
-        api_key: Option<String>,
-    }
-    let token = || {
-        let Query(query) = Query::<StreamQuery>::try_from_uri(request.uri()).ok()?;
-        match (query.key, query.api_key) {
-            (Some(key), None) => Some(Credential::Token(key)),
-            (None, Some(key)) if legacy => Some(Credential::Token(key)),
-            _ => None,
-        }
+/// The token in a URL, which Jellyfin accepts on every route.
+fn url_token(request: &Request, legacy: bool) -> Option<Credential> {
+    let token = |name| {
+        let value = crate::binding::query_value(request, name)?;
+        (!value.is_empty()).then_some(Credential::Token(value))
     };
+    token("ApiKey").or_else(|| legacy.then(|| token("api_key"))?)
+}
+
+/// The cookie with which Jellyfin Web loads images and subtitles. It opens nothing else.
+fn asset_key(request: &Request) -> Option<Credential> {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return None;
     }
-    if request.uri().path() == "/socket" && request.method() == Method::GET {
-        return token();
-    }
-    let mut segments = request.uri().path().strip_prefix('/')?.split('/');
-    let kind = segments.next()?;
-    let item = segments.next()?;
-    let resource = segments.next()?;
-    let subtitle = kind == "Videos" && segments.clone().next() == Some("Subtitles");
-    // The photo slideshow loads the original with a session token. The
-    // artwork cookie must never authorize an original download.
-    if (kind, resource) == ("Items", "Download") && segments.next().is_none() {
-        return token();
-    }
-    let allowed = match (kind, resource) {
-        ("Items", "Images") => matches!(segments.count(), 1 | 2 | 8),
-        ("Videos", "Trickplay") => segments.count() == 2,
-        ("Videos", _) if segments.clone().next() == Some("Attachments") => segments.count() == 2,
-        ("Videos", _) if subtitle => matches!(segments.count(), 3 | 4),
-        ("Videos", "master.m3u8" | "main.m3u8") => segments.next().is_none(),
-        ("Videos", "hls1") => segments.count() == 2,
-        // Jellyfin Web sets an audio element's source to `/Audio/{id}/universal?ApiKey=…`.
-        ("Videos" | "Audio", resource) => {
-            segments.next().is_none()
-                && (resource == "stream"
-                    || resource.starts_with("stream.")
-                    || (kind == "Audio" && resource == "universal"))
-        }
-        _ => false,
-    };
-    if item.is_empty() || !allowed {
-        return None;
-    }
-    if let Some(key) = token() {
-        return Some(key);
-    }
-    if kind != "Items" && !subtitle {
-        return None;
+    let path: Vec<&str> = request.uri().path().split('/').skip(1).collect();
+    match path.as_slice() {
+        ["Items", _, "Images", rest @ ..] if matches!(rest.len(), 1 | 2 | 8) => {}
+        ["Videos", _, _, "Subtitles", rest @ ..] if matches!(rest.len(), 2 | 3) => {}
+        _ => return None,
     }
     let cookies = request.headers().get(header::COOKIE)?.to_str().ok()?;
     cookies
@@ -961,7 +991,7 @@ fn public_media(request: &Request) -> bool {
     }
     let path: Vec<&str> = request.uri().path().split('/').skip(1).collect();
     match path.as_slice() {
-        ["UserImage"] | ["Users", _, "Images", "Primary"] => true,
+        ["UserImage"] => true,
         [
             "Items" | "Artists" | "Genres" | "MusicGenres" | "Persons" | "Studios",
             _,
@@ -981,11 +1011,70 @@ fn public_media(request: &Request) -> bool {
 }
 
 async fn as_guest(mut request: Request, next: Next) -> ApiResult<Response> {
-    if let Some(response) = crate::validation::validate_identifiers(&request) {
+    if let Some(response) = crate::binding::rejected(&request) {
         return Ok(response);
     }
     request.extensions_mut().insert(User::guest());
     Ok(next.run(request).await)
+}
+
+/// The account `userId` names, on the routes that act for it. Each route has its own answer
+/// for one that does not exist.
+async fn acting_account(
+    app: &App,
+    user: User,
+    route: &Route,
+    id: Option<String>,
+) -> crate::Reply<User> {
+    let user = user.acting_for(app, id.as_deref()).await?;
+    if !user.unknown {
+        return Ok(user);
+    }
+    match route.path {
+        "/Items/{itemId}"
+        | "/Items/{itemId}/Intros"
+        | "/Items/{itemId}/LocalTrailers"
+        | "/Items/{itemId}/SpecialFeatures"
+        | "/Items/Latest"
+        | "/Items/Root"
+        | "/Shows/NextUp"
+        | "/UserFavoriteItems/{itemId}"
+        | "/UserItems/Resume"
+        | "/UserItems/{itemId}/Rating"
+        | "/UserItems/{itemId}/UserData"
+        | "/UserPlayedItems/{itemId}"
+        | "/UserViews/GroupingOptions" => Err(ApiError(StatusCode::NOT_FOUND).into()),
+        "/Items/{itemId}/Collections" => Err(ApiError(StatusCode::UNAUTHORIZED).into()),
+        "/Movies/Recommendations" | "/Years" => Err(crate::exception(StatusCode::BAD_REQUEST)),
+        // Jellyfin fails with 500 on the last four.
+        "/Audio/{itemId}/universal"
+        | "/Items"
+        | "/UserViews"
+        | "/DisplayPreferences/{displayPreferencesId}"
+        | "/LiveTv/Recordings/Folders"
+        | "/Playlists"
+        | "/Playlists/{playlistId}/Items" => Err(crate::exception(StatusCode::NOT_FOUND)),
+        _ => Ok(user),
+    }
+}
+
+/// The parent of a list on these routes must exist: Jellyfin 12.4 throws an argument error
+/// (400) for an unknown `parentId`. Other lists ignore it or come back empty.
+fn checked_parent(route: &Route, request: &Request) -> Option<String> {
+    let checked = matches!(
+        route.path,
+        "/Artists"
+            | "/Artists/AlbumArtists"
+            | "/Genres"
+            | "/Items"
+            | "/Items/Filters"
+            | "/MusicGenres"
+            | "/Studios"
+            | "/Years"
+    );
+    checked
+        .then(|| crate::binding::query_value(request, "parentId"))
+        .flatten()
 }
 
 pub async fn require(
@@ -1013,8 +1102,9 @@ pub async fn require(
                 })
         })
         .map(|key| Credential::Token(key.into_owned()));
-    let url_credential = credential.is_none();
-    let credential = credential.or_else(|| stream_key(&request, legacy));
+    let credential = credential
+        .or_else(|| url_token(&request, legacy))
+        .or_else(|| asset_key(&request));
     let Some(credential) = credential else {
         if !legacy && request.uri().path() == "/socket" {
             return Err(ApiError(StatusCode::FORBIDDEN));
@@ -1031,7 +1121,7 @@ pub async fn require(
         if public_media(&request) {
             return as_guest(request, next).await;
         }
-        return Err(ApiError(StatusCode::UNAUTHORIZED));
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
     };
     let token = match &credential {
         Credential::Token(key) => Some(AccessToken(key.clone())),
@@ -1066,7 +1156,7 @@ pub async fn require(
             if public_media(&request) {
                 return as_guest(request, next).await;
             }
-            return Err(ApiError(StatusCode::UNAUTHORIZED));
+            return Ok(StatusCode::UNAUTHORIZED.into_response());
         };
         user.hidden = user.limits.document(&app.db).await?;
         let stale = user.stale;
@@ -1087,28 +1177,6 @@ pub async fn require(
     if !user.grants.remote_access && !crate::in_network(peer.ip().to_canonical()) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
-    let path = request.uri().path();
-    if url_credential
-        && let Some(id) = path
-            .strip_prefix("/Items/")
-            .and_then(|p| p.strip_suffix("/Download"))
-        && !crate::catalog::files::get(&app, &user, id)
-            .await?
-            .is_some_and(|file| file.kind == "Photo")
-    {
-        return Err(ApiError(StatusCode::UNAUTHORIZED));
-    }
-    if let Some(item) = crate::access::path_item(path) {
-        crate::access::check(&app.db, user.hidden(), &item).await?;
-    }
-    // `EnableLiveTvAccess` covers every Live TV route, as in Jellyfin.
-    if path
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/LiveTv/"))
-        && !user.watches_live_tv(&app)
-    {
-        return Err(ApiError(StatusCode::FORBIDDEN));
-    }
     if stale {
         sqlx::query("UPDATE sessions SET last_activity = unixepoch() WHERE id = ?")
             .bind(&user.session_id)
@@ -1116,36 +1184,31 @@ pub async fn require(
             .await?;
         app.auth_cache.touch(is_asset, digest, now);
     }
-    // ASP.NET authorizes before model binding, so the download policy outranks a bad ID.
-    let download_denied = !user.can_download(&app)
-        && path.starts_with("/Items/")
-        && (path.ends_with("/Download") || path.ends_with("/File"));
-    if !download_denied && let Some(response) = crate::validation::validate_identifiers(&request) {
+    // ASP.NET authorizes before it reports a parameter that did not bind.
+    let route = request.extensions().get::<&'static Route>().copied();
+    if route.is_some_and(|route| !user.passes(&app, route)) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
+    if let Some(response) = crate::binding::rejected(&request) {
         return Ok(response);
     }
-    if let Some(parent) = crate::validation::checked_parent(&request)
+    let user = match route.filter(|route| route.account) {
+        Some(route) => {
+            let id = crate::binding::query_value(&request, "userId");
+            match acting_account(&app, user, route, id).await {
+                Ok(user) => user,
+                Err(response) => return Ok(response),
+            }
+        }
+        None => user,
+    };
+    if let Some(item) = crate::access::path_item(request.uri().path()) {
+        crate::access::check(&app.db, user.hidden(), &item).await?;
+    }
+    if let Some(parent) = route.and_then(|route| checked_parent(route, &request))
         && !crate::catalog::known_parent(&app, &parent).await?
     {
         return Ok(crate::exception(StatusCode::BAD_REQUEST));
-    }
-    // These controllers throw before producing a DTO for a missing account.
-    // Other endpoints can return a public projection without user data.
-    if request.method() == axum::http::Method::GET
-        && let Some(id) = crate::validation::query_value(&request, "userId")
-    {
-        let status = match path.to_ascii_lowercase().as_str() {
-            "/items" | "/devices" | "/userviews" => Some(StatusCode::NOT_FOUND),
-            "/movies/recommendations" | "/years" => Some(StatusCode::BAD_REQUEST),
-            audio if audio.starts_with("/audio/") && audio.ends_with("/universal") => {
-                Some(StatusCode::NOT_FOUND)
-            }
-            _ => None,
-        };
-        if let Some(status) = status
-            && crate::catalog::unknown_user(&app, &user, &id).await?
-        {
-            return Ok(crate::exception(status));
-        }
     }
     request.extensions_mut().insert(user);
     if let Some(token) = token {
@@ -1170,18 +1233,23 @@ impl User {
             limits: crate::access::Limits::default(),
             grants: users::Grants::playback_only(),
             hidden: None,
+            unknown: false,
         }
     }
 
-    /// Resolve an optional counts target without borrowing the administrator's
-    /// visibility or session. A missing target stays scoped to the caller.
-    pub(crate) async fn counts_user(self, app: &App, id: Uuid) -> ApiResult<Self> {
-        let id = id.simple().to_string();
-        if id == self.id {
+    /// The account a request acts for, as `RequestHelpers.GetUserId` picks it in Jellyfin 12.4:
+    /// the caller, or whom an administrator names. It brings its own limits into this session.
+    pub async fn acting_for(self, app: &App, id: Option<&str>) -> crate::Reply<Self> {
+        let named = id
+            .and_then(|id| Uuid::parse_str(id.trim()).ok())
+            .filter(|id| !id.is_nil())
+            .map(|id| id.simple().to_string())
+            .filter(|id| *id != self.id);
+        let Some(id) = named else {
             return Ok(self);
-        }
+        };
         if !self.is_admin(app) {
-            return Err(ApiError(StatusCode::FORBIDDEN));
+            return Err(crate::exception(StatusCode::FORBIDDEN));
         }
         let target = sqlx::query_as::<_, Self>(sqlx::AssertSqlSafe(format!(
             "SELECT id, name, '' AS session_id, 0 AS stale,
@@ -1192,11 +1260,20 @@ impl User {
         )))
         .bind(id)
         .fetch_optional(&app.db)
-        .await?;
+        .await
+        .map_err(ApiError::from)?;
         let Some(mut user) = target else {
-            return Ok(self);
+            return Ok(Self {
+                unknown: true,
+                ..self
+            });
         };
-        user.hidden = user.limits.document(&app.db).await?;
+        user.hidden = user
+            .limits
+            .document(&app.db)
+            .await
+            .map_err(ApiError::from)?;
+        user.session_id = self.session_id;
         Ok(user)
     }
 
@@ -1212,6 +1289,25 @@ impl User {
     /// first account is always an administrator; Jelly's operator may at least rescan.
     pub fn can_scan(&self, app: &App) -> bool {
         self.operator || self.is_admin(app)
+    }
+
+    /// Whether the account passes the authorization policies Jellyfin 12.4 puts on a route.
+    fn passes(&self, app: &App, route: &Route) -> bool {
+        route.policies.iter().all(|policy| match *policy {
+            // The operator may rescan without being an administrator.
+            "RequiresElevation" if route.path == "/Library/Refresh" => self.can_scan(app),
+            "RequiresElevation" | "FirstTimeSetupOrElevated" => self.is_admin(app),
+            "CollectionManagement" => self.manages_collections(app),
+            "Download" => self.can_download(app),
+            "LiveTvAccess" => self.watches_live_tv(app),
+            "LiveTvManagement" => self.manages_live_tv(app),
+            "LyricManagement" => self.manages_lyrics(app),
+            "SubtitleManagement" => self.manages_subtitles(app),
+            "SyncPlayHasAccess" | "SyncPlayJoinGroup" => self.sync_play(app).0,
+            "SyncPlayCreateGroup" => self.sync_play(app).1,
+            // Any account. The handlers check `SyncPlayIsInGroup` and local access themselves.
+            _ => true,
+        })
     }
 
     pub fn is_admin(&self, app: &App) -> bool {

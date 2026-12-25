@@ -1,7 +1,7 @@
 //! Item property filters of `/Items`: video quality, metadata presence, ratings, dates,
 //! index numbers and images, plus the Live TV program flags no library item carries.
 
-use super::Browse;
+use super::{Browse, contains};
 use crate::dates;
 use sqlx::{QueryBuilder, Sqlite};
 
@@ -19,13 +19,22 @@ pub(super) async fn resolve_ratings(app: &crate::App, query: &mut Browse) -> cra
     use crate::access::score;
     let min = score(&query.min_official_rating);
     let max = score(&query.max_official_rating);
-    if min.is_none() && max.is_none() && query.has_parental_rating != Some(false) {
+    let sorted = contains(&query.sort_by, "OfficialRating");
+    if min.is_none() && max.is_none() && query.has_parental_rating != Some(false) && !sorted {
         return Ok(());
     }
-    let labels: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT name FROM facets WHERE kind='OfficialRating'")
-            .fetch_all(&app.db)
-            .await?;
+    let labels: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT name FROM facets WHERE kind IN ('OfficialRating','CustomRating')",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    if sorted {
+        let scores: serde_json::Map<_, _> = labels
+            .iter()
+            .filter_map(|label| Some((label.to_ascii_lowercase(), score(label)?.0.into())))
+            .collect();
+        query.rating_scores = serde_json::Value::Object(scores).to_string();
+    }
     query.excluded_ratings = labels
         .into_iter()
         .filter(|label| {
@@ -41,21 +50,37 @@ pub(super) async fn resolve_ratings(app: &crate::App, query: &mut Browse) -> cra
 
 pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
     if let Some(missing) = query.is_missing {
-        sql.push(" AND (entry.id IN (SELECT id FROM tmdb_virtual_episodes WHERE air_date <= date('now')))=")
-            .push_bind(missing);
+        // Episodes without a file, aired or not, and seasons that only hold such episodes.
+        sql.push(
+            " AND (entry.id IN (SELECT id FROM tmdb_virtual_episodes)
+              OR entry.kind='Season' AND NOT EXISTS(SELECT 1 FROM entries ep WHERE ep.parent_id=entry.id
+                  AND ep.id NOT IN (SELECT id FROM tmdb_virtual_episodes)))=",
+        )
+        .push_bind(missing);
     }
-    // Filters that only Live TV programs, placeholders, or locked items satisfy.
+    if let Some(locked) = query.is_locked {
+        sql.push(" AND (entry.id IN (SELECT owner FROM metadata WHERE details->>'LockData'=1))=")
+            .push_bind(locked);
+    }
+    // Values Jellyfin does not know leave the list whole.
+    let statuses: Vec<_> = ["Continuing", "Ended", "Unreleased"]
+        .into_iter()
+        .filter(|status| super::contains(&query.series_status, status))
+        .collect();
+    if !statuses.is_empty() {
+        sql.push(" AND entry.id IN (SELECT owner FROM metadata WHERE details->>'Status' IN (SELECT value FROM json_each(")
+            .push_bind(serde_json::json!(statuses).to_string())
+            .push(")))");
+    }
+    // Filters that only Live TV programs and placeholders satisfy.
     let nothing = [
-        query.is_3d,
-        query.is_locked,
         query.is_place_holder,
         query.is_series,
         query.is_news,
         query.is_kids,
         query.is_sports,
     ]
-    .contains(&Some(true))
-        || !query.series_status.is_empty();
+    .contains(&Some(true));
     if nothing {
         sql.push(" AND 0");
     }
@@ -71,6 +96,14 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
             .any(|v| super::contains(&query.video_types, v))
     {
         sql.push(" AND 0");
+    }
+    if let Some(wanted) = query.is_3d {
+        sql.push(if wanted {
+            " AND entry.id IN ("
+        } else {
+            " AND entry.id NOT IN ("
+        })
+        .push("SELECT owner FROM metadata WHERE details->>'Video3DFormat' IS NOT NULL)");
     }
     if query.is_hd.is_some() || query.is_4k == Some(true) || video_file {
         sql.push(" AND ")
@@ -151,7 +184,10 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
             );
         }
         sql.push(
-            "(SELECT summary->>'OfficialRating' FROM metadata WHERE owner=entry.id),'')
+            "(SELECT name FROM facets WHERE owner=entry.id AND kind='CustomRating'),
+            (SELECT name FROM facets WHERE owner=entry.series_id AND kind='CustomRating'),
+            (SELECT name FROM facets WHERE owner=entry.id AND kind='OfficialRating'),
+            (SELECT name FROM facets WHERE owner=entry.series_id AND kind='OfficialRating'),'')
             NOT IN (SELECT value FROM json_each(",
         )
         .push_bind(serde_json::json!(query.excluded_ratings).to_string())
@@ -177,16 +213,20 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
     for (op, date) in bounds {
         // Missing dates satisfy neither bound. Use the same earliest date as
         // the projected collection and music album metadata.
-        sql.push(" AND (CASE entry.kind WHEN 'Audio' THEN
-            (SELECT printf('%04d-01-01T00:00:00',year) FROM music_tracks WHERE item_id=entry.id AND year IS NOT NULL)");
+        sql.push(
+            " AND (CASE entry.kind WHEN 'Audio' THEN
+            (SELECT nullif(released,'')||'T00:00:00' FROM music_tracks WHERE item_id=entry.id)",
+        );
         if !query.hierarchy.nodes.is_empty() {
             sql.push(" WHEN 'BoxSet' THEN (SELECT min(substr(m.summary->>'PremiereDate',1,19))
                 FROM collection_items c JOIN visible_entries v ON v.id=c.entry_id JOIN metadata m ON m.owner=v.id
                 WHERE c.collection_id=entry.id)");
         }
         if groups {
-            sql.push(" WHEN 'MusicAlbum' THEN (SELECT printf('%04d-01-01T00:00:00',min(t.year))
-                FROM members m JOIN music_tracks t ON t.item_id=m.item_id WHERE m.id=entry.id HAVING min(t.year) IS NOT NULL)");
+            sql.push(
+                " WHEN 'MusicAlbum' THEN (SELECT min(nullif(t.released,''))||'T00:00:00'
+                FROM members m JOIN music_tracks t ON t.item_id=m.item_id WHERE m.id=entry.id)",
+            );
         }
         sql.push(" ELSE (SELECT substr(summary->>'PremiereDate',1,19) FROM metadata WHERE owner=entry.id) END)")
             .push(op).push_bind(date);
@@ -202,12 +242,17 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
             .push_bind(number);
     }
     if !query.image_types.is_empty() {
-        sql.push(" AND entry.id IN (SELECT owner FROM item_images WHERE image_type IN (");
+        // A photo is its own cover.
+        sql.push(if contains(&query.image_types, "Primary") {
+            " AND (entry.kind='Photo' OR entry.id IN (SELECT owner FROM item_images WHERE image_type IN ("
+        } else {
+            " AND (entry.id IN (SELECT owner FROM item_images WHERE image_type IN ("
+        });
         let mut types = sql.separated(",");
         for kind in query.image_types.split(',') {
             types.push_bind(kind.trim().to_owned());
         }
-        sql.push("))");
+        sql.push(")))");
     }
 }
 

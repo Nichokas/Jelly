@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS items(
     video_streams INTEGER NOT NULL DEFAULT 0,
     -- The first video stream, which clients play.
     video_width INTEGER,
-    video_height INTEGER
+    video_height INTEGER,
+    -- What the file holds, whatever its extension says: the names of its format.
+    format TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS by_name ON items(name, id);
 CREATE INDEX IF NOT EXISTS by_kind ON items(kind, name, id);
@@ -29,6 +31,8 @@ CREATE TABLE IF NOT EXISTS nfo_revisions(
 CREATE TABLE IF NOT EXISTS video_versions(
     alternate TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     main TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    -- Set by a scan that saw both files as one title. Clear for versions people merged.
+    found INTEGER NOT NULL DEFAULT 0,
     CHECK(main <> alternate)
 );
 CREATE INDEX IF NOT EXISTS video_versions_main ON video_versions(main);
@@ -59,6 +63,11 @@ CREATE TABLE IF NOT EXISTS lyrics(
     owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     content TEXT NOT NULL
 );
+-- The lyrics file beside a song.
+CREATE TABLE IF NOT EXISTS lyric_files(
+    owner TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    path TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS music_tracks(
     item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     title TEXT,
@@ -73,7 +82,11 @@ CREATE TABLE IF NOT EXISTS music_tracks(
     album_artist_id TEXT,
     album_id TEXT,
     genre_id TEXT,
-    provider_ids TEXT
+    provider_ids TEXT,
+    -- The day of release, or the first of the tagged year. Empty for a track without a date.
+    released TEXT,
+    -- The words in the tags of the file. Empty for a track without them.
+    tagged_lyrics TEXT
 );
 CREATE INDEX IF NOT EXISTS music_artist ON music_tracks(artist_id);
 CREATE INDEX IF NOT EXISTS music_album_artist ON music_tracks(album_artist_id);
@@ -87,6 +100,11 @@ CREATE INDEX IF NOT EXISTS music_album_artist_present ON music_tracks(album_arti
 CREATE INDEX IF NOT EXISTS music_tagged_artists ON music_tracks(album_artist_id, artist_id, item_id) WHERE album_artist_id IS NOT NULL OR artist_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS music_disc_track ON music_tracks(item_id, disc, track) WHERE disc IS NOT NULL OR track IS NOT NULL;
 -- ReplayGain values in dB from scanned tags. Replacing music_tracks rows removes old tags.
+-- Jellyfin's SortName of the albums, artists and genres that tracks name.
+CREATE TABLE IF NOT EXISTS group_names(
+    id TEXT PRIMARY KEY,
+    sort_name TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS replay_gain(
     item_id TEXT PRIMARY KEY REFERENCES music_tracks(item_id) ON DELETE CASCADE,
     track_gain REAL NOT NULL
@@ -155,34 +173,22 @@ CREATE TABLE IF NOT EXISTS entries(
     name TEXT NOT NULL COLLATE NOCASE,
     search_name TEXT NOT NULL,
     joined_name TEXT,
-    sort_name TEXT GENERATED ALWAYS AS (CASE
-        WHEN search_name GLOB 'the *' THEN substr(search_name,5)
-        WHEN search_name GLOB 'an *' THEN substr(search_name,4)
-        WHEN search_name GLOB 'a *' THEN substr(search_name,3)
-        ELSE search_name END) VIRTUAL,
-    kind TEXT NOT NULL CHECK(kind IN ('Movie','Audio','Series','Season','Episode')),
+    kind TEXT NOT NULL CHECK(kind IN ('Movie','Video','Audio','Series','Season','Episode')),
     parent_id TEXT NOT NULL,
     series_id TEXT,
     season_number INTEGER,
     episode_number INTEGER,
     year INTEGER,
-    episode_end INTEGER
+    episode_end INTEGER,
+    -- Jellyfin's SortName. Empty until library::settle_sort_names fills it.
+    sort_name TEXT NOT NULL DEFAULT ''
 );
 -- Only placeholders created by the TMDb task. Physical episodes are never owned by this table.
 CREATE TABLE IF NOT EXISTS tmdb_virtual_episodes(
     id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
     air_date TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS entry_name ON entries(sort_name,name,id);
-CREATE INDEX IF NOT EXISTS entry_parent ON entries(parent_id,sort_name,name,id);
 CREATE INDEX IF NOT EXISTS entry_series ON entries(series_id,kind,season_number,episode_number);
-CREATE INDEX IF NOT EXISTS entry_kind_sort ON entries(kind,sort_name,name,id);
-CREATE INDEX IF NOT EXISTS entry_episode_sort ON entries(
-    kind,
-    printf('%03d - %04d - ', coalesce(season_number,0), coalesce(episode_number,0)) || sort_name,
-    name,
-    id
-) WHERE kind='Episode';
 CREATE TABLE IF NOT EXISTS library_roots(
     kind TEXT PRIMARY KEY,
     name TEXT NOT NULL
@@ -212,6 +218,12 @@ CREATE TABLE IF NOT EXISTS metadata(
     summary TEXT NOT NULL,
     details TEXT NOT NULL
 );
+-- What the files beside albums and artists say about them. Tags name these, so they have no entry.
+CREATE TABLE IF NOT EXISTS music_files(
+    owner TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    details TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS facets(
     owner TEXT NOT NULL REFERENCES metadata(owner) ON DELETE CASCADE,
     kind TEXT NOT NULL,
@@ -222,14 +234,19 @@ CREATE TABLE IF NOT EXISTS facets(
 );
 CREATE INDEX IF NOT EXISTS facet_name ON facets(kind,name,owner);
 CREATE INDEX IF NOT EXISTS facet_id ON facets(entity_id,owner);
+-- Pictures beside media files, rebuilt whenever they change. An owner can be an album.
 CREATE TABLE IF NOT EXISTS artwork(
-    owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
     image_type TEXT NOT NULL,
     path TEXT NOT NULL,
     tag TEXT NOT NULL,
     size INTEGER NOT NULL,
-    PRIMARY KEY(owner,image_type)
+    position INTEGER NOT NULL,
+    PRIMARY KEY(owner,image_type,position)
 );
+CREATE TRIGGER IF NOT EXISTS artwork_delete AFTER DELETE ON entries BEGIN
+    DELETE FROM artwork WHERE owner=old.id;
+END;
 CREATE TABLE IF NOT EXISTS downloaded_images(
     owner TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
     image_type TEXT NOT NULL,
@@ -273,11 +290,16 @@ CREATE TABLE IF NOT EXISTS library_files(
     library TEXT NOT NULL REFERENCES virtual_folders(id) ON DELETE CASCADE,
     root TEXT NOT NULL,
     parent TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('Book','Photo','PhotoAlbum')),
+    kind TEXT NOT NULL CHECK (kind IN ('Book','Photo','PhotoAlbum','Folder')),
     name TEXT NOT NULL COLLATE NOCASE,
     path TEXT NOT NULL,
+    search_name TEXT NOT NULL,
+    sort_name TEXT NOT NULL,
+    -- An album shows its first photo, whose path, size and tag these are.
+    cover TEXT,
     size INTEGER NOT NULL,
-    tag TEXT NOT NULL
+    tag TEXT NOT NULL,
+    modified INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS library_files_parent ON library_files(parent);
 CREATE INDEX IF NOT EXISTS library_files_library ON library_files(library);

@@ -1,4 +1,4 @@
-use super::{Browse, Page, Projection, check_legacy_user, contains, filtered};
+use super::{Browse, Page, Projection, contains, filtered};
 use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
     Extension, Json, Router,
@@ -24,6 +24,12 @@ struct Options {
     #[serde(alias = "EnableImages")]
     enable_images: Option<bool>,
 }
+
+/// The years of titles without a stored one, in the columns `FilterOptions` reads.
+pub(super) const FROM_FILE_NAMES: &str =
+    "SELECT id owner,'Year' kind,'' entity_id,CAST(year AS TEXT) name
+    FROM entries titled WHERE year IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM facets WHERE owner=titled.id AND kind='Year')";
 
 /// Matches the ID the metadata reader gives `Year` facets.
 fn year_id(year: i32) -> String {
@@ -128,9 +134,6 @@ async fn list(
     Query(options): Query<Options>,
     mut query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
-    }
     query.recursive = options.recursive.unwrap_or(true);
     if !query.recursive && query.parent_id.is_empty() {
         return Ok(Json(
@@ -185,21 +188,17 @@ async fn list(
     let mut items: Vec<_> = years
         .into_iter()
         .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
+        .take(query.limit.unwrap_or(u32::MAX) as usize)
         .map(|year| {
-            let mut item = dto(
+            dto(
                 &app,
                 year,
                 options.enable_images.unwrap_or(true),
                 query.enable_user_data.unwrap_or(true),
-            );
-            if contains(&query.fields, "Genres") {
-                item["Genres"] = json!([]);
-                item["GenreItems"] = json!([]);
-            }
-            item
+            )
         })
         .collect();
+    super::facets::shape(&app, &user, &query, &mut items).await?;
     crate::artwork::apply_image_options(
         &mut items,
         options.enable_images,
@@ -214,15 +213,13 @@ async fn detail(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(year): Path<i32>,
-    query: Browse,
-) -> ApiResult<Json<Value>> {
-    let anonymous = super::anonymous(&app, &user, &query).await?;
-    if !anonymous && let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
+) -> crate::Reply<Json<Value>> {
+    if year <= 0 {
+        return Err(crate::exception(StatusCode::BAD_REQUEST));
     }
     let found = lookup(&app, &user, |known| known == year).await?;
     let mut item = complete(&app, &user, found.ok_or(ApiError(StatusCode::NOT_FOUND))?).await?;
-    if anonymous {
+    if user.unknown {
         super::strip_user_fields(&mut item);
     }
     Ok(Json(item))
@@ -240,23 +237,52 @@ pub(super) async fn by_id(app: &App, user: &User, id: &str) -> ApiResult<Option<
     }
 }
 
+/// The years among `ids`.
+pub(super) async fn rows_by_id(app: &App, user: &User, ids: &[String]) -> ApiResult<Vec<Value>> {
+    if !ids.iter().any(|id| id.as_bytes().get(12) == Some(&b'5')) {
+        return Ok(Vec::new());
+    }
+    Ok(visible(app, user)
+        .await?
+        .into_iter()
+        .filter(|year| ids.contains(&year_id(*year)))
+        .map(|year| dto(app, year, true, true))
+        .collect())
+}
+
 async fn complete(app: &App, user: &User, year: i32) -> ApiResult<Value> {
     let mut item = dto(app, year, true, true);
     super::facets::complete_detail(app, user, &mut item).await?;
+    super::dto::project(&mut item, "*");
     Ok(item)
 }
 
 /// Finds a year with at least one item the account may see.
+/// Whether a visible title is from the year this ID stands for.
+pub(super) async fn names(app: &App, user: &User, id: &str) -> ApiResult<bool> {
+    Ok(lookup(app, user, |year| year_id(year) == id)
+        .await?
+        .is_some())
+}
+
 async fn lookup(app: &App, user: &User, wanted: impl Fn(i32) -> bool) -> ApiResult<Option<i32>> {
+    let years = visible(app, user).await?;
+    Ok(years.into_iter().find(|year| wanted(*year)))
+}
+
+/// The years of the items the account may see.
+async fn visible(app: &App, user: &User) -> ApiResult<Vec<i32>> {
     let years: Vec<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT CAST(name AS INTEGER) FROM facets WHERE kind='Year'{}
          UNION SELECT year FROM music_tracks WHERE year IS NOT NULL
-            AND item_id NOT IN (SELECT child FROM extras){}",
+            AND item_id NOT IN (SELECT child FROM extras){}
+         UNION SELECT CAST(name AS INTEGER) FROM ({FROM_FILE_NAMES}) WHERE 1{}",
         user.visible("owner", "?1"),
-        user.visible("item_id", "?1")
+        user.visible("item_id", "?1"),
+        user.visible("owner", "?1")
     )))
     .bind(user.visibility())
     .fetch_all(&app.db)
     .await?;
-    Ok(years.into_iter().find(|year| wanted(*year)))
+    Ok(years)
 }

@@ -193,12 +193,13 @@ pub(crate) async fn download_missing(app: &App) -> ApiResult<()> {
     let mut queried = false;
     loop {
         // Fetch a bounded batch without holding a database connection during network I/O.
-        let batch: Vec<(String, String, String, String, String, i64)> = sqlx::query_as(
-            "SELECT i.id,i.path,m.title,m.artist,m.album,(i.duration_ticks+5000000)/10000000
+        let batch: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+            "SELECT i.id,m.title,m.artist,m.album,(i.duration_ticks+5000000)/10000000
              FROM items i JOIN music_tracks m ON m.item_id=i.id
              WHERE i.id>? AND i.kind='Audio' AND i.duration_ticks>0
              AND trim(m.title)<>'' AND trim(m.artist)<>'' AND trim(m.album)<>''
              AND NOT EXISTS(SELECT 1 FROM lyrics WHERE owner=i.id)
+             AND NOT EXISTS(SELECT 1 FROM lyric_files WHERE owner=i.id)
              AND NOT EXISTS(SELECT 1 FROM settings s, json_each(s.value,'$.DisabledLyricFetchers') d
                             WHERE s.key=? AND d.value='LRCLIB' COLLATE NOCASE)
              AND NOT EXISTS(SELECT 1 FROM virtual_folders f, json_each(f.paths) p,
@@ -213,20 +214,8 @@ pub(crate) async fn download_missing(app: &App) -> ApiResult<()> {
         if batch.is_empty() {
             return Ok(());
         }
-        for (id, path, title, artist, album, duration) in batch {
+        for (id, title, artist, album, duration) in batch {
             cursor.clone_from(&id);
-            let sidecar = std::path::Path::new(&path).with_extension("lrc");
-            let dir = app.media_dir.clone();
-            let exists = tokio::task::spawn_blocking(move || {
-                sidecar
-                    .to_str()
-                    .is_none_or(|p| crate::stream::open_media_file(&dir, p).is_ok())
-            })
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-            if exists {
-                continue;
-            }
             if queried {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }

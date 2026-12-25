@@ -29,9 +29,6 @@ use xmltv::{Guide, Program};
 // Jellyfin identifies its built-in Live TV service as Emby, independent of the guide provider.
 const SERVICE: &str = "Emby";
 
-/// Most items in one response. `TotalRecordCount` still counts every match.
-const MAX_PAGE: usize = 5_000;
-
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/LiveTv/GuideInfo", get(guide_info))
@@ -50,7 +47,6 @@ pub fn routes() -> Router<App> {
 /// both feed `set`, so the two forms of `/LiveTv/Programs` parse identically.
 #[derive(Default)]
 struct Params {
-    user_id: Option<String>,
     channel_ids: Vec<String>,
     min_start: Option<Timestamp>,
     max_start: Option<Timestamp>,
@@ -89,23 +85,6 @@ fn uuid(value: &str) -> ApiResult<String> {
         .map_err(|_| bad())
 }
 
-/// Administrators can browse public guide data for a missing account.
-/// Never use the administrator's watch history or rights for that projection.
-pub(crate) async fn viewer<'a>(
-    app: &App,
-    user: &'a User,
-    id: Option<&str>,
-) -> ApiResult<Option<&'a User>> {
-    let Some(id) = id else { return Ok(Some(user)) };
-    if uuid(id)? == user.id {
-        return Ok(Some(user));
-    }
-    if crate::catalog::unknown_user(app, user, id).await? {
-        return Ok(None);
-    }
-    Err(ApiError(StatusCode::FORBIDDEN))
-}
-
 fn boolean(value: &str) -> ApiResult<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" => Ok(true),
@@ -141,7 +120,6 @@ fn list(value: &str, separator: char) -> impl Iterator<Item = &str> {
 impl Params {
     fn set(&mut self, key: &str, value: &str) -> ApiResult<()> {
         match key.to_ascii_lowercase().as_str() {
-            "userid" => self.user_id = Some(uuid(value)?),
             "channelids" => {
                 for id in list(value, ',') {
                     self.channel_ids.push(uuid(id)?);
@@ -290,7 +268,7 @@ impl Params {
 
     fn page<T>(&self, items: Vec<T>) -> (usize, Vec<T>) {
         let total = items.len();
-        let limit = self.limit.unwrap_or(MAX_PAGE).min(MAX_PAGE);
+        let limit = self.limit.unwrap_or(usize::MAX);
         let page = items
             .into_iter()
             .skip(self.start_index)
@@ -313,7 +291,7 @@ fn genre_id(name: &str) -> String {
 }
 
 fn iso(date: Timestamp) -> String {
-    dates::zulu(date, 0)
+    crate::catalog::dto::date(dates::utc(date))
 }
 
 fn program_dto(app: &App, guide: &Guide, program: &Program, overview: bool) -> Value {
@@ -419,13 +397,8 @@ fn channel_number(number: Option<&str>) -> (bool, f64) {
     (parsed.is_none(), parsed.unwrap_or(0.0))
 }
 
-async fn channels(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    RawQuery(query): RawQuery,
-) -> ApiResult<Json<Value>> {
+async fn channels(State(app): State<App>, RawQuery(query): RawQuery) -> ApiResult<Json<Value>> {
     let params = Params::from_query(query)?;
-    viewer(&app, &user, params.user_id.as_deref()).await?;
     let guide = xmltv::load(&app).await;
     let now = Timestamp::now();
     // XMLTV has no radio flag, and channels have no stored favorites or ratings.
@@ -491,13 +464,7 @@ async fn channels(
     Ok(result(total, params.start_index, items))
 }
 
-async fn channel(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    RawQuery(query): RawQuery,
-) -> ApiResult<Json<Value>> {
-    viewer(&app, &user, Params::from_query(query)?.user_id.as_deref()).await?;
+async fn channel(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let id = uuid(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let guide = xmltv::load(&app).await;
     let index = guide
@@ -507,7 +474,9 @@ async fn channel(
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let current = current_programs(&guide, Timestamp::now())[index];
     let marks = timers::marks(&app, &guide).await?;
-    Ok(Json(channel_dto(&app, &guide, &marks, index, current)))
+    let mut dto = channel_dto(&app, &guide, &marks, index, current);
+    crate::catalog::dto::project(&mut dto, "*");
+    Ok(Json(dto))
 }
 
 /// Lowercased names of series this user has started, for ranking recommendations.
@@ -526,7 +495,7 @@ async fn watched_series(app: &App, user: &User) -> ApiResult<HashSet<String>> {
 }
 
 async fn search(app: App, user: User, params: Params, recommended: bool) -> ApiResult<Json<Value>> {
-    let viewer = viewer(&app, &user, params.user_id.as_deref()).await?;
+    let viewer = (!user.unknown).then_some(&user);
     // Jellyfin Web asks for upcoming airings of a library series by its item ID, and for
     // the programs a series timer covers by title. An unknown series matches nothing.
     let series = match &params.library_series_id {
@@ -657,13 +626,7 @@ pub async fn item(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> 
         }))
 }
 
-async fn program(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    RawQuery(query): RawQuery,
-) -> ApiResult<Json<Value>> {
-    viewer(&app, &user, Params::from_query(query)?.user_id.as_deref()).await?;
+async fn program(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let id = uuid(&id).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let guide = xmltv::load(&app).await;
     let program = guide
@@ -674,6 +637,7 @@ async fn program(
     let marks = timers::marks(&app, &guide).await?;
     let mut dto = program_dto(&app, &guide, program, true);
     timers::mark(&mut dto, &marks);
+    crate::catalog::dto::project(&mut dto, "*");
     Ok(Json(dto))
 }
 

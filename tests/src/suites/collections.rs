@@ -79,6 +79,16 @@ pub fn run(directory: &Path) {
     assert!(header["Type"] == "BoxSet" && header["Name"] == "Soundtrack" && header["IsFolder"] == true, "{header}");
     assert!(header["ChildCount"] == 2 && header["LockData"] == true && header["CanDelete"] == false, "{header}");
     assert_eq!(editor.get(&detail)["CanDelete"], true);
+    // A collection list carries the requested fields, whether or not it asks for collections only.
+    for listing in [CATALOG.to_string(), format!("/Items?ids={collection}")] {
+        let row = |query: &str| editor.get(format!("{listing}{query}"))["Items"].sole("Id", collection).clone();
+        let plain = row("");
+        for name in ["ChildCount", "ParentId", "CanDelete", "Studios", "LockData"] {
+            assert!(!plain.has(name), "{name}: {plain}");
+        }
+        let added = json!({"ChildCount": 2, "CanDelete": true});
+        assert_eq!(row("&fields=ChildCount,CanDelete"), plain.merged(added));
+    }
     assert_eq!(total(&viewer, empty), 0);
     assert_eq!(browse(&editor, ""), both);
     assert_eq!(browse(&viewer, ""), both);
@@ -115,7 +125,7 @@ pub fn run(directory: &Path) {
         "LocationType": "FileSystem", "MediaType": "Unknown", "UserData": data,
     });
     assert_eq!(*summary, expected);
-    let extra = viewer.get(format!("{holding}?fields=Overview,Genres&fields=ChildCount,CanDelete"));
+    let extra = viewer.get(format!("{holding}?fields=Overview,Genres,ChildCount,CanDelete"));
     let added = json!({"Genres": [], "GenreItems": [], "ChildCount": 2, "CanDelete": false});
     assert_eq!(extra["Items"], [summary.merged(added)]);
     let none = json!({"Items": [], "TotalRecordCount": 1, "StartIndex": 0});
@@ -208,7 +218,7 @@ pub fn run(directory: &Path) {
         let created = editor.call("POST", format!("/Collections?name=Batch{number}"), 200).json();
         created["Id"].str().to_string()
     });
-    let path = format!("/Items?ids={}&ids={}", batch[0], batch[1]);
+    let path = format!("/Items?ids={}", batch.join(","));
     viewer.call("DELETE", &path, 401);
     editor.call("DELETE", format!("{path},{film}"), 404);
     let listed = catalog(&editor, "");

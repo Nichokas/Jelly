@@ -9,6 +9,8 @@ use std::{path::Path, sync::LazyLock};
 pub enum Library {
     Movies,
     Shows,
+    /// Files keep their names, and each is a title of its own.
+    HomeVideos,
 }
 
 const MOVIE_NAMES: [&str; 9] = [
@@ -103,7 +105,7 @@ pub fn ignored(name: &str) -> bool {
     }
 }
 
-fn compile(pattern: &str) -> Regex {
+pub fn compile(pattern: &str) -> Regex {
     Regex::new(&format!("(?i){pattern}")).expect("naming patterns are valid")
 }
 
@@ -122,17 +124,6 @@ pub fn title(stem: &str) -> Title {
         ]
         .map(compile)
     });
-    static TAGS: LazyLock<[Regex; 6]> = LazyLock::new(|| {
-        [
-            r"^\s*(?<cleaned>.+?)[ _\,\.\(\)\[\]\-](3d|sbs|tab|hsbs|htab|mvc|HDR|HDC|UHD|UltraHD|4k|ac3|dts|custom|dc|divx|divx5|dsr|dsrip|dutch|dvd|dvdrip|dvdscr|dvdscreener|screener|dvdivx|cam|fragment|fs|hdtv|hdrip|hdtvrip|internal|limited|multi|subs|ntsc|ogg|ogm|pal|pdtv|proper|repack|rerip|retail|cd[1-9]|r5|bd5|bd|se|svcd|swedish|german|read.nfo|nfofix|unrated|ws|web-dl|telesync|ts|telecine|tc|brrip|bdrip|480p|480i|576p|576i|720p|720i|1080p|1080i|2160p|hrhd|hrhdtv|hddvd|bluray|blu-ray|x264|x265|h264|h265|xvid|xvidvd|xxx|www.www|AAC|DTS)(?=[ _\,\.\(\)\[\]\-]|$)",
-            r"^\s*(?<cleaned>.+?)((\s*\[[^\]]+\]\s*)+)(\.[^\s]+)?$",
-            r"^\s*(?<cleaned>.+?)\WE[0-9]+(-|~)E?[0-9]+(\W|$)",
-            r"^\s*\[[^\]]+\](?!\.\w+$)\s*(?<cleaned>.+)",
-            r"^\s*(?<cleaned>.+?)\s+-\s+[0-9]+\s*$",
-            r"^\s*(?<cleaned>.+?)(([-._ ](trailer|sample))|-(scene|clip|behindthescenes|deleted|deletedscene|featurette|short|interview|other|extra))$",
-        ]
-        .map(compile)
-    });
     let mut found = Title {
         name: stem.to_owned(),
         year: None,
@@ -146,13 +137,31 @@ pub fn title(stem: &str) -> Title {
             break;
         }
     }
+    if let Some(cleaned) = clean(&found.name) {
+        found.name = cleaned;
+    }
+    found
+}
+
+/// Drops release tags. Nothing when `name` has none.
+pub fn clean(name: &str) -> Option<String> {
+    static TAGS: LazyLock<[Regex; 6]> = LazyLock::new(|| {
+        [
+            r"^\s*(?<cleaned>.+?)[ _\,\.\(\)\[\]\-](3d|sbs|tab|hsbs|htab|mvc|HDR|HDC|UHD|UltraHD|4k|ac3|dts|custom|dc|divx|divx5|dsr|dsrip|dutch|dvd|dvdrip|dvdscr|dvdscreener|screener|dvdivx|cam|fragment|fs|hdtv|hdrip|hdtvrip|internal|limited|multi|subs|ntsc|ogg|ogm|pal|pdtv|proper|repack|rerip|retail|cd[1-9]|r5|bd5|bd|se|svcd|swedish|german|read.nfo|nfofix|unrated|ws|web-dl|telesync|ts|telecine|tc|brrip|bdrip|480p|480i|576p|576i|720p|720i|1080p|1080i|2160p|hrhd|hrhdtv|hddvd|bluray|blu-ray|x264|x265|h264|h265|xvid|xvidvd|xxx|www.www|AAC|DTS)(?=[ _\,\.\(\)\[\]\-]|$)",
+            r"^\s*(?<cleaned>.+?)((\s*\[[^\]]+\]\s*)+)(\.[^\s]+)?$",
+            r"^\s*(?<cleaned>.+?)\WE[0-9]+(-|~)E?[0-9]+(\W|$)",
+            r"^\s*\[[^\]]+\](?!\.\w+$)\s*(?<cleaned>.+)",
+            r"^\s*(?<cleaned>.+?)\s+-\s+[0-9]+\s*$",
+            r"^\s*(?<cleaned>.+?)(([-._ ](trailer|sample))|-(scene|clip|behindthescenes|deleted|deletedscene|featurette|short|interview|other|extra))$",
+        ]
+        .map(compile)
+    });
+    let mut found = None;
     for pattern in TAGS.iter() {
-        let cleaned = match pattern.captures(found.name.as_str()) {
-            Ok(Some(parts)) => parts.name("cleaned").map(|m| m.as_str().trim().to_owned()),
-            _ => None,
-        };
-        if let Some(cleaned) = cleaned {
-            found.name = cleaned;
+        let name = found.as_deref().unwrap_or(name);
+        if let Ok(Some(parts)) = pattern.captures(name) {
+            let cleaned = parts.name("cleaned").map(|m| m.as_str().trim().to_owned());
+            found = cleaned.or(found);
         }
     }
     found
@@ -178,10 +187,82 @@ pub fn series(directory: &str) -> Title {
         }
         _ => directory.to_owned(),
     };
+    let name = SEPARATORS.replace_all(&name, " ").trim().to_owned();
     Title {
-        name: SEPARATORS.replace_all(&name, " ").trim().to_owned(),
-        year: None,
+        year: title(&name).year,
+        name,
     }
+}
+
+/// How a 3D video holds its two pictures, from a word in its path such as `HSBS`.
+pub fn format_3d(path: &str) -> Option<&'static str> {
+    const WORDS: [(&str, &str); 8] = [
+        ("fsbs", "FullSideBySide"),
+        ("hsbs", "HalfSideBySide"),
+        ("sbs", "HalfSideBySide"),
+        ("ftab", "FullTopAndBottom"),
+        ("htab", "HalfTopAndBottom"),
+        ("tab", "HalfTopAndBottom"),
+        ("sbs3d", "HalfSideBySide"),
+        ("mvc", "MVC"),
+    ];
+    let mut found = path
+        .split(['(', ')', '-', '.', '_', '[', ']', ' '])
+        .filter_map(|part| {
+            WORDS
+                .iter()
+                .position(|(word, _)| word.eq_ignore_ascii_case(part))
+        });
+    let first = found.next()?;
+    Some(WORDS[found.fold(first, usize::min)].1)
+}
+
+/// The provider ids in a name, as in `[tmdbid=1]`, `{tvdb-2}` or a bare `tt0000003`, for the
+/// `providers` that count for this type of item.
+pub fn ids(name: &str, providers: &[&'static str]) -> serde_json::Map<String, serde_json::Value> {
+    /// The key of a provider and the word that names it in brackets.
+    static WORDS: LazyLock<[(&str, Regex); 7]> = LazyLock::new(|| {
+        [
+            ("Imdb", "imdb(?:id)?"),
+            ("Tmdb", "tmdb(?:id)?"),
+            ("Tvdb", "tvdb(?:id)?"),
+            ("TvMaze", "tvmazeid"),
+            ("AniDB", "anidbid"),
+            ("AniList", "anilistid"),
+            ("AniSearch", "anisearchid"),
+        ]
+        .map(|(key, word)| {
+            let pattern = [(r"\[", r"\]"), (r"\(", r"\)"), (r"\{", r"\}")]
+                .map(|(open, close)| {
+                    format!(r"{open}{word}[-=]\s*([^{close}\s][^{close}]*){close}")
+                })
+                .join("|");
+            (key, compile(&pattern))
+        })
+    });
+    static BARE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"tt[0-9]{7,8}").expect("valid pattern"));
+    let bracketed = name.contains(['[', '(', '{']);
+    let mut found = serde_json::Map::new();
+    for key in providers {
+        let mut id = None;
+        if bracketed
+            && let Some((_, pattern)) = WORDS.iter().find(|(name, _)| name == key)
+            && let Ok(Some(parts)) = pattern.captures(name)
+        {
+            id = (1..4).find_map(|n| Some(parts.get(n)?.as_str().trim().to_owned()));
+        }
+        if id.is_none()
+            && *key == "Imdb"
+            && let Ok(Some(bare)) = BARE.find(name)
+        {
+            id = Some(bare.as_str().to_owned());
+        }
+        if let Some(id) = id {
+            found.insert((*key).to_owned(), id.into());
+        }
+    }
+    found
 }
 
 /// Rejects a year or a resolution read as a season.
@@ -410,6 +491,23 @@ pub fn trailing_number(stem: &str) -> Option<i64> {
     parts["number"].parse().ok()
 }
 
+/// The title in the name of a book, such as `01 - Title (1999)` or `Title (Series, #2)`.
+pub fn book(name: &str) -> String {
+    static TITLES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+        [
+            r"^(?<name>.+?)\s\(.+?,\s#[0-9]+\)(?:\s\([0-9]{4}\))?$",
+            r"^[0-9]+(?:\.0)?\s-\s(?<name>.+?)(?:\s\([0-9]{4}\))?$",
+            r"^(?<name>.*)\([0-9]{4}\)",
+        ]
+        .map(compile)
+    });
+    (TITLES.iter())
+        .find_map(|title| title.captures(name).ok()?)
+        .map(|parts| parts["name"].trim().to_owned())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| name.to_owned())
+}
+
 /// Whether a directory outside a recognized library is clearly one season of a show.
 pub fn is_season_folder(name: &str) -> bool {
     static SEASON: LazyLock<Regex> = LazyLock::new(|| {
@@ -437,6 +535,20 @@ mod tests {
     fn numbers(path: &str) -> (Option<i64>, Option<i64>, Option<i64>) {
         let found = episode(path).unwrap_or_default();
         (found.season, found.number, found.end)
+    }
+
+    #[test]
+    fn books_lose_their_number_year_and_series() {
+        for (name, title) in [
+            ("01 - The Tide (1999)", "The Tide"),
+            ("The Tide (Harbour, #2)", "The Tide"),
+            ("The Tide (Harbour, #2) (1999)", "The Tide"),
+            ("The Tide (1999)", "The Tide"),
+            ("1984", "1984"),
+            ("(1999)", "(1999)"),
+        ] {
+            assert_eq!(book(name), title, "{name}");
+        }
     }
 
     #[test]
@@ -575,6 +687,19 @@ mod tests {
             "Extras",
         ] {
             assert!(!ignored(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn words_for_3d() {
+        for (path, format) in [
+            ("Films/Cube (2013) 3D HSBS.mp4", Some("HalfSideBySide")),
+            ("Films/Cube.3D.H-SBS.mkv", Some("HalfSideBySide")),
+            ("Films/Cube.ftab.mkv", Some("FullTopAndBottom")),
+            ("Films/Cube 3D.mkv", None),
+            ("Films/Table.mkv", None),
+        ] {
+            assert_eq!(format_3d(path), format, "{path}");
         }
     }
 

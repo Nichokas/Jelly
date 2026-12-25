@@ -72,6 +72,7 @@ async fn run(app: &App, import: bool) -> ApiResult<()> {
                          AND f.options->>'EnableTrickplayImageExtraction'=1
                          AND (NOT ?5 OR f.options->>'SaveTrickplayWithMedia' IS NOT 1)
                          AND (f.kind='unknown' OR f.kind='movies' AND coalesce(o.kind,e.kind)='Movie'
+                    OR f.kind='homevideos' AND coalesce(o.kind,e.kind)='Video'
                              OR f.kind='tvshows' AND coalesce(o.kind,e.kind)='Episode')
                  ) AS enabled
              FROM items i
