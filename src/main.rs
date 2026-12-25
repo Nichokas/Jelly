@@ -370,8 +370,41 @@ fn transcode_settings(
     transcode::Encodings::new(root, slots as usize, std::time::Duration::from_secs(idle)).map(Some)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// glibc keeps an arena per thread and the memory each one frees, which adds up to several times
+/// what Jelly uses. Two arenas are enough here, and freed blocks of 128 KiB go back at once.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn limit_allocator() {
+    for (setting, value) in [
+        (libc::M_ARENA_MAX, 2),
+        (libc::M_TRIM_THRESHOLD, 128 * 1024),
+        (libc::M_MMAP_THRESHOLD, 128 * 1024),
+    ] {
+        // SAFETY: `mallopt` only stores a number, and no other thread runs yet.
+        unsafe { libc::mallopt(setting, value) };
+    }
+}
+
+fn main() -> anyhow::Result<()> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    limit_allocator();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(run());
+    // A scan that is still walking a slow disk must not hold up the exit.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    result
+}
+
+/// The scan of every start.
+async fn startup_scan(app: &App) -> anyhow::Result<()> {
+    let stats = scan::scan_in_turn(app).await?;
+    eprintln!("Scan: {stats:?}");
+    diagnostics::startup(app, &stats).await?;
+    Ok(())
+}
+
+async fn run() -> anyhow::Result<()> {
     let reports = diagnostics::reports::install()?;
     cors::init()?;
     let root =
@@ -419,6 +452,9 @@ async fn main() -> anyhow::Result<()> {
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
+        // A scan of many new files can hold the only writer for longer than the default of 5 seconds
+        // on a slow machine. Whoever saves something meanwhile should wait, not fail.
+        .busy_timeout(std::time::Duration::from_secs(30))
         .pragma("temp_store", "MEMORY")
         .pragma("mmap_size", "268435456")
         .pragma("cache_size", "-4000");
@@ -598,25 +634,30 @@ async fn main() -> anyhow::Result<()> {
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         encoder: transcode_settings(&file)?,
     };
-    let start = chrono::Utc::now();
-    let stats = scan::scan(&app).await?;
-    eprintln!("Scan: {stats:?}");
     if let Some(source) = source {
+        eprintln!("Scan: {:?}", scan::scan(&app).await?);
         return source.library(&app).await;
     }
-    diagnostics::startup(&app, &stats).await?;
-    tasks::scan_completed(&app, start).await;
+    // With a library from an earlier scan, serve that one while this scan runs. On a hard disk it
+    // can take minutes.
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key='scan_result')")
+            .fetch_one(&app.db)
+            .await?;
+    if !known {
+        let start = chrono::Utc::now();
+        startup_scan(&app).await?;
+        tasks::scan_completed(&app, start).await;
+    }
     tasks::init(&app).await?;
     livetv::recover(&app)
         .await
         .map_err(|error| anyhow::anyhow!("Live TV recordings: {}", error.0))?;
     livetv::start(&app);
-    plugins::intro_skipper::detect::queue_after_scan(&app);
-    tmdb::start(&app);
-    providers::start(&app);
     let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);
     let result = signal.clone();
     let encoder = app.encoder.clone();
+    let scanned = app.clone();
     let routes = router(app.clone(), address, control)
         .merge(web)
         // Inside `access`, so a server closed to remote clients refuses their preflights too.
@@ -631,7 +672,30 @@ async fn main() -> anyhow::Result<()> {
     let routes = Router::new()
         .fallback_service(routes)
         .layer(middleware::map_request(paths::canonical));
-    println!("{address}");
+    let scan = if known {
+        let app = scanned.clone();
+        let scan = async move {
+            startup_scan(&app).await.map_err(|error| {
+                eprintln!("Scan failed: {error:#}");
+                ApiError(StatusCode::SERVICE_UNAVAILABLE)
+            })
+        };
+        tasks::startup_scan(&scanned, scan).await
+    } else {
+        None
+    };
+    tokio::spawn(async move {
+        if let Some(scan) = scan {
+            let _ = scan.await;
+        }
+        tasks::after_startup_scan(&scanned).await;
+        // These read media too, and would make a hard disk seek back and forth during the scan.
+        plugins::intro_skipper::detect::queue_after_scan(&scanned);
+        tmdb::start(&scanned);
+        providers::start(&scanned);
+        // Whoever waits for this line expects the library to be up to date.
+        println!("{address}");
+    });
     serve(listener, routes, async move {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => (),

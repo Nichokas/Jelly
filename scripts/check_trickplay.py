@@ -377,7 +377,11 @@ def scheduled(check, directory):
             time.sleep(.005)
         check.request(address, running, token, method='DELETE', status=204)
         finish(previous, 'Cancelled')
-        assert not ffmpeg_children(pid)
+        # A killed process can take a moment to end on a busy machine.
+        deadline = time.monotonic() + 5
+        while ffmpeg_children(pid):
+            assert time.monotonic() < deadline
+            time.sleep(.02)
         partial = rows(f"layout IN ('{small}','{large}')")
         assert 0 < len(partial) < 46, len(partial)
         assert all(data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9') for *_, data in partial)

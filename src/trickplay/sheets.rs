@@ -80,7 +80,7 @@ impl Cache {
         if let Some((_, bytes)) = sheets.entries.iter().find(|(k, _)| *k == key) {
             return Ok(bytes.clone());
         }
-        let bytes = timeout(Duration::from_secs(15), render(file, layout, index))
+        let bytes = timeout(Duration::from_secs(15), render(file, layout, index, false))
             .await
             .map_err(|_| BUSY)??;
         sheets.entries.push_back((key, bytes.clone()));
@@ -95,12 +95,21 @@ impl Cache {
     }
 }
 
-pub(super) async fn render(file: File, layout: Layout, index: u64) -> ApiResult<Bytes> {
+/// Draws one sheet. `background` gives way to other processes.
+pub(super) async fn render(
+    file: File,
+    layout: Layout,
+    index: u64,
+    background: bool,
+) -> ApiResult<Bytes> {
     let pixels =
         u64::from(layout.width * layout.tile_width) * u64::from(layout.height * layout.tile_height);
     // Four bits per pixel is far above what a JPEG at the best quality needs.
     let max_bytes = (pixels / 2).max(1024 * 1024);
     let mut command = Command::new("ffmpeg");
+    if background {
+        crate::child::background(&mut command);
+    }
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);

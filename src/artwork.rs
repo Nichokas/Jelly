@@ -284,6 +284,37 @@ async fn analyze_artwork(
     Ok(Some(analysis))
 }
 
+/// Analyzes the pictures no page has shown yet, so the first visit does not wait for it.
+pub(crate) async fn analyze_new(app: &App) -> ApiResult<()> {
+    let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT owner,image_type,tag,path,downloaded FROM catalog_images c
+         WHERE NOT EXISTS(SELECT 1 FROM image_analyses a WHERE a.tag=c.tag) ORDER BY path",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    for (owner, kind, tag, path, origin) in rows {
+        let _turn = PAGES.write().await;
+        analyze_artwork(app, &path, &owner, &kind, &tag, origin).await?;
+    }
+    Ok(())
+}
+
+/// Every second picture of a page, from the first or from the one after it.
+async fn analyze_half(
+    app: &App,
+    rows: &[(String, String, String, String, i64)],
+    first: usize,
+) -> ApiResult<()> {
+    for (owner, kind, tag, path, origin) in rows.iter().skip(first).step_by(2) {
+        analyze_artwork(app, path, owner, kind, tag, *origin).await?;
+    }
+    Ok(())
+}
+
+/// Pages that wait for pictures share this, and `analyze_new` takes it alone for each picture. So
+/// it holds up a page for one picture at most.
+static PAGES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 fn refresh_blur_hashes(item: &mut Value, inherited_primary: Option<&str>) {
     let mut hashes = Map::new();
     let mut add = |kind: &str, tag: &str| {
@@ -465,8 +496,13 @@ pub async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
             .fetch_all(&app.db)
             .await?
     };
-    for (owner, kind, tag, path, origin) in &rows {
-        analyze_artwork(app, path, owner, kind, tag, *origin).await?;
+    if rows
+        .iter()
+        .any(|(_, _, tag, ..)| cached_analysis(tag).is_none())
+    {
+        let _turn = PAGES.read().await;
+        // Two at a time, so the disk reads one picture while the processor decodes another.
+        tokio::try_join!(analyze_half(app, &rows, 0), analyze_half(app, &rows, 1))?;
     }
 
     let mut by_owner = HashMap::<String, Tags>::new();

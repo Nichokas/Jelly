@@ -2,6 +2,9 @@
 
 import os
 import secrets
+import sqlite3
+import time
+from contextlib import closing
 from urllib.parse import urlencode
 
 
@@ -163,6 +166,11 @@ def run(check, directory):
         expect('second NFO sort position', names(get_items())[:4],
                ['The Áncora', CAFE_NFD, CAFE_NIGHT_NFD, 'An Éclair'])
 
+        # Jelly remembers a file that has rested for a moment, and must still notice the next edit.
+        time.sleep(3.1)
+        refresh()
+        with closing(sqlite3.connect(directory / 'test.db')) as db:
+            assert db.execute('SELECT count(*) FROM nfo_revisions').fetchone() == (1,)
         assert len(CAFE_NIGHT_NFD.encode()) == len(CAFE_DAY_NFD.encode())
         before = nfo.stat()
         nfo.write_text('<movie><title>' + CAFE_DAY_NFD + '</title></movie>', encoding='utf-8')

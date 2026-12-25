@@ -74,6 +74,8 @@ def atomic_json(path: Path, data: Any) -> None:
 
 def port_free(port: int) -> bool:
     probe = socket.socket()
+    # Closed connections of an earlier server do not hold the port. A listener still does.
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         probe.bind(('127.0.0.1', port))
         return True

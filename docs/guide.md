@@ -16,7 +16,7 @@ export JFRS_PASSWORD
 ./target/release/jelly
 ```
 
-The server prints its listening address after scanning. `JFRS_BIND` defaults to `127.0.0.1:8096`. Use a different loopback port to run beside another server. Without `JFRS_WEB`, Jelly runs the API only. Try `curl http://127.0.0.1:8096/System/Info/Public`.
+The server prints its listening address after scanning. The first start answers no requests until the scan ends. Later starts serve the known library at once and scan in the background. `JFRS_BIND` defaults to `127.0.0.1:8096`. Use a different loopback port to run beside another server. Without `JFRS_WEB`, Jelly runs the API only. Try `curl http://127.0.0.1:8096/System/Info/Public`.
 
 Existing installations can keep their `JFRS_*` settings. Without `JFRS_DB`, Jelly reuses `jellyfin-rs.db` in the working directory if present. Otherwise it creates `jelly.db`. Back up the database before upgrading.
 
@@ -81,6 +81,17 @@ Artists, albums and genres appear only through songs the account can see. Unlike
 - `LoginAttemptsBeforeLockout` disables the account after that many wrong passwords in a row. `0` stores the default of 3, or 5 for an administrator, and `-1` never locks. `InvalidLoginAttemptCount` reports the count, and a correct password resets it. Set `IsDisabled: false` to unlock the account. The `JFRS_USER` account is never locked.
 - `EnableContentDeletion` and `EnableContentDeletionFromFolders` are stored and reported. Jelly never deletes media files.
 - With video conversion disabled, `EnablePlaybackRemuxing` lets Jelly copy compatible video and audio tracks into HLS segments. This requires `JFRS_TRANSCODE=1`. If either track needs encoding, Jelly declines playback.
+
+## Run on a small server
+
+Jelly needs little memory, but the disk and the processor limit what it can do at once. These choices help most on a machine with a hard disk, 1 GB of memory or an old processor. [Measurements on a simulated small server](../benchmarks/lowspec.md) show what to expect.
+
+- Point `JFRS_DB` at an SSD if the machine has one. The media can stay on the hard disk.
+- Leave `JFRS_TRANSCODE` unset if your devices play your files directly. Otherwise set `JFRS_TRANSCODE_LIMIT=1`.
+- Scan less often. Every scan visits each media folder, which wakes a sleeping disk. Change the interval under Dashboard → Scheduled Tasks → Scan Media Library.
+- Leave trickplay and chapter image extraction off, or schedule them at night. Both decode every video.
+
+After a scan, Jelly prepares new pictures and draws a frame for each episode without one. It does this in the background, one at a time. The FFmpeg processes behind this work run at a lower processor priority.
 
 ## Use Jellyfin Web
 
@@ -152,7 +163,7 @@ For chapter-like markers, place `Film.segments.json` beside `Film.mp4`. Use a JS
 
 **`EnableContentDownloading` is not an access control.** Direct playback through `/Videos/{id}/stream` and `/Audio/{id}/stream` needs no download permission and returns the same bytes. The flag controls only the two download routes.
 
-SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a single catalog update. The scanner still keeps a path inventory in memory. It runs one probe per logical CPU core. Corrupt media can appear with no streams. Fix or replace the file and refresh. Do not refresh while the library is unmounted.
+SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a single catalog update. The scanner still keeps a path inventory in memory. It runs one probe per logical CPU core. A rescan reads an NFO file only if the file changed. Corrupt media can appear with no streams. Fix or replace the file and refresh. Do not refresh while the library is unmounted.
 
 ## Seek previews and attachments
 
@@ -162,7 +173,7 @@ Enable trickplay image extraction on a library to have **Generate Trickplay Imag
 
 **Migrate Trickplay Image Location** imports matching JPEG sheets from existing Jellyfin folders such as `Movie.trickplay/320 - 10x10/0.jpg` when extraction is enabled and `SaveTrickplayWithMedia` is off. It keeps the original files. Jelly does not export sheets to the media folder.
 
-Jelly indexes Matroska attachments during scanning. The first scan after this upgrade runs FFprobe once on each existing video to populate device profile fields and subtitle delivery URLs. Large libraries may take longer to start. Attachments appear in `MediaSources[].MediaAttachments`. On Linux, FFmpeg extracts them on demand with a 16 MiB limit per attachment and at most two extractions at once.
+Jelly indexes Matroska attachments during scanning. The first scan after this upgrade runs FFprobe once on each existing video to populate device profile fields and subtitle delivery URLs. The previous details stay available until it finishes. Attachments appear in `MediaSources[].MediaAttachments`. On Linux, FFmpeg extracts them on demand with a 16 MiB limit per attachment and at most two extractions at once.
 
 ## Organize TV shows and artwork
 

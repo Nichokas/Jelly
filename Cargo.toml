@@ -41,6 +41,9 @@ tower-service = "0.3"
 blurhash = "0.2.3"
 ab_glyph = "0.2.33"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

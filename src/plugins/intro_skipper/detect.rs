@@ -207,6 +207,7 @@ async fn output(
 
 fn command(program: &str) -> Command {
     let mut command = Command::new(program);
+    crate::child::background(&mut command);
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);

@@ -376,6 +376,7 @@ const MISSING: ApiError = ApiError(axum::http::StatusCode::NOT_FOUND);
 
 fn command(program: &str, input: std::fs::File) -> Command {
     let mut command = Command::new(program);
+    crate::child::background(&mut command);
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
