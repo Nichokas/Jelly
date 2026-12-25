@@ -1,6 +1,6 @@
-use crate::{ApiError, ApiResult, App, stream::open_media};
+use crate::{ApiError, ApiResult, App, auth::User, stream::open_media};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::get,
@@ -61,18 +61,27 @@ async fn load(app: App, path: String) -> ApiResult<Vec<Segment>> {
 
 async fn segments(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path(id): Path<String>,
     Query(params): Query<Vec<(String, String)>>,
 ) -> crate::Reply<Json<Value>> {
     let item = Uuid::parse_str(&id).map_err(|_| MISSING)?;
     let id = item.simple().to_string();
-    let (path, duration): (String, Option<i64>) =
+    if crate::catalog::item_kind(&app, &user, &id).await?.is_none() {
+        return Err(MISSING.into());
+    }
+    let media: Option<(String, Option<i64>)> =
         sqlx::query_as("SELECT path,duration_ticks FROM items WHERE id=?")
             .bind(&id)
             .fetch_optional(&app.db)
             .await
-            .map_err(ApiError::from)?
-            .ok_or(MISSING)?;
+            .map_err(ApiError::from)?;
+    // A folder or a genre has no media to mark.
+    let Some((path, duration)) = media else {
+        return Ok(Json(
+            json!({"Items":[],"TotalRecordCount":0,"StartIndex":0}),
+        ));
+    };
     let filters: Vec<_> = params
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("includeSegmentTypes"))

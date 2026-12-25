@@ -159,6 +159,11 @@ async fn info(
         .filter(|id| !id.is_empty());
     let item = match catalog::find(&app, &user, &id).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
+            // Jellyfin 12.4 fails to cast an item without media sources.
+            let kind = catalog::item_kind(&app, &user, &id).await?;
+            if kind.is_some_and(|kind| !matches!(kind.as_str(), "LiveTvChannel" | "Video")) {
+                return Err(crate::exception(StatusCode::BAD_REQUEST));
+            }
             if !user.watches_live_tv(&app) {
                 return Err(ApiError(StatusCode::NOT_FOUND).into());
             }

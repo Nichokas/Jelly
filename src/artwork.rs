@@ -116,7 +116,6 @@ pub fn routes() -> Router<App> {
             "/Items/{id}/Images/{imageType}/{imageIndex}/Index",
             post(edits::reorder),
         )
-        .route("/Users/{userId}/Images/Primary", get(users::image))
         .route(
             "/UserImage",
             get(users::image).post(users::upload).delete(users::remove),
@@ -736,7 +735,11 @@ fn owner_id(id: String) -> String {
         .unwrap_or(id)
 }
 
-async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Vec<Value>>> {
+async fn infos(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<Value>>> {
     let owner = owner_id(id);
     #[derive(sqlx::FromRow)]
     struct Image {
@@ -755,15 +758,9 @@ async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json
     .bind(&owner)
     .fetch_all(&app.db)
     .await?;
-    if rows.is_empty()
-        && !matches!(
-            owner.as_str(),
-            library::MOVIES | library::MUSIC | library::TV
-        )
-        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE id = ?)")
-            .bind(&owner)
-            .fetch_one(&app.db)
-            .await?
+    if crate::catalog::item_kind(&app, &user, &owner)
+        .await?
+        .is_none()
     {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }

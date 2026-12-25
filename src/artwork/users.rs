@@ -6,7 +6,7 @@ use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
     Extension,
     body::Body,
-    extract::{Path, Query, State},
+    extract::{Query, State},
     http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
@@ -54,12 +54,11 @@ pub(super) async fn image(
     State(app): State<App>,
     Extension(cache): Extension<variants::Cache>,
     Extension(user): Extension<User>,
-    (Path(path), Query(owner)): (Path<Owner>, Query<Owner>),
+    Query(owner): Query<Owner>,
     Query(query): Query<ImageQuery>,
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let owner = if path.user_id.is_some() { path } else { owner };
     let (path, tag, size): (String, String, i64) = sqlx::query_as(
         "SELECT b.path, b.tag, b.size FROM user_images u JOIN image_blobs b USING(tag) WHERE u.user_id = ?",
     )

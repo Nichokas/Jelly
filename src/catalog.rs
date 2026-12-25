@@ -25,7 +25,7 @@ use axum::{
     Extension, Json, Router,
     extract::{FromRequestParts, Path, Query, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::IntoResponse,
     routing::get,
 };
 use serde::Deserialize;
@@ -1490,7 +1490,7 @@ struct Browse {
     enable_images: Option<bool>,
     #[serde(alias = "EnableImageTypes")]
     enable_image_types: String,
-    #[serde(alias = "ImageTypeLimit")]
+    #[serde(deserialize_with = "at_least_zero", alias = "ImageTypeLimit")]
     image_type_limit: Option<u32>,
     #[serde(alias = "IncludeMedia")]
     include_media: Option<bool>,
@@ -1541,9 +1541,9 @@ struct Browse {
     start_item_id: String,
     #[serde(alias = "IsMissing")]
     is_missing: Option<bool>,
-    #[serde(alias = "StartIndex")]
+    #[serde(deserialize_with = "from_zero", alias = "StartIndex")]
     start_index: u32,
-    #[serde(alias = "Limit")]
+    #[serde(deserialize_with = "positive", alias = "Limit")]
     limit: Option<u32>,
     #[serde(alias = "SearchTerm")]
     search_term: String,
@@ -1559,7 +1559,7 @@ struct Browse {
     series_id: String,
     #[serde(alias = "SeasonId")]
     season_id: String,
-    #[serde(alias = "Season")]
+    #[serde(deserialize_with = "positive", alias = "Season")]
     season: Option<u32>,
     #[serde(alias = "IsSpecialSeason")]
     is_special_season: Option<bool>,
@@ -1827,93 +1827,32 @@ impl Browse {
 }
 
 impl FromRequestParts<App> for Browse {
-    type Rejection = Response;
+    type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &App) -> Reply<Self> {
-        if let Ok(Query(query)) = Query::try_from_uri(&parts.uri) {
-            return Ok(query);
-        }
-        let bad_query = |_| ApiError(StatusCode::BAD_REQUEST);
-        let Query(pairs) =
-            Query::<Vec<(String, String)>>::try_from_uri(&parts.uri).map_err(bad_query)?;
-        let mut merged = std::collections::BTreeMap::<String, String>::new();
-        for (key, value) in pairs {
-            // Jellyfin 12.4 ignores a negative page window.
-            if matches!(key.to_ascii_lowercase().as_str(), "startindex" | "limit")
-                && value.parse::<i64>().is_ok_and(|number| number < 0)
-            {
-                continue;
-            }
-            if let Some(existing) = merged.get_mut(&key) {
-                if !matches!(
-                    key.to_ascii_lowercase().as_str(),
-                    "fields"
-                        | "includeitemtypes"
-                        | "excludeitemtypes"
-                        | "mediatypes"
-                        | "type"
-                        | "mediatype"
-                        | "subtitlelanguages"
-                        | "audiolanguages"
-                        | "filters"
-                        | "sortby"
-                        | "sortorder"
-                        | "ids"
-                        | "excludeitemids"
-                        | "genres"
-                        | "genreids"
-                        | "artists"
-                        | "artistids"
-                        | "excludeartistids"
-                        | "albumartistids"
-                        | "contributingartistids"
-                        | "albums"
-                        | "albumids"
-                        | "studios"
-                        | "studioids"
-                        | "tags"
-                        | "years"
-                        | "officialratings"
-                        | "personids"
-                        | "persontypes"
-                        | "excludepersontypes"
-                        | "enableimagetypes"
-                ) {
-                    return Err(ApiError(StatusCode::BAD_REQUEST).into());
-                }
-                existing.push(
-                    if matches!(
-                        key.to_ascii_lowercase().as_str(),
-                        "genres" | "artists" | "albums" | "studios" | "tags" | "officialratings"
-                    ) {
-                        '|'
-                    } else {
-                        ','
-                    },
-                );
-                existing.push_str(&value);
-            } else {
-                merged.insert(key, value);
-            }
-        }
-        let parse = |pairs: &[(&String, &String)]| {
-            serde_urlencoded::to_string(pairs)
-                .ok()
-                .and_then(|encoded| serde_urlencoded::from_str::<Browse>(&encoded).ok())
-        };
-        let pairs: Vec<_> = merged.iter().collect();
-        if let Some(query) = parse(&pairs) {
-            return Ok(query);
-        }
-        // Name the first parameter that fails on its own, as ASP.NET model binding does.
-        Err(pairs
-            .iter()
-            .find(|pair| parse(std::slice::from_ref(pair)).is_none())
-            .map_or_else(
-                || ApiError(StatusCode::BAD_REQUEST).into_response(),
-                |(key, value)| crate::validation_error(key, value),
-            ))
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &App,
+    ) -> ApiResult<Self> {
+        Query::try_from_uri(&parts.uri)
+            .map(|Query(query)| query)
+            .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
     }
+}
+
+/// A page window or number that Jellyfin 12.4 ignores when it is negative.
+pub(crate) fn positive<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<u32>, D::Error> {
+    i64::deserialize(value).map(|number| u32::try_from(number).ok())
+}
+
+fn from_zero<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u32, D::Error> {
+    positive(value).map(Option::unwrap_or_default)
+}
+
+/// A limit on the images of one type, where a negative one leaves none.
+fn at_least_zero<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Error> {
+    from_zero(value).map(Some)
 }
 
 enum Page {
@@ -3139,9 +3078,6 @@ async fn hints(
     Extension(user): Extension<User>,
     query: Browse,
 ) -> Reply<Json<Value>> {
-    if query.search_term.trim().is_empty() {
-        return Err(crate::required_error("searchTerm"));
-    }
     Ok(browse(&app, &user, query, Page::Hints).await?)
 }
 
@@ -3225,6 +3161,62 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     }
     episode_counts(&mut db, user, std::slice::from_mut(&mut item)).await?;
     Ok(item)
+}
+
+/// The kind of the item an ID names, when the account may see it. Jellyfin 12.4 keeps every kind
+/// in one table, so a route that takes an item accepts folders, genres and playlists alike.
+pub(crate) async fn item_kind(app: &App, user: &User, id: &str) -> ApiResult<Option<String>> {
+    let id = id.replace('-', "").to_ascii_lowercase();
+    let fixed = match id.as_str() {
+        ROOT => Some("UserRootFolder"),
+        playlists::FOLDER => Some("UserView"),
+        MOVIES | MUSIC | TV | collections::FOLDER => {
+            return Ok(user.sees_folder(&id).then(|| "CollectionFolder".into()));
+        }
+        id if id == *AGGREGATE => Some("AggregateFolder"),
+        id if id == *MANUAL_PLAYLISTS => Some("ManualPlaylistsFolder"),
+        _ => None,
+    };
+    if let Some(kind) = fixed {
+        return Ok(Some(kind.into()));
+    }
+    let mut entry = QueryBuilder::new("SELECT kind FROM entries WHERE id=");
+    entry.push_bind(&id);
+    crate::access::restrict(&mut entry, user.hidden(), "id");
+    let stored: Option<String> = entry.build_query_scalar().fetch_optional(&app.db).await?;
+    if stored.is_some() {
+        return Ok(stored);
+    }
+    if let Some(file) = files::get(app, user, &id).await? {
+        return Ok(Some(file.kind));
+    }
+    if crate::environment::detail(app, user, &id).await?.is_some() {
+        return Ok(user.sees_folder(&id).then(|| "CollectionFolder".into()));
+    }
+    if playlists::favorite_data(app, user, &id).await?.is_some() {
+        return Ok(Some("Playlist".into()));
+    }
+    if collections::detail(app, user, &id).await?.is_some() {
+        return Ok(Some("BoxSet".into()));
+    }
+    let derived = id.as_bytes().get(12) == Some(&b'5');
+    if derived {
+        let roots = hierarchy::roots(app, Some(user)).await?;
+        if roots.iter().any(|node| node["id"] == id) {
+            return Ok(Some("Folder".into()));
+        }
+        if years::names(app, user, &id).await? {
+            return Ok(Some("Year".into()));
+        }
+    }
+    if let Some(kind) = music::kind(app, user, &id).await? {
+        return Ok(Some(kind));
+    }
+    if let Some(kind) = facets::kind(app, user, &id).await? {
+        return Ok(Some(kind));
+    }
+    let live = crate::livetv::item(app, user, &id).await?;
+    Ok(live.and_then(|entry| entry["Type"].as_str().map(str::to_owned)))
 }
 
 /// The fields a detail only carries for a known user.
@@ -3466,7 +3458,11 @@ pub(crate) async fn entity_user_data(app: &App, user: &User, id: &str) -> ApiRes
     if let Some(data) = collections::favorite_data(app, user, id).await? {
         return Ok(data);
     }
-    facets::favorite_data(app, user, id)
+    if let Some(data) = facets::favorite_data(app, user, id).await? {
+        return Ok(data);
+    }
+    item_kind(app, user, id)
         .await?
+        .map(|_| blank_user_data(&id.replace('-', "")))
         .ok_or(ApiError(StatusCode::NOT_FOUND))
 }

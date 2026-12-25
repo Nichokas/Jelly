@@ -412,6 +412,9 @@ async fn containing(
     let params = Params::parse(pairs)?;
     let id = uuid(&id).map_err(|_| NOT_FOUND)?;
     let empty = || Json(json!({"Items":[],"TotalRecordCount":0,"StartIndex":params.start}));
+    if super::item_kind(&app, &user, &id).await?.is_none() {
+        return Err(NOT_FOUND.into());
+    }
     if !user.sees_folder(FOLDER) {
         return Ok(empty());
     }
@@ -421,22 +424,6 @@ async fn containing(
         Scope::Containing(&id),
     )
     .await?;
-    if rows.is_empty() {
-        // A valid item can be outside all collections.
-        let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 UNION ALL SELECT 1 FROM collections WHERE id=?1)")
-            .bind(&id).fetch_one(&app.db).await.map_err(ApiError::from)?;
-        return if known
-            || super::files::get(&app, &user, &id).await?.is_some()
-            || super::playlists::detail(&app, &user, &id).await?.is_some()
-            || super::music::detail(&app, &user, &id, false)
-                .await?
-                .is_some()
-        {
-            Ok(empty())
-        } else {
-            Err(NOT_FOUND.into())
-        };
-    }
     rows.sort_by_cached_key(|row| (row.sort_name(), row.id.clone()));
     let total = rows.len();
     let fields = params.fields.join(",");

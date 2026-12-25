@@ -5,6 +5,7 @@ mod artwork;
 mod attachments;
 mod auth;
 mod backup;
+mod binding;
 mod body;
 mod branding;
 mod catalog;
@@ -48,7 +49,6 @@ mod tmdb;
 mod transcode;
 mod trickplay;
 mod user_data;
-mod validation;
 mod versions;
 mod web;
 
@@ -56,7 +56,7 @@ use anyhow::{Context, ensure};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -192,7 +192,7 @@ pub fn not_found(message: impl Into<String>) -> Response {
 pub fn exception(status: StatusCode) -> Response {
     (
         status,
-        [(axum::http::header::CONTENT_TYPE, "text/plain")],
+        [(header::CONTENT_TYPE, "text/plain")],
         "Error processing request.",
     )
         .into_response()
@@ -203,6 +203,10 @@ pub type Reply<T> = Result<T, Response>;
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        // ASP.NET forbids without a body.
+        if self.0 == StatusCode::FORBIDDEN {
+            return self.0.into_response();
+        }
         (self.0, Json(problem_details(self.0))).into_response()
     }
 }
@@ -284,6 +288,17 @@ fn in_network(ip: std::net::IpAddr) -> bool {
         }
 }
 
+/// ASP.NET names the character set of every JSON body it writes.
+async fn json_charset(mut response: Response) -> Response {
+    const NAMED: HeaderValue = HeaderValue::from_static("application/json; charset=utf-8");
+    if let Some(kind) = response.headers_mut().get_mut(header::CONTENT_TYPE)
+        && kind == "application/json"
+    {
+        *kind = NAMED;
+    }
+    response
+}
+
 fn router(
     app: App,
     address: SocketAddr,
@@ -335,26 +350,16 @@ fn router(
         .route_layer(middleware::from_fn_with_state(app.clone(), body::bind));
     Router::new()
         .merge(public)
-        .merge(protected)
         .route("/System/Info/Public", get(configuration::info))
         .route("/System/Ping", get(ping).post(ping))
         .route("/GetUtcTime", get(utc_time))
         .route("/health", get(|| async { "Healthy" }))
+        .route_layer(middleware::from_fn(binding::check))
+        .merge(protected)
         .layer(axum::Extension(address))
-        .layer(middleware::map_response(validation::query_rejections))
+        .layer(middleware::from_fn(paths::methods))
         .layer(middleware::map_response(json_charset))
         .with_state(app)
-}
-
-/// ASP.NET names the character set of every JSON answer.
-async fn json_charset(mut response: axum::response::Response) -> axum::response::Response {
-    use axum::http::{HeaderValue, header::CONTENT_TYPE};
-    if let Some(kind) = response.headers_mut().get_mut(CONTENT_TYPE)
-        && kind == "application/json"
-    {
-        *kind = HeaderValue::from_static("application/json; charset=utf-8");
-    }
-    response
 }
 
 /// Video and audio conversion, when `JFRS_TRANSCODE=1` on Linux.
