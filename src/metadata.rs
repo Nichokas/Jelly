@@ -88,6 +88,8 @@ impl Sources {
             "Season" if folder => lookup("season"),
             "Movie" if folder => lookup("movie").or_else(|| lookup(stem)),
             "Movie" | "Episode" => lookup(stem),
+            "MusicAlbum" => lookup("album"),
+            "MusicArtist" => lookup("artist"),
             _ => None,
         };
         if let Some(file) = file {
@@ -156,6 +158,10 @@ impl Sources {
             if let Some(facts) = self.facts.remove(&owner) {
                 tag = format!("{tag}+{}", facts.tag());
                 underlay(&mut details, facts.details);
+            }
+            if matches!(source.kind, "MusicAlbum" | "MusicArtist") {
+                store_music(db, &owner, &tag, &source.fallback, details).await?;
+                continue;
             }
             store(db, &owner, &tag, &source.fallback, details).await?;
         }
@@ -250,6 +256,62 @@ pub async fn store(
         .execute(&mut *db)
         .await?;
     library::settle_sort_names(db).await
+}
+
+/// What files and edits say about these items, keyed by id.
+pub async fn details(
+    db: &mut SqliteConnection,
+    owners: &[&str],
+) -> sqlx::Result<HashMap<String, Value>> {
+    let rows = sqlx::query_as(
+        "SELECT owner,details FROM metadata WHERE owner IN (SELECT value FROM json_each(?))",
+    )
+    .bind(json!(owners).to_string())
+    .fetch_all(db)
+    .await?;
+    Ok(parsed(rows))
+}
+
+pub fn parsed(rows: Vec<(String, String)>) -> HashMap<String, Value> {
+    rows.into_iter()
+        .filter_map(|(id, details)| Some((id, serde_json::from_str(&details).ok()?)))
+        .collect()
+}
+
+/// Keeps what a file says about an album or artist beyond its tags, which name it and decide
+/// what it is listed under.
+async fn store_music(
+    db: &mut SqliteConnection,
+    owner: &str,
+    fingerprint: &str,
+    fallback: &str,
+    mut details: Value,
+) -> sqlx::Result<()> {
+    if let Some(fields) = details.as_object_mut() {
+        fields.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "Overview"
+                    | "ProductionYear"
+                    | "PremiereDate"
+                    | "EndDate"
+                    | "Genres"
+                    | "Tags"
+                    | "CommunityRating"
+                    | "CriticRating"
+                    | "ProductionLocations"
+                    | "ProviderIds"
+            )
+        });
+    }
+    sqlx::query("INSERT OR REPLACE INTO metadata(owner,fingerprint,fallback,summary,details) VALUES (?,?,?,'{}',?)")
+        .bind(owner)
+        .bind(fingerprint)
+        .bind(fallback)
+        .bind(details.to_string())
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 async fn read(root: Arc<Dir>, path: String, kind: &'static str) -> anyhow::Result<Option<Value>> {

@@ -679,6 +679,7 @@ pub(super) async fn attach<'a>(
         .map(|item| item.id.as_str())
         .collect();
     let stored = crate::providers::entity_details(db, &groups).await?;
+    let files = crate::metadata::details(db, &groups).await?;
     let by_id: std::collections::HashMap<_, _> = tags.iter().map(|t| (t.id.as_str(), t)).collect();
     for item in &mut items {
         let Some(t) = by_id.get(item.id.as_str()) else {
@@ -736,8 +737,7 @@ pub(super) async fn attach<'a>(
         }
         let genres: Vec<Value> = serde_json::from_str(&t.genres)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-        // Jellyfin reads artist and genre genres from their own metadata, never from tracks.
-        if !genres.is_empty() && matches!(item.kind.as_str(), "Audio" | ALBUM) {
+        if !genres.is_empty() && item.kind != GENRE {
             data["Genres"] = genres.iter().map(|g| g["Name"].clone()).collect();
             data["GenreItems"] = Value::Array(genres);
         }
@@ -748,7 +748,11 @@ pub(super) async fn attach<'a>(
         };
         let mut ids: serde_json::Map<String, Value> = serde_json::from_str(ids).unwrap_or_default();
         ids.retain(|_, id| id.is_string());
-        if let Some(found) = stored.get(item.id.as_str()) {
+        // An edit or a provider knows better than the file beside the music.
+        for found in [&files, &stored]
+            .into_iter()
+            .filter_map(|known| known.get(item.id.as_str()))
+        {
             for (key, value) in found.as_object().into_iter().flatten() {
                 if key == "ProviderIds" {
                     // Applied or looked-up ids win over file tags, as in Jellyfin.

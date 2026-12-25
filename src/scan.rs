@@ -1240,8 +1240,8 @@ pub async fn scan_with_reset(
         .execute(&mut *tx)
         .await?;
     if synced || retagged {
-        crate::library::albums::save(&mut tx, &crate::artwork::local::Pictures::new(&pictures))
-            .await?;
+        let pictures = crate::artwork::local::Pictures::new(&pictures);
+        crate::library::albums::save(&mut tx, &pictures, &mut sources).await?;
     }
     if synced {
         roles.save(&mut tx).await?;

@@ -38,7 +38,11 @@ fn folder(path: &str) -> Option<&Path> {
     if disc { dir.parent() } else { Some(dir) }
 }
 
-pub async fn save(db: &mut SqliteConnection, pictures: &Pictures<'_>) -> sqlx::Result<()> {
+pub async fn save(
+    db: &mut SqliteConnection,
+    pictures: &Pictures<'_>,
+    sources: &mut crate::metadata::Sources,
+) -> sqlx::Result<()> {
     let roots: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT p.value FROM virtual_folders f JOIN json_each(f.paths) p",
     )
@@ -102,6 +106,9 @@ pub async fn save(db: &mut SqliteConnection, pictures: &Pictures<'_>) -> sqlx::R
         .await?;
     let mut rows = Vec::new();
     for ((kind, id), dirs) in &owners {
+        for dir in dirs {
+            sources.index(id, kind, "", (dir, "", true), serde_json::Value::Null);
+        }
         for dir in dirs {
             let stem = dir.file_name().unwrap_or_default().to_string_lossy();
             let found = pictures.of(&subject(kind, dir, &stem, false));

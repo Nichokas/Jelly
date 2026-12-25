@@ -321,10 +321,7 @@ pub(crate) async fn entity_details(
     .bind(json!(ids).to_string())
     .fetch_all(db)
     .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(id, details)| Some((id, serde_json::from_str(&details).ok()?)))
-        .collect())
+    Ok(metadata::parsed(rows))
 }
 
 /// Copies stored entity details onto entity DTOs.
@@ -368,8 +365,11 @@ pub(crate) async fn merge_entity(
     if details["LockData"] == true {
         return Ok(());
     }
+    let file = metadata::details(&mut *db, &[id]).await?;
     for (key, value) in update.as_object().into_iter().flatten() {
-        if metadata::locked(&details, key) {
+        // A file beside the music comes before what a provider says.
+        let told = file.get(id).is_some_and(|file| !file[key].is_null());
+        if metadata::locked(&details, key) || told && key != "ProviderIds" {
             continue;
         }
         if key == "ProviderIds" {
