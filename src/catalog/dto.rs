@@ -50,6 +50,24 @@ const GATES: [(&str, &str); 44] = [
     ("Width", "Width"),
 ];
 
+/// The `ItemFields` values answered from the full metadata of an item instead of its summary.
+pub(crate) const STORED_IN_DETAILS: [&str; 14] = [
+    "CustomRating",
+    "ExternalUrls",
+    "Genres",
+    "OriginalTitle",
+    "Overview",
+    "People",
+    "ProductionLocations",
+    "ProviderIds",
+    "RemoteTrailers",
+    "Settings",
+    "SpecialEpisodeNumbers",
+    "Studios",
+    "Taglines",
+    "Tags",
+];
+
 /// How many items of each kind carry a name, sent for by-name items with `ItemCounts`.
 pub(crate) const ITEM_COUNTS: [&str; 9] = [
     "AlbumCount",

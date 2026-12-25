@@ -479,6 +479,7 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     }
     let music_only = artist_filters.iter().any(|(_, v)| !v.is_empty())
         || q.album_artists_only
+        || q.performers_only
         || !q.related.is_empty();
     if music_only && q.include_item_types.is_empty() && q.hierarchy.music {
         sql.push(" AND entry.kind!='MusicArtist'");
@@ -501,6 +502,9 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         sql.push("entry.id IN (SELECT member.id FROM members member JOIN songs m ON member.item_id=m.item_id WHERE 1");
         if q.album_artists_only {
             sql.push(" AND member.id=m.album_artist_id");
+        }
+        if q.performers_only {
+            sql.push(" AND member.id=m.artist_id");
         }
         if scoped {
             sql.push(
@@ -769,6 +773,7 @@ async fn list(
     q.person.clear();
     q.person_ids.clear();
     q.album_artists_only = kind == "AlbumArtist";
+    q.performers_only = kind == ARTIST;
     q.include_item_types = if q.album_artists_only { ARTIST } else { kind }.into();
     q.media_types.clear();
     // Unlike /Items, artist lists suppress the count even when all rows fit on one page.

@@ -231,6 +231,15 @@ def run(check, directory):
             mix = items(path, 'Audio')
             assert mix and mix.items() <= songs.items(), (path, mix)
 
+        # `/Artists` lists who performs a track, `/Artists/AlbumArtists` who an album is filed under.
+        retagged = directory / 'retagged.flac'
+        subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(dusk), '-c', 'copy',
+                        '-metadata', 'album_artist=Ensemble', str(retagged)], check=True)
+        retagged.replace(dusk)
+        get('/Library/Refresh', method='POST', status=204)
+        assert set(items('/Artists', 'MusicArtist')) == {'Blue Sky', 'Guest', 'Cloud'}
+        assert set(items('/Artists/AlbumArtists', 'MusicArtist')) == {'Blue Sky', 'Ensemble'}
+
         dusk.unlink()
         get('/Library/Refresh', method='POST', status=204)
         assert items('/Items?includeItemTypes=MusicAlbum', 'MusicAlbum') == {'Light': album}

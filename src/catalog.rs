@@ -1136,19 +1136,9 @@ impl Item {
         if let Some(metadata) = &self.metadata {
             let values: serde_json::Map<String, Value> = serde_json::from_str(metadata)
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+            // `dto::project` drops what the request did not ask for.
             for (key, value) in values {
-                if fields == "*"
-                    || matches!(
-                        key.as_str(),
-                        "ProductionYear"
-                            | "PremiereDate"
-                            | "OfficialRating"
-                            | "CommunityRating"
-                            | "CriticRating"
-                    )
-                    || contains(fields, &key)
-                    || (key == "GenreItems" && contains(fields, "Genres"))
-                {
+                if detailed || key != "Name" {
                     dto[key] = value;
                 }
             }
@@ -1438,6 +1428,9 @@ struct Browse {
     hierarchy: hierarchy::Hierarchy,
     #[serde(skip)]
     album_artists_only: bool,
+    /// Only artists who perform on a track, as `/Artists` lists them.
+    #[serde(skip)]
+    performers_only: bool,
     #[serde(alias = "IsHd")]
     is_hd: Option<bool>,
     #[serde(rename = "is4K", alias = "Is4K")]
@@ -2001,20 +1994,10 @@ enum Projection {
 }
 
 fn item_columns(fields: &str) -> (&'static str, &'static str) {
-    let details = [
-        "OriginalTitle",
-        "Overview",
-        "Taglines",
-        "Genres",
-        "GenreItems",
-        "Tags",
-        "Studios",
-        "People",
-        "ProviderIds",
-    ]
-    .iter()
-    .any(|key| contains(fields, key));
-    let metadata = if details {
+    let metadata = if dto::STORED_IN_DETAILS
+        .iter()
+        .any(|field| contains(fields, field))
+    {
         "metadata.details metadata,"
     } else {
         "metadata.summary metadata,"
@@ -2251,7 +2234,7 @@ fn filtered(
         }
     }
     if resume {
-        if matches!(page, Page::Library) {
+        if matches!(page, Page::Library | Page::Resume) {
             episode_state(
                 &mut sql,
                 user,
@@ -2748,7 +2731,13 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
                 Page::Similar { .. } => "related.score DESC,entry.sort_name",
                 // A first scan indexes every file in the same second; the file time breaks the tie.
                 Page::Latest => latest::ORDER,
-                Page::Resume => "last_played DESC",
+                // Folders and never finished titles have no date, and follow by their sort names.
+                Page::Resume => {
+                    "last_played DESC,CASE entry.kind
+                        WHEN 'Season' THEN printf('%04d',entry.season_number)
+                        WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
+                        ELSE entry.sort_name END"
+                }
                 Page::Seasons | Page::Episodes => "entry.season_number, entry.episode_number",
                 Page::Hints => "entry.sort_name",
                 Page::Library

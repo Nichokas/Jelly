@@ -515,6 +515,9 @@ def television(directory):
         assert get(f'/Items/{episodes[1]["Id"]}')['Name'] == 'Edited episode'
         assert get(prefs)['CustomPrefs']['theme'] == 'dark'
         assert get('/UserItems/Resume')['Items'][0]['Id'] == episodes[1]['Id']
+        # A show with one episode seen and one left can be resumed as a whole.
+        for kind, owner in (('Season', season_id), ('Series', show_id)):
+            assert [row['Id'] for row in get(f'/UserItems/Resume?includeItemTypes={kind}')['Items']] == [owner], kind
         assert get(f'/Items/{pilot}')['UserData']['Played']
         for path in paths:
             path.unlink()
