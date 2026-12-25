@@ -59,11 +59,6 @@ pub fn routes() -> Router<App> {
         .route("/Users/{userId}/Items", get(legacy_list))
         .route("/Users/{userId}/Items/{itemId}", get(legacy_detail))
         .route("/Items/{id}/Ancestors", get(ancestors))
-        .route("/UserItems/{id}/UserData", get(user_data).post(update_data))
-        .route(
-            "/UserItems/{id}/Rating",
-            axum::routing::post(rate).delete(rate),
-        )
 }
 
 async fn delete_group(
@@ -352,6 +347,24 @@ async fn ignore_unknown_parent(app: &App, query: &mut Browse) -> ApiResult<()> {
 }
 
 /// Whether an ID names anything a list can sit below: a folder, view, item or entity.
+/// A library, or one of the roots that hold the libraries. Accounts read these ids from `/UserViews`.
+pub(crate) async fn is_library(app: &App, id: &str) -> ApiResult<bool> {
+    if id == *AGGREGATE
+        || matches!(
+            id,
+            ROOT | MOVIES | TV | MUSIC | playlists::FOLDER | collections::FOLDER
+        )
+    {
+        return Ok(true);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM virtual_folders WHERE id=?)")
+            .bind(id)
+            .fetch_one(&app.db)
+            .await?,
+    )
+}
+
 /// A parent hidden from the account still counts: its list is empty, like any list
 /// filtered by access, and reveals nothing about its contents.
 pub(crate) async fn known_parent(app: &App, id: &str) -> ApiResult<bool> {
@@ -1223,7 +1236,7 @@ impl Item {
     }
 }
 
-pub(super) fn blank_user_data(id: &str) -> Value {
+pub(crate) fn blank_user_data(id: &str) -> Value {
     json!({"ItemId":id,"Key":id,"PlaybackPositionTicks":0,
         "Played":false,"IsFavorite":false,"PlayCount":0})
 }
@@ -3384,22 +3397,20 @@ async fn item_detail(app: App, user: User, id: String) -> ApiResult<Json<Value>>
     Ok(Json(item))
 }
 
-pub async fn user_data(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    Query(query): Query<UserQuery>,
-) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
-    }
-    item_user_data(&app, &user, &id).await
-}
-
 pub(crate) async fn item_user_data(app: &App, user: &User, id: &str) -> ApiResult<Json<Value>> {
     match find(app, user, id).await {
-        Ok(item) => Ok(Json(item.user_data())),
-        Err(ApiError(StatusCode::NOT_FOUND)) => entity_user_data(app, user, id).await.map(Json),
+        Ok(item) => {
+            let mut data = item.user_data();
+            if matches!(item.kind.as_str(), "Series" | "Season") {
+                crate::user_data::overlay(app, user, id, &mut data).await?;
+            }
+            Ok(Json(data))
+        }
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            let mut data = entity_user_data(app, user, id).await?;
+            crate::user_data::overlay(app, user, id, &mut data).await?;
+            Ok(Json(data))
+        }
         Err(error) => Err(error),
     }
 }
@@ -3419,134 +3430,9 @@ pub(crate) async fn entity_user_data(app: &App, user: &User, id: &str) -> ApiRes
         .ok_or(ApiError(StatusCode::NOT_FOUND))
 }
 
-/// Called when no physical item was updated. Resolve permissions before
-/// inserting a favorite so unknown or hidden IDs cannot create state.
-pub(crate) async fn favorite_entity(app: &App, user: &User, id: &str, set: bool) -> ApiResult<()> {
-    let id = id.replace('-', "").to_ascii_lowercase();
-    let visible = match find(app, user, &id).await {
-        Ok(item) => matches!(item.kind.as_str(), "Series" | "Season"),
-        Err(ApiError(StatusCode::NOT_FOUND)) => {
-            entity_user_data(app, user, &id).await?;
-            true
-        }
-        Err(error) => return Err(error),
-    };
-    if !visible {
-        return Err(ApiError(StatusCode::NOT_FOUND));
-    }
-    sqlx::query(
-        "INSERT INTO entity_preferences(user_id,entity_id,favorite) VALUES(?,?,?)
-        ON CONFLICT(user_id,entity_id) DO UPDATE SET favorite=excluded.favorite",
-    )
-    .bind(&user.id)
-    .bind(id)
-    .bind(set)
-    .execute(&app.db)
-    .await?;
-    Ok(())
-}
-
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UserQuery {
     #[serde(alias = "UserId")]
     user_id: Option<String>,
-    #[serde(alias = "Likes")]
-    likes: Option<bool>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "PascalCase")]
-struct UserDataUpdate {
-    rating: Option<f64>,
-    likes: Option<bool>,
-    is_favorite: Option<bool>,
-    played: Option<bool>,
-    play_count: Option<i32>,
-    playback_position_ticks: Option<i64>,
-    last_played_date: Option<String>,
-}
-
-async fn rate(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    Query(query): Query<UserQuery>,
-    method: axum::http::Method,
-) -> ApiResult<Json<Value>> {
-    let likes = query.likes.filter(|_| method == axum::http::Method::POST);
-    let update = UserDataUpdate {
-        likes,
-        ..Default::default()
-    };
-    save_data(app, user, id, query, update, true).await
-}
-
-async fn update_data(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    Path(id): Path<String>,
-    Query(query): Query<UserQuery>,
-    Json(update): Json<UserDataUpdate>,
-) -> ApiResult<Json<Value>> {
-    save_data(app, user, id, query, update, false).await
-}
-
-async fn save_data(
-    app: App,
-    user: User,
-    id: String,
-    query: UserQuery,
-    update: UserDataUpdate,
-    replace_rating: bool,
-) -> ApiResult<Json<Value>> {
-    if query
-        .user_id
-        .is_some_and(|target| target.replace('-', "") != user.id)
-    {
-        return Err(ApiError(StatusCode::FORBIDDEN));
-    }
-    crate::access::check(&app.db, user.hidden(), &id).await?;
-    let rating = update
-        .rating
-        .or_else(|| update.likes.map(|liked| if liked { 10.0 } else { 1.0 }));
-    if rating.is_some_and(|value| !(0.0..=10.0).contains(&value))
-        || update.play_count.is_some_and(|value| value < 0)
-        || update
-            .playback_position_ticks
-            .is_some_and(|value| value < 0)
-        || update
-            .last_played_date
-            .as_deref()
-            .is_some_and(|date| chrono::DateTime::parse_from_rfc3339(date).is_err())
-    {
-        return Err(ApiError(StatusCode::BAD_REQUEST));
-    }
-    let result = sqlx::query(
-        "INSERT INTO progress(user_id,item_id,rating,favorite,played,play_count,position,last_played)
-         SELECT ?1,id,?2,coalesce(?3,0),coalesce(?4,0),coalesce(?5,0),coalesce(?6,0),?7
-         FROM items WHERE id=?8
-         ON CONFLICT(user_id,item_id) DO UPDATE SET
-            rating=CASE WHEN ?9 THEN ?2 ELSE coalesce(?2,rating) END,
-            favorite=coalesce(?3,favorite), played=coalesce(?4,played),
-            play_count=coalesce(?5,play_count), position=coalesce(?6,position),
-            last_played=coalesce(?7,last_played)"
-    )
-    .bind(&user.id)
-    .bind(rating)
-    .bind(update.is_favorite)
-    .bind(update.played)
-    .bind(update.play_count)
-    .bind(update.playback_position_ticks)
-    .bind(update.last_played_date)
-    .bind(id.replace('-', ""))
-    .bind(replace_rating)
-    .execute(&app.db)
-    .await?;
-    if result.rows_affected() == 0 {
-        let set = update.is_favorite.ok_or(ApiError(StatusCode::NOT_FOUND))?;
-        favorite_entity(&app, &user, &id, set).await?;
-    }
-    crate::sessions::user_data_changed(&app, &user, &id).await?;
-    item_user_data(&app, &user, &id).await
 }

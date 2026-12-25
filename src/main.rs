@@ -5,6 +5,7 @@ mod artwork;
 mod attachments;
 mod auth;
 mod backup;
+mod body;
 mod branding;
 mod catalog;
 mod child;
@@ -45,6 +46,7 @@ mod tasks;
 mod tmdb;
 mod transcode;
 mod trickplay;
+mod user_data;
 mod validation;
 mod versions;
 mod web;
@@ -314,6 +316,7 @@ fn router(
         .merge(subtitles::routes())
         .merge(syncplay::routes())
         .merge(tasks::routes())
+        .merge(user_data::routes())
         .merge(versions::routes())
         .route("/System/Info", get(configuration::authenticated_info))
         .route("/System/Endpoint", get(endpoint))
@@ -323,11 +326,14 @@ fn router(
         .route("/Library/Movies/Updated", post(media_updated))
         .route("/Library/Series/Added", post(media_updated))
         .route("/Library/Series/Updated", post(media_updated))
+        .route_layer(middleware::from_fn_with_state(app.clone(), body::bind))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
-    Router::new()
-        .merge(auth::public_routes())
+    let public = auth::public_routes()
         .merge(branding::public_routes())
         .merge(plugins::public_routes())
+        .route_layer(middleware::from_fn_with_state(app.clone(), body::bind));
+    Router::new()
+        .merge(public)
         .merge(protected)
         .route("/System/Info/Public", get(configuration::info))
         .route("/System/Ping", get(ping).post(ping))
@@ -455,6 +461,27 @@ async fn main() -> anyhow::Result<()> {
         sqlx::query("ALTER TABLE progress ADD COLUMN rating REAL")
             .execute(&mut *schema)
             .await?;
+    }
+    for (column, definition) in [
+        ("rating", "REAL"),
+        ("played", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("play_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("position", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_played", "TEXT"),
+    ] {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entity_preferences') WHERE name=?)",
+        )
+        .bind(column)
+        .fetch_one(&mut *schema)
+        .await?;
+        if !present {
+            sqlx::query(&format!(
+                "ALTER TABLE entity_preferences ADD COLUMN {column} {definition}"
+            ))
+            .execute(&mut *schema)
+            .await?;
+        }
     }
     let has_year: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='year')",

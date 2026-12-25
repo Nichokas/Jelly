@@ -444,6 +444,13 @@ def plain(value: Any, side: Side, path: str = '') -> Any:
         return '<tag>'
     if 'BlurHash' in path:
         return '<blurhash>'
+    if '.errors.' in path:
+        # The offset in the body and the wording of a syntax error belong to the JSON library.
+        value = re.sub(r' \| LineNumber: .*', '', value)
+        if not value.startswith(('The JSON value could not', 'The converter', 'The value', 'The supplied', 'JSON deserialization', 'A ')) \
+                and not value.endswith('field is required.'):
+            return '<syntax error>'
+        value = re.sub(r'converted to (?!System|Media|Jellyfin)[^.]*\.|converted to (System\.Collections|\S*(\[\]|`))\S*', 'converted to <collection>.', value)
     text = value.replace(side.media, '<media>').replace(str(Path(side.media).parent), '<home>').replace(side.address, '<address>')
     if side.server_id:
         text = text.replace(side.server_id, '<server>')
