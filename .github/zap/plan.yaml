@@ -9,6 +9,12 @@ env:
     failOnError: true
     progressToStdout: true
 jobs:
+  - type: passiveScan-config
+    rules:
+      # Error responses carry a random hexadecimal traceId, and some look like a card number.
+      - id: 10062
+        name: PII Disclosure
+        threshold: "off"
   - type: openapi
     parameters:
       apiFile: /zap/wrk/openapi.json
