@@ -696,10 +696,10 @@ async fn load_timer(app: &App, id: &str) -> ApiResult<Option<TimerRow>> {
     let Ok(id) = uuid(id) else {
         return Ok(None);
     };
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TIMER_COLUMNS} FROM livetv_timers
          WHERE id = ? AND NOT cancelled AND status != 'Completed'"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&app.db)
     .await
@@ -735,10 +735,10 @@ async fn timers(State(app): State<App>, RawQuery(query): RawQuery) -> ApiResult<
     }
     let guide = xmltv::load(&app).await;
     let marks = marks(&app, &guide).await?;
-    let rows: Vec<TimerRow> = sqlx::query_as(&format!(
+    let rows: Vec<TimerRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {TIMER_COLUMNS} FROM livetv_timers WHERE NOT cancelled AND status != 'Completed'
          ORDER BY start_at, name COLLATE NOCASE, id"
-    ))
+    )))
     .fetch_all(&app.db)
     .await?;
     let items: Vec<Value> = rows

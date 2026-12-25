@@ -106,12 +106,12 @@ async fn invalidate_changed_files(app: &App) -> ApiResult<()> {
         "intro_skipper_evidence",
         "intro_skipper_segments",
     ] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {table} WHERE EXISTS(
                 SELECT 1 FROM items WHERE items.id={table}.item_id AND (
                     items.size<>{table}.size OR items.mtime_ns<>{table}.mtime_ns
                     OR coalesce(items.duration_ticks,0)<>{table}.duration_ticks))"
-        ))
+        )))
         .execute(&app.db)
         .await?;
     }
@@ -968,9 +968,9 @@ async fn analyze(app: &App) -> ApiResult<RunStats> {
 /// Removes cache rows left behind by catalog or file changes.
 pub async fn clean_cache(app: &App) -> ApiResult<()> {
     for table in ["intro_skipper_fingerprints", "intro_skipper_evidence"] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "DELETE FROM {table} WHERE NOT EXISTS(SELECT 1 FROM items WHERE items.id={table}.item_id)"
-        ))
+        )))
         .execute(&app.db)
         .await?;
     }

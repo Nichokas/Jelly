@@ -179,7 +179,7 @@ impl Picture {
         self,
         db: &mut SqliteConnection,
         images: &ImageStore,
-        sql: &str,
+        sql: &'static str,
         owner: &str,
     ) -> sqlx::Result<()> {
         let (tag, size) = (tag(&self.bytes), self.bytes.len() as i64);

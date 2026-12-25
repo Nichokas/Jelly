@@ -73,12 +73,12 @@ async fn recommendations(
     let mut tx = app.db.begin().await?;
     // Seeds come from visible movies only, so a hidden title never names a category.
     let hidden = user.visible("entry.id", "?3");
-    let recent: Vec<Seed> = sqlx::query_as::<_, (String, String)>(&format!(
+    let recent: Vec<Seed> = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
         "SELECT entry.id, entry.name FROM progress JOIN entries entry ON entry.id=progress.item_id
         WHERE progress.user_id=?1 AND progress.played AND entry.kind='Movie'
             AND entry.id NOT IN (SELECT child FROM extras){hidden}
         ORDER BY progress.last_played DESC, entry.id LIMIT ?2"
-    ))
+    )))
     .bind(&user.id)
     .bind(RECENT_SEEDS)
     .bind(user.visibility())
@@ -88,23 +88,24 @@ async fn recommendations(
     .map(|(id, name)| Seed { id, name })
     .collect();
     let recent_ids: HashSet<&str> = recent.iter().map(|seed| seed.id.as_str()).collect();
-    let liked: VecDeque<Seed> = sqlx::query_as::<_, (String, String)>(&format!(
+    let liked: VecDeque<Seed> =
+        sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
         "SELECT entry.id, entry.name FROM progress JOIN entries entry ON entry.id=progress.item_id
         WHERE progress.user_id=?1 AND (progress.favorite OR progress.rating>=6.5)
             AND entry.kind='Movie' AND entry.id NOT IN (SELECT child FROM extras){hidden}
         ORDER BY progress.favorite DESC, progress.rating DESC, progress.last_played DESC,
             entry.sort_name, entry.id LIMIT ?2"
-    ))
-    .bind(&user.id)
-    .bind((LIKED_SEEDS + recent.len()) as u32)
-    .bind(user.visibility())
-    .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .filter(|(id, _)| !recent_ids.contains(id.as_str()))
-    .take(LIKED_SEEDS)
-    .map(|(id, name)| Seed { id, name })
-    .collect();
+    )))
+        .bind(&user.id)
+        .bind((LIKED_SEEDS + recent.len()) as u32)
+        .bind(user.visibility())
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .filter(|(id, _)| !recent_ids.contains(id.as_str()))
+        .take(LIKED_SEEDS)
+        .map(|(id, name)| Seed { id, name })
+        .collect();
     let (directors, actors) = people(&mut tx, &recent).await?;
     let mut queues = [
         (Kind::SimilarToRecentlyPlayed, VecDeque::from(recent)),
@@ -235,7 +236,7 @@ async fn upcoming(
         .expect("midnight exists")
         .and_utc()
         .to_rfc3339_opts(SecondsFormat::AutoSi, true);
-    let restrict = |sql: &mut sqlx::QueryBuilder<'static, Sqlite>| {
+    let restrict = |sql: &mut sqlx::QueryBuilder<Sqlite>| {
         sql.push(" AND entry.season_number<>0 AND ")
             .push(PREMIERE)
             .push(">=")

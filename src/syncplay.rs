@@ -232,9 +232,9 @@ async fn playback(
 async fn in_library(app: &App, user: &User, items: &[String]) -> ApiResult<bool> {
     let unique: HashSet<&String> = items.iter().collect();
     let hidden = user.visible("id", "?2");
-    let found: i64 = sqlx::query_scalar(&format!(
+    let found: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM items WHERE id IN (SELECT value FROM json_each(?1)){hidden}"
-    ))
+    )))
     .bind(serde_json::to_string(&unique).expect("strings serialize"))
     .bind(user.visibility())
     .fetch_one(&app.db)

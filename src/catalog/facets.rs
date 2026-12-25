@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::{QueryBuilder, Sqlite};
 use std::collections::HashMap;
 
-type Sql = QueryBuilder<'static, Sqlite>;
+type Sql = QueryBuilder<Sqlite>;
 
 pub(super) fn routes() -> Router<App> {
     let mut router = Router::new();
@@ -584,7 +584,7 @@ async fn count_tracks(
          WHERE {matches} AND item_id NOT IN (SELECT child FROM extras){}",
         user.visible("item_id", "?2")
     );
-    let (songs, albums): (i64, i64) = sqlx::query_as(&sql)
+    let (songs, albums): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(name)
         .bind(user.visibility())
         .fetch_one(&app.db)

@@ -528,9 +528,9 @@ async fn run() -> anyhow::Result<()> {
         .fetch_one(&mut *schema)
         .await?;
         if !present {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE items ADD COLUMN {column} {definition}"
-            ))
+            )))
             .execute(&mut *schema)
             .await?;
         }

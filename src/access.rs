@@ -177,7 +177,7 @@ pub fn clause(column: &str, parameter: &str) -> String {
 }
 
 /// Adds `AND column NOT IN (hidden entries)` when the account has limits.
-pub fn restrict(sql: &mut QueryBuilder<'_, Sqlite>, hidden: Option<&Arc<str>>, column: &str) {
+pub fn restrict(sql: &mut QueryBuilder<Sqlite>, hidden: Option<&Arc<str>>, column: &str) {
     if let Some(document) = hidden {
         sql.push(" AND ")
             .push(column)
@@ -198,10 +198,10 @@ pub async fn check(
     let Some(document) = hidden else {
         return Ok(());
     };
-    let found: bool = sqlx::query_scalar(&format!(
+    let found: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS({HEAD}?{} AND x.id=?)",
         TAIL.as_str()
-    ))
+    )))
     .bind(document.to_string())
     .bind(id.replace('-', "").to_ascii_lowercase())
     .fetch_one(db)
