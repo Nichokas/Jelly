@@ -201,7 +201,10 @@ pub fn display_title(stream: &Value) -> Option<String> {
     match stream["Type"].as_str()? {
         "Audio" => {
             let mut attributes = Vec::new();
-            if !matches!(stream["Language"].as_str(), None | Some("" | "und" | "mis" | "mul" | "zxx")) {
+            if !matches!(
+                stream["Language"].as_str(),
+                None | Some("" | "und" | "mis" | "mul" | "zxx")
+            ) {
                 attributes.push(language(stream));
             }
             attributes.extend(audio_codec(stream));
@@ -258,7 +261,9 @@ pub fn display_title(stream: &Value) -> Option<String> {
 pub(crate) fn typical_audio_bitrate(track: &Value) -> Option<i64> {
     let channels = track["Channels"].as_i64().filter(|n| *n >= 1)?;
     let pair = |stereo, surround| if channels > 2 { surround } else { stereo };
-    let lossless = track["Profile"].as_str().is_some_and(|profile| profile.contains("HD MA"));
+    let lossless = track["Profile"]
+        .as_str()
+        .is_some_and(|profile| profile.contains("HD MA"));
     Some(match track["Codec"].as_str()? {
         "aac" | "mp3" | "mp2" => pair(192_000, 320_000),
         "ac3" | "eac3" => pair(192_000, 640_000),
@@ -277,10 +282,16 @@ pub(crate) fn typical_audio_bitrate(track: &Value) -> Option<i64> {
 /// the whole file for its only video track.
 pub(crate) fn fill_bitrates(streams: &mut [Value], total: Option<i64>) {
     let inside = |track: &Value| track["IsExternal"] != true;
-    for track in streams.iter_mut().filter(|t| t["Type"] == "Audio" && t["BitRate"].is_null()) {
+    for track in streams
+        .iter_mut()
+        .filter(|t| t["Type"] == "Audio" && t["BitRate"].is_null())
+    {
         track["BitRate"] = typical_audio_bitrate(track).into();
     }
-    let known = streams.iter().filter(|t| inside(t) && t["Type"] == "Audio").all(|t| t["BitRate"].is_i64());
+    let known = streams
+        .iter()
+        .filter(|t| inside(t) && t["Type"] == "Audio")
+        .all(|t| t["BitRate"].is_i64());
     let others = streams.iter().filter(|t| inside(t) && t["Type"] != "Video");
     let rest = total.map(|total| total - others.filter_map(|t| t["BitRate"].as_i64()).sum::<i64>());
     let mut video = streams.iter_mut().filter(|t| t["Type"] == "Video");
@@ -305,7 +316,10 @@ pub fn label(streams: &mut [Value]) {
             } else {
                 stream["LocalizedOriginal"] = "Original".into();
             }
-            if stream["Language"].as_str().is_some_and(|code| !code.is_empty()) {
+            if stream["Language"]
+                .as_str()
+                .is_some_and(|code| !code.is_empty())
+            {
                 stream["LocalizedLanguage"] = Value::String(language(stream));
             }
         }

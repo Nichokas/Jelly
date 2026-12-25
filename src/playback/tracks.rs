@@ -35,6 +35,14 @@ static CODES: LazyLock<HashMap<String, Vec<String>>> = LazyLock::new(|| {
     codes
 });
 
+/// The code Jellyfin stores for a language given by any of its codes or its English name.
+pub(crate) fn language_code(name: &str) -> Option<&'static str> {
+    CODES
+        .get(&name.to_ascii_lowercase())?
+        .first()
+        .map(String::as_str)
+}
+
 pub(super) fn languages(value: &Value) -> Vec<String> {
     let Some(key) = value.as_str().filter(|s| !s.is_empty()) else {
         return Vec::new();

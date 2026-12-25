@@ -139,7 +139,7 @@ mod tests {
         );
         assert_eq!(
             attachment("Ça \"va\"\\.flac"),
-            "attachment; filename=\"_a _va__.flac\"; filename*=UTF-8''%C3%87a%20%22va%22%5C.flac"
+            "attachment; filename=\"_a va_.flac\"; filename*=UTF-8''%C3%87a%20va%5C.flac"
         );
     }
 }

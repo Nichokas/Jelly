@@ -2,6 +2,8 @@ mod conditions;
 mod plan;
 mod profiles;
 mod tracks;
+pub(crate) use tracks::language_code;
+
 use plan::{AudioChoice, Wish};
 use profiles::{Delivery, Device, Fields};
 
@@ -194,10 +196,13 @@ async fn answer(
     let (user, known) = match ask.user.as_deref().and_then(|id| Uuid::parse_str(id).ok()) {
         Some(target) => {
             let known = !catalog::unknown_user(app, &caller, &target.to_string()).await?;
-            let user = caller.counts_user(app, target).await.map_err(|error| match error {
-                ApiError(StatusCode::FORBIDDEN) => crate::exception(StatusCode::FORBIDDEN),
-                error => error.into(),
-            })?;
+            let user = caller
+                .counts_user(app, target)
+                .await
+                .map_err(|error| match error {
+                    ApiError(StatusCode::FORBIDDEN) => crate::exception(StatusCode::FORBIDDEN),
+                    error => error.into(),
+                })?;
             (user, known)
         }
         None => (caller, true),
@@ -339,8 +344,11 @@ pub(crate) async fn catalog_tracks(app: &App, user: &User, items: &mut [Value]) 
         let video = item["MediaType"] == "Video";
         if let Some(sources) = item["MediaSources"].as_array_mut() {
             for source in sources {
-                source["SupportsTranscoding"] =
-                    json!(if video { user.video_transcoding } else { user.audio_transcoding });
+                source["SupportsTranscoding"] = json!(if video {
+                    user.video_transcoding
+                } else {
+                    user.audio_transcoding
+                });
                 if video {
                     source["SupportsDirectStream"] = json!(user.can_remux());
                     apply(source)?;
@@ -496,7 +504,8 @@ async fn negotiate(
             ask,
             client,
             encoder
-                && (user.audio_transcoding || !music && (user.video_transcoding || user.can_remux())),
+                && (user.audio_transcoding
+                    || !music && (user.video_transcoding || user.can_remux())),
         );
     }
     for attachment in json["MediaAttachments"]

@@ -712,7 +712,10 @@ pub(crate) const MP4_ALIASES: &str = "mov,mp4,m4a,3gp,3g2,mj2";
 impl Item {
     // FFmpeg identifies MP4 video by its demuxer names. Playback selects a single alias.
     pub fn container_names(&self) -> &str {
-        if matches!(self.container.as_str(), "mp4" | "m4a" | "m4b" | "m4v" | "mov" | "3gp") {
+        if matches!(
+            self.container.as_str(),
+            "mp4" | "m4a" | "m4b" | "m4v" | "mov" | "3gp"
+        ) {
             MP4_ALIASES
         } else {
             &self.container
@@ -817,8 +820,13 @@ impl Item {
         } else {
             crate::streams::fill_bitrates(&mut streams, bitrate.map(i64::from));
         }
-        if self.has_lyrics && let Some(path) = self.absolute_path(app) {
-            let index = streams.iter().filter_map(|stream| stream["Index"].as_i64()).max();
+        if self.has_lyrics
+            && let Some(path) = self.absolute_path(app)
+        {
+            let index = streams
+                .iter()
+                .filter_map(|stream| stream["Index"].as_i64())
+                .max();
             let mut lyrics = json!({"Type":"Lyric", "Index":index.map_or(0, |index| index + 1),
                 "IsDefault":false, "IsForced":false, "IsHearingImpaired":false, "IsExternal":false,
                 "IsInterlaced":false, "Path":std::path::Path::new(&path).with_extension("lrc")});

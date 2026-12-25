@@ -41,7 +41,7 @@ impl Params {
             .transpose()
     }
 
-    fn flag(&self, name: &str) -> Option<bool> {
+    pub fn flag(&self, name: &str) -> Option<bool> {
         self.get(name)
             .map(|value| value.eq_ignore_ascii_case("true"))
     }

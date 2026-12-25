@@ -1,4 +1,4 @@
-use super::{Timing, convert};
+use super::text::{Format, Window, convert};
 use crate::{
     ApiError, ApiResult, App,
     auth::{Requires, SubtitleManagement},
@@ -118,9 +118,13 @@ pub(super) async fn save(
         String::from_utf8(STANDARD.decode(upload.data).map_err(|_| INVALID)?)
             .map_err(|_| INVALID)?
     };
-    if !convert(&text, "srt", Timing::default())?.contains(" --> ") {
+    if !is_readable(&codec, &text) {
         return Err(INVALID);
     }
+    // The file Jellyfin writes for an upload is named with this language and read back.
+    let language = crate::playback::language_code(&language)
+        .unwrap_or(&language)
+        .to_owned();
     let flags = (upload.is_forced, upload.is_hearing_impaired);
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     if missing_only && has_language(&mut *tx, &owner, &language).await? {
@@ -129,6 +133,11 @@ pub(super) async fn save(
     insert(&mut tx, &owner, &codec, &language, flags, &text).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn is_readable(codec: &str, text: &str) -> bool {
+    Format::named(codec)
+        .is_some_and(|format| convert(text, format, Format::Json, Window::default()).is_some())
 }
 
 fn described(codec: &str, language: &str, (forced, impaired): (bool, bool)) -> String {
@@ -175,7 +184,7 @@ pub(crate) async fn import(
     flags: (bool, bool),
     text: String,
 ) -> anyhow::Result<Option<bool>> {
-    if !convert(&text, "srt", Timing::default()).is_ok_and(|text| text.contains(" --> ")) {
+    if !is_readable(codec, &text) {
         return Ok(None);
     }
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;

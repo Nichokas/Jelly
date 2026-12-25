@@ -14,7 +14,9 @@ fn picture_rate(streams: &[Value], container: u64) -> Option<u64> {
                 video = true;
                 continue;
             }
-            Some("Audio") => rate.or_else(|| crate::streams::typical_audio_bitrate(track).map(|n| n as u64))?,
+            Some("Audio") => {
+                rate.or_else(|| crate::streams::typical_audio_bitrate(track).map(|n| n as u64))?
+            }
             _ => rate.unwrap_or_default(),
         };
         remaining = remaining.checked_sub(other)?;

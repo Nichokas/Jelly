@@ -209,7 +209,10 @@ fn aspect_ratio(width: f64, height: f64) -> String {
     ]
     .into_iter()
     .find(|(common, tolerance, _)| (ratio - common).abs() <= *tolerance)
-    .map_or_else(|| format!("{width}:{height}"), |(_, _, name)| name.to_owned())
+    .map_or_else(
+        || format!("{width}:{height}"),
+        |(_, _, name)| name.to_owned(),
+    )
 }
 
 fn ratio(text: &Value) -> Option<(f64, f64)> {
@@ -220,16 +223,24 @@ fn ratio(text: &Value) -> Option<(f64, f64)> {
 /// The bitrate Matroska muxers write into the tags of a track.
 fn tagged_bitrate(tags: &Value) -> Option<i64> {
     let tag = |name: &str| {
-        tags[format!("{name}-eng")].as_str().or(tags[name].as_str()).map(str::to_owned)
+        tags[format!("{name}-eng")]
+            .as_str()
+            .or(tags[name].as_str())
+            .map(str::to_owned)
     };
-    if let Some(rate) = tag("BPS").and_then(|rate| rate.parse().ok()).filter(|rate| *rate > 0) {
+    if let Some(rate) = tag("BPS")
+        .and_then(|rate| rate.parse().ok())
+        .filter(|rate| *rate > 0)
+    {
         return Some(rate);
     }
     let bytes: f64 = tag("NUMBER_OF_BYTES")?.parse().ok()?;
-    let seconds = tag("DURATION")?
-        .split(':')
-        .try_fold(0.0, |total, part| Some(total * 60.0 + part.parse::<f64>().ok()?))?;
-    (seconds >= 1.0).then(|| (bytes * 8.0 / seconds).round_ties_even() as i64).filter(|rate| *rate > 0)
+    let seconds = tag("DURATION")?.split(':').try_fold(0.0, |total, part| {
+        Some(total * 60.0 + part.parse::<f64>().ok()?)
+    })?;
+    (seconds >= 1.0)
+        .then(|| (bytes * 8.0 / seconds).round_ties_even() as i64)
+        .filter(|rate| *rate > 0)
 }
 
 /// Dolby Vision and rotation, which FFprobe reports beside the stream.
@@ -271,7 +282,10 @@ fn video_range(stream: &Value) -> (&'static str, &'static str) {
         && stream["BlPresentFlag"] == 1
         && matches!(profile, Some(5 | 7 | 8 | 10))
         && matches!(compatible, Some(0 | 1 | 2 | 4 | 6));
-    let tagged = matches!(stream["CodecTag"].as_str(), Some("dovi" | "dvh1" | "dvhe" | "dav1"));
+    let tagged = matches!(
+        stream["CodecTag"].as_str(),
+        Some("dovi" | "dvh1" | "dvhe" | "dav1")
+    );
     if !layered && !tagged {
         return base;
     }
@@ -285,16 +299,27 @@ fn video_range(stream: &Value) -> (&'static str, &'static str) {
         _ => ("SDR", "SDR", None),
     };
     let consistent = curve.is_none_or(|curve| {
-        transfer == curve && stream["ColorSpace"] == "bt2020nc" && stream["ColorPrimaries"] == "bt2020"
+        transfer == curve
+            && stream["ColorSpace"] == "bt2020nc"
+            && stream["ColorPrimaries"] == "bt2020"
     });
-    if consistent { (range, kind) } else { (base.0, "DOVIInvalid") }
+    if consistent {
+        (range, kind)
+    } else {
+        (base.0, "DOVIInvalid")
+    }
 }
 
 fn media_stream(track: &Value, music: bool) -> Option<Value> {
     let disposition = &track["disposition"];
     let kind = match track["codec_type"].as_str()? {
         "video" if music || disposition["attached_pic"] == 1 => "EmbeddedImage",
-        "video" if matches!(track["codec_name"].as_str(), Some("bmp" | "gif" | "png" | "webp")) => {
+        "video"
+            if matches!(
+                track["codec_name"].as_str(),
+                Some("bmp" | "gif" | "png" | "webp")
+            ) =>
+        {
             "EmbeddedImage"
         }
         "video" => "Video",
@@ -314,20 +339,40 @@ fn media_stream(track: &Value, music: bool) -> Option<Value> {
     let present = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
     let title = [&tags["title"], &tags["name"], &tags["handler_name"]]
         .into_iter()
-        .take(if matches!(kind, "Audio" | "Subtitle") { 3 } else { 1 })
+        .take(if matches!(kind, "Audio" | "Subtitle") {
+            3
+        } else {
+            1
+        })
         .find(|title| present(title))
         .filter(|title| {
             kind != "EmbeddedImage"
                 && !["cc", "SoundHandler", "SubtitleHandler"]
                     .iter()
-                    .any(|name| title.as_str().is_some_and(|title| title.eq_ignore_ascii_case(name)))
+                    .any(|name| {
+                        title
+                            .as_str()
+                            .is_some_and(|title| title.eq_ignore_ascii_case(name))
+                    })
         });
-    let layout = track["channel_layout"].as_str().and_then(|layout| layout.split('(').next());
+    let layout = track["channel_layout"]
+        .as_str()
+        .and_then(|layout| layout.split('(').next());
     let depth = ["bits_per_sample", "bits_per_raw_sample"]
         .into_iter()
-        .find_map(|key| track[key].as_i64().map(|n| n as i32).or(number(key)).filter(|bits| *bits > 0));
+        .find_map(|key| {
+            track[key]
+                .as_i64()
+                .map(|n| n as i32)
+                .or(number(key))
+                .filter(|bits| *bits > 0)
+        });
     let bitrate = number("bit_rate").filter(|rate| *rate > 0).map(i64::from);
-    let tagged = || matches!(kind, "Audio" | "Video").then(|| tagged_bitrate(tags)).flatten();
+    let tagged = || {
+        matches!(kind, "Audio" | "Video")
+            .then(|| tagged_bitrate(tags))
+            .flatten()
+    };
     let mut stream = json!({
         "Type": kind, "Index": track["index"].as_i64()?, "Codec": track["codec_name"],
         "Title": title, "Language": tags["language"], "Comment": tags["comment"],
@@ -351,7 +396,10 @@ fn media_stream(track: &Value, music: bool) -> Option<Value> {
         let size = || Some((track["width"].as_f64()?, track["height"].as_f64()?));
         let shape = ratio(&track["display_aspect_ratio"]).filter(|(w, h)| *w > 0. && *h > 0.);
         stream["AspectRatio"] = json!(
-            shape.or_else(size).filter(|(w, h)| *w > 0. && *h > 0.).map(|(w, h)| aspect_ratio(w, h))
+            shape
+                .or_else(size)
+                .filter(|(w, h)| *w > 0. && *h > 0.)
+                .map(|(w, h)| aspect_ratio(w, h))
         );
         if number("nal_length_size").is_some_and(|size| size > 0) {
             stream["NalLengthSize"] = track["nal_length_size"].clone();
@@ -371,7 +419,8 @@ fn media_stream(track: &Value, music: bool) -> Option<Value> {
         stream["IsAnamorphic"] = json!(match (pixel, shape) {
             (Some((width, height)), _) if height > 0. => (width / height - 1.).abs() > 0.01,
             // FFprobe writes 0:1 for a pixel shape it does not know.
-            (_, Some((w, h))) => size().is_some_and(|(x, y)| format!("{w}:{h}") != aspect_ratio(x, y)),
+            (_, Some((w, h))) =>
+                size().is_some_and(|(x, y)| format!("{w}:{h}") != aspect_ratio(x, y)),
             _ => false,
         });
         side_data(track, &mut stream);

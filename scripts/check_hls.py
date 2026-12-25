@@ -515,7 +515,7 @@ def sidecar_profiles(check, directory, password):
             line, = [line for line in master.splitlines() if line.startswith('#EXT-X-MEDIA:TYPE=SUBTITLES')]
             playlist = urljoin(url, line.split('URI="')[1].split('"')[0])
             manifest = fetch(address, playlist)[1].decode()
-            cue = next(line for line in manifest.splitlines() if line.startswith('Stream.vtt'))
+            cue = next(line for line in manifest.splitlines() if line.startswith('stream.vtt'))
             segment = urljoin(playlist, cue)
             subtitles = fetch(address, segment)[1].decode()
             assert f'X-TIMESTAMP-MAP=MPEGTS:{int(offset * 90000)},LOCAL:00:00:00.000' in subtitles

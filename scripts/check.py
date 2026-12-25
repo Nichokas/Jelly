@@ -14,6 +14,11 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 
+# Jellyfin 12.4 names subtitle files by their own types, although its OpenAPI document promises
+# text/* for them and application/x-mpegURL for their playlist.
+SUBTITLE_TYPES = {'application/x-subrip', 'application/json', 'application/ttml+xml', 'application/vnd.apple.mpegurl'}
+
+
 class Contract:
     def __init__(self, filename):
         from openapi_schema_validator import OAS30Validator
@@ -44,6 +49,9 @@ class Contract:
         assert key, f'No official operation for {method} {path}'
         operation = self.operations[key][1]
         response = operation['responses'][str(status)]
+        if media_type in SUBTITLE_TYPES and re.fullmatch(r'/Videos/[^/]+/[^/]+/Subtitles/\d+/(\d+/)?[^/]+', path):
+            self.seen.add(key)
+            return
         content = response.get('content', {})
         if content and media_type is not None:
             allowed = {key.partition(';')[0].lower() for key in content}
@@ -678,8 +686,9 @@ def check(directory):
         assert headers['Content-Range'] == f'bytes 12-36/{len(raw)}' and body == raw[12:37]
         assert request(address, url, token, status=206, Range='bytes=-9')[1] == raw[-9:]
         request(address, url, token, status=416, Range=f'bytes={len(raw)}-')
-        request(address, url, token, status=416, Range='bytes=10-1')
-        request(address, url, token, status=416, Range='bytes=1-2,4-5')
+        # ASP.NET ignores a range it cannot read and does not split a file into several.
+        assert request(address, url, token, Range='bytes=10-1')[1] == raw
+        assert request(address, url, token, Range='bytes=1-2,4-5')[1] == raw
         request(address, f'/Audio/{item}/stream', token, status=404)
         subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-headers',
                         f'X-Emby-Token: {token}\r\n', '-i', f'http://{address}{url}',

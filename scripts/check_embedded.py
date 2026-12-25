@@ -87,34 +87,33 @@ def run(check, directory):
             '1\n00:00:01,500 --> 00:00:03,000\nHello\n\n'
             '2\n00:00:04,000 --> 00:00:05,000\nGoodbye\nfriend\n\n'), srt
         headers, body = get(url(eng))
-        assert headers['Content-Type'].startswith('text/vtt')
-        assert headers['X-Content-Type-Options'] == 'nosniff'
+        assert headers['Content-Type'] == 'text/vtt'
         assert body.decode() == ('WEBVTT\n\n00:00:01.500 --> 00:00:03.000\nHello\n\n'
-                                 '00:00:04.000 --> 00:00:05.000\nGoodbye\nfriend\n\n')
+                                 '00:00:04.000 --> 00:00:05.000\nGoodbye\nfriend')
         assert check.request(address, url(eng) + '?api_key=' + token)[1] == body
         events = json.loads(text(base + '2/Stream.js'))['TrackEvents']
         assert events == [
             {'Id': '1', 'Text': 'Hello', 'StartPositionTicks': 15000000, 'EndPositionTicks': 30000000},
             {'Id': '2', 'Text': 'Goodbye\nfriend', 'StartPositionTicks': 40000000, 'EndPositionTicks': 50000000}]
-        assert '00:00:02.250 --> 00:00:04.000\n<i>Hola</i>\n' in text(url(spa))
-        assert '<font size="20"><i>Hola</i></font>' in text(base + '3/Stream.srt')
+        # Jellyfin extracts ASS as it is, so WebVTT loses its override tags and SRT keeps them.
+        assert text(url(spa)).endswith('00:00:02.250 --> 00:00:04.000\nHola')
+        assert '\n{\\i1}Hola' in text(base + '3/Stream.srt')
         assert 'Bonjour' in text(url(fre))
 
         clipped = text(base + '2/20000000/Stream.vtt?endPositionTicks=45000000')
         assert clipped == ('WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n\n'
-                           '00:00:02.000 --> 00:00:02.500\nGoodbye\nfriend\n\n'), clipped
+                           '00:00:02.000 --> 00:00:03.000\nGoodbye\nfriend'), clipped
         copied = text(base + '2/Stream.vtt?startPositionTicks=35000000&copyTimestamps=true')
         assert 'Hello' not in copied and '00:00:04.000 --> 00:00:05.000' in copied
-        clipped_srt = text(base + '2/Stream.srt?startPositionTicks=20000000')
-        assert clipped_srt.startswith('1\n00:00:00,000 --> 00:00:01,000\nHello\n'), clipped_srt
-        get(base + '2/Stream.vtt?startPositionTicks=30000000&endPositionTicks=10000000', 400)
+        assert text(base + '2/Stream.srt?startPositionTicks=20000000') == srt
+        assert text(base + '2/Stream.vtt?startPositionTicks=35000000&endPositionTicks=10000000') == 'WEBVTT'
 
         headers, manifest = get(base + '2/subtitles.m3u8?segmentLength=4', Accept='application/x-mpegURL')
-        assert headers['Content-Type'] == 'application/x-mpegURL'
-        segments = [line for line in manifest.decode().splitlines() if line.startswith('Stream.vtt')]
+        assert headers['Content-Type'] == 'application/vnd.apple.mpegurl'
+        segments = [line for line in manifest.decode().splitlines() if line.startswith('stream.vtt')]
         assert segments == [
-            'Stream.vtt?startPositionTicks=0&endPositionTicks=40000000&copyTimestamps=true&addVttTimeMap=true',
-            'Stream.vtt?startPositionTicks=40000000&endPositionTicks=60000000&copyTimestamps=true&addVttTimeMap=true']
+            f'stream.vtt?CopyTimestamps=true&AddVttTimeMap=true&StartPositionTicks={start}&EndPositionTicks={end}'
+            f'&ApiKey={token}' for start, end in ((0, 40_000_000), (40_000_000, 60_000_000))]
         second = text(base + '2/' + segments[1])
         assert second.startswith('WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n')
         assert '00:00:04.000 --> 00:00:05.000\nGoodbye' in second and 'Hello' not in second
@@ -123,7 +122,8 @@ def run(check, directory):
             get(f'{base}{index}/Stream.vtt', 404)
         for suffix in ('Stream.vtt', '20000000/Stream.vtt'):
             get(f'{base}2/{suffix}?index=4', 404)
-        get(base + '2/Stream.ass', 404)
+        assert 'Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,Hello\n' in text(base + '2/Stream.ass')
+        get(base + '2/Stream.sup', 400)
         get(f'/Videos/{video}/{"0" * 32}/Subtitles/1/Stream.vtt', 404)
         get(f'/Videos/{"0" * 32}/{"0" * 32}/Subtitles/1/Stream.vtt', 404)
 

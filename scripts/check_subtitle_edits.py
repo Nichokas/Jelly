@@ -35,8 +35,7 @@ def run(check, directory):
         assert check.request(address, check.subtitle_url(item, track).replace('.vtt', '.srt'), token)[1] == text.encode()
         assert check.request(address, '/Items?subtitleLanguages=spa', token)['TotalRecordCount'] == 1
         playlist = urljoin(check.subtitle_url(item, track), 'subtitles.m3u8?segmentLength=2')
-        headers, body = check.request(address, playlist, token, Accept='application/x-mpegURL')
-        assert headers.get_content_type() == 'application/x-mpegurl'
+        _, body = check.request(address, playlist, token, Accept='application/x-mpegURL')
         # The unmodified server defaults to a different MIME type from its OpenAPI document.
         with closing(http.client.HTTPConnection(address, timeout=15)) as client:
             client.request('GET', playlist, headers={'X-Emby-Token': token})
@@ -46,8 +45,8 @@ def run(check, directory):
         assert body.startswith(b'#EXTM3U\n') and body.endswith(b'#EXT-X-ENDLIST\n')
         segments = [urljoin(playlist, line) for line in body.decode().splitlines() if not line.startswith('#')]
         first, second, third = [check.request(address, uri, token)[1].decode() for uri in segments]
-        assert '00:00:01.000 --> 00:00:02.000\nDía' in first
-        assert '00:00:02.000 --> 00:00:03.500\nDía' in second
+        for segment in (first, second):
+            assert '00:00:01.000 --> 00:00:03.500\nDía' in segment, segment
         assert 'X-TIMESTAMP-MAP' in third and 'Día' not in third
 
     sidecar = movie.with_suffix('.eng.vtt')

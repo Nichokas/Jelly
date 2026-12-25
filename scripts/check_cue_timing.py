@@ -46,11 +46,12 @@ def run(check, directory):
         for number, (start, end, text) in enumerate(cues, 1)
     )
     movie.with_suffix('.eng.srt').write_text(srt_text)
-    movie.with_suffix('.spa.vtt').write_text(
+    vtt_text = (
         'WEBVTT\n\n'
         'first\n00:00:01.000 --> 00:00:03.000 align:center\nHello\nworld\n\n'
-        'second\n00:00:03.000 --> 00:00:05.000 position:10%\nNext\n'
+        'second\n00:00:03.000 --> 00:00:05.000 position:50%\nNext\n'
     )
+    movie.with_suffix('.spa.vtt').write_text(vtt_text)
     password = secrets.token_urlsafe()
 
     with check.server(directory, password) as (address, _):
@@ -71,36 +72,30 @@ def run(check, directory):
             url = url_of(track).replace('Stream.vtt', 'Stream.' + suffix)
             return check.request(address, url + query, token)[1].decode()
 
+        # Jellyfin keeps every cue that touches the window, whole and under its own number.
         clipped = '?startPositionTicks=20000000&endPositionTicks=40000000'
-        relative = expected([
-            (0, 2000, 'Span'),
-            (0, 1000, 'TouchStart'),
-            (1500, 2000, 'Cross'),
-        ])
         absolute = expected([
-            (2000, 4000, 'Span'),
+            (500, 5500, 'Span'),
+            (1000, 2000, 'TouchEnd'),
             (2000, 3000, 'TouchStart'),
-            (3500, 4000, 'Cross'),
+            (3500, 4500, 'Cross'),
+        ])
+        relative = expected([
+            (0, 3500, 'Span'),
+            (0, 0, 'TouchEnd'),
+            (0, 1000, 'TouchStart'),
+            (1500, 2500, 'Cross'),
         ])
         assert parse_cues(stream(srt, 'vtt', clipped)) == relative
         assert parse_cues(stream(srt, 'vtt', clipped + '&copyTimestamps=true')) == absolute
-
-        converted_srt = stream(srt, 'srt', clipped)
-        assert parse_cues(converted_srt) == expected([
-            (0, 2000, 'Span'),
-            (0, 1000, 'TouchStart'),
-            (1500, 2000, 'Cross'),
-        ], ',')
-        assert [block.splitlines()[0] for block in converted_srt.strip().split('\n\n')] == ['1', '2', '3']
+        # A track in its own format is sent untouched, whatever part of it was asked for.
+        assert stream(srt, 'srt', clipped) == srt_text
+        assert stream(vtt, 'vtt', clipped) == vtt_text
 
         assert stream(vtt, 'srt', clipped) == (
             '1\n00:00:00,000 --> 00:00:01,000\nHello\nworld\n\n'
-            '2\n00:00:01,000 --> 00:00:02,000\nNext\n\n'
+            '2\n00:00:01,000 --> 00:00:03,000\nNext\n\n'
         )
-        assert parse_cues(stream(vtt, 'vtt', clipped + '&copyTimestamps=true')) == [
-            ('00:00:02.000', '00:00:03.000', 'Hello\nworld'),
-            ('00:00:03.000', '00:00:04.000', 'Next'),
-        ]
 
         route_start = url_of(srt).replace('/Stream.vtt', '/20000000/Stream.vtt')
         route_body = check.request(
@@ -125,18 +120,19 @@ def run(check, directory):
 
         events = json.loads(stream(srt, 'js', clipped))['TrackEvents']
         assert events == [
-            {'Id': '1', 'Text': 'Span', 'StartPositionTicks': 0, 'EndPositionTicks': 20_000_000},
-            {'Id': '2', 'Text': 'TouchStart', 'StartPositionTicks': 0, 'EndPositionTicks': 10_000_000},
-            {'Id': '3', 'Text': 'Cross', 'StartPositionTicks': 15_000_000, 'EndPositionTicks': 20_000_000},
+            {'Id': '2', 'Text': 'Span', 'StartPositionTicks': 0, 'EndPositionTicks': 35_000_000},
+            {'Id': '3', 'Text': 'TouchEnd', 'StartPositionTicks': 0, 'EndPositionTicks': 0},
+            {'Id': '4', 'Text': 'TouchStart', 'StartPositionTicks': 0, 'EndPositionTicks': 10_000_000},
+            {'Id': '5', 'Text': 'Cross', 'StartPositionTicks': 15_000_000, 'EndPositionTicks': 25_000_000},
         ]
 
         def playlist(track, length, expected_segments):
             playlist_url = urljoin(url_of(track), f'subtitles.m3u8?segmentLength={length}')
             headers, body = check.request(address, playlist_url, token, Accept='application/x-mpegURL')
-            assert headers.get_content_type() == 'application/x-mpegurl'
+            assert headers.get_content_type() == 'application/vnd.apple.mpegurl'
             lines = body.decode().splitlines()
             assert lines[:5] == [
-                '#EXTM3U', '#EXT-X-VERSION:3', f'#EXT-X-TARGETDURATION:{length}',
+                '#EXTM3U', f'#EXT-X-TARGETDURATION:{length}', '#EXT-X-VERSION:3',
                 '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD']
             assert lines[-1] == '#EXT-X-ENDLIST'
             durations = []
@@ -155,12 +151,13 @@ def run(check, directory):
                 assert duration == Decimal(end - start) / Decimal(10_000_000)
                 position += duration
                 parts = urlsplit(uri)
-                assert parts.path == 'Stream.vtt'
+                assert parts.path == 'stream.vtt'
                 assert dict(parse_qsl(parts.query)) == {
-                    'startPositionTicks': str(start),
-                    'endPositionTicks': str(end),
-                    'copyTimestamps': 'true',
-                    'addVttTimeMap': 'true',
+                    'CopyTimestamps': 'true',
+                    'AddVttTimeMap': 'true',
+                    'StartPositionTicks': str(start),
+                    'EndPositionTicks': str(end),
+                    'ApiKey': token,
                 }
                 segment_headers, segment = check.request(address, urljoin(playlist_url, uri), token)
                 assert segment_headers.get_content_type() == 'text/vtt'
@@ -171,20 +168,12 @@ def run(check, directory):
                 assert parse_cues(segment) == expected(expected_cues)
             assert position == Decimal(source['RunTimeTicks']) / Decimal(10_000_000)
 
-        playlist(srt, 2, [
-            [(250, 750, 'Before'), (500, 2000, 'Span'), (1000, 2000, 'TouchEnd')],
-            [(2000, 4000, 'Span'), (2000, 3000, 'TouchStart'), (3500, 4000, 'Cross')],
-            [(4000, 5500, 'Span'), (4000, 4500, 'Cross'), (4500, 5000, 'FiveEnd'),
-             (5000, 5500, 'FiveStart'), (5500, 6000, 'Tail')],
-        ])
-        playlist(srt, 5, [
-            [(250, 750, 'Before'), (500, 5000, 'Span'), (1000, 2000, 'TouchEnd'),
-             (2000, 3000, 'TouchStart'), (3500, 4500, 'Cross'), (4500, 5000, 'FiveEnd')],
-            [(5000, 5500, 'Span'), (5000, 5500, 'FiveStart'), (5500, 6000, 'Tail')],
-        ])
-        playlist(vtt, 2, [
-            [(1000, 2000, 'Hello\nworld')],
-            [(2000, 3000, 'Hello\nworld'), (3000, 4000, 'Next')],
-            [(4000, 5000, 'Next')],
-        ])
+        def segments(rows, length):
+            return [[row for row in rows if row[1] >= start and row[0] <= min(start + length, 6000)]
+                    for start in range(0, 6000, length)]
+
+        words = [(1000, 3000, 'Hello\nworld'), (3000, 5000, 'Next')]
+        playlist(srt, 2, segments(cues, 2000))
+        playlist(srt, 5, segments(cues, 5000))
+        playlist(vtt, 2, segments(words, 2000))
     print('PASS: timed SRT/WebVTT conversion, cue ticks and playlist boundary playback times')

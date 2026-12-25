@@ -132,7 +132,9 @@ fn requested_slice(headers: &HeaderMap, size: u64) -> Slice {
         let (start, end) = range.trim().split_once('-')?;
         let number = |text: &str| match text.trim() {
             "" => Some(None),
-            digits if digits.bytes().all(|byte| byte.is_ascii_digit()) => digits.parse::<u64>().ok().map(Some),
+            digits if digits.bytes().all(|byte| byte.is_ascii_digit()) => {
+                digits.parse::<u64>().ok().map(Some)
+            }
             _ => None,
         };
         let (start, end) = (number(start)?, number(end)?);
@@ -202,10 +204,14 @@ async fn stream(
             r"The field level must match the regular expression '-?[0-9]+(?:\.[0-9]+)?'.".into(),
         ));
     }
-    let original = params.get("static").is_some_and(|value| value.eq_ignore_ascii_case("true"));
+    let original = params
+        .get("static")
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
     let id = match crate::versions::resolve(&app, &id, params.get("MediaSourceId")).await {
         // Jellyfin finds the item but not the source, and refuses the empty argument.
-        Err(ApiError(StatusCode::NOT_FOUND)) => return Err(crate::exception(StatusCode::BAD_REQUEST)),
+        Err(ApiError(StatusCode::NOT_FOUND)) => {
+            return Err(crate::exception(StatusCode::BAD_REQUEST));
+        }
         id => id?,
     };
     let row: Option<(String, String, String)> = sqlx::query_as(
@@ -224,7 +230,14 @@ async fn stream(
     if original && (resource == "stream" || extension.is_some()) {
         // The name in the URL only labels the original file.
         let label = extension.or(params.get("Container")).and_then(known_mime);
-        return serve_original(&app, path, label.unwrap_or_else(|| mime(&container)), &method, &headers).await;
+        return serve_original(
+            &app,
+            path,
+            label.unwrap_or_else(|| mime(&container)),
+            &method,
+            &headers,
+        )
+        .await;
     }
     let alias = |ext: &str| {
         kind == "Movie"
@@ -324,7 +337,14 @@ async fn stream(
     let label = extension
         .or_else(|| params.get("Container"))
         .filter(|c| alias(c) && c.eq_ignore_ascii_case("mov"));
-    serve_original(&app, path, mime(label.unwrap_or(&container)), &method, &headers).await
+    serve_original(
+        &app,
+        path,
+        mime(label.unwrap_or(&container)),
+        &method,
+        &headers,
+    )
+    .await
 }
 
 async fn serve_original(
@@ -375,18 +395,30 @@ pub(crate) async fn send_file(
     let mut response = response.header(header::ACCEPT_RANGES, "bytes");
     let mut slice = requested_slice(headers, size);
     // Web files bring validators of their own, which were checked before this.
-    if response.headers_ref().is_some_and(|sent| !sent.contains_key(header::LAST_MODIFIED)) {
-        let modified = file.metadata().await.and_then(|found| found.modified()).map_err(failure)?;
+    if response
+        .headers_ref()
+        .is_some_and(|sent| !sent.contains_key(header::LAST_MODIFIED))
+    {
+        let modified = file
+            .metadata()
+            .await
+            .and_then(|found| found.modified())
+            .map_err(failure)?;
         let validators = Validators::dated(modified);
         response = response.header(header::LAST_MODIFIED, validators.last_modified());
         match validators.precondition(headers) {
             Precondition::Process => {}
             Precondition::NotModified => {
-                return response.status(StatusCode::NOT_MODIFIED).body(Body::empty()).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+                return response
+                    .status(StatusCode::NOT_MODIFIED)
+                    .body(Body::empty())
+                    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR));
             }
             Precondition::Failed => return Err(ApiError(StatusCode::PRECONDITION_FAILED)),
         }
-        let since = headers.get(header::IF_RANGE).and_then(|value| value.to_str().ok());
+        let since = headers
+            .get(header::IF_RANGE)
+            .and_then(|value| value.to_str().ok());
         if since.is_some_and(|value| !validators.allows_range(value.trim())) {
             slice = Slice::Whole;
         }
