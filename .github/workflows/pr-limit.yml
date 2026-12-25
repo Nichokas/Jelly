@@ -28,23 +28,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
           PR: ${{ github.event.pull_request.number }}
-          ACTION: ${{ github.event.action }}
         run: |
           # Admins are exempt; a failed lookup counts as not exempt, which only applies the limit.
           role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || true)
           if [ "$role" = admin ]; then
             exit 0
           fi
-          # Runs for openings that land together see the same list, so ranking by PR number keeps
-          # the same three in each run and closes only the excess. A reopened PR ranks last.
+          # Every run ranks by PR number, so runs that land together keep the same three and only
+          # the excess closes itself. A run closes only its own PR, which leaves a PR that a
+          # maintainer reopened alone; an author who reopens an older PR can go over the limit.
           numbers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
             --jq ".[] | select(.user.login == env.AUTHOR and .number != (env.PR | tonumber)) | .number")
           # The listing can lag behind the event, so this PR is added by hand.
-          if [ "$ACTION" = reopened ]; then
-            numbers=$(sort -n <<< "$numbers"; echo "$PR")
-          else
-            numbers=$(printf '%s\n%s\n' "$numbers" "$PR" | sort -n)
-          fi
+          numbers=$(printf '%s\n%s\n' "$numbers" "$PR" | sort -n)
           if head -n 3 <<< "$numbers" | grep -qx "$PR"; then
             exit 0
           fi
