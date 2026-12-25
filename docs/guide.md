@@ -502,3 +502,11 @@ Create a private directory outside your media and web roots. Set `JELLY_REPORT_D
 The first HTTP 500 or Rust panic per process writes one `jelly-*.json` file with mode `0600` on Unix. A report contains the Jelly version, UTC time, and either the matched route template and HTTP status or the Rust source filename, line, and column. It omits the panic message, request URL, credentials, and body. Review the file before sharing it. Nothing is uploaded.
 
 An enabled observer checks the response status on each request. Serialization and disk writes happen only on failure. A hard kill cannot run the panic hook. [jellyup](jellyup.md) can detect a child exit independently and restore the original service. Its health checks run periodically.
+
+## Count requests Jelly cannot serve
+
+Set `JELLY_USAGE_FILE` to an absolute path in an existing private directory, such as `/var/lib/jelly/usage.json` after `jellyup install` (add it to `/etc/jelly/env`). Without this variable, Jelly counts nothing.
+
+Jelly then counts responses with HTTP 404 or 501 in memory, by route template such as `/Items/{id}` and by the client name from the `MediaBrowser` authorization header. Requests that match no route count as `unmatched`. The file also holds the Jelly version, the start time, the peak resident memory and the duration of the last library scan. It never holds a request path, item ID, title, user name, token or address.
+
+Jelly writes the file with mode `0600` every five minutes when something changed, and when it stops from the dashboard or with Ctrl-C. A kill or `SIGTERM` loses at most the last five minutes. Print it for an issue with [`jellyup report`](jellyup.md#print-a-usage-report). Nothing is uploaded.

@@ -7,6 +7,7 @@ trial    stops one systemd or Docker instance, runs Jelly with its own state,
 restore  restarts an original left stopped by a trial that was killed.
 install  keeps Jelly running as a service in place of a packaged or Docker Jellyfin.
 beside   runs Jelly on another port while Jellyfin keeps serving, with a copy of its accounts.
+report   prints the opt-in usage report as Markdown for a GitHub issue. Nothing is sent.
 """
 import argparse
 import fcntl
@@ -14,6 +15,8 @@ import ipaddress
 import math
 import json
 import os
+import platform
+import shutil
 import re
 import signal
 import socket
@@ -720,6 +723,289 @@ def wait(args):
     return 0
 
 
+NETWORK_FILESYSTEMS = {'nfs', 'nfs4', 'cifs', 'smb3', 'smbfs', 'fuse.sshfs', '9p', 'ceph', 'glusterfs', 'fuse.rclone'}
+X86_LEVELS = [
+    ('v2', {'cx16', 'lahf_lm', 'popcnt', 'sse4_1', 'sse4_2', 'ssse3'}),
+    ('v3', {'avx', 'avx2', 'bmi1', 'bmi2', 'f16c', 'fma', 'abm', 'movbe', 'xsave'}),
+    ('v4', {'avx512f', 'avx512bw', 'avx512cd', 'avx512dq', 'avx512vl'}),
+]
+ARM_FEATURES = ['asimd', 'sve', 'sve2', 'aes', 'sha2', 'crc32', 'atomics']
+
+
+def probe(read):
+    """Any value the platform hides becomes unknown instead of failing the report."""
+    try:
+        value = read()
+    except Exception:
+        return 'unknown'
+    return 'unknown' if value in (None, '') else value
+
+
+def output(*argv):
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def size(value):
+    for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB'):
+        if value < 1024 or unit == 'TiB':
+            return f'{value:.0f} {unit}' if unit in ('B', 'KiB', 'MiB') else f'{value:.1f} {unit}'
+        value /= 1024
+
+
+def meminfo():
+    fields = {}
+    with open('/proc/meminfo') as lines:
+        for line in lines:
+            name, _, rest = line.partition(':')
+            fields[name] = int(rest.split()[0]) * 1024
+    return fields
+
+
+def cpuinfo():
+    with open('/proc/cpuinfo') as text:
+        first = text.read().split('\n\n')[0]
+    return {k.strip(): v.strip() for k, _, v in (line.partition(':') for line in first.splitlines())}
+
+
+def cpu_model():
+    if platform.system() == 'Darwin':
+        return output('sysctl', '-n', 'machdep.cpu.brand_string')
+    info = cpuinfo()
+    return info.get('model name') or info.get('Model') or info.get('Hardware') or platform.processor()
+
+
+def cpu_level():
+    flags = set(cpuinfo().get('flags', '').split())
+    if flags:
+        level = 'x86-64-v1'
+        for name, needed in X86_LEVELS:
+            if not needed <= flags:
+                break
+            level = f'x86-64-{name}'
+        return level
+    features = set(cpuinfo().get('Features', '').split())
+    return ', '.join(f for f in ARM_FEATURES if f in features) or None
+
+
+def cgroup(name):
+    value = Path('/sys/fs/cgroup', name).read_text().strip()
+    return None if value.startswith('max') else value
+
+
+def memory_type():
+    text = output('dmidecode', '-t', '17')
+    kinds = {line.split(':', 1)[1].strip() for line in (text or '').splitlines()
+             if line.strip().startswith('Type:') and 'Unknown' not in line}
+    speeds = {line.split(':', 1)[1].strip() for line in (text or '').splitlines()
+              if line.strip().startswith('Speed:') and 'Unknown' not in line}
+    return ', '.join(sorted(kinds) + sorted(speeds)) or None
+
+
+def total_ram():
+    if platform.system() == 'Darwin':
+        return size(int(output('sysctl', '-n', 'hw.memsize')))
+    return size(meminfo()['MemTotal'])
+
+
+def zram():
+    devices = sorted(Path('/sys/block').glob('zram*'))
+    sizes = [int((d / 'disksize').read_text()) for d in devices]
+    return ', '.join(size(s) for s in sizes if s) or 'none'
+
+
+def mount(folder):
+    """The filesystem type of the mount that holds folder, from the longest matching mount point."""
+    target, best = str(Path(folder).resolve()), None
+    with open('/proc/self/mountinfo') as lines:
+        for line in lines:
+            fields, _, rest = line.partition(' - ')
+            point = fields.split()[4].replace('\\040', ' ')
+            if (target == point or target.startswith(point.rstrip('/') + '/')) and (
+                    best is None or len(point) > len(best[0])):
+                best = (point, rest.split()[0])
+    return best[1] if best else None
+
+
+def disk_kind(folder):
+    """HDD or SSD from the kernel's rotational flag, or None for stacked devices such as ZFS or LVM."""
+    device = os.stat(folder).st_dev
+    block = Path(f'/sys/dev/block/{os.major(device)}:{os.minor(device)}')
+    if (block / 'partition').exists():
+        block = block.resolve().parent
+    rotational = (block / 'queue/rotational').read_text().strip()
+    return {'1': 'HDD', '0': 'SSD'}.get(rotational)
+
+
+def library_size(folder):
+    total = files = 0
+    for root, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+                files += 1
+            except OSError:
+                pass
+    return f'{size(total)} in {files} files'
+
+
+def free_space(folder):
+    usage = shutil.disk_usage(folder)
+    return f'{size(usage.free)} free of {size(usage.total)}'
+
+
+def os_name():
+    if platform.system() == 'Darwin':
+        return f"macOS {output('sw_vers', '-productVersion')}"
+    for line in Path('/etc/os-release').read_text().splitlines():
+        if line.startswith('PRETTY_NAME='):
+            return line.split('=', 1)[1].strip('"')
+    return platform.system()
+
+
+def uptime():
+    hours = float(Path('/proc/uptime').read_text().split()[0]) / 3600
+    return f'{hours:.1f} hours' if hours < 48 else f'{hours / 24:.1f} days'
+
+
+def first_line(*argv):
+    text = output(*argv)
+    return text.splitlines()[0] if text else None
+
+
+def ffmpeg():
+    """The FFmpeg that jelly.service puts first on its PATH, if installed."""
+    bundled = Path('/usr/lib/jellyfin-ffmpeg/ffmpeg')
+    return str(bundled) if bundled.exists() else 'ffmpeg'
+
+
+def ffmpeg_version():
+    line = first_line(ffmpeg(), '-hide_banner', '-version')
+    return line.split(' Copyright')[0] if line else None
+
+
+def hardware_acceleration():
+    methods = (output(ffmpeg(), '-hide_banner', '-hwaccels') or '').splitlines()[1:]
+    devices = []
+    if list(Path('/dev/dri').glob('renderD*')):
+        devices.append('/dev/dri render node')
+    if Path('/dev/nvidia0').exists():
+        devices.append('NVIDIA device')
+    found = ', '.join(m.strip() for m in methods if m.strip()) or 'none'
+    return f"FFmpeg methods: {found}; devices: {', '.join(devices) or 'none'}"
+
+
+def install_method():
+    unit = Path('/etc/systemd/system/jelly.service')
+    if unit.exists():
+        return 'Docker, with jellyup install' if '--in-container' in unit.read_text() else \
+            'systemd service, with jellyup install'
+    marker = Path('/proc/1/cgroup').read_text() if Path('/proc/1/cgroup').exists() else ''
+    if Path('/.dockerenv').exists() or any(word in marker for word in ('docker', 'containerd', 'kubepods')):
+        return 'inside a container'
+    return 'bare metal, run by hand'
+
+
+def container():
+    """The image and limits of the Jelly container, without the registry host."""
+    text = output('docker', 'inspect', '--format', '{{.Config.Image}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}',
+                  CONTAINER)
+    if not text:
+        return None
+    image, memory, cpus = text.split()
+    memory = size(int(memory)) if int(memory) else 'unlimited'
+    cpus = f'{int(cpus) / 1e9:g}' if int(cpus) else 'unlimited'
+    limits = f'memory {memory}, CPUs {cpus}'
+    return f"{image.rsplit('/', 1)[-1]} ({limits})"
+
+
+def source_commit():
+    return output('git', '-C', str(Path(__file__).resolve().parent), 'rev-parse', '--short', 'HEAD')
+
+
+def database(path):
+    if not Path(path).is_file():
+        return None
+    files = [Path(path)] + [Path(f'{path}{suffix}') for suffix in ('-wal', '-shm')]
+    return f'SQLite, {size(sum(f.stat().st_size for f in files if f.exists()))}'
+
+
+def cell(value):
+    return str(value).replace('|', '\\|').replace('\n', ' ')
+
+
+def report(args):
+    usage = json.loads(Path(args.usage).read_text())
+    rss, scan = usage.get('peak_rss_kib'), usage.get('last_scan_seconds')
+    memory = probe(meminfo) if platform.system() == 'Linux' else {}
+    memory = memory if isinstance(memory, dict) else {}
+    try:
+        usable = len(os.sched_getaffinity(0))
+    except AttributeError:
+        usable = os.cpu_count()
+    sections = {
+        'Jelly': [
+            ('Version', usage.get('version', 'unknown')),
+            ('Source commit of jellyup', probe(source_commit)),
+            ('Installed as', probe(install_method)),
+            ('Container', probe(container)),
+            ('Running since', usage.get('started', 'unknown')),
+            ('Counted until', usage.get('updated', 'unknown')),
+            ('Peak memory', 'unknown' if rss is None else size(rss * 1024)),
+            ('Last scan', 'unknown' if scan is None else f'{scan} s'),
+            ('Database', probe(lambda: database(args.db)) if args.db else 'unknown'),
+        ],
+        'System': [
+            ('OS', probe(os_name)),
+            ('Kernel', platform.release() or 'unknown'),
+            ('Uptime', probe(uptime)),
+            ('Python', platform.python_version()),
+            ('cargo', probe(lambda: first_line('cargo', '--version'))),
+            ('rustc', probe(lambda: first_line('rustc', '--version'))),
+            ('FFmpeg', probe(ffmpeg_version)),
+            ('Hardware acceleration', probe(hardware_acceleration)),
+            ('Docker', probe(lambda: output('docker', 'version', '--format', '{{.Server.Version}}'))),
+        ],
+        'CPU': [
+            ('Model', probe(cpu_model)),
+            ('Architecture', platform.machine() or 'unknown'),
+            ('Level or features', probe(cpu_level)),
+            ('Threads', f'{os.cpu_count()}, {usable} usable'),
+            ('Load (1, 5, 15 min)', probe(lambda: ', '.join(f'{x:.2f}' for x in os.getloadavg()))),
+            ('cgroup CPU limit', probe(lambda: cgroup('cpu.max'))),
+        ],
+        'Memory': [
+            ('Total', probe(total_ram)),
+            ('Available', size(memory['MemAvailable']) if 'MemAvailable' in memory else 'unknown'),
+            ('Type', probe(memory_type)),
+            ('Swap', f"{size(memory['SwapFree'])} free of {size(memory['SwapTotal'])}"
+                     if 'SwapTotal' in memory else 'unknown'),
+            ('zram', probe(zram)),
+            ('cgroup memory limit', probe(lambda: size(int(cgroup('memory.max'))))),
+        ],
+        'Library storage': [
+            ('Disk', probe(lambda: disk_kind(args.media))),
+            ('Filesystem', probe(lambda: mount(args.media))),
+            ('Network mount', probe(lambda: 'yes' if mount(args.media) in NETWORK_FILESYSTEMS else 'no')),
+            ('Size', probe(lambda: library_size(args.media))),
+            ('Space', probe(lambda: free_space(args.media))),
+        ],
+    }
+    lines = ['### Jelly usage report']
+    for title, rows in sections.items():
+        lines += ['', f'#### {title}', '', '| Field | Value |', '| --- | --- |']
+        lines += [f'| {name} | {cell(value)} |' for name, value in rows]
+    lines += ['', '#### Requests Jelly could not serve', '']
+    routes = sorted(usage.get('routes', []), key=lambda r: -r['count'])
+    if routes:
+        lines += ['| Route | Client | Status | Count |', '| --- | --- | ---: | ---: |']
+        lines += [f'| `{cell(r["route"])}` | {cell(r["client"])} | {r["status"]} | {r["count"]} |' for r in routes]
+    else:
+        lines.append('None.')
+    print('\n'.join(lines))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -762,6 +1048,11 @@ def main():
     install_command.add_argument('--yes-replace-jellyfin', action='store_true', required=True,
                                  help='confirm that Jelly may take over from Jellyfin')
     install_command.add_argument('--root', type=Path, default=Path('/'), help=argparse.SUPPRESS)
+    report_command = commands.add_parser('report', help='print the usage report for a GitHub issue (read-only)')
+    report_command.add_argument('--usage', required=True, help='the JELLY_USAGE_FILE that Jelly writes')
+    report_command.add_argument('--media', required=True, help='the media folder Jelly serves')
+    report_command.add_argument('--db', help='the Jelly database, /var/lib/jelly/jelly.db after jellyup install',
+                                default='/var/lib/jelly/jelly.db')
     wait_command = commands.add_parser('wait')
     wait_command.add_argument('--container', required=True)
     args = parser.parse_args()
@@ -769,6 +1060,8 @@ def main():
         return wait(args)
     if args.command == 'install':
         return install(args)
+    if args.command == 'report':
+        return report(args)
     if args.command == 'detect':
         instances, notes = detect(args.sudo)
         if args.json:

@@ -408,6 +408,7 @@ async fn startup_scan(app: &App) -> anyhow::Result<()> {
 
 async fn run() -> anyhow::Result<()> {
     let reports = diagnostics::reports::install()?;
+    let usage = diagnostics::usage::install()?;
     cors::init()?;
     let root =
         PathBuf::from(env::var("JFRS_MEDIA").context("Set JFRS_MEDIA to a media directory")?)
@@ -672,6 +673,10 @@ async fn run() -> anyhow::Result<()> {
         Some(reports) => reports.observe(routes),
         None => routes,
     };
+    let routes = match &usage {
+        Some(usage) => usage.clone().observe(routes),
+        None => routes,
+    };
     // A layer on the outer router runs before the inner router matches the path.
     let routes = Router::new()
         .fallback_service(routes)
@@ -709,6 +714,9 @@ async fn run() -> anyhow::Result<()> {
     .await;
     if let Some(encodings) = &encoder {
         encodings.shutdown().await;
+    }
+    if let Some(usage) = &usage {
+        usage.flush();
     }
     #[cfg(unix)]
     if *result.borrow() == lifecycle::Action::Restart {
