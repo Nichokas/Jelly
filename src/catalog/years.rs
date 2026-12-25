@@ -25,6 +25,12 @@ struct Options {
     enable_images: Option<bool>,
 }
 
+/// The years of titles without a stored one, in the columns `FilterOptions` reads.
+pub(super) const FROM_FILE_NAMES: &str =
+    "SELECT id owner,'Year' kind,'' entity_id,CAST(year AS TEXT) name
+    FROM entries titled WHERE year IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM facets WHERE owner=titled.id AND kind='Year')";
+
 /// Matches the ID the metadata reader gives `Year` facets.
 fn year_id(year: i32) -> String {
     Uuid::new_v5(
@@ -184,19 +190,15 @@ async fn list(
         .skip(query.start_index as usize)
         .take(query.limit.unwrap_or(100).min(500) as usize)
         .map(|year| {
-            let mut item = dto(
+            dto(
                 &app,
                 year,
                 options.enable_images.unwrap_or(true),
                 query.enable_user_data.unwrap_or(true),
-            );
-            if contains(&query.fields, "Genres") {
-                item["Genres"] = json!([]);
-                item["GenreItems"] = json!([]);
-            }
-            item
+            )
         })
         .collect();
+    super::facets::shape(&app, &user, &query, &mut items).await?;
     crate::artwork::apply_image_options(
         &mut items,
         options.enable_images,
@@ -232,6 +234,19 @@ pub(super) async fn by_id(app: &App, user: &User, id: &str) -> ApiResult<Option<
     }
 }
 
+/// The years among `ids`.
+pub(super) async fn rows_by_id(app: &App, user: &User, ids: &[String]) -> ApiResult<Vec<Value>> {
+    if !ids.iter().any(|id| id.as_bytes().get(12) == Some(&b'5')) {
+        return Ok(Vec::new());
+    }
+    Ok(visible(app, user)
+        .await?
+        .into_iter()
+        .filter(|year| ids.contains(&year_id(*year)))
+        .map(|year| dto(app, year, true, true))
+        .collect())
+}
+
 async fn complete(app: &App, user: &User, year: i32) -> ApiResult<Value> {
     let mut item = dto(app, year, true, true);
     super::facets::complete_detail(app, user, &mut item).await?;
@@ -241,15 +256,23 @@ async fn complete(app: &App, user: &User, year: i32) -> ApiResult<Value> {
 
 /// Finds a year with at least one item the account may see.
 async fn lookup(app: &App, user: &User, wanted: impl Fn(i32) -> bool) -> ApiResult<Option<i32>> {
+    let years = visible(app, user).await?;
+    Ok(years.into_iter().find(|year| wanted(*year)))
+}
+
+/// The years of the items the account may see.
+async fn visible(app: &App, user: &User) -> ApiResult<Vec<i32>> {
     let years: Vec<i32> = sqlx::query_scalar(&format!(
         "SELECT CAST(name AS INTEGER) FROM facets WHERE kind='Year'{}
          UNION SELECT year FROM music_tracks WHERE year IS NOT NULL
-            AND item_id NOT IN (SELECT child FROM extras){}",
+            AND item_id NOT IN (SELECT child FROM extras){}
+         UNION SELECT CAST(name AS INTEGER) FROM ({FROM_FILE_NAMES}) WHERE 1{}",
         user.visible("owner", "?1"),
-        user.visible("item_id", "?1")
+        user.visible("item_id", "?1"),
+        user.visible("owner", "?1")
     ))
     .bind(user.visibility())
     .fetch_all(&app.db)
     .await?;
-    Ok(years.into_iter().find(|year| wanted(*year)))
+    Ok(years)
 }

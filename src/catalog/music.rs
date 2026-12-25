@@ -573,6 +573,8 @@ struct Tags {
     disc: Option<i64>,
     year: Option<i64>,
     genres: String,
+    tracks: i64,
+    /// The tracks and albums that count for the artist: in `/Artists` only those it performs.
     songs: i64,
     albums: i64,
     ticks: Option<i64>,
@@ -607,6 +609,7 @@ pub(super) async fn attach<'a>(
     db: &mut SqliteConnection,
     user: &User,
     rows: impl Iterator<Item = &'a mut Item>,
+    performers_only: bool,
 ) -> ApiResult<()> {
     let mut items: Vec<_> = rows
         .filter(|i| {
@@ -623,7 +626,13 @@ pub(super) async fn attach<'a>(
         members(&mut sql, user);
     }
     sql.push(" SELECT member.id,m.artist,m.artist_id,m.album_artist,m.album_artist_id,m.album,m.album_id,
-        m.track,m.disc,min(m.year) year,count(*) songs,count(DISTINCT m.album_id) albums,sum(i.duration_ticks) ticks,
+        m.track,m.disc,min(m.year) year,count(*) tracks,
+        count(iif(NOT ")
+        .push_bind(performers_only)
+        .push(" OR m.artist_id=member.id,1,NULL)) songs,
+        count(DISTINCT iif(NOT ")
+        .push_bind(performers_only)
+        .push(" OR m.artist_id=member.id,m.album_id,NULL)) albums,sum(i.duration_ticks) ticks,
         json_group_array(DISTINCT json_object('Name',m.genre,'Id',m.genre_id) ORDER BY m.rowid) FILTER(WHERE m.genre_id IS NOT NULL) genres,
         coalesce(max(m.provider_ids),'{}') track_ids,
         json_object('MusicBrainzArtist',coalesce(
@@ -679,7 +688,7 @@ pub(super) async fn attach<'a>(
                 data["ParentIndexNumber"] = json!(disc);
             }
         } else {
-            item.child_count = Some(t.songs);
+            item.child_count = Some(t.tracks);
             item.by_name = item.kind == GENRE || item.kind == ARTIST && !t.directory;
             // Jellyfin adds up the tracks of an album and of an artist that only tags name, but
             // never those of an artist's directory.
@@ -690,7 +699,7 @@ pub(super) async fn attach<'a>(
             };
             data["SongCount"] = json!(t.songs);
             data["AlbumCount"] = json!(t.albums);
-            data["RecursiveItemCount"] = json!(t.songs);
+            data["RecursiveItemCount"] = json!(t.tracks);
         }
         if matches!(item.kind.as_str(), "Audio" | ALBUM) {
             if let Some(year) = t.year {
@@ -765,6 +774,7 @@ async fn list(
             json!({"Items":[],"TotalRecordCount":0,"StartIndex":q.start_index}),
         ));
     }
+    let requested = std::mem::take(&mut q.include_item_types);
     // Artist and genre endpoints accept the rating parameter but do not apply
     // the /Items rating filter to these virtual entities.
     q.min_community_rating = None;
@@ -775,10 +785,18 @@ async fn list(
     q.include_item_types = if q.album_artists_only { ARTIST } else { kind }.into();
     q.media_types.clear();
     // Unlike /Items, artist lists suppress the count even when all rows fit on one page.
+    if !requested.is_empty() {
+        q.fields.push_str(",ItemCounts");
+    }
     let suppress_count = kind != GENRE && q.enable_total_record_count == Some(false);
     let Json(mut page) = browse(&app, &user, q, Page::Library).await?;
     if suppress_count {
         page["TotalRecordCount"] = json!(0);
+    }
+    if kind == GENRE {
+        for item in page["Items"].as_array_mut().into_iter().flatten() {
+            item.as_object_mut().map(|item| item.remove("UserData"));
+        }
     }
     Ok(Json(page))
 }

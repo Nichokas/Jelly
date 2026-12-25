@@ -76,9 +76,12 @@ impl Limits {
             && self.allowed_tags.is_empty()
     }
 
-    /// Whether a library view, the Collections folder included, is open to the account.
+    /// Whether a library view, the Collections folder included, is open to the account. Playlists
+    /// have rights of their own, so their folder always is.
     pub fn folder(&self, id: &str) -> bool {
-        self.all_folders || self.enabled_folders.iter().any(|folder| folder == id)
+        self.all_folders
+            || id == crate::catalog::PLAYLISTS
+            || self.enabled_folders.iter().any(|folder| folder == id)
     }
 
     /// The document `HIDDEN` reads, or `None` when every entry is visible. Rating names are

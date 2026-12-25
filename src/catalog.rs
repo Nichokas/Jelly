@@ -12,6 +12,7 @@ mod latest;
 mod music;
 mod next_up;
 mod playlists;
+pub(crate) use playlists::FOLDER as PLAYLISTS;
 mod suggestions;
 mod years;
 
@@ -294,8 +295,9 @@ fn root_rows(views: &mut [Value], query: &Browse) {
     artwork::apply_image_options(views, query.enable_images, &query.enable_image_types);
 }
 
-/// Lists the views that `ids` names together with the other items it names.
-async fn list_with_views(app: &App, user: &User, query: &Browse) -> ApiResult<Option<Json<Value>>> {
+/// Lists the items that `ids` names when they include views, genres, studios, people or years,
+/// which have no catalog entry.
+async fn list_by_ids(app: &App, user: &User, query: &Browse) -> ApiResult<Option<Json<Value>>> {
     if query.ids.is_empty() || query.start_index > 0 {
         return Ok(None);
     }
@@ -312,22 +314,27 @@ async fn list_with_views(app: &App, user: &User, query: &Browse) -> ApiResult<Op
         ids.iter().any(|id| view["Id"] == *id)
             && query.allows_type(view["Type"].as_str().unwrap_or_default())
     });
-    if found.is_empty() {
-        return Ok(None);
-    }
     root_rows(&mut found, query);
-    let rest: Vec<&str> = ids
-        .iter()
-        .map(String::as_str)
-        .filter(|id| !found.iter().any(|view| view["Id"] == **id))
-        .collect();
-    if !rest.is_empty() {
-        let mut others = query.clone();
-        others.ids = rest.join(",");
-        let Json(mut page) = browse(app, user, others, Page::Library).await?;
-        if let Some(items) = page["Items"].as_array_mut() {
-            found.append(items);
-        }
+    let missing = |found: &[Value]| -> Vec<String> {
+        ids.iter()
+            .filter(|id| !found.iter().any(|item| item["Id"] == **id))
+            .cloned()
+            .collect()
+    };
+    let views = found.len();
+    let mut entries = query.clone();
+    entries.ids = missing(&found).join(",");
+    let mut page = no_items().0;
+    if !entries.ids.is_empty() {
+        page = browse(app, user, entries, Page::Library).await?.0;
+        found.extend(page["Items"].as_array().into_iter().flatten().cloned());
+    }
+    let rest = missing(&found);
+    if !rest.is_empty() && query.selects_by_id_only() {
+        found.extend(facets::rows_by_id(app, user, query, &rest).await?);
+    }
+    if views == 0 && found.len() == page["Items"].as_array().map_or(0, Vec::len) {
+        return Ok(Some(Json(page)));
     }
     if query.sort_by.is_empty() {
         found.sort_by_key(|item| ids.iter().position(|id| item["Id"] == *id));
@@ -1786,6 +1793,34 @@ impl Browse {
             && (self.include_item_types.is_empty() || contains(&self.include_item_types, kind))
     }
 
+    /// Whether nothing but `ids` and the item types narrows the request.
+    fn selects_by_id_only(&self) -> bool {
+        [
+            &self.parent_id,
+            &self.search_term,
+            &self.media_types,
+            &self.filters,
+            &self.genres,
+            &self.genre_ids,
+            &self.studios,
+            &self.studio_ids,
+            &self.person,
+            &self.person_ids,
+            &self.tags,
+            &self.years,
+            &self.official_ratings,
+            &self.artists,
+            &self.artist_ids,
+            &self.albums,
+            &self.album_ids,
+            &self.name_starts_with,
+        ]
+        .iter()
+        .all(|value| value.is_empty())
+            && self.is_favorite.is_none()
+            && self.is_played.is_none()
+    }
+
     fn requests_trailers(&self) -> bool {
         !self.include_item_types.is_empty() && self.allows_type("Trailer")
     }
@@ -2128,9 +2163,8 @@ fn filtered(
                 FROM music_tracks WHERE album_artist_id IS NOT NULL
         ) facet ON facet.owner=entry.id",
         ),
-        Projection::FilterOptions => sql.push(
-            " JOIN (
-            SELECT owner,kind,entity_id,name FROM facets
+        Projection::FilterOptions => sql.push(" JOIN (").push(years::FROM_FILE_NAMES).push(
+            " UNION ALL SELECT owner,kind,entity_id,name FROM facets
             UNION ALL SELECT item_id,'Genre',genre_id,genre FROM music_tracks WHERE genre_id IS NOT NULL
             UNION ALL SELECT item_id,'Year','',CAST(year AS TEXT) FROM music_tracks WHERE year IS NOT NULL
         ) facet ON facet.owner=entry.id",
@@ -2780,7 +2814,7 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
             }
         }
     };
-    music::attach(&mut tx, user, rows.iter_mut()).await?;
+    music::attach(&mut tx, user, rows.iter_mut(), query.performers_only).await?;
     attach_gains(&mut tx, rows.iter_mut()).await?;
     episode_counts(&mut tx, user, &mut rows).await?;
     if !query.hierarchy.nodes.is_empty() {
@@ -3045,7 +3079,7 @@ async fn list(
     {
         return collections::list(&app, &user, &query).await;
     }
-    if let Some(found) = list_with_views(&app, &user, &query).await? {
+    if let Some(found) = list_by_ids(&app, &user, &query).await? {
         return Ok(found);
     }
     browse(&app, &user, query, Page::Library).await
@@ -3186,7 +3220,7 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     if item.kind == "Audio" {
-        music::attach(&mut db, user, std::iter::once(&mut item)).await?;
+        music::attach(&mut db, user, std::iter::once(&mut item), false).await?;
         attach_gains(&mut db, std::iter::once(&mut item)).await?;
     }
     episode_counts(&mut db, user, std::slice::from_mut(&mut item)).await?;

@@ -79,6 +79,7 @@ EXPECTED = {
     'folder status': [404, 404],
     'folder view': [200, 404],
     'folder artists': [],
+    'folder playlists': [200, ['Mine'], True, True],
     'stored folders': True,
     'play access': 'None',
     'live tv off': 403,
@@ -258,6 +259,11 @@ def scenario(server):
     answers['folder status'] = [server.get(token, f'/Items/{everything[name]}')[0] for name in ('Song', 'Bare S01E01')]
     answers['folder view'] = [server.get(token, f'/Items/{views[name]}')[0] for name in ('Movies', 'Music')]
     answers['folder artists'] = names('/Artists')
+    # Folder limits never apply to playlists.
+    made = server.call(token, 'POST', '/Playlists', {'Name': 'Mine', 'Ids': [everything['Cartoon']], 'UserId': kid_id})
+    answers['folder playlists'] = [made[0], names('/Items?recursive=true&includeItemTypes=Playlist'),
+                                   'Playlists' in names('/UserViews'), 'Playlists' in names('/Items')]
+    server.call(token, 'DELETE', '/Items/' + made[1]['Id'])
     dashed = str(uuid.UUID(views['Movies'])).upper()
     answers['stored folders'] = policy(EnableAllFolders=False, EnabledFolders=[dashed])['EnabledFolders'] == [
         uuid.UUID(views['Movies']).hex]
