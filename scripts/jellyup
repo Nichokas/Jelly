@@ -837,7 +837,7 @@ def disk_kind(folder):
     return {'1': 'HDD', '0': 'SSD'}.get(rotational)
 
 
-def library_size(*folders):
+def library_size(*folders, skip=()):
     """Raises on any unreadable folder or file, so a partial total prints as unknown."""
     if not all(Path(folder).is_dir() for folder in folders):
         return None
@@ -847,7 +847,8 @@ def library_size(*folders):
         raise error
 
     for folder in folders:
-        for root, _, names in os.walk(folder, onerror=fail):
+        for root, directories, names in os.walk(folder, onerror=fail):
+            directories[:] = [d for d in directories if os.path.join(root, d) not in skip]
             for name in names:
                 total += os.lstat(os.path.join(root, name)).st_size
                 files += 1
@@ -890,9 +891,12 @@ def ffmpeg_version(inside):
 
 
 def hardware_acceleration(inside):
-    methods = (output(*inside, ffmpeg(inside), '-hide_banner', '-hwaccels') or '').splitlines()[1:]
-    nodes = (output(*inside, 'find', '/dev', '-maxdepth', '2', '(', '-name', 'renderD*', '-o', '-name', 'nvidia0', ')')
-             or '').split()
+    methods = output(*inside, ffmpeg(inside), '-hide_banner', '-hwaccels')
+    # The shell always succeeds on its own, so a failure here means FFmpeg's host or container is gone.
+    nodes = output(*inside, 'sh', '-c', 'ls -d /dev/dri/renderD* /dev/nvidia0 2>/dev/null; true')
+    if methods is None or nodes is None:
+        return None
+    methods, nodes = methods.splitlines()[1:], nodes.split()
     devices = []
     if any(node.startswith('/dev/dri/renderD') for node in nodes):
         devices.append('/dev/dri render node')
@@ -911,9 +915,11 @@ def install_method():
     if Path('/.dockerenv').exists() or any(word in marker for word in ('docker', 'containerd', 'kubepods')):
         return 'inside a container'
     try:
-        if name_taken():
+        # Only jellyup labels its container, so another container named jelly does not count.
+        if output('docker', 'inspect', '--type', 'container', '--format',
+                  f'{{{{index .Config.Labels "{LABEL}"}}}}', CONTAINER):
             return 'Docker, with jellyup trial or beside'
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         pass
     return 'bare metal, run by hand'
 
@@ -932,21 +938,29 @@ def container():
 
 
 def host_media(path):
-    """The host folders behind a path inside the Jelly container, or the path itself.
+    """The host folders behind a path inside the Jelly container, and the host folders to skip.
 
-    A parent folder such as /data can be the media path with only /data/movies and /data/shows
-    mounted, so the mounts below it stand for it.
+    The mount that covers the path gives one folder, and every mount below the path adds its own.
+    A mount below hides what its parent source holds at that spot, so that spot is skipped.
     """
     text = output('docker', 'inspect', '--format', '{{json .Mounts}}', CONTAINER)
     mounts = [(item.get('Destination', '').rstrip('/') or '/', item.get('Source', ''))
               for item in (json.loads(text) if text else []) if item.get('Source')]
-    above = [(target, source) for target, source in mounts
-             if path == target or path.startswith(target.rstrip('/') + '/')]
-    if above:
-        target, source = max(above, key=lambda mount: len(mount[0]))
-        return [source + path[len(target):]]
-    below = sorted(source for target, source in mounts if target.startswith(path.rstrip('/') + '/'))
-    return below or [path]
+
+    def under(child, parent):
+        return child == parent or child.startswith(parent.rstrip('/') + '/')
+
+    covering = [mount for mount in mounts if under(path, mount[0])]
+    below = sorted(mount for mount in mounts if under(mount[0], path) and mount[0] != path.rstrip('/'))
+    folders, skip = [], []
+    if covering:
+        target, source = max(covering, key=lambda mount: len(mount[0]))
+        folders.append(source + path[len(target):])
+        skip = [source + inner[len(target):] for inner, _ in below]
+    elif not below:
+        folders.append(path)
+    folders += [source for _, source in below]
+    return folders, skip
 
 
 def source_commit():
@@ -974,10 +988,10 @@ def report(args):
     rss, scan = usage.get('peak_rss_kib'), usage.get('last_scan_seconds')
     docker = probe(install_method).startswith('Docker')
     # A path inside the container names a different folder, or none, on this host.
-    media = [args.media]
+    media, skip = [args.media], []
     if docker:
         try:
-            media = host_media(args.media)
+            media, skip = host_media(args.media)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     inside = ['docker', 'exec', CONTAINER] if docker else []
@@ -1037,7 +1051,7 @@ def report(args):
             ('Disk', each(disk_kind)),
             ('Filesystem', each(mount)),
             ('Network mount', probe(lambda: 'yes' if any(mount(m) in NETWORK_FILESYSTEMS for m in media) else 'no')),
-            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(*media))),
+            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(*media, skip=skip))),
             ('Space', each(free_space)),
         ],
     }
