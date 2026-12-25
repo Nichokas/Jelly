@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question
+    url: https://github.com/Nichokas/Jelly/discussions/categories/q-a
+    about: Ask how to set up or use Jelly in Discussions.
+  - name: Security vulnerability
+    url: https://github.com/Nichokas/Jelly/security/advisories/new
+    about: Report it privately. Never in a public issue.

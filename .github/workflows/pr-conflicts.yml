@@ -1,0 +1,53 @@
+# Labels pull requests that conflict with main and closes them after seven days without
+# activity, as AGENTS.md says. It only reads and writes through the API and never runs PR code.
+name: Conflicting PRs
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pr-conflicts
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Label and close conflicting pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABEL: needs-rebase
+          DAYS: 7
+        run: |
+          cutoff=$(date -u -d "$DAYS days ago" +%s)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" \
+            --jq '.[] | select(.author_association != "OWNER" and (.draft | not)) | .number' |
+          while read -r pr; do
+            data=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr")
+            labelled=$(jq '[.labels[].name] | index(env.LABEL) != null' <<< "$data")
+            # GitHub computes mergeability in the background; null means not known yet.
+            case "$(jq -r .mergeable <<< "$data")" in
+              true)
+                if [ "$labelled" = true ]; then
+                  gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$pr/labels/$LABEL" > /dev/null
+                fi
+                ;;
+              false)
+                if [ "$labelled" = false ]; then
+                  gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$pr/labels" -f "labels[]=$LABEL" > /dev/null
+                  gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -f body="This pull request conflicts with \`main\`. Please merge or rebase onto \`main\`. Without activity it will be closed after $DAYS days." > /dev/null
+                elif [ "$(date -u -d "$(jq -r .updated_at <<< "$data")" +%s)" -lt "$cutoff" ]; then
+                  gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -f body="Closing because this pull request has conflicted with \`main\` for $DAYS days without activity. After merging or rebasing onto \`main\`, open a new pull request from the same branch." > /dev/null
+                  gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$pr" -f state=closed > /dev/null
+                fi
+                ;;
+            esac
+          done

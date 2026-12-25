@@ -1,0 +1,48 @@
+name: Incompatibility
+description: A specific client misbehaves with Jelly.
+labels: [incompatibility, needs-triage]
+body:
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
+        - label: This issue is about one problem only.
+          required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client
+      description: Name and version.
+      placeholder: Swiftfin 1.3
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      placeholder: Apple TV 4K, tvOS 26
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What the client does with Jelly, and what it does with Jellyfin if you know.
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error message shown by the client (if any)
+      render: text
+  - type: textarea
+    id: report
+    attributes:
+      label: Output of `jellyup report`
+      description: Run `scripts/jellyup report --media <folder>` (add `--usage <file>` if Jelly runs with `JELLY_USAGE_FILE`) and paste its output. It includes the Jelly version and how Jelly runs, and contains no titles, paths or user names; review it before posting.
+      render: markdown
+    validations:
+      required: true
