@@ -1319,10 +1319,13 @@ impl Item {
         }
         let previews =
             self.media_type() == "Video" && (fields == "*" || contains(fields, "Trickplay"));
+        // Photos and books have no media sources.
+        let playable = matches!(self.media_type(), "Video" | "Audio");
         if previews
-            || fields == "*"
-            || contains(fields, "MediaStreams")
-            || contains(fields, "MediaSources")
+            || playable
+                && (fields == "*"
+                    || contains(fields, "MediaStreams")
+                    || contains(fields, "MediaSources"))
         {
             let source = self.source(app)?;
             if previews && let Some(streams) = source["MediaStreams"].as_array() {
