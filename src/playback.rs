@@ -140,7 +140,11 @@ async fn info(
 ) -> crate::Reply<Json<Value>> {
     let body = match body.trim_ascii() {
         [] => Value::Null,
-        body => serde_json::from_slice(body).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?,
+        body => {
+            let Json(body) =
+                Json::from_bytes(body).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+            body
+        }
     };
     let mut ask = Ask::read(&Params(query), &body)?;
     ask.wish.limit = ask

@@ -1193,10 +1193,11 @@ async fn serve(
         query.format = Some("png".into());
     }
     let variant = variants::Variant::new(&tag, source, query, name);
+    // Jellyfin says `public`, as its pictures need no account. Here only some may see them.
     let policy = if known.is_some() {
-        "public, max-age=31536000, immutable"
+        "private, max-age=31536000, immutable"
     } else {
-        "public"
+        "private"
     };
     let etag = match (&known, &variant) {
         (Some(known), _) => format!("\"{known}\""),

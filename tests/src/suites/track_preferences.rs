@@ -136,6 +136,11 @@ fn remember(ask: Ask) -> (String, i64) {
     report(both.clone());
     assert_eq!(defaults(), (audio, subtitle.into()));
     assert!(source()["MediaStreams"].iter().all(|track| !track.has("Score")));
+    // A client that describes itself starts with the same subtitle.
+    let device = json!({"DeviceProfile": {"DirectPlayProfiles": [{"Type": "Video"}],
+        "SubtitleProfiles": [{"Format": "srt", "Method": "External"}]}});
+    let described = ask(&info, Some(device));
+    assert_eq!(described["MediaSources"].only()["DefaultSubtitleStreamIndex"], subtitle);
     for mode in ["None", "OnlyForced"] {
         configure(true, true, mode);
         assert_eq!(defaults(), (audio, Json::Null), "{mode}");

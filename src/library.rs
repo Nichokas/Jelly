@@ -994,9 +994,10 @@ impl<'a> Batch<'a> {
         .bind(json!(names).to_string())
         .execute(&mut *db)
         .await?;
-        if !self.images.is_empty() {
+        // One title can have any number of backdrops, and SQLite limits the values of a statement.
+        for chunk in self.images.chunks(500) {
             let mut images = QueryBuilder::new("INSERT OR IGNORE INTO artwork ");
-            images.push_values(&self.images, |mut row, (owner, kind, position, picture)| {
+            images.push_values(chunk, |mut row, (owner, kind, position, picture)| {
                 row.push_bind(owner)
                     .push_bind(kind)
                     .push_bind(&picture.path)

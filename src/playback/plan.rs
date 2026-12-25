@@ -525,7 +525,7 @@ fn default_subtitle(device: &Device, source: &Source) -> Option<i64> {
             .iter()
             .filter(|track| track.kind == TrackKind::Subtitle && track.score.is_some())
     };
-    let best = scored().map(|track| track.score).max()?;
+    let best = scored().map(|track| track.score).max().flatten();
     let ties: Vec<&Track> = scored().filter(|track| track.score == best).collect();
     let loads = |track: &&&Track| {
         device.subtitles.iter().any(|rule| {

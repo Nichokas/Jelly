@@ -5,7 +5,7 @@ use crate::artwork::local::Pictures;
 use crate::scan::music_id;
 use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -116,7 +116,11 @@ pub async fn save(
                 continue;
             }
             let mut position = BTreeMap::new();
+            let mut seen = HashSet::new();
             for (image, file) in found {
+                if !seen.insert((image, &file.path)) {
+                    continue;
+                }
                 let next = position.entry(image).or_insert(0_i64);
                 rows.push((*id, image, *next, file));
                 *next += 1;

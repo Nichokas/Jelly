@@ -43,10 +43,10 @@ fn variants(directory: &Path) {
     assert_ne!(raw.header("ETag"), Some(small.as_str()));
     // The tag in the address names the version, and lets a client keep the picture for good.
     assert_eq!(png("/0?MaxWidth=32&tag=known", (32, 48)), "\"known\"");
-    assert!(raw.header("Cache-Control") == Some("public") && raw.header("Vary") == Some("Accept"));
+    assert!(raw.header("Cache-Control") == Some("private") && raw.header("Vary") == Some("Accept"));
     assert_eq!(raw.header("Content-Disposition"), Some("attachment"));
     let kept = client.fetch(format!("{url}?tag={tag}"));
-    assert_eq!(kept.header("Cache-Control"), Some("public, max-age=31536000, immutable"));
+    assert_eq!(kept.header("Cache-Control"), Some("private, max-age=31536000, immutable"));
     assert_eq!(kept.header("ETag"), raw.header("ETag"));
     let modified = raw.header("Last-Modified").expect("a modification date");
     client.request("GET", &url).header("If-Modified-Since", modified).expect(304);
