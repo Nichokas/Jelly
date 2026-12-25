@@ -1,6 +1,5 @@
 """Verify timed subtitle conversion and HLS cue boundary playback times."""
 
-import json
 import secrets
 from decimal import Decimal
 from urllib.parse import parse_qsl, urljoin, urlsplit
@@ -70,7 +69,8 @@ def run(check, directory):
 
         def stream(track, suffix, query=''):
             url = url_of(track).replace('Stream.vtt', 'Stream.' + suffix)
-            return check.request(address, url + query, token)[1].decode()
+            answer = check.request(address, url + query, token)
+            return answer if suffix == 'js' else answer[1].decode()
 
         # Jellyfin keeps every cue that touches the window, whole and under its own number.
         clipped = '?startPositionTicks=20000000&endPositionTicks=40000000'
@@ -118,7 +118,7 @@ def run(check, directory):
         override = check.request(address, route_start + '?startPositionTicks=0', token)[1].decode()
         assert parse_cues(override) == expected(cues)
 
-        events = json.loads(stream(srt, 'js', clipped))['TrackEvents']
+        events = stream(srt, 'js', clipped)['TrackEvents']
         assert events == [
             {'Id': '2', 'Text': 'Span', 'StartPositionTicks': 0, 'EndPositionTicks': 35_000_000},
             {'Id': '3', 'Text': 'TouchEnd', 'StartPositionTicks': 0, 'EndPositionTicks': 0},
@@ -175,5 +175,6 @@ def run(check, directory):
         words = [(1000, 3000, 'Hello\nworld'), (3000, 5000, 'Next')]
         playlist(srt, 2, segments(cues, 2000))
         playlist(srt, 5, segments(cues, 5000))
-        playlist(vtt, 2, segments(words, 2000))
+        # Jellyfin sends a WebVTT file whole for every segment, because it already has the wanted format.
+        playlist(vtt, 2, [words] * 3)
     print('PASS: timed SRT/WebVTT conversion, cue ticks and playlist boundary playback times')

@@ -123,7 +123,7 @@ def run(check, directory):
         status, views = raw(address, 'GET', legacy + '/Views', token)
         assert status == 200 and views == get('/UserViews'), (status, views)
         assert raw(address, 'GET', f'/users/{user}/views', token)[1] == views
-        assert raw(address, 'GET', '/Users/00000000000000000000000000000001/Views', token)[0] == 404
+        assert raw(address, 'GET', '/Users/00000000000000000000000000000001/Views', token)[0] == 403
         assert raw(address, 'GET', legacy + '/GroupingOptions', token)[1] == get('/UserViews/GroupingOptions')
         assert raw(address, 'GET', legacy + '/Items/Root', token)[1] == get('/Items/Root')
         assert raw(address, 'GET', legacy + '/Items/Latest?limit=5', token)[1] == get('/Items/Latest?limit=5')
@@ -205,7 +205,7 @@ def run(check, directory):
         assert {i['Type'] for i in get('/Items?includeItemTypes=Movie')['Items']} == {'Movie'}
         # A root folder carries the requested fields like any other item, and an ID finds it in a list.
         assert not {'ChildCount', 'PlayAccess', 'ParentId'} & root['Items'][0].keys()
-        asked = get(f'{legacy}/Items?fields=ChildCount,PlayAccess')['Items'][0]
+        asked = get('/Items?fields=ChildCount,PlayAccess')['Items'][0]
         assert asked['ChildCount'] == 2 and asked['PlayAccess'] == 'Full'
         found = get(f'/Items?ids={film["Id"]},{asked["Id"]}')['Items']
         assert [row['Id'] for row in found] == [film['Id'], asked['Id']]

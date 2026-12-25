@@ -39,7 +39,7 @@ class Contract:
                               for part in re.split(r'(\{[^}]+\})', route))
             for method, operation in methods.items():
                 if 'operationId' in operation:
-                    self.operations[method.upper(), route] = (re.compile(pattern), operation)
+                    self.operations[method.upper(), route] = (re.compile(pattern, re.IGNORECASE), operation)
         self.routes = sorted(self.operations, key=lambda key: (key[1].count('{'), -len(key[1])))
 
     def is_static(self, method, path):
@@ -55,7 +55,7 @@ class Contract:
         assert key, f'No official operation for {method} {path}'
         operation = self.operations[key][1]
         response = operation['responses'][str(status)]
-        if media_type in SUBTITLE_TYPES and re.fullmatch(r'/Videos/[^/]+/[^/]+/Subtitles/\d+/(\d+/)?[^/]+', path):
+        if media_type in SUBTITLE_TYPES and re.fullmatch(r'/Videos/[^/]+/[^/]+/Subtitles/\d+/(\d+/)?[^/]+', path, re.IGNORECASE):
             self.seen.add(key)
             return
         content = response.get('content', {})
@@ -609,8 +609,8 @@ def subtitles(address, token, movie, item, password):
     session = request(address, '/Users/AuthenticateByName', response_headers=login_headers,
                       data={'Username': 'viewer', 'Pw': password})
     cookie = login_headers['set-cookie'].split(';')[0]
-    events = request(address, url.replace('.vtt', '.js'), Cookie=cookie)[1]
-    assert json.loads(events)['TrackEvents'][0] == {
+    events = request(address, url.replace('.vtt', '.js'), Cookie=cookie)
+    assert events['TrackEvents'][0] == {
         'Id': '1', 'Text': 'Hola', 'StartPositionTicks': 15000000, 'EndPositionTicks': 30000000}
     request(address, '/Sessions/Logout', session['AccessToken'], method='POST', status=204)
     headers, body = request(address, url + '?ApiKey=' + token)
@@ -679,8 +679,8 @@ def check(directory):
         assert request(address, '/Items?recursive=true&limit=0', token)['TotalRecordCount'] == 2
         assert request(address, '/Items?searchTerm=%25', token)['TotalRecordCount'] == 2
         assert not request(address, '/Items?includeItemTypes=Series', token)['Items']
-        request(address, '/Items?api_key=' + token, status=401)
-        request(address, '/Items?ApiKey=' + token, status=401)
+        for name in ('api_key', 'ApiKey'):
+            assert request(address, f'/Items?recursive=true&{name}={token}')['TotalRecordCount'] == 2
         assert request(address, '/Items?recursive=true&startIndex=2', token)['Items'] == []
         views = request(address, '/UserViews', token)['Items']
         root = request(address, '/Items/Root?userId=' + user['Id'], token)

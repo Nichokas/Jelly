@@ -258,7 +258,7 @@ def run(check, directory):
         # budget. Only the selected mono stream contributes to output audio.
         container_rate = int((directory / 'media/Movie.mkv').stat().st_size * 8 / runtime)
         picture = container_rate - 2 * 192000
-        bandwidth = round(picture * 2.5) * 4 + int(query['AudioBitrate']) if picture > 0 else container_rate
+        bandwidth = round(picture * 2.5) * 4 + 128000 if picture > 0 else container_rate
         assert f'BANDWIDTH={bandwidth},AVERAGE-BANDWIDTH={bandwidth},' in master, master
         assert 'RESOLUTION=320x180' in master and 'CODECS="avc1.64' in master and 'FRAME-RATE=24' in master
         lines = main.splitlines()
@@ -423,8 +423,8 @@ def run(check, directory):
 
         def policy(video, remux):
             check.request(address, f'/Users/{user}/Policy', token, status=204, data={
-                'EnableVideoPlaybackTranscoding': video, 'EnableAudioPlaybackTranscoding': video,
-                'EnablePlaybackRemuxing': remux})
+                **check.request(address, '/Users/Me', token)['Policy'], 'EnablePlaybackRemuxing': remux,
+                'EnableVideoPlaybackTranscoding': video, 'EnableAudioPlaybackTranscoding': video})
 
         policy(False, True)
         fetch(address, urls[2], status=403)

@@ -2628,14 +2628,10 @@ async fn browse(app: &App, user: &User, mut query: Browse, page: Page) -> ApiRes
     if matches!(page, Page::Library) {
         collections::group(&mut tx, user, &mut query, &page).await?;
     }
-    let limit = query
-        .limit
-        .unwrap_or(match page {
-            Page::Seasons | Page::Episodes => 500,
-            Page::Library => 100,
-            _ => 20,
-        })
-        .min(500);
+    let limit = query.limit.unwrap_or(match page {
+        Page::Seasons | Page::Episodes | Page::Library => u32::MAX,
+        _ => 20,
+    });
     // Jellyfin 12.4 bounds movie search results before applying StartIndex.
     let window = query
         .limit
@@ -3017,7 +3013,7 @@ async fn list(
             let page: Vec<_> = items
                 .into_iter()
                 .skip(query.start_index as usize)
-                .take(query.limit.unwrap_or(500) as usize)
+                .take(query.limit.map_or(usize::MAX, |limit| limit as usize))
                 .collect();
             return Ok(Json(
                 json!({"Items":page,"TotalRecordCount":total,"StartIndex":query.start_index}),
