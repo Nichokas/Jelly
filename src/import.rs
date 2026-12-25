@@ -1109,9 +1109,9 @@ impl Source {
             let rating = state
                 .rating
                 .or(state.likes.map(|liked| if liked { 10.0 } else { 1.0 }));
-            let before: Option<String> = sqlx::query_scalar(&format!(
+            let before: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT {STATE} FROM progress WHERE user_id=? AND item_id=?"
-            ))
+            )))
             .bind(&user)
             .bind(&id)
             .fetch_optional(&mut *tx)
@@ -1143,9 +1143,9 @@ impl Source {
             .bind(&before)
             .execute(&mut *tx)
             .await?;
-            let after: Option<String> = sqlx::query_scalar(&format!(
+            let after: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT {STATE} FROM progress WHERE user_id=? AND item_id=?"
-            ))
+            )))
             .bind(&user)
             .bind(&id)
             .fetch_optional(&mut *tx)

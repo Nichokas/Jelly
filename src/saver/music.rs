@@ -49,12 +49,12 @@ async fn export(
         "MusicArtist" => ("album_artist_id", "artist.nfo"),
         _ => return Ok(()),
     };
-    let tracks: Vec<Track> = sqlx::query_as(&format!(
+    let tracks: Vec<Track> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT i.path,e.name AS title,t.artist,t.album_artist,t.album,t.year,t.disc,t.track,i.duration_ticks
          FROM music_tracks t JOIN items i ON i.id=t.item_id JOIN entries e ON e.id=i.id
          WHERE t.{column}=? AND i.id NOT IN (SELECT child FROM extras)
          ORDER BY coalesce(t.disc,0),coalesce(t.track,0),e.sort_name,e.name LIMIT 10001"
-    )).bind(id).fetch_all(&mut *db).await?;
+    ))).bind(id).fetch_all(&mut *db).await?;
     if tracks.is_empty() || tracks.len() > 10000 {
         return Ok(());
     }
@@ -84,10 +84,10 @@ async fn export(
     {
         return Ok(());
     }
-    let shared: bool = sqlx::query_scalar(&format!(
+    let shared: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT 1 FROM items i JOIN music_tracks t ON t.item_id=i.id
          WHERE instr(i.path,? || '/')=1 AND t.{column} IS NOT ?)"
-    ))
+    )))
     .bind(dir.to_string_lossy())
     .bind(id)
     .fetch_one(&mut *db)

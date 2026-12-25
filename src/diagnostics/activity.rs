@@ -17,9 +17,9 @@ pub(crate) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
         .fetch_one(&mut *db)
         .await?;
         if !present {
-            sqlx::raw_sql(&format!(
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE activity_log ADD COLUMN {column} TEXT"
-            ))
+            )))
             .execute(&mut *db)
             .await?;
         }

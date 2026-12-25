@@ -588,7 +588,7 @@ pub async fn sign_in_info(
     tx: &mut sqlx::SqliteConnection,
     session_id: &str,
 ) -> ApiResult<Value> {
-    let row: Row = sqlx::query_as(&format!("{ROWS} AND s.id = ?"))
+    let row: Row = sqlx::query_as(sqlx::AssertSqlSafe(format!("{ROWS} AND s.id = ?")))
         .bind(session_id)
         .fetch_one(tx)
         .await?;
@@ -602,11 +602,11 @@ pub async fn sign_in_info(
 
 /// Sessions `user` may see, newest activity first, as `SessionInfoDto`.
 pub(super) async fn visible(app: &App, user: &User, filter: &Filter) -> ApiResult<Vec<Value>> {
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{ROWS} AND (?1 IS NULL OR COALESCE(s.device_id, s.id) = ?1)
             AND (?2 IS NULL OR s.last_activity >= unixepoch() - ?2)
         ORDER BY s.last_activity IS NULL, s.last_activity DESC, s.id"
-    ))
+    )))
     .bind(&filter.device_id)
     .bind(filter.active_within)
     .fetch_all(&app.db)
@@ -877,9 +877,9 @@ async fn play(
         return Err(bad());
     }
     let hidden = user.visible("id", "?2");
-    let found: i64 = sqlx::query_scalar(&format!(
+    let found: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM entries WHERE id IN (SELECT value FROM json_each(?1)){hidden}"
-    ))
+    )))
     .bind(serde_json::to_string(&items).map_err(|_| bad())?)
     .bind(user.visibility())
     .fetch_one(&app.db)
