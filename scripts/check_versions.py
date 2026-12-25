@@ -11,6 +11,7 @@ def run(check, directory):
     media = directory / 'media'
     original, _ = check.fixture(media)
     alternate = media / 'Short cut.mp4'
+    (media / 'Short cut.en.srt').write_text('1\n00:00:00,500 --> 00:00:01,500\nHello\n')
     subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(original),
                     '-t', '2', '-c', 'copy', str(alternate)], check=True)
     password = secrets.token_urlsafe()
@@ -67,6 +68,13 @@ def run(check, directory):
         primary, alternate_source = get(play)['MediaSources']
         assert primary.get('DefaultSubtitleStreamIndex') != -1
         assert alternate_source['DefaultSubtitleStreamIndex'] == -1
+        # The subtitles of the other version belong to it, below the address of the film.
+        profile = {'SubtitleProfiles': [{'Format': 'vtt', 'Method': 'External'}]}
+        chosen, = get(play, data={'MediaSourceId': cut, 'DeviceProfile': profile})['MediaSources']
+        text, = [row['DeliveryUrl'] for row in chosen['MediaStreams'] if row['Type'] == 'Subtitle']
+        assert f'/{cut}/Subtitles/'.replace('-', '') in text.replace('-', '') and b'Hello' in get(text)[1], text
+        lines = f'/Videos/{main}/{cut}/Subtitles/0/subtitles.m3u8?segmentLength=10'
+        assert b'stream.vtt?' in get(lines)[1]
         assert get(stream)[1] == original.read_bytes()
         assert get(stream + '?mediaSourceId=' + cut)[1] == alternate.read_bytes()
         get(stream + '?mediaSourceId=' + uuid4().hex, status=400)

@@ -29,8 +29,6 @@ use xmltv::{Guide, Program};
 // Jellyfin identifies its built-in Live TV service as Emby, independent of the guide provider.
 const SERVICE: &str = "Emby";
 
-/// Most items in one response. `TotalRecordCount` still counts every match.
-
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/LiveTv/GuideInfo", get(guide_info))

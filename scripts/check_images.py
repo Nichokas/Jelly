@@ -83,7 +83,8 @@ def run(check, directory):
         # Cached responses must still pass the source checks.
         poster.write_bytes(jpg)
         get('/Library/Refresh', method='POST', status=204)
-        get(short, status=404)
+        # A picture is what its content says, whatever its name ends in.
+        assert get(url)[0]['Content-Type'] == 'image/jpeg'
         poster.write_bytes(original[:32])
         get('/Library/Refresh', method='POST', status=204)
         get(short, status=404)
