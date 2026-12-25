@@ -526,7 +526,10 @@ pub fn query(route: &Route, raw: Option<&str>, rejection: &mut Rejection) -> Opt
                 && !pair.key.eq_ignore_ascii_case("ApiKey")
                 && !pair.key.eq_ignore_ascii_case("api_key")
                 // Jelly's own option of `/Packages/Installed/{name}`.
-                && !pair.key.eq_ignore_ascii_case("installOnRestart") => {}
+                && !pair.key.eq_ignore_ascii_case("installOnRestart")
+                // And of subtitle playlists, whose time map depends on the segments beside them.
+                && !(pair.key.eq_ignore_ascii_case("segmentContainer")
+                    && route.path.contains("/Subtitles/")) => {}
             None => output.push(format!("{}={}", encode(&pair.key), pair.raw)),
         }
     }
