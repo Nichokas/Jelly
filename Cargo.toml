@@ -4,6 +4,11 @@ version = "0.1.0-alpha.1"
 edition = "2024"
 license = "MIT AND GPL-2.0-only"
 publish = false
+# tests/ is a separate package.
+autotests = false
+
+[workspace]
+members = ["tests"]
 
 [dependencies]
 anyhow = "1"

@@ -1,0 +1,3 @@
+# Tests hold long tables of requests and expected values. Wider lines keep each row on one line.
+max_width = 120
+use_small_heuristics = "Max"
