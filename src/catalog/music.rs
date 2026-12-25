@@ -749,9 +749,10 @@ pub(super) async fn attach<'a>(
         let mut ids: serde_json::Map<String, Value> = serde_json::from_str(ids).unwrap_or_default();
         ids.retain(|_, id| id.is_string());
         // An edit or a provider knows better than the file beside the music.
+        let mut known = serde_json::Map::new();
         for found in [&files, &stored]
             .into_iter()
-            .filter_map(|known| known.get(item.id.as_str()))
+            .filter_map(|told| told.get(item.id.as_str()))
         {
             for (key, value) in found.as_object().into_iter().flatten() {
                 if key == "ProviderIds" {
@@ -759,9 +760,14 @@ pub(super) async fn attach<'a>(
                     for (name, id) in value.as_object().into_iter().flatten() {
                         ids.insert(name.clone(), id.clone());
                     }
-                } else if data.get(key).is_none() || key == "Overview" {
-                    data[key] = value.clone();
+                } else {
+                    known.insert(key.clone(), value.clone());
                 }
+            }
+        }
+        for (key, value) in known {
+            if data.get(&key).is_none() {
+                data[key] = value;
             }
         }
         data["ProviderIds"] = Value::Object(ids);

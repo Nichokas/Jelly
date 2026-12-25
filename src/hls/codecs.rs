@@ -13,7 +13,9 @@ pub(super) fn field(p: &Prepared) -> String {
         }
     });
     let audio = p.plan.audio.as_ref().map(|audio| {
-        let track = p.media.track("Audio", audio.index);
+        // The plan has the index in the file, not the one clients see.
+        let mut tracks = p.media.streams().iter();
+        let track = tracks.find(|t| t["Type"] == "Audio" && t["Index"] == audio.index);
         sound(audio, track.unwrap_or(&Value::Null)).to_owned()
     });
     let names = video.into_iter().chain(audio);

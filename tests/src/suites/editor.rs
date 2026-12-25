@@ -290,9 +290,17 @@ fn music_saver(directory: &Path, managed: &Launch, password: &str) {
     server.stop();
 
     remove(&artist_nfo);
+    remove(&album_nfo);
+    write(&album_nfo, "<album><review>File</review><country>France</country></album>");
     let server = managed.start();
-    edit(&server.client(client.token()), singer, json!({"Overview": "Offline"}));
+    let client = server.client(client.token());
+    edit(&client, singer, json!({"Overview": "Offline"}));
     assert!(!artist_nfo.exists());
+    // An edit wins over the file, which still tells the rest.
+    let shown = || client.get(format!("/Items/{}", light["Id"].str()));
+    assert_eq!(shown()["ProductionLocations"], json!(["France"]));
+    edit(&client, light, json!({"ProductionLocations": ["Spain"]}));
+    assert_eq!(shown()["ProductionLocations"], json!(["Spain"]));
 }
 
 /// The text of the first element at a path of child names.
