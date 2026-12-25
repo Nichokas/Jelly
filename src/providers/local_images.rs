@@ -89,7 +89,7 @@ pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
             }
             let mut after = String::new();
             loop {
-                let page: Vec<Source> = sqlx::query_as(&format!(
+                let page: Vec<Source> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                     "SELECT i.id,i.path,i.size,i.mtime_ns,i.duration_ticks,i.streams,e.kind='Episode' AS episode
                      FROM items i JOIN entries e ON i.id=e.id
                      LEFT JOIN extras x ON x.child=i.id
@@ -99,7 +99,7 @@ pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
                              SELECT 1 FROM episode_placeholders p WHERE p.owner=i.id)))
                      AND NOT EXISTS(SELECT 1 FROM image_edits d WHERE d.owner=i.id AND d.image_type='Primary')
                      ORDER BY i.id LIMIT 32",
-                )).bind(kind).bind(&id).bind(builtin).bind(&after).bind(screen).fetch_all(&app.db).await?;
+                ))).bind(kind).bind(&id).bind(builtin).bind(&after).bind(screen).fetch_all(&app.db).await?;
                 let Some(last) = page.last() else { break };
                 after.clone_from(&last.id);
                 for source in page {
@@ -109,12 +109,12 @@ pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
                     let tag = tag(&data);
                     let data = app.images.keep(&tag, data).await;
                     // Recheck the file, current fetchers and active roots after FFmpeg.
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         "INSERT OR IGNORE INTO extracted_images(owner,library,tag,data)
                          SELECT i.id,l.library_id,?4,?5 FROM items i JOIN entries e ON i.id=e.id
                          LEFT JOIN extras x ON x.child=i.id JOIN library_type_options l ON l.library_id=?2
                          WHERE {MEMBER} AND i.id=?6 AND i.size=?7 AND i.mtime_ns=?8 AND l.type_options=?9"
-                    )).bind(kind).bind(&id).bind(builtin).bind(tag).bind(data)
+                    ))).bind(kind).bind(&id).bind(builtin).bind(tag).bind(data)
                         .bind(&source.id).bind(source.size).bind(source.mtime_ns).bind(&saved)
                         .execute(&app.db).await?;
                 }

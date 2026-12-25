@@ -13,8 +13,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
 use group::{Caller, Error, Event, Registry, Request};
+use jiff::Timestamp;
 use queue::Repeat;
 use serde_json::{Map, Value};
 use std::{
@@ -47,7 +47,7 @@ pub async fn session_ended(app: &App, session_id: &str) {
     let mut out = Vec::new();
     app.syncplay
         .lock()
-        .end_session(&mut out, session_id, Utc::now());
+        .end_session(&mut out, session_id, Timestamp::now());
     deliver(app, out).await;
 }
 
@@ -70,9 +70,9 @@ impl From<Error> for ApiError {
 /// Runs `apply` under the hub lock, then delivers what it emitted whether or not it failed.
 async fn run<T>(
     app: &App,
-    apply: impl FnOnce(&mut Registry, &mut Vec<Event>, DateTime<Utc>) -> Result<T, Error>,
+    apply: impl FnOnce(&mut Registry, &mut Vec<Event>, Timestamp) -> Result<T, Error>,
 ) -> ApiResult<T> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     sweep(app, now).await?;
     let mut out = Vec::new();
     let result = apply(&mut app.syncplay.lock(), &mut out, now);
@@ -81,7 +81,7 @@ async fn run<T>(
 }
 
 /// Drops members whose session no longer exists or went quiet.
-async fn sweep(app: &App, now: DateTime<Utc>) -> ApiResult<()> {
+async fn sweep(app: &App, now: Timestamp) -> ApiResult<()> {
     let mut ended: HashSet<String> = app.syncplay.lock().sessions().into_iter().collect();
     if !ended.is_empty() {
         let list = serde_json::to_string(&ended).expect("strings serialize");
@@ -232,9 +232,9 @@ async fn playback(
 async fn in_library(app: &App, user: &User, items: &[String]) -> ApiResult<bool> {
     let unique: HashSet<&String> = items.iter().collect();
     let hidden = user.visible("id", "?2");
-    let found: i64 = sqlx::query_scalar(&format!(
+    let found: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM items WHERE id IN (SELECT value FROM json_each(?1)){hidden}"
-    ))
+    )))
     .bind(serde_json::to_string(&unique).expect("strings serialize"))
     .bind(user.visibility())
     .fetch_one(&app.db)

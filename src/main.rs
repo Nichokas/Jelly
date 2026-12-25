@@ -11,6 +11,7 @@ mod child;
 mod compress;
 mod configuration;
 mod cors;
+mod dates;
 mod diagnostics;
 mod editor;
 mod environment;
@@ -220,7 +221,7 @@ async fn refresh_library(
     if !user.can_scan(&app) {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
-    let start = chrono::Utc::now();
+    let start = jiff::Timestamp::now();
     let status = refresh(State(app.clone())).await?;
     tasks::scan_completed(&app, start).await;
     Ok(status)
@@ -261,9 +262,9 @@ async fn media_updated(
 }
 
 async fn utc_time() -> Json<Value> {
-    let received = chrono::Utc::now();
-    Json(json!({"RequestReceptionTime":received.to_rfc3339(),
-        "ResponseTransmissionTime":chrono::Utc::now().to_rfc3339()}))
+    let received = jiff::Timestamp::now();
+    Json(json!({"RequestReceptionTime":dates::rfc3339(received),
+        "ResponseTransmissionTime":dates::rfc3339(jiff::Timestamp::now())}))
 }
 
 async fn ping() -> Json<&'static str> {
@@ -387,6 +388,13 @@ fn limit_allocator() {
 }
 
 fn main() -> anyhow::Result<()> {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|argument| argument == "--version")
+    {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     limit_allocator();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -408,6 +416,7 @@ async fn startup_scan(app: &App) -> anyhow::Result<()> {
 
 async fn run() -> anyhow::Result<()> {
     let reports = diagnostics::reports::install()?;
+    let usage = diagnostics::usage::install()?;
     cors::init()?;
     let root =
         PathBuf::from(env::var("JFRS_MEDIA").context("Set JFRS_MEDIA to a media directory")?)
@@ -420,7 +429,9 @@ async fn run() -> anyhow::Result<()> {
             Some(import::Source::open(data.into(), config.into()).await?)
         }
         _ => {
-            anyhow::bail!("Usage: jelly, or jelly import <jellyfin data dir> <jellyfin config dir>")
+            anyhow::bail!(
+                "Usage: jelly, jelly --version, or jelly import <jellyfin data dir> <jellyfin config dir>"
+            )
         }
     };
     let username = env::var("JFRS_USER").unwrap_or_else(|_| "viewer".into());
@@ -528,9 +539,9 @@ async fn run() -> anyhow::Result<()> {
         .fetch_one(&mut *schema)
         .await?;
         if !present {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE items ADD COLUMN {column} {definition}"
-            ))
+            )))
             .execute(&mut *schema)
             .await?;
         }
@@ -649,7 +660,7 @@ async fn run() -> anyhow::Result<()> {
             .fetch_one(&app.db)
             .await?;
     if !known {
-        let start = chrono::Utc::now();
+        let start = jiff::Timestamp::now();
         startup_scan(&app).await?;
         tasks::scan_completed(&app, start).await;
     }
@@ -670,6 +681,10 @@ async fn run() -> anyhow::Result<()> {
         .layer(middleware::from_fn(compress::gzip));
     let routes = match reports {
         Some(reports) => reports.observe(routes),
+        None => routes,
+    };
+    let routes = match &usage {
+        Some(usage) => usage.clone().observe(routes),
         None => routes,
     };
     // A layer on the outer router runs before the inner router matches the path.
@@ -709,6 +724,9 @@ async fn run() -> anyhow::Result<()> {
     .await;
     if let Some(encodings) = &encoder {
         encodings.shutdown().await;
+    }
+    if let Some(usage) = &usage {
+        usage.flush();
     }
     #[cfg(unix)]
     if *result.borrow() == lifecycle::Action::Restart {

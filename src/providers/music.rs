@@ -105,11 +105,11 @@ async fn language(db: &mut SqliteConnection) -> sqlx::Result<String> {
 
 pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
     let language = language(&mut *app.db.acquire().await?).await?;
-    let rows: Vec<SubjectRow> = sqlx::query_as(&format!(
+    let rows: Vec<SubjectRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT * FROM ({SUBJECTS}) s
          WHERE NOT EXISTS(SELECT 1 FROM provider_checks c WHERE c.owner=s.id AND c.provider=?
             AND c.fingerprint=coalesce(s.tagged,'')) LIMIT 500"
-    ))
+    )))
     .bind(CHECK)
     .fetch_all(&app.db)
     .await?;
@@ -522,8 +522,8 @@ fn date(text: Option<&str>) -> Option<(u32, String)> {
     let (Some(Some(year)), month, day) = (parts.next(), parts.next(), parts.next()) else {
         return None;
     };
-    let date = chrono::NaiveDate::from_ymd_opt(
-        year as i32,
+    let date = crate::dates::calendar(
+        year,
         month.unwrap_or(Some(1)).unwrap_or(0),
         day.unwrap_or(Some(1)).unwrap_or(0),
     )?;
@@ -789,11 +789,12 @@ async fn known_id(db: &mut SqliteConnection, id: &str, album: bool) -> ApiResult
     {
         return Ok(Some(found));
     }
-    let tagged: Option<SubjectRow> =
-        sqlx::query_as(&format!("SELECT * FROM ({SUBJECTS}) WHERE id=? LIMIT 1"))
-            .bind(id)
-            .fetch_optional(db)
-            .await?;
+    let tagged: Option<SubjectRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT * FROM ({SUBJECTS}) WHERE id=? LIMIT 1"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
     Ok(tagged.and_then(|row| subject(row).tagged))
 }
 
@@ -887,11 +888,12 @@ pub(super) async fn apply(
     } else {
         (json!({}), Vec::new())
     };
-    let tagged: Option<SubjectRow> =
-        sqlx::query_as(&format!("SELECT * FROM ({SUBJECTS}) WHERE id=? LIMIT 1"))
-            .bind(&entity.id)
-            .fetch_optional(&app.db)
-            .await?;
+    let tagged: Option<SubjectRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT * FROM ({SUBJECTS}) WHERE id=? LIMIT 1"
+    )))
+    .bind(&entity.id)
+    .fetch_optional(&app.db)
+    .await?;
     let fingerprint = tagged
         .and_then(|row| subject(row).tagged)
         .unwrap_or_default();
@@ -1001,10 +1003,10 @@ pub(crate) async fn similar_artists(app: &App, id: &str) -> ApiResult<Vec<String
     if similar.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(&format!(
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT id,tagged FROM ({SUBJECTS}) WHERE album=0
          UNION ALL SELECT entity_id,details->>'$.ProviderIds.MusicBrainzArtist' FROM entity_metadata"
-    ))
+    )))
     .fetch_all(&app.db)
     .await?;
     let mut local: HashMap<String, Vec<String>> = HashMap::new();

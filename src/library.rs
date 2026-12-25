@@ -380,11 +380,9 @@ impl<'a> Batch<'a> {
             season: Some(season),
             episode: number,
             episode_end: numbers.end,
-            year: title.year.or_else(|| {
-                numbers
-                    .date
-                    .map(|date| i64::from(chrono::Datelike::year(&date)))
-            }),
+            year: title
+                .year
+                .or_else(|| numbers.date.map(|date| i64::from(date.year()))),
         };
         self.index(entry, dir, &name, false, pictures);
     }
@@ -486,10 +484,12 @@ pub async fn sync(
     );
     let mut cursor = 0_i64;
     loop {
-        let files = sqlx::query_as::<_, (i64, String, String, String, bool)>(&select)
-            .bind(cursor)
-            .fetch_all(&mut *db)
-            .await?;
+        let files = sqlx::query_as::<_, (i64, String, String, String, bool)>(sqlx::AssertSqlSafe(
+            select.as_str(),
+        ))
+        .bind(cursor)
+        .fetch_all(&mut *db)
+        .await?;
         if files.is_empty() {
             break;
         }

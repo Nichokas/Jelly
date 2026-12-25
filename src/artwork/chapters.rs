@@ -144,12 +144,12 @@ pub async fn refresh(app: &App) -> ApiResult<()> {
     let settings = settings(app).await?;
     let mut after = String::new();
     loop {
-        let page: Vec<Video> = sqlx::query_as(&format!(
+        let page: Vec<Video> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT i.id, i.path, i.duration_ticks, i.streams, i.size, i.mtime_ns,
                  {ENABLED} AS enabled
              FROM items i {JOINS}
              WHERE i.kind='Movie' AND i.id>?3 ORDER BY i.id LIMIT ?4"
-        ))
+        )))
         .bind(library::TV)
         .bind(library::MOVIES)
         .bind(&after)
@@ -175,10 +175,12 @@ pub async fn refresh(app: &App) -> ApiResult<()> {
 async fn forget(app: &App, id: &str) -> sqlx::Result<()> {
     let mut tx = app.db.begin().await?;
     for table in ["chapter_images", "chapter_state"] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE item_id=?"))
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE item_id=?"
+        )))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await
 }
@@ -235,7 +237,7 @@ async fn refresh_video(app: &App, settings: &Settings, video: &Video) -> ApiResu
             )
             .bind(data)
             .bind(tag)
-            .bind(date(chrono::Utc::now()))
+            .bind(crate::dates::zulu(jiff::Timestamp::now(), 7))
             .bind(&video.id)
             .bind(index)
             .bind(video.size)
@@ -363,13 +365,6 @@ fn image_time(start: i64, runtime: i64) -> i64 {
     } else {
         start
     }
-}
-
-fn date(time: chrono::DateTime<chrono::Utc>) -> String {
-    use chrono::Timelike;
-    // .NET writes seven fractional digits, a precision chrono does not format.
-    let fraction = time.nanosecond() % 1_000_000_000 / 100;
-    format!("{}.{fraction:07}Z", time.format("%Y-%m-%dT%H:%M:%S"))
 }
 
 const BUSY: ApiError = ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE);
@@ -517,11 +512,11 @@ pub(super) async fn picture(
     owner: &str,
     index: i32,
 ) -> ApiResult<Option<(String, u64)>> {
-    let row: Option<(String, i64)> = sqlx::query_as(&format!(
+    let row: Option<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT c.tag, length(c.data) FROM chapter_images c
          JOIN items i ON i.id=c.item_id AND i.size=c.size AND i.mtime_ns=c.mtime_ns {JOINS}
          WHERE c.item_id=?3 AND c.idx=?4 AND c.data IS NOT NULL AND {ENABLED}"
-    ))
+    )))
     .bind(library::TV)
     .bind(library::MOVIES)
     .bind(owner)
@@ -551,12 +546,12 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
         return Ok(());
     }
     type Row = (String, i64, String, Option<String>, Option<String>);
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT c.item_id, c.start_ticks, c.name, c.tag, c.modified FROM chapter_images c
              JOIN items i ON i.id=c.item_id AND i.size=c.size AND i.mtime_ns=c.mtime_ns {JOINS}
              WHERE c.item_id IN (SELECT value FROM json_each(?3)) AND {ENABLED}
              ORDER BY c.item_id, c.idx"
-    ))
+    )))
     .bind(library::TV)
     .bind(library::MOVIES)
     .bind(json!(ids).to_string())
@@ -676,7 +671,5 @@ mod tests {
         assert_eq!(bounds("MatchSource"), None);
         assert!(needs_name("  ") && needs_name("5") && needs_name("01:02:03.5"));
         assert!(!needs_name("Act 1") && !needs_name(":5"));
-        let at = "2026-12-20T10:11:12.5Z".parse().unwrap();
-        assert_eq!(date(at), "2026-12-20T10:11:12.5000000Z");
     }
 }

@@ -15,7 +15,7 @@ use axum::{
     routing::get,
 };
 use cap_std::fs::Dir;
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
@@ -187,9 +187,7 @@ struct Dvr {
 }
 
 fn iso(seconds: i64) -> String {
-    DateTime::from_timestamp(seconds, 0)
-        .unwrap_or_default()
-        .to_rfc3339_opts(SecondsFormat::Secs, true)
+    crate::dates::zulu(crate::dates::from_seconds(seconds), 0)
 }
 
 fn stream_url(id: &str) -> String {
@@ -271,7 +269,7 @@ impl Dvr {
             // Jellyfin's formula: elapsed ticks over the padded window.
             let start = (self.start_at - self.pre_padding) as f64;
             let end = (self.end_at + self.post_padding) as f64;
-            let now = Utc::now().timestamp() as f64;
+            let now = Timestamp::now().as_second() as f64;
             dto["CompletionPercentage"] =
                 json!(((now - start) / (end - start) * 100.0).clamp(0.0, 100.0));
         }

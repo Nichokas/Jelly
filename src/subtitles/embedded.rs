@@ -127,9 +127,9 @@ async fn open(
     condition: &str,
 ) -> ApiResult<Option<(File, i64, i64)>> {
     let missing = || ApiError(StatusCode::NOT_FOUND);
-    let row: Option<(String, i64, i64)> = sqlx::query_as(&format!(
+    let row: Option<(String, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT path,size,mtime_ns FROM items WHERE id=?1 AND {condition}"
-    ))
+    )))
     .bind(id)
     .bind(index)
     .fetch_optional(&app.db)

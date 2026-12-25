@@ -349,12 +349,12 @@ async fn playlist(
     } else {
         ""
     };
-    let duration: i64 = sqlx::query_scalar(&format!(
+    let duration: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT duration_ticks FROM items WHERE id=?1 AND duration_ticks>0 AND (
          EXISTS(SELECT 1 FROM subtitles WHERE owner=items.id AND stream_index=?2)
          OR {})",
         embedded::EXISTS
-    ))
+    )))
     .bind(id)
     .bind(index)
     .fetch_optional(&app.db)
