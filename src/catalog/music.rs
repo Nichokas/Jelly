@@ -13,7 +13,7 @@ type Sql = QueryBuilder<'static, Sqlite>;
 const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND);
 const ARTIST: &str = "MusicArtist";
 const ALBUM: &str = "MusicAlbum";
-const GENRE: &str = "MusicGenre";
+pub(super) const GENRE: &str = "MusicGenre";
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -766,7 +766,7 @@ pub(super) async fn attach<'a>(
     Ok(())
 }
 
-async fn list(
+pub(super) async fn list(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,

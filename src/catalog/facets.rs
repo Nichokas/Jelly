@@ -212,7 +212,9 @@ pub(super) async fn prepare(app: &App, user: &User, query: &mut Browse) -> ApiRe
     for kind in kinds {
         values.push_bind(kind);
     }
-    sql.push(") GROUP BY facet.kind,lower(facet.name)");
+    sql.push(")")
+        .push(NOT_ONLY_MUSIC)
+        .push(" GROUP BY facet.kind,lower(facet.name)");
     let rows: Vec<(String, String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
     for (kind, _, name) in rows {
         let id = crate::metadata::facet_id(&kind, &name);
@@ -246,6 +248,22 @@ fn dto(app: &App, (kind, id, name): (String, String, String), detailed: bool) ->
         item["UserData"] = super::blank_user_data(&id);
     }
     item
+}
+
+/// A genre that only tracks have is a `MusicGenre`, which has lists of its own.
+const NOT_ONLY_MUSIC: &str = " AND (facet.kind<>'Genre' OR facet.name COLLATE NOCASE IN (
+    SELECT f.name FROM facets f JOIN entries e ON e.id=f.owner WHERE f.kind='Genre'
+        AND e.kind NOT IN ('Audio','MusicAlbum','MusicArtist')))";
+
+async fn is_music_library(app: &App, id: &str) -> ApiResult<bool> {
+    let id = id.replace('-', "").to_ascii_lowercase();
+    Ok(id == super::MUSIC
+        || sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM virtual_folders WHERE id=? AND kind IN ('music','musicvideos'))",
+        )
+        .bind(id)
+        .fetch_one(&app.db)
+        .await?)
 }
 
 async fn inherit_genre_images(
@@ -315,6 +333,10 @@ async fn list(
     if user.unknown {
         query.enable_user_data = Some(false);
     }
+    if kind == "Genre" && is_music_library(&app, &query.parent_id).await? {
+        let kind = Extension(super::music::GENRE);
+        return super::music::list(State(app), Extension(user), kind, query).await;
+    }
     if kind == "Person" {
         // `/Persons` has no such filters.
         query.include_item_types.clear();
@@ -339,7 +361,9 @@ async fn list(
     }
     let selection = |projection| {
         let mut sql = filtered(&query, &Page::Library, &user, projection);
-        sql.push(" AND facet.kind=").push_bind(kind);
+        sql.push(" AND facet.kind=")
+            .push_bind(kind)
+            .push(NOT_ONLY_MUSIC);
         if kind == "Person" {
             person_types(&mut sql, &query);
         }

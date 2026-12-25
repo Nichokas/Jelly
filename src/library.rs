@@ -384,7 +384,8 @@ impl Roles {
             let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
                 continue;
             };
-            if crate::extras::is_candidate(path, false) {
+            let at_home = home.iter().any(|home| dir.starts_with(&home.root));
+            if crate::extras::is_candidate(path, false, at_home) {
                 *extras.entry(dir.to_owned()).or_default() += 1;
                 continue;
             }
@@ -494,13 +495,13 @@ impl Roles {
 }
 
 /// A directory of a library that holds home videos.
-struct HomeVideos {
+pub struct HomeVideos {
     library: String,
-    root: PathBuf,
+    pub root: PathBuf,
 }
 
 /// The directories of the libraries that hold home videos.
-async fn home_videos(db: &mut SqliteConnection) -> sqlx::Result<Vec<HomeVideos>> {
+pub async fn home_videos(db: &mut SqliteConnection) -> sqlx::Result<Vec<HomeVideos>> {
     let roots: Vec<(String, String)> = sqlx::query_as(
         "SELECT f.id,p.value FROM virtual_folders f JOIN json_each(f.paths) p
          WHERE f.kind='homevideos' ORDER BY f.id,p.value",
@@ -680,16 +681,15 @@ impl<'a> Batch<'a> {
 
     fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &Pictures<'a>) {
         let dir = path.parent().unwrap_or(Path::new(""));
-        let extra = crate::extras::is_candidate(path, audio);
+        let home = self
+            .roles
+            .filter(|_| !audio)
+            .and_then(|roles| roles.home.iter().find(|home| dir.starts_with(&home.root)));
+        let extra = crate::extras::is_candidate(path, audio, home.is_some());
         // The folder that shows a home video, which is the library itself at its top.
-        let home = self.roles.filter(|_| !audio && !extra).and_then(|roles| {
-            let home = roles.home.iter().find(|home| dir.starts_with(&home.root))?;
-            Some(crate::catalog::files::folder_id(
-                &home.library,
-                &home.root,
-                dir,
-            ))
-        });
+        let home = home
+            .filter(|_| !extra)
+            .map(|home| crate::catalog::files::folder_id(&home.library, &home.root, dir));
         let place = place(dir);
         let episode = !audio
             && !extra
@@ -912,6 +912,14 @@ impl<'a> Batch<'a> {
              FROM json_each(?) WHERE entries.id=value->>0 AND name<>value->>1 COLLATE BINARY
              AND NOT EXISTS (SELECT 1 FROM metadata WHERE owner=entries.id
                 AND (fingerprint NOT LIKE 'path:%' OR fingerprint LIKE 'path:named:%'))",
+        )
+        .bind(json!(names).to_string())
+        .execute(&mut *db)
+        .await?;
+        // An item that loses its metadata goes back to the name its files give it now.
+        sqlx::query(
+            "UPDATE metadata SET fallback=value->>1 FROM json_each(?)
+             WHERE owner=value->>0 AND fallback<>value->>1 COLLATE BINARY",
         )
         .bind(json!(names).to_string())
         .execute(&mut *db)
