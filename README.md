@@ -95,7 +95,8 @@ Client replays passed 19 playback paths on December 22. In the December 24 [para
 - [Setup guide](docs/guide.md) covers configuration, accounts, providers, conversion, Live TV, and backups.
 - [jellyup guide](docs/jellyup.md) covers detection, cutover, systemd, Docker, and recovery.
 - [Port status](PORTING.md) lists working paths, client test limits, and open work.
-- [Contributing guide](CONTRIBUTING.md) explains suites, contract audits, parity checks, and CI.
+- [Contributing guide](CONTRIBUTING.md) explains how to start, and [AGENTS.md](AGENTS.md) holds the project rules.
+- [Testing guide](docs/testing.md) explains suites, contract audits, parity checks, and CI.
 - [Concurrent benchmarks](benchmarks/clients.md) and [single-instance benchmarks](benchmarks/README.md) document methods and results.
 
 ## Credits
@@ -105,3 +106,5 @@ The Jelly logo is adapted from the [Jellyfin logo](https://github.com/jellyfin/j
 ## License
 
 Jelly's code is under the [MIT License](LICENSE). Two sets of data files come from Jellyfin 12.4.0 and stay under the [GNU GPL version 2](LICENSE-GPL-2.0): the catalogs in `src/localization/` and the parental rating table `src/access/ratings.json`. Jelly compiles them into its binary, so anyone who redistributes the binary must also meet the GPL for them. They will be replaced with data under a permissive license. The logo keeps its CC BY-SA 4.0 license, as Credits says.
+
+The name Jelly and its logo are covered by the [trademark policy](TRADEMARK.md), not by the code licenses.
