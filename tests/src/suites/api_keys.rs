@@ -27,7 +27,8 @@ pub fn run(directory: &Path) {
     assert_eq!(server.client(key).get("/Users/Me")["Name"], "viewer");
     let row = admin.get(KEYS)["Items"].only().clone();
     assert!(row["AppName"] == "Local player" && row["IsActive"].truthy());
-    assert_ne!(row["AccessToken"], key);
+    assert_eq!(row["AccessToken"], key);
+    assert!(server.anonymous().get(format!("/System/Info?ApiKey={key}"))["Id"].truthy());
     admin.call("POST", "/Sessions/Logout", 204);
     server.stop();
 

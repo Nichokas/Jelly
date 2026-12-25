@@ -118,6 +118,7 @@ fn expected() -> Json {
         "folder status": [404, 404],
         "folder view": [200, 404],
         "folder artists": [],
+        "folder playlists": [200, ["Mine"], true, true],
         "stored folders": true,
         "play access": "None",
         "live tv off": 403,
@@ -378,6 +379,20 @@ fn scenario(api: &Api) -> Json {
     answers.set("folder status", ["Song", "Bare S01E01"].map(|name| item_status(item(name))));
     answers.set("folder view", ["Movies", "Music"].map(|name| item_status(view(name))));
     answers.set("folder artists", names("/Artists"));
+    // Folder limits never apply to playlists.
+    let playlist = json!({"Name": "Mine", "Ids": [item("Cartoon")], "UserId": kid});
+    let (created, playlist) = api.call(Some(&token), "POST", "/Playlists", Some(playlist));
+    let listed = |path: &str| names(path).iter().any(|name| *name == "Playlists");
+    answers.set(
+        "folder playlists",
+        json!([
+            created,
+            names("/Items?recursive=true&includeItemTypes=Playlist"),
+            listed("/UserViews"),
+            listed("/Items")
+        ]),
+    );
+    status("DELETE", &format!("/Items/{}", playlist["Id"].str()));
     let id = Uuid::parse_str(movies).unwrap();
     let dashed = id.hyphenated().to_string().to_uppercase();
     let stored = policy(json!({"EnableAllFolders": false, "EnabledFolders": [dashed]}));

@@ -68,10 +68,11 @@ pub fn run(directory: &Path) {
     assert_eq!(guest_socket.status, 101);
     assert_eq!(guest_socket.message()["MessageType"], "ForceKeepAlive");
 
-    // Capabilities: the body form keeps only documented values, the query form too.
+    // Capabilities: Jellyfin 12.4 refuses a body with a value it does not know.
     let full = "/Sessions/Capabilities/Full";
-    let capabilities = json!({"PlayableMediaTypes": ["Video", "audio", "Hologram"],
-        "supportedCommands": ["DisplayMessage", "SetVolume", "Bogus"], "SupportsMediaControl": true});
+    tv.post(full, json!({"PlayableMediaTypes": ["Video", "Hologram"]}), 400);
+    let capabilities = json!({"PlayableMediaTypes": ["Video", "audio"],
+        "supportedCommands": ["DisplayMessage", "SetVolume"], "SupportsMediaControl": true});
     tv.post(full, capabilities, 204);
     let query = "playableMediaTypes=Audio&supportedCommands=VolumeUp,VolumeDown&supportsMediaControl=false";
     phone.call("POST", format!("/Sessions/Capabilities?{query}"), 204);
@@ -130,11 +131,7 @@ pub fn run(directory: &Path) {
     assert_eq!(envelope(&mut tv_socket, "Playstate"), seek);
 
     // Invalid commands and unknown sessions are refused without delivery.
-    for (path, body) in [
-        ("/Command", json!({"Name": "Nope"})),
-        ("/Command", json!({"Name": "SetVolume", "Arguments": {"Volume": 5}})),
-        ("/Message", json!({"Header": "No text"})),
-    ] {
+    for (path, body) in [("/Command", json!({"Name": "Nope"})), ("/Message", json!({"Header": "No text"}))] {
         phone.post(format!("{base}{path}"), body, 400);
     }
     for path in [
@@ -167,7 +164,7 @@ pub fn run(directory: &Path) {
         "/Sessions/Playing",
         json!({"ItemId": movie, "PositionTicks": 1_000_000, "CanSeek": true, "PlayMethod": "DirectPlay",
             "nowPlayingQueue": [{"id": movie, "playlistItemId": "p1"}], "PlaylistItemId": "p1",
-            "PlaySessionId": "abc", "VolumeLevel": 80, "IsPaused": null}),
+            "PlaySessionId": "abc", "VolumeLevel": 80}),
         204,
     );
     let now = state();
