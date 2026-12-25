@@ -1,3 +1,5 @@
+# Compares the pinned spec with the latest Jellyfin release every day. ci.yml runs the contract
+# check on pull requests, so this one runs there only when the pin or the drift scripts change.
 name: Jellyfin spec drift
 
 on:
@@ -7,12 +9,7 @@ on:
   pull_request:
     paths:
       - 'spec/**'
-      - 'src/**'
-      - 'docs/operations.tsv'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
       - 'scripts/spec_drift*.py'
-      - 'scripts/check*.py'
       - '.github/workflows/spec-drift.yml'
 
 permissions: {}
@@ -50,12 +47,14 @@ jobs:
           curl -fsSL --retry 3 "$(jq -r .url spec/lock.json)" -o "$JFRS_CONTRACT"
           echo "$(jq -r .sha256 spec/lock.json)  $JFRS_CONTRACT" | sha256sum -c -
           "$RUNNER_TEMP/venv/bin/python" scripts/check_coverage_test.py
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build
         run: cargo build --release --locked
       - name: Compare specs and run contract check
         id: drift
         env:
           JFRS_COVERAGE: target/operations.tsv
+          JFRS_JOBS: 8
         run: |
           code=0
           python3 scripts/spec_drift.py check --python "$RUNNER_TEMP/venv/bin/python" \

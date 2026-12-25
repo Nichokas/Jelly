@@ -4,7 +4,7 @@
 //! after its highest-numbered played one, so a skipped episode is not offered again, and rows
 //! rank by that played episode's date. Rewatching adds the played episode that follows the most
 //! recently played one. Checked against a 12.4 server by `scripts/check_next_up.py`.
-use super::{Browse, Item, Page, Projection, check_legacy_user, configured_ids, filtered};
+use super::{Browse, Item, Page, Projection, configured_ids, filtered};
 use crate::{ApiError, ApiResult, App, artwork, auth::User, library::TV};
 use axum::{
     Extension, Json, Router,
@@ -172,9 +172,6 @@ async fn next_up(
     Query(options): Query<Options>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    if let Some(id) = &query.user_id {
-        check_legacy_user(&user, id)?;
-    }
     let series_id = parse_guid(&query.series_id)?;
     let parent_id = parse_guid(&query.parent_id)?;
     let resumable = options.enable_resumable.unwrap_or(true);

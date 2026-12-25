@@ -17,8 +17,8 @@ OUT = Path(__file__).resolve().parents[1] / 'benchmarks'
 OPS = {'search': 'Title\nsearch', 'detail': 'Item\ndetails',
        'playback': 'Playback\ninfo', 'range': 'First\n64 KiB'}
 LOADS = [1, 4, 8]
-SERVERS = {'Jelly': dict(color='#3b7dc4', hatch=None),
-           'Jellyfin': dict(color='#e8bc2c', hatch='////')}
+SERVERS = {'Jelly': dict(color='#D9581F', hatch=None),
+           'Jellyfin': dict(color='white', hatch='////')}
 WIDTH = .36
 mpl.rcParams.update({
     'font.family': 'serif', 'font.serif': ['STIXGeneral', 'DejaVu Serif'],
@@ -33,12 +33,6 @@ mpl.rcParams.update({
 def percentile(ms, q):
     ms = sorted(ms)
     return ms[math.ceil(q * len(ms) / 100) - 1]
-
-
-def number(value):
-    if value >= 1000:
-        return f'{value / 1000:#.3g}k'
-    return f'{value:.0f}' if value >= 100 else f'{value:#.3g}'
 
 
 def panels(rows, batches, key, spread, ylabel, limits, ticks):
@@ -68,8 +62,6 @@ def panels(rows, batches, key, spread, ylabel, limits, ticks):
                 ax.errorbar(xpos, value, [[value - low], [high - value]],
                             fmt='none', ecolor='black', elinewidth=.6, capsize=1.6,
                             capthick=.6)
-                ax.text(xpos, high * 1.22, number(value), rotation=90,
-                        ha='center', va='bottom', size=6.3)
     axes[0].set_ylabel(ylabel, size=8)
     axes[0].legend(loc='upper left', frameon=False, handlelength=1.6, handleheight=.8,
                    borderaxespad=.2, labelspacing=.25)
@@ -78,13 +70,13 @@ def panels(rows, batches, key, spread, ylabel, limits, ticks):
 
 def latency(rows, batches):
     fig = panels(rows, batches, 'p95', lambda b: percentile(b['ms'], 95),
-                 'P95 latency (ms, log)', (.1, 400), [.1, 1, 10, 100])
+                 'P95 latency (ms)', (.1, 200), [.1, 1, 10, 100])
     fig.savefig(OUT / 'latency.png')
 
 
 def throughput(rows, batches):
     fig = panels(rows, batches, 'rate', lambda b: len(b['ms']) / b['seconds'],
-                 'Requests per second (log)', (10, 80_000), [10, 100, 1_000, 10_000])
+                 'Requests per second', (10, 40_000), [10, 100, 1_000, 10_000])
     fig.savefig(OUT / 'throughput.png')
 
 

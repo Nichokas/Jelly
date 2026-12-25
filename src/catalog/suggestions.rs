@@ -79,15 +79,13 @@ pub(super) async fn list(
         }
         _ => false,
     };
-    let mut global = true;
-    if let Some(id) = first("userId").filter(|id| !id.is_empty())
-        && !unknown_user(&app, &user, id).await?
-    {
-        check_legacy_user(&user, id)?;
-        global = false;
-        if playlists::has_visible(&app, &user).await? {
-            materialize_playlist_view(&app).await?;
-        }
+    // Unlike everywhere else, a request without `userId` asks for no account's view here.
+    let named = first("userId")
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .is_some_and(|id| !id.is_nil());
+    let global = user.unknown || !named;
+    if !global && playlists::has_visible(&app, &user).await? {
+        materialize_playlist_view(&app).await?;
     }
     let mut q = Browse {
         recursive: true,
@@ -165,7 +163,7 @@ pub(super) async fn list(
     // Jellyfin sends suggestions with every field, like a detail page.
     for item in &mut *items {
         let id = item["Id"].as_str().unwrap_or_default().to_owned();
-        match super::item_detail(app.clone(), user.clone(), id).await {
+        match super::detail(State(app.clone()), Extension(user.clone()), Path(id)).await {
             Ok(Json(mut detail)) => {
                 // Lists name the playlist folder and its view apart, though both open one page.
                 detail["Type"] = item["Type"].clone();

@@ -259,30 +259,16 @@ struct Options {
     image_types: Vec<String>,
 }
 
-fn check_user(user: &User, requested: Option<&str>) -> ApiResult<()> {
-    if let Some(id) = requested
-        && uuid(id)? != user.id
-    {
-        return Err(FORBIDDEN);
-    }
-    Ok(())
-}
-
 impl FromRequestParts<App> for Options {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _: &App) -> ApiResult<Self> {
-        let user = parts
-            .extensions
-            .get::<User>()
-            .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
         let Query(pairs) =
             Query::<Vec<(String, String)>>::try_from_uri(&parts.uri).map_err(|_| BAD_REQUEST)?;
         let mut options = Self::default();
         for (key, value) in pairs {
             let values = || value.split(',').map(|s| s.trim().to_owned());
             match key.to_ascii_lowercase().as_str() {
-                "userid" => check_user(user, Some(&value))?,
                 "name" => options.name = Some(value),
                 "mediatype" => options.media_type = Some(value),
                 "ids" => options.ids.extend(values()),
@@ -337,6 +323,8 @@ async fn create(
             "Name",
         ));
     }
+    let named = body.as_ref().and_then(|Json(dto)| dto.user_id.as_deref());
+    let user = user.acting_for(&app, named).await?;
     Ok(create_playlist(app, user, query, body).await?)
 }
 
@@ -347,7 +335,6 @@ async fn create_playlist(
     body: Option<Json<Changes>>,
 ) -> ApiResult<Json<Value>> {
     let changes = body.map(|Json(dto)| dto).unwrap_or_default();
-    check_user(&user, changes.user_id.as_deref())?;
     let entries = replace(vec![], changes.ids.unwrap_or(query.ids))?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let media_type = match changes.media_type.or(query.media_type) {
@@ -651,17 +638,13 @@ pub(super) async fn mix_from_item(
     id: &str,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    let anonymous = super::anonymous(app, user, &query).await?;
-    if !anonymous {
-        check_user(user, query.user_id.as_deref())?;
-    }
     let options = Options {
         start: query.start_index,
         image_type_limit: query.image_type_limit,
         image_types: vec![query.enable_image_types],
         fields: query.fields,
         limit: query.limit,
-        enable_user_data: if anonymous {
+        enable_user_data: if user.unknown {
             Some(false)
         } else {
             query.enable_user_data

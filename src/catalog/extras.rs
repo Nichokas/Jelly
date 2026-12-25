@@ -1,6 +1,4 @@
-use super::{
-    Browse, COLUMNS, Item, Page, STREAMS, browse, check_legacy_user, collections, playlists,
-};
+use super::{Browse, COLUMNS, Item, Page, STREAMS, browse, collections, playlists};
 use crate::{ApiError, ApiResult, App, artwork, auth::User};
 use axum::{
     Extension, Json, Router,
@@ -24,16 +22,6 @@ enum Group {
 
 pub(super) fn routes() -> Router<App> {
     let mut router = Router::new().route("/Trailers", get(trailers));
-    for (path, group) in [
-        ("/Users/{userId}/Items/{id}/Intros", Group::Intros),
-        (
-            "/Users/{userId}/Items/{id}/SpecialFeatures",
-            Group::Features,
-        ),
-        ("/Users/{userId}/Items/{id}/LocalTrailers", Group::Trailers),
-    ] {
-        router = router.route(path, get(legacy_related).layer(Extension(group)));
-    }
     for (path, group) in [
         ("/Items/{id}/ThemeMedia", Group::Themes),
         ("/Items/{id}/ThemeSongs", Group::Songs),
@@ -136,17 +124,6 @@ async fn trailers(
     browse(&app, &user, query, Page::Library).await
 }
 
-async fn legacy_related(
-    State(app): State<App>,
-    Extension(user): Extension<User>,
-    group: Extension<Group>,
-    Path((user_id, id)): Path<(String, String)>,
-    query: Browse,
-) -> ApiResult<Json<Value>> {
-    check_legacy_user(&user, &user_id)?;
-    related(State(app), Extension(user), group, Path(id), query).await
-}
-
 async fn related(
     State(app): State<App>,
     Extension(user): Extension<User>,
@@ -154,13 +131,6 @@ async fn related(
     Path(id): Path<String>,
     query: Browse,
 ) -> ApiResult<Json<Value>> {
-    let anonymous = matches!(
-        group,
-        Group::Songs | Group::Videos | Group::Themes | Group::Parts
-    ) && super::anonymous(&app, &user, &query).await?;
-    if !anonymous && let Some(requested) = &query.user_id {
-        check_legacy_user(&user, requested)?;
-    }
     let id = id.replace('-', "").to_ascii_lowercase();
     let mut owners = vec![id.clone()];
     let parents: Option<(String, Option<String>)> =
@@ -218,7 +188,7 @@ async fn related(
     for item in &mut items {
         super::dto::project(item, "*");
     }
-    if anonymous {
+    if user.unknown {
         for item in &mut items {
             super::strip_user_fields(item);
         }

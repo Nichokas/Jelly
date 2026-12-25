@@ -1,0 +1,13 @@
+# Radarr, Emby / Jellyfin connection
+# Source: github.com/Radarr/Radarr 99c855c, src/NzbDrone.Core/Notifications/MediaBrowser/MediaBrowserProxy.cs
+
+# The owner creates an API key for this service in the dashboard
+# Jellyfin lists the key, Jelly shows it once in a header. The owner pastes what works.
+POST /Auth/Keys?app=Radarr  headers={'Authorization': 'MediaBrowser Client="Fuzz", Device="Loopback", DeviceId="fuzz-viewer", Version="1.0", Token="{token}"'}  save={"shown": "header X-Emby-Token"}
+GET /Auth/Keys  headers={'Authorization': 'MediaBrowser Client="Fuzz", Device="Loopback", DeviceId="fuzz-viewer", Version="1.0", Token="{token}"'}  save={"key": "Items.-1.AccessToken"}
+headers={'Accept': None, 'User-Agent': 'Radarr/4.0.16 (alpine 3.22)', 'X-MediaBrowser-Token': '@{saved|shown or saved|key}', 'Authorization': 'MediaBrowser Token="@{saved|shown or saved|key}"'}
+GET /System/Configuration
+POST /Notifications/Admin  body={"Name": "Test", "Description": "Success", "ImageUrl": "https://raw.github.com/Radarr/Radarr/develop/Logo/64.png"}
+GET /Items?recursive=true&includeItemTypes=Movie&fields=Path%2CProviderIds&years=2024
+GET /Items?recursive=true&includeItemTypes=Movie&fields=Path%2CProviderIds&years=0
+POST /Library/Media/Updated  body={"Updates": [{"Path": "@{media}/movies/Alpha River (2024)", "UpdateType": "Created"}]}

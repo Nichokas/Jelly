@@ -1,6 +1,4 @@
-use super::{
-    Browse, Item, Page, anonymous, browse, contains, no_items, playlists, strip_user_fields,
-};
+use super::{Browse, Item, Page, browse, contains, no_items, playlists, strip_user_fields};
 use crate::{ApiError, ApiResult, App, auth::User, library::MUSIC};
 use axum::{
     Extension, Json, Router,
@@ -834,11 +832,10 @@ async fn named(
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     Path(name): Path<String>,
-    query: Browse,
 ) -> ApiResult<Json<Value>> {
     let (id, _) = lookup(&app, &user, &name, kind, true).await?;
     let Json(mut item) = detail(&app, &user, &id, true).await?.ok_or(NOT_FOUND)?;
-    if anonymous(&app, &user, &query).await? {
+    if user.unknown {
         strip_user_fields(&mut item);
         item.as_object_mut().unwrap().remove("RecursiveItemCount");
     }

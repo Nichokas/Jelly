@@ -70,6 +70,19 @@ The trial runs in this order.
 
 The trial needs `--yes-stop-original`. Without that flag, `jellyup` stops nothing. If systemctl or docker needs root, add `--sudo` to run them through `sudo -n`. Run `jellyup` itself as a normal user.
 
+### Run a Docker trial in a container
+
+Pass `--in-container` to try Jelly in place of a Docker container without installing service files. Run it without `--sudo` under an account that can access `/var/run/docker.sock`.
+
+```bash
+cargo build --release --locked
+scripts/jellyup trial --instance docker:jellyfin --in-container \
+	--jelly "${CARGO_TARGET_DIR:-target}/release/jelly" --state ~/jelly-trial \
+	--yes-stop-original
+```
+
+`jellyup` inspects the original container, defaults `--import-from` to `JELLYFIN_DATA_DIR` and `JELLYFIN_CONFIG_DIR`, and reads `JELLYFIN_WEB_DIR` and `TZ`. It detects the common parent of bind-mounted media directories inside the container, or uses `--media` when passed. It refuses to start if another container is already named `jelly`. Both imports run inside the original's image with `--network none`. Jelly then runs in that image as container `jelly`. It keeps the original's volumes read-only, its networks, its container name and aliases, and its published `8096/tcp` ports or `host` network mode. Health checks poll the container's published port instead of `--bind`. Environment variables named `JFRS_*` or `JELLY_*` are forwarded without exposing values on the command line.
+
 ## What ends a trial early
 
 Each event below stops Jelly and starts the original.
@@ -104,7 +117,7 @@ Ctrl-C, `SIGTERM`, and `SIGHUP` end the trial normally and restore the original.
 }
 ```
 
-`jelly_reports` lists the names of new Jelly report files. Read those files in `<state>/reports` for the details.
+`jelly_reports` lists the names of new Jelly report files. Read those files in `<state>/reports` for the details. In a container trial (`--in-container` or `install --container`), Jelly runs as root inside the container, so those report files belong to root with mode `0600` and need `sudo` to read.
 
 ## Recover after a killed trial
 
@@ -118,41 +131,63 @@ The next `jellyup trial` with the same `--state` also restores the original befo
 
 ## Limits
 
-- Without `--import-from`, Jelly has none of Jellyfin's users, watch history or settings. Clients must sign in again with the `JFRS_USER` account.
-- Jelly does not watch folders. New files appear after a library scan, every 12 hours by default. Change it under Dashboard → Scheduled Tasks.
-- New titles get artwork and descriptions only with a [TMDb token](guide.md#identify-movies-and-series-with-tmdb).
-- `--bind` must be a loopback address. A Docker Jellyfin that publishes `0.0.0.0:8096` is reachable from other machines. During the trial, only this machine can reach Jelly.
-- `jellyup` cannot trial a Jellyfin that runs outside systemd and Docker, such as one started from a shell.
+- Without `--import-from`, a manual `jellyup trial` starts with no Jellyfin users, history, or settings. Packaged installs, container installs, and `trial --in-container` configure import automatically.
+- Jelly does not watch folders. New files appear after a library scan, every 12 hours by default. Change that schedule in Dashboard under Scheduled Tasks.
+- Without `JFRS_TMDB_TOKEN` and `JFRS_TMDB_AUTO=1`, new titles get artwork and descriptions only from local NFO and image files. See [Identify movies and series with TMDb](guide.md#identify-movies-and-series-with-tmdb).
+- Without `--in-container`, `trial` requires `--bind` to be a loopback address, so only this host can reach Jelly directly. With `trial --in-container` or `install --container`, Jelly joins the original's networks with its container-name alias and published ports. It binds `0.0.0.0:8096` inside the container, so it is reachable from the same places as the replaced container.
+- `jellyup` cannot trial a `process:<pid>` instance outside systemd and Docker. It also refuses Docker containers started with `--rm`, network mode `none` or `container:...`, and bridged containers without a fixed host port on `8096/tcp`.
 - A restore can fail. The marker stays in place for a retry. Correct the service problem and run `jellyup restore` with the same state directory.
 
-## Keep Jelly running
+## Install Jelly in place of Jellyfin
 
-The files in [scripts/systemd](../scripts/systemd) run a trial without an end as a service. Jelly runs under its own account. That account may stop and start `jellyfin.service` and has no other rights. After a failure Jellyfin serves again, and Jelly waits until you start the service or the machine reboots. To rehearse that, kill the Jelly process and check that Jellyfin answers.
+`scripts/jellyup install` configures [`scripts/systemd`](../scripts/systemd) as `jelly.service` so Jelly keeps running across reboots while returning Jellyfin if Jelly fails. Run `install` as root with `--yes-replace-jellyfin`.
 
-Edit both media paths in `jelly.service` first. Then install the files as root.
+`install` checks every requirement first, changes nothing in Jellyfin if it refuses, and never overwrites an existing `/etc/systemd/system/jelly.service`. To update Jelly later, replace `/opt/jelly/jelly` and run `sudo systemctl restart jelly`. To go back to Jellyfin, run `sudo systemctl disable --now jelly`.
+
+Both unit files set `JFRS_TRANSCODE=1` and store state in `/var/lib/jelly` with mode `0700`. They read optional variables such as `JFRS_TMDB_TOKEN` from `/etc/jelly/env`. Keep that file readable only by root. Both units wait for the original in `ExecStartPre` and restore Jellyfin in `ExecStopPost` with `jellyup restore --state /var/lib/jelly`. Check `journalctl -u jelly` for import summaries and exit reasons.
+
+### Packaged Jellyfin
+
+Build `target/release/jelly` first. You need a running `jellyfin.service`, `/var/lib/jellyfin/data/jellyfin.db`, and `/etc/jellyfin/system.xml`.
 
 ```bash
-useradd --system --home-dir /var/lib/jelly --shell /usr/sbin/nologin --user-group jelly
-install -D -m 755 target/release/jelly /opt/jelly/jelly
-install -D -m 755 scripts/jellyup /opt/jelly/jellyup
-install -m 644 scripts/systemd/49-jelly.rules /etc/polkit-1/rules.d/
-install -D -m 644 scripts/systemd/jellyfin-hold.conf /etc/systemd/system/jellyfin.service.d/90-jelly.conf
-install -m 644 scripts/systemd/jelly.service /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now jelly
+cargo build --release --locked
+sudo scripts/jellyup install --media /path/to/media --yes-replace-jellyfin
 ```
 
-`systemctl disable --now jelly` returns to Jellyfin. `journalctl -u jelly` shows what the import copied and why a trial ended.
+`--media` must name an existing absolute folder using only `[A-Za-z0-9_./-]`. Media under `/home`, `/root`, or `/run/user` works because `install` changes `ProtectHome=yes` to `ProtectHome=read-only` in `jelly.service`. `install` refuses media under `/tmp` or `/var/tmp` because `PrivateTmp=yes` hides host `/tmp`. It also refuses any folder that contains `/var/lib/jelly`.
+
+`install` creates the `jelly` system account with home `/var/lib/jelly` and shell `/usr/sbin/nologin`. The unit adds supplementary group `adm` so Jelly can read Jellyfin's data directory. `install` tests that `jelly` can read and enter `--media`, then copies `jelly` and `jellyup` to `/opt/jelly/`. Next, it installs [49-jelly.rules](../scripts/systemd/49-jelly.rules) so `jelly` can start and stop only `jellyfin.service`. It adds [jellyfin-hold.conf](../scripts/systemd/jellyfin-hold.conf) with `ConditionPathExists=!/run/jelly/active` to hold upgrades back while Jelly runs. Finally, it writes `/etc/systemd/system/jelly.service` from [jelly.service](../scripts/systemd/jelly.service) with `JFRS_WEB=/usr/share/jellyfin/web` and enables the unit. At boot, `jelly.service` omits `After=jellyfin.service` and polls `http://127.0.0.1:8096/System/Ping` before starting the trial with `--import-from /var/lib/jellyfin /etc/jellyfin` and `--hold /run/jelly/active`.
+
+### Docker Jellyfin
+
+You need a running Jellyfin container and no existing container named `jelly`.
+
+```bash
+sudo scripts/jellyup install --container jellyfin --yes-replace-jellyfin
+```
+
+Inside the container, media libraries must share one parent folder above `/`, such as `/data` for `/data/movies` and `/data/shows`. Otherwise, pass `--media` with that container path. Use only `[A-Za-z0-9_./-]` in that path. The container must publish `8096/tcp` on a fixed host port or use `host` network mode. Its image must define `JELLYFIN_DATA_DIR`, `JELLYFIN_CONFIG_DIR`, and `JELLYFIN_WEB_DIR`.
+
+If `target/release/jelly` is missing, `install` compiles Jelly in a `rust:1-bookworm` container into `target/docker/release/jelly`, so the host needs no Rust toolchain. Before touching systemd, `install` runs `ldd` inside the original container's image with `--network none` to check shared libraries. If a prebuilt binary fails `ldd`, remove it and rerun `install`.
+
+`install` creates the system account `jelly`, copies `jelly` and `jellyup` into `/opt/jelly/`, and enables [jelly-docker.service](../scripts/systemd/jelly-docker.service). That unit puts `jelly` in the `docker` group to access `/var/run/docker.sock`. **The `docker` group grants effective control of the machine.**
+
+On start, `ExecStartPre` runs `docker start` on the original container and calls `jellyup wait --container` for up to 120 seconds before starting the trial. Jelly runs in the original's image with `--volumes-from` read-only, `--cap-drop ALL`, `--cap-add DAC_OVERRIDE`, and `--security-opt no-new-privileges`. It joins the original's networks with the original's container name as an alias outside `bridge`, and keeps its published ports. Initial and post-stop imports run with `--network none`. Any `JFRS_*` and `JELLY_*` names in `/etc/jelly/env` are passed without values on the command line so secrets stay out of `ps`. Because Docker lacks a hold drop-in, `docker compose up` can start the original container again while Jelly holds its port.
+
+### Rehearsals
+
+Both installs ran in disposable containers with real systemd and Docker. Rehearsals verified cutover, preserved server IDs, kept existing Jellyfin sessions working, and answered a reverse proxy by container name. They also confirmed that Jellyfin returns in 5 to 7 seconds after killing Jelly, survives a reboot, and returns cleanly with `systemctl disable --now jelly`.
 
 ## Test jellyup
 
-`scripts/check_jellyup.py` runs every trial outcome against a fake `systemctl`, a fake `docker`, and a fake Jelly in a temporary directory. It does not touch real services.
+`scripts/check_jellyup.py` runs every trial outcome and `install` refusal check against a fake `systemctl`, a fake `docker`, and a fake Jelly in a temporary directory. It does not touch real services.
 
 ```bash
 python3 scripts/check_jellyup.py
 ```
 
-`scripts/check_import.py` sets up accounts, limits, history and artwork on an official Jellyfin, imports it, and compares what clients see on both servers with the same tokens and passwords.
+`scripts/check_import.py` sets up accounts, limits, history, and artwork on an official Jellyfin and imports that server into Jelly. It then compares client responses across both servers using the same tokens and passwords.
 
 ```bash
 python3 scripts/check_import.py /path/to/jellyfin "${CARGO_TARGET_DIR:-target}/release/jelly"

@@ -55,10 +55,30 @@ def run(check, directory):
         assert check.request(address, '/Users/Me', admin)['Configuration']['SubtitleMode'] == 'Always'
         viewer = check.request(address, '/Users/New', admin, data={'Name': 'reader', 'Password': password})['Id']
         reader = check.login(address, password, 'reader')
-        # The account in the path is checked like the `userId` parameter of the current route.
+        # Another account needs an administrator, whichever way it is named, before the item is looked up.
+        for path in (f'/Users/{me}/Items/{item}', f'/Items/{item}?userId={me}', f'/Users/{me}/Items', f'/UserViews?userId={me}',
+                     f'/Shows/NextUp?UserId={me}', f'/Items/{"f" * 32}/Similar?userId={me}'):
+            assert call(address, 'GET', path, reader) == (403, b'Error processing request.'), path
+        assert call(address, 'POST', f'/LiveStreams/Open?userId={me}', reader)[0] == 403
         status, _ = call(address, 'POST', f'/Users/{me}/PlayedItems/{item}', reader)
-        assert status == 404, status
+        assert status == 403, status
         assert not check.request(address, f'/UserItems/{item}/UserData', admin)['Played']
+        # An administrator acts for the account: its history, its limits, its own missing items.
+        status, data = call(address, 'POST', f'/Users/{viewer}/PlayedItems/{item}', admin)
+        assert status == 200 and data['Played'], (status, data)
+        assert check.request(address, f'/UserItems/{item}/UserData', reader)['Played']
+        assert not check.request(address, f'/UserItems/{item}/UserData', admin)['Played']
+        assert check.request(address, f'/Items/{item}?userId={viewer}', admin)['UserData']['Played']
+        policy = check.request(address, f'/Users/{viewer}', admin)['Policy']
+        limited = dict(policy, BlockUnratedItems=['Movie'])
+        assert call(address, 'POST', f'/Users/{viewer}/Policy', admin, limited)[0] == 204
+        assert call(address, 'GET', f'/Users/{viewer}/Items/{item}', admin)[0] == 404
+        assert call(address, 'GET', f'/Items/{item}', admin)[0] == 200
+        assert call(address, 'POST', f'/Users/{viewer}/Policy', admin, policy)[0] == 204
+        # The empty GUID is the caller. An account that does not exist has nothing.
+        assert call(address, 'GET', f'/Items/{item}?userId={"0" * 32}', reader)[0] == 200
+        assert call(address, 'GET', f'/Items/{item}?userId={"f" * 32}', admin)[0] == 404
+        assert call(address, 'GET', f'/Items?userId={"f" * 32}', admin) == (404, b'Error processing request.')
         status, _ = call(address, 'POST', f'/Users/{me}/Password', reader, {'CurrentPw': password, 'NewPw': 'x'})
         assert status == 403, status
         changed = secrets.token_urlsafe()

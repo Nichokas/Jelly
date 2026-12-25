@@ -1,0 +1,158 @@
+# Jellyfin for Roku
+# Source: github.com/jellyfin/jellyfin-roku 25c1bec. baserequest.bs buildParams: keys in alphabetical order, unquoted BrightScript keys are lower case, invalid is sent as "null", arrays are dropped, lists are joined with ", "
+headers={'Accept': '*/*', 'User-Agent': 'Roku/DVP-15.1 (15.1.4.3321-46)', 'Authorization': 'MediaBrowser Client="Jellyfin Roku", Device="Living Room (4802X)", Version="3.2.0", DeviceId="roku-0001"'}
+GET /system/info/public
+GET /branding/configuration
+GET /users/public
+POST /users/authenticatebyname  headers={'Content-Type': 'application/json'}  body={"Username": "viewer", "Pw": "diff-password"}  save={"token": "AccessToken"}
+headers={'Accept': '*/*', 'User-Agent': 'Roku/DVP-15.1 (15.1.4.3321-46)', 'Authorization': 'MediaBrowser Client="Jellyfin Roku", Device="Living Room (4802X)", Version="3.2.0", UserId="@{User|viewer}", DeviceId="roku-0001", Token="@{saved|token}"'}
+GET /users/me
+GET /userviews?userid=@{User|viewer}
+GET /system/configuration/encoding
+GET /fallbackfont/fonts
+GET /displaypreferences/usersettings?client=emby&userId=@{User|viewer}
+GET /branding/splashscreen?fillheight=1080&fillwidth=1920&foregroundlayer=1&format=jpg&height=1080&tag=splash&width=1920
+
+# Home: components/home/LoadItemsTask.bs:51-757
+GET /items/latest?enableimagetypes=Primary%2C%20Backdrop%2C%20Thumb&enabletotalrecordcount=false&fields=Genres&imagetypelimit=1&limit=25&parentid=@{CollectionFolder|Movies}&userid=@{User|viewer}
+GET /items/latest?enableimagetypes=Primary%2C%20Backdrop%2C%20Thumb&enabletotalrecordcount=false&fields=Genres&imagetypelimit=1&limit=25&parentid=@{CollectionFolder|TV Shows}&userid=@{User|viewer}
+GET /items/latest?enableimagetypes=Primary%2C%20Backdrop%2C%20Thumb&enabletotalrecordcount=false&fields=Genres&imagetypelimit=1&limit=25&parentid=@{CollectionFolder|Music}&userid=@{User|viewer}
+GET /useritems/resume?enabletotalrecordcount=false&excludeitemtypes=Book&filters=IsResumable&mediatypes=Video&recursive=true&sortby=DatePlayed&sortorder=Descending
+GET /useritems/resume?enabletotalrecordcount=false&filters=IsResumable&mediatypes=Audio&recursive=true&sortby=DatePlayed&sortorder=Descending
+GET /shows/nextup?disablefirstepisode=false&enablerewatching=false&enabletotalrecordcount=false&imagetypelimit=1&limit=26&recursive=true&sortby=DatePlayed&sortorder=Descending&userid=@{User|viewer}
+GET /shows/nextup?NextUpDateCutoff=2026-01-01T00%3A00%3A00Z&disablefirstepisode=false&enablerewatching=false&enabletotalrecordcount=false&imagetypelimit=1&limit=26&recursive=true&sortby=DatePlayed&sortorder=Descending&userid=@{User|viewer}
+GET /items/?filters=IsFavorite&includeitemtypes=Movie&limit=20&recursive=true&sortby=SortName&sortorder=Ascending&userid=@{User|viewer}
+GET /items/?filters=IsFavorite&includeitemtypes=Series&limit=20&recursive=true&sortby=SortName&sortorder=Ascending&userid=@{User|viewer}
+GET /items/?filters=IsFavorite&includeitemtypes=Episode&limit=20&recursive=true&sortby=SortName&sortorder=Ascending&userid=@{User|viewer}
+GET /items/?filters=IsFavorite&includeitemtypes=Playlist&limit=20&recursive=true&sortby=SortName&sortorder=Ascending&userid=@{User|viewer}
+GET /persons?isfavorite=true&limit=20&sortby=SortName&sortorder=Ascending&userid=@{User|viewer}
+GET /artists?includeitemtypes=MusicAlbum%2CAudio&isfavorite=true&limit=20&sortby=SortName&sortorder=Ascending&userid=@{User|viewer}
+GET /items/?includeItemTypes=Playlist&nameStartsWith=%7CMy%20List%7C&parentId=@{CollectionFolder|Movies}&userid=@{User|viewer}
+
+# Library grid: components/ItemGrid/LoadItemsTask2.bs:200-360; unset studio and genre filters are sent empty
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=SortName&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=CommunityRating%2CSortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=CommunityRating%2CSortName&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=CriticRating%2CSortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=CriticRating%2CSortName&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=DateCreated%2CSortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=DateCreated%2CSortName&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=DatePlayed%2CSortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=DatePlayed%2CSortName&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=OfficialRating%2CSortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=OfficialRating%2CSortName&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=PlayCount%2CSortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=PlayCount%2CSortName&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=PremiereDate%2CSortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=PremiereDate%2CSortName&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=Runtime%2CSortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=Runtime%2CSortName&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=Random&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=Random&sortorder=Descending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&filters=IsFavorite&genreids=&includeitemtypes=Movie&isfavorite=true&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&filters=IsUnplayed&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&filters=IsPlayed&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&filters=IsResumable&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&hassubtitles=true&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&hasspecialfeature=true&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&hasthemesong=true&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&hasthemevideo=true&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&namelessthan=A&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&namelessthan=&namestartswithorgreater=z&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&namestartswith=R&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&searchterm=river&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&searchterm=%20&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=@{Genre|Drama}&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=@{Studio|Example Studios}&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&officialratings=PG&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}&years=2024
+GET /Studios?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Series&limit=60&parentid=@{CollectionFolder|TV Shows}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Genres?fields=Overview%2C%20RecursiveItemCount&genreids=&includeitemtypes=Movie&limit=60&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Artists?fields=Genres&genreids=&includeitemtypes=MusicAlbum%2CAudio&limit=60&parentid=@{CollectionFolder|Music}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Artists/AlbumArtists?fields=Genres&genreids=&includeitemtypes=MusicAlbum%2CAudio&limit=60&parentid=@{CollectionFolder|Music}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Items?enableimagetypes=Primary%2CBackdrop&genreids=&imagetypelimit=1&includeitemtypes=MusicAlbum&limit=60&parentid=@{CollectionFolder|Music}&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=&userid=@{User|viewer}
+GET /Shows/NextUp?enableimagetypes=Primary%2CBackdrop%2CBanner%2CThumb%2CLogo&fields=Overview%2C%20RecursiveItemCount&genreids=&imagetypelimit=1&includeitemtypes=nextup&limit=100&parentid=&recursive=true&sortby=SortName&sortorder=Ascending&startindex=0&studioids=
+GET /items/filters?includeitemtypes=Movie&parentid=@{CollectionFolder|Movies}&userid=@{User|viewer}
+GET /years?includeitemtypes=Movie&parentid=@{CollectionFolder|Movies}&sortby=SortName&sortorder=Ascending&userid=@{User|viewer}
+GET /items/?enableimagetypes=Primary&enabletotalrecordcount=false&fields=PrimaryImageAspectRatio%2CMediaSourceCount%2CBasicSyncInfo&genreids=@{Genre|Drama}&imagetypelimit=1&includeitemtypes=Movie&limit=6&parentid=@{CollectionFolder|Movies}&recursive=true&sortby=Random&sortorder=Ascending&userid=@{User|viewer}
+
+# Details: source/ShowScenes.bs:701-843, source/api/Items.bs:164-590
+GET /items/@{Movie|Alpha River}?userid=@{User|viewer}
+GET /items/@{Movie|The Delta Tracks}?userid=@{User|viewer}
+GET /items/@{Series|The Pilots}?userid=@{User|viewer}
+GET /items/@{Season|Season 1|The Pilots}?userid=@{User|viewer}
+GET /items/@{Episode|Pilot}?userid=@{User|viewer}
+GET /items/@{MusicArtist|Example Artist}?userid=@{User|viewer}
+GET /items/@{MusicAlbum|Example Album}?userid=@{User|viewer}
+GET /items/@{Playlist|Mixed List}?userid=@{User|viewer}
+GET /items/@{BoxSet|River Box}?userid=@{User|viewer}
+GET /Items/@{Movie|The Delta Tracks}?fields=Chapters%2CTrickplay&userid=@{User|viewer}
+GET /items/@{Series|The Pilots}?enableimagetypes=Primary%2C%20Backdrop%2C%20Thumb&enabletotalrecordcount=false&imagetypelimit=1&userid=@{User|viewer}
+GET /items/@{Audio|First Song}?UserId=@{User|viewer}&includeitemtypes=Audio&sortBy=SortName
+GET /items/@{Movie|Alpha River}/similar?limit=25&userId=@{User|viewer}
+GET /items/@{Movie|Alpha River}/localtrailers?userid=@{User|viewer}
+GET /items/@{Movie|Alpha River}/specialfeatures?userId=@{User|viewer}
+GET /items/@{Series|The Pilots}/similar?limit=25&userId=@{User|viewer}
+GET /items/@{Series|The Pilots}/localtrailers?userid=@{User|viewer}
+GET /items/@{Series|The Pilots}/specialfeatures?userId=@{User|viewer}
+GET /items/@{Movie|Alpha River}/intros?UserId=@{User|viewer}
+GET /videos/@{Movie|Stacked (2018) or Movie|Stacked|Stacked (2018)-cd1.mp4}/additionalparts
+GET /artists/@{MusicArtist|Example Artist}/similar?enableimagetypes=Primary&limit=19&userid=@{User|viewer}
+GET /shows/@{Series|The Pilots}/seasons?enableimagetypes=Primary%2C%20Backdrop%2C%20Thumb&enabletotalrecordcount=false&imagetypelimit=1&userid=@{User|viewer}
+GET /shows/@{Series|The Pilots}/seasons?enableimages=false&userid=@{User|viewer}
+GET /shows/@{Series|The Pilots}/episodes?EnableTotalRecordCount=false&SortBy=SortName&isMissing=false&seasonId=@{Season|Season 1|The Pilots}&userid=@{User|viewer}
+GET /shows/@{Series|The Pilots}/episodes?limit=2&startitemid=@{Episode|Pilot}&userid=@{User|viewer}
+GET /Shows/@{Series|The Pilots}/Episodes?Limit=101&StartItemId=@{Episode|Pilot}&UserId=@{User|viewer}&isMissing=false
+GET /shows/nextup?disablefirstepisode=false&enableresumable=true&enablerewatching=false&enabletotalrecordcount=false&imagetypelimit=1&limit=1&recursive=true&seriesid=@{Series|The Pilots}&sortby=DatePlayed&sortorder=Descending&userid=@{User|viewer}
+GET /useritems/resume?enabletotalrecordcount=false&filters=IsResumable&limit=1&parentid=@{Series|The Pilots}&recursive=true&sortby=SortName&sortorder=Ascending&userid=@{User|viewer}
+GET /items/?enabletotalrecordcount=false&filters=IsUnplayed&limit=1&parentid=@{Series|The Pilots}&recursive=true&sortby=SortName&sortorder=Ascending&userid=@{User|viewer}
+GET /items/?includeitemtypes=Movie&limit=50&personids=@{Person|Alex Doe}&recursive=true&sortby=Random&userid=@{User|viewer}
+GET /items/?includeitemtypes=Series&limit=50&personids=@{Person|Alex Doe}&recursive=true&sortby=Random&userid=@{User|viewer}
+GET /items/?includeitemtypes=Episode&limit=50&personids=@{Person|Alex Doe}&recursive=true&sortby=Random&userid=@{User|viewer}
+
+# Music and search
+GET /items/?AlbumArtistIds=@{MusicArtist|Example Artist}&Recursive=true&UserId=@{User|viewer}&includeitemtypes=MusicAlbum&sortBy=SortName
+GET /items/?ContributingArtistIds=@{MusicArtist|Example Artist}&ExcludeItemIds=@{MusicArtist|Example Artist}&Recursive=true&SortOrder=Descending&UserId=@{User|viewer}&includeitemtypes=MusicAlbum&sortBy=PremiereDate%2CProductionYear%2CSortName
+GET /items/?AlbumArtistIds=@{MusicArtist|Example Artist}&Recursive=true&UserId=@{User|viewer}&enableUserData=true&includeitemtypes=Audio&sortBy=SortName
+GET /items/?UserId=@{User|viewer}&enableUserData=true&includeitemtypes=Audio&parentId=@{MusicAlbum|Example Album}&sortBy=SortName
+GET /items/@{MusicAlbum|Example Album}/instantmix?Limit=201&UserId=@{User|viewer}
+GET /Audio/@{Audio|First Song}/lyrics
+GET /playlists/@{Playlist|Mixed List}/items
+GET /playlists/@{Playlist|Mixed List}/users/@{User|viewer}
+GET /items/?ArtistIds=@{MusicArtist|Example Artist}&CollapseBoxSetItems=false&EnableTotalRecordCount=false&ExcludeLocationTypes=Virtual&Fields=Chapters&Filters=IsNotFolder&Limit=300&MediaTypes=Audio&Recursive=true&SortBy=SortName&UserId=@{User|viewer}
+GET /items/?ArtistIds=@{MusicArtist|Example Artist}&EnableTotalRecordCount=true&Limit=0&Recursive=true&UserId=@{User|viewer}&includeitemtypes=Audio
+GET /items/?EnableTotalRecordCount=false&ImageTypeLimit=1&IncludeItemTypes=LiveTvChannel%2CMovie%2CBoxSet%2CSeries%2CEpisode%2CVideo%2CAudio%2CMusicAlbum%2CMusicArtist%2CPlaylist&Recursive=true&fields=RecursiveItemCount&limit=100&searchTerm=river&userid=@{User|viewer}
+GET /items/?EnableTotalRecordCount=false&ImageTypeLimit=1&IncludeItemTypes=LiveTvChannel%2CMovie%2CBoxSet%2CSeries%2CEpisode%2CVideo%2CAudio%2CMusicAlbum%2CMusicArtist%2CPlaylist&Recursive=true&fields=RecursiveItemCount&limit=100&searchTerm=pilot&userid=@{User|viewer}
+GET /persons?EnableTotalRecordCount=false&ImageTypeLimit=1&limit=100&searchTerm=doe&userid=@{User|viewer}
+GET /items/?EnableTotalRecordCount=false&ImageTypeLimit=1&IncludeItemTypes=LiveTvProgram&IsKids=false&IsMovie=false&IsNews=false&IsSeries=false&IsSports=false&Recursive=true&limit=100&searchTerm=river&userid=@{User|viewer}
+GET /items/@{Movie|Alpha River}/images/primary/0?maxHeight=280&maxWidth=280  headers={'Authorization': None}
+GET /items/@{Series|The Pilots}/images/Primary/0?maxHeight=280&maxWidth=280  headers={'Authorization': None}
+GET /items/@{MusicAlbum|Example Album}/images/Primary/0?maxHeight=280&maxWidth=280  headers={'Authorization': None}
+
+# Playback: source/api/Items.bs:22-75, source/utils/deviceCapabilities.bs; components/PlaystateTask.bs
+let profile={"Name": "Official Roku Client", "Id": "7f3c1b52-0d6e-5a4b-9c1e-2f6d8e4a1b90", "Identification": {"FriendlyName": "Living Room", "ModelNumber": "4802X", "SerialNumber": "string", "ModelName": "Roku Ultra", "ModelDescription": "Type: STB", "Manufacturer": "Roku"}, "FriendlyName": "Living Room", "Manufacturer": "Roku", "ModelName": "Roku Ultra", "ModelDescription": "Type: STB", "ModelNumber": "4802X", "SerialNumber": "YN00", "MaxStreamingBitrate": 120000000, "MaxStaticBitrate": 100000000, "MusicStreamingTranscodingBitrate": 192000, "DirectPlayProfiles": [{"Container": "mp4,m4v,mov", "Type": "Video", "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3,mp3"}, {"Container": "mkv,webm", "Type": "Video", "VideoCodec": "h264,hevc,vp9", "AudioCodec": "aac,ac3,eac3,mp3,flac,opus"}, {"Container": "mp3,flac,aac,m4a,wav,ogg", "Type": "Audio"}], "TranscodingProfiles": [{"Container": "aac", "Type": "Audio", "AudioCodec": "aac", "Context": "Streaming", "Protocol": "http", "MaxAudioChannels": "2"}, {"Container": "mp3", "Type": "Audio", "AudioCodec": "mp3", "Context": "Static", "Protocol": "http", "MaxAudioChannels": "2"}, {"Container": "ts", "Context": "Streaming", "Protocol": "hls", "Type": "Video", "AudioCodec": "aac,ac3,eac3", "VideoCodec": "h264", "MaxAudioChannels": "6", "MinSegments": 1, "SegmentLength": 6, "BreakOnNonKeyFrames": false}, {"Container": "mp4", "Context": "Streaming", "Protocol": "hls", "Type": "Video", "AudioCodec": "aac,ac3,eac3", "VideoCodec": "h264,hevc", "MaxAudioChannels": "6", "MinSegments": 1, "SegmentLength": 6, "BreakOnNonKeyFrames": false}], "ContainerProfiles": [], "CodecProfiles": [{"Type": "VideoAudio", "Codec": "aac", "Conditions": [{"Condition": "LessThanEqual", "Property": "AudioChannels", "Value": "2", "IsRequired": true}]}], "SubtitleProfiles": [{"Format": "vtt", "Method": "External"}, {"Format": "srt", "Method": "External"}, {"Format": "ttml", "Method": "External"}, {"Format": "sub", "Method": "External"}]}
+POST /Items/@{Movie|The Delta Tracks}/PlaybackInfo?AutoOpenLiveStream=true&IsPlayback=true&MaxStaticBitrate=140000000&MaxStreamingBitrate=140000000&StartTimeTicks=0&UserId=@{User|viewer}&audiostreamindex=1&mediasourceid=@{Movie|The Delta Tracks}&subtitlestreamindex=4  body={"AlwaysBurnInSubtitleWhenTranscoding": true, "DeviceProfile": "$profile"}  save={"ps": "PlaySessionId", "hls": "MediaSources.0.TranscodingUrl"}
+POST /Items/@{Movie|Alpha River}/PlaybackInfo?AutoOpenLiveStream=true&IsPlayback=true&MaxStaticBitrate=140000000&MaxStreamingBitrate=140000000&StartTimeTicks=0&UserId=@{User|viewer}&audiostreamindex=1&mediasourceid=@{Movie|Alpha River}&subtitlestreamindex=0  body={"AlwaysBurnInSubtitleWhenTranscoding": true, "DeviceProfile": "$profile"}
+POST /Items/@{Episode|Pilot}/PlaybackInfo?AutoOpenLiveStream=true&IsPlayback=true&MaxStaticBitrate=140000000&MaxStreamingBitrate=140000000&StartTimeTicks=0&UserId=@{User|viewer}&audiostreamindex=1  body={"AlwaysBurnInSubtitleWhenTranscoding": true, "DeviceProfile": "$profile"}
+POST /Items/@{Movie|Old Codec}/PlaybackInfo?AutoOpenLiveStream=true&IsPlayback=true&MaxStaticBitrate=140000000&MaxStreamingBitrate=140000000&StartTimeTicks=0&UserId=@{User|viewer}  body={"AlwaysBurnInSubtitleWhenTranscoding": true, "DeviceProfile": "$profile"}
+POST /Items/@{Audio|First Song}/PlaybackInfo?AutoOpenLiveStream=true&IsPlayback=true&MaxStaticBitrate=140000000&MaxStreamingBitrate=140000000&StartTimeTicks=0&UserId=@{User|viewer}  body={"AlwaysBurnInSubtitleWhenTranscoding": true, "DeviceProfile": "$profile"}
+GET /Items/@{Movie|The Delta Tracks}/PlaybackInfo?AutoOpenLiveStream=true&IsPlayback=true&MaxStreamingBitrate=140000000&StartTimeTicks=0&UserId=@{User|viewer}
+GET /Videos/@{Movie|The Delta Tracks}/stream?AudioStreamIndex=1&Container=mkv&MediaSourceId=@{Movie|The Delta Tracks}&PlaySessionId=@{saved|ps}&Static=true
+GET /mediasegments/@{Episode|Pilot}
+POST /Sessions/Playing  body={"ItemId": "@{Movie|The Delta Tracks}", "PlaySessionId": "@{saved|ps}", "PositionTicks": 0, "IsPaused": false}
+POST /Sessions/Playing/Progress  body={"ItemId": "@{Movie|The Delta Tracks}", "PlaySessionId": "@{saved|ps}", "PositionTicks": 15000000, "IsPaused": false}
+POST /Sessions/Playing/Stopped  body={"ItemId": "@{Movie|The Delta Tracks}", "PlaySessionId": "@{saved|ps}", "PositionTicks": 20000000, "IsPaused": false}
+POST /userfavoriteitems/@{Movie|Alpha River}?userid=@{User|viewer}
+DELETE /userfavoriteitems/@{Movie|Alpha River}?userid=@{User|viewer}
+POST /userplayeditems/@{Movie|Alpha River}?DatePlayed=2026-12-24T12%3A00%3A00Z&PlaybackPositionTicks=0&userid=@{User|viewer}
+DELETE /userplayeditems/@{Movie|Alpha River}?userid=@{User|viewer}
+POST /userfavoriteitems/@{Episode|Pilot}?userid=@{User|viewer}
+DELETE /userfavoriteitems/@{Episode|Pilot}?userid=@{User|viewer}
+POST /userplayeditems/@{Episode|Pilot}?DatePlayed=2026-12-24T12%3A00%3A00Z&PlaybackPositionTicks=0&userid=@{User|viewer}
+DELETE /userplayeditems/@{Episode|Pilot}?userid=@{User|viewer}
+POST /playlists  headers={'Content-Type': 'application/json'}  body={"ids": ["@{Movie|Alpha River}"], "ispublic": false, "mediatype": "Unknown", "name": "|My List|", "userid": "@{User|viewer}", "users": [{"canedit": true, "userid": "@{User|viewer}"}]}  save={"pl": "Id"}
+POST /playlists/@{saved|pl}/items?ids=@{Movie|The Delta Tracks}&userid=@{User|viewer}
+GET /playlists/@{saved|pl}/items  save={"entry": "Items.0.PlaylistItemId"}
+DELETE /playlists/@{saved|pl}/items?entryids=@{saved|entry}
+DELETE /items/?ids=@{saved|pl}

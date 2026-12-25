@@ -52,7 +52,7 @@ def run(check, directory):
 
         for path in ('/Years', '/Years/2004'):
             check.request(address, path, status=401)
-            get(path + '?userId=' + uuid4().hex, status=404)
+            get(path + '?userId=' + uuid4().hex, status=403)
         get('/Years/unknown', status=400)
         get('/Years/1999', status=404)
 

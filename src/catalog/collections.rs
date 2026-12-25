@@ -43,7 +43,6 @@ struct Params {
     name: Option<String>,
     ids: Vec<String>,
     is_locked: bool,
-    user_id: Option<String>,
     start: i32,
     limit: Option<i32>,
     fields: Vec<String>,
@@ -62,7 +61,6 @@ impl Params {
                     }
                 }
                 "islocked" => params.is_locked = value.parse().map_err(|_| BAD_REQUEST)?,
-                "userid" => params.user_id = Some(uuid(&value)?),
                 "fields" => params.fields.push(value),
                 "startindex" => params.start = number(&value)?,
                 "limit" => params.limit = Some(number(&value)?),
@@ -330,8 +328,6 @@ enum Scope<'a> {
 async fn memberships(
     db: &mut SqliteConnection,
     user: &User,
-    user_id: &str,
-    target_hidden: Option<&std::sync::Arc<str>>,
     scope: Scope<'_>,
 ) -> ApiResult<Vec<Membership>> {
     let mut sql = sqlx::QueryBuilder::new(
@@ -345,7 +341,7 @@ async fn memberships(
          LEFT JOIN metadata m ON m.owner=e.id
          LEFT JOIN progress p ON p.item_id=e.id AND p.user_id=",
     );
-    sql.push_bind(user_id).push(" WHERE c.id IN (");
+    sql.push_bind(&user.id).push(" WHERE c.id IN (");
     match scope {
         Scope::Containing(id) => {
             sql.push("SELECT collection_id FROM collection_items WHERE entry_id=")
@@ -359,10 +355,10 @@ async fn memberships(
     }
     sql.push(")");
     crate::access::restrict(&mut sql, user.hidden(), "e.id");
-    crate::access::restrict(&mut sql, target_hidden, "e.id");
+    crate::access::restrict(&mut sql, user.hidden(), "e.id");
     sql.push(") SELECT id,name,created,total,played,min(premiere) premiere,
         EXISTS(SELECT 1 FROM entity_favorites WHERE user_id=")
-        .push_bind(user_id)
+        .push_bind(&user.id)
         .push(" AND entity_id=visible.id) favorite,
         json_group_array(DISTINCT rating) FILTER (WHERE rating<>'') ratings,
         -- MetadataService.UpdatePremiereDate: a premiere decides the year, else every member's year.
@@ -394,7 +390,7 @@ pub(super) async fn attach(
         return Ok(());
     }
     let page = Scope::Page(json!(ids).to_string());
-    let mut sets: std::collections::HashMap<_, _> = memberships(db, user, &user.id, None, page)
+    let mut sets: std::collections::HashMap<_, _> = memberships(db, user, page)
         .await?
         .into_iter()
         .map(|row| (row.id.clone(), row))
@@ -415,36 +411,13 @@ async fn containing(
 ) -> crate::Reply<Json<Value>> {
     let params = Params::parse(pairs)?;
     let id = uuid(&id).map_err(|_| NOT_FOUND)?;
-    let user_id = params.user_id.as_deref().unwrap_or(&user.id);
     let empty = || Json(json!({"Items":[],"TotalRecordCount":0,"StartIndex":params.start}));
-    let mut target_hidden = None;
-    if user_id != user.id {
-        if !user.is_admin(&app) {
-            return Err(crate::exception(StatusCode::FORBIDDEN));
-        }
-        let limits: crate::access::Limits = sqlx::query_as(
-            "SELECT all_folders,enabled_folders,max_parental_rating,max_parental_sub_rating,
-                block_unrated_items,blocked_tags,allowed_tags FROM users WHERE id=?",
-        )
-        .bind(user_id)
-        .fetch_optional(&app.db)
-        .await
-        .map_err(ApiError::from)?
-        .ok_or(ApiError(StatusCode::UNAUTHORIZED))?;
-        if !limits.folder(FOLDER) {
-            return Ok(empty());
-        }
-        target_hidden = limits.document(&app.db).await.map_err(ApiError::from)?;
-        crate::access::check(&app.db, target_hidden.as_ref(), &id).await?;
-    }
     if !user.sees_folder(FOLDER) {
         return Ok(empty());
     }
     let mut rows = memberships(
         &mut *app.db.acquire().await.map_err(ApiError::from)?,
         &user,
-        user_id,
-        target_hidden.as_ref(),
         Scope::Containing(&id),
     )
     .await?;
