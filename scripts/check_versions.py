@@ -1,6 +1,8 @@
 """Merge two local cuts, select the alternate file, then split without deleting media."""
 
 import secrets
+import shutil
+import sqlite3
 import subprocess
 from uuid import UUID, uuid4
 
@@ -87,3 +89,36 @@ def run(check, directory):
         assert get(f'/Items/{cut}/PlaybackInfo')['MediaSources'][0]['DefaultSubtitleStreamIndex'] == -1
         get('/Videos/' + uuid4().hex + '/AlternateSources', method='DELETE', status=404)
     print('PASS: movie versions, source selection, persistence and splitting')
+
+    cuts = media / 'Cuts (2001)'
+    cuts.mkdir()
+    for label in ('1080p', '720p'):
+        shutil.copy(original, cuts / f'Cuts (2001) - {label}.mp4')
+    subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=d=1:s=64x36:r=5', '-f', 'lavfi',
+                    '-i', 'sine=d=1', '-c:v', 'libvpx-vp9', '-c:a', 'libopus', str(media / 'Clip.mkv')], check=True)
+    shutil.copy(original, media / 'Wrong name.avi')
+    web = {'DeviceProfile': {'DirectPlayProfiles': [{'Type': 'Video', 'Container': 'webm'}]}}
+
+    def formats():
+        rows = {row['Name'].partition(' (')[0]: row for row in get(movies)['Items']}
+        # Clients show these names when they offer a version.
+        for source in (rows['Cuts'], get(f"/Items/{rows['Cuts']['Id']}/PlaybackInfo")):
+            assert {row['Name'] for row in source['MediaSources']} == {'1080p', '720p'}, source
+        # A browser plays Matroska with WebM codecs as WebM.
+        assert rows['Clip']['Container'] == 'mkv,webm' and rows['Clip']['MediaSources'][0]['Container'] == 'mkv'
+        source, = get(f"/Items/{rows['Clip']['Id']}/PlaybackInfo", data=web)['MediaSources']
+        assert source['SupportsDirectPlay'] and source['Container'] == 'webm', source
+        return rows['Wrong name']['Container']
+
+    with check.server(directory, password, settings=settings) as (address, _):
+        token = check.login(address, password)
+        halves = [row['Id'] for row in get(movies + ',Path')['Items'] if 'Cuts' in row['Path']]
+        get(merge + ','.join(halves), method='POST', status=204)
+        assert formats() == 'mov,mp4,m4a,3gp,3g2,mj2'
+    with sqlite3.connect(directory / 'test.db') as database:
+        database.execute('ALTER TABLE items DROP COLUMN format')
+    with check.server(directory, password, settings=settings) as (address, _):
+        token = check.login(address, password)
+        # A library from before keeps the extension of a wrong name until the file changes.
+        assert formats() == 'avi'
+    print('PASS: version names and the real format of a file')

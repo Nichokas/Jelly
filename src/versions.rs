@@ -8,7 +8,10 @@ use axum::{
     routing::{delete, post},
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 use uuid::Uuid;
 
 const MAIN_MOVIE: &str = "SELECT coalesce(v.main,e.id) FROM entries e
@@ -136,6 +139,75 @@ pub async fn alternates(app: &App, main: &str) -> ApiResult<Vec<String>> {
     )
 }
 
+const DELIMITERS: [char; 4] = [' ', '-', '_', '.'];
+
+/// Names each version by what its file name adds to the others, such as `1080p`.
+pub fn label(sources: &mut [Value]) {
+    if sources.len() < 2 {
+        return;
+    }
+    let paths: Vec<PathBuf> = sources
+        .iter()
+        .map(|source| source["Path"].as_str().unwrap_or_default().into())
+        .collect();
+    let names: Vec<Vec<char>> = paths
+        .iter()
+        .map(|path| path.file_stem().unwrap_or_default().to_string_lossy())
+        .map(|stem| stem.chars().collect())
+        .collect();
+    let shared = shared_prefix(&names);
+    // Versions in one folder may also differ from the folder's name alone.
+    let folder = paths[0].parent().and_then(|folder| {
+        let together = paths.iter().all(|path| path.parent() == Some(folder));
+        let name = folder.file_name()?.to_string_lossy();
+        together.then(|| name.chars().collect::<Vec<_>>())
+    });
+    let after = |name: &[char], length: usize| {
+        let rest: String = name[length..].iter().collect();
+        let rest = rest.trim_start_matches(DELIMITERS);
+        (!rest.trim().is_empty()).then(|| rest.to_owned())
+    };
+    for (source, name) in sources.iter_mut().zip(&names) {
+        let label = after(name, shared).or_else(|| {
+            let folder = folder.as_ref()?;
+            let starts = folder.len() < name.len()
+                && folder.iter().zip(name).all(|(a, b)| same_letter(*a, *b));
+            starts.then(|| after(name, folder.len()))?
+        });
+        if let Some(label) = label {
+            source["Name"] = json!(label);
+        }
+    }
+}
+
+fn same_letter(a: char, b: char) -> bool {
+    a.to_uppercase().eq(b.to_uppercase())
+}
+
+/// How many characters all names share, up to the last delimiter so that no word is cut.
+fn shared_prefix(names: &[Vec<char>]) -> usize {
+    let first = &names[0];
+    let everywhere = |at: usize, matches: &dyn Fn(char) -> bool| {
+        names
+            .iter()
+            .all(|name| name.get(at).is_some_and(|c| matches(*c)))
+    };
+    let shared = (0..first.len())
+        .take_while(|&at| everywhere(at, &|c| same_letter(c, first[at])))
+        .count();
+    if names.iter().any(|name| name.len() == shared) {
+        return shared;
+    }
+    let digit = |c: char| c.is_ascii_digit();
+    let decimal_point = |at: usize| {
+        at > 0 && first[at] == '.' && digit(first[at - 1]) && everywhere(at + 1, &digit)
+    };
+    let last = |wanted: &dyn Fn(usize) -> bool| (0..shared).rev().find(|&at| wanted(at));
+    last(&|at| DELIMITERS[1..].contains(&first[at]) && !decimal_point(at))
+        .or_else(|| last(&|at| first[at] == ' '))
+        .map_or(0, |at| at + 1)
+}
+
 pub async fn attach(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()> {
     let ids: Vec<_> = items
         .iter()
@@ -165,7 +237,44 @@ pub async fn attach(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()
             for id in ids {
                 sources.push(catalog::find(app, user, id).await?.source(app)?);
             }
+            label(sources);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(paths: &[&str]) -> Vec<String> {
+        let mut sources: Vec<Value> = paths
+            .iter()
+            .map(|path| json!({"Path":path, "Name":"whole"}))
+            .collect();
+        label(&mut sources);
+        let name = |source: &Value| source["Name"].as_str().unwrap().to_owned();
+        sources.iter().map(name).collect()
+    }
+
+    #[test]
+    fn versions_are_named_by_what_differs() {
+        let cases: [(&[&str], &[&str]); 6] = [
+            (&["F/F.mkv"], &["whole"]),
+            (&["F/F - 1080p.mkv", "F/f - 720p.mkv"], &["1080p", "720p"]),
+            (&["F/F.mkv", "F/F [Remux].mkv"], &["whole", "[Remux]"]),
+            (
+                &["F/F Greyscale.mkv", "F/F Greyish.mkv"],
+                &["Greyscale", "Greyish"],
+            ),
+            (&["F/F - 2.35.mkv", "F/F - 2.40.mkv"], &["2.35", "2.40"]),
+            (
+                &["F/F (2020).mkv", "F/F (2020) - 4K.mkv"],
+                &["(2020)", "4K"],
+            ),
+        ];
+        for (paths, expected) in cases {
+            assert_eq!(labels(paths), expected, "{paths:?}");
+        }
+    }
 }
