@@ -24,7 +24,7 @@ jobs:
     parameters:
       template: sarif-json
       reportDir: /zap/wrk
-      reportFile: zap.sarif
+      reportFile: zap.sarif.json
   - type: exitStatus
     parameters:
       errorLevel: High
