@@ -285,6 +285,16 @@ def check_container():
                            {'kind': 'docker', 'name': 'jf', 'container': 'jelly'})
         assert jellyup.restore(Path(folder)) and calls == [['start', 'jf']], calls
         assert not jellyup.marker_path(Path(folder)).exists()
+    # Relative folders become absolute only on the host. A container reads its own paths.
+    seen = []
+    jellyup.trial = jellyup.beside = lambda args: seen.append(args.import_from) or 0
+    with tempfile.TemporaryDirectory() as folder:
+        for argv in (['trial', '--instance', 'docker:jf', '--jelly', 'j', '--yes-stop-original', '--in-container'],
+                     ['beside', '--jelly', 'j', '--container', 'jf'], ['beside', '--jelly', 'j']):
+            sys.argv = ['jellyup', *argv, '--state', folder, '--import-from', 'data', 'config']
+            jellyup.main()
+    here = os.getcwd()
+    assert seen == [['data', 'config'], ['data', 'config'], [f'{here}/data', f'{here}/config']], seen
     refused('single folder', mounts=['/movies', '/shows'])
     refused('single folder', mounts=[])
     refused('does not publish', ports={})
