@@ -30,11 +30,11 @@ pub fn run(directory: &Path) {
     let owner_id = me["Id"].str();
     owner.call("POST", format!("/UserFavoriteItems/{track}"), 200);
     server.anonymous().post("/Playlists", json!({"Name": "Denied"}), 401);
-    owner.post("/Playlists", json!({"Name": "Invalid", "Ids": [track, missing]}), 404);
     let count = |client: &Client, query: &str| client.get(format!("{CATALOG}{query}"))["TotalRecordCount"].int();
     assert_eq!(count(&owner, ""), 0);
-    let request =
-        json!({"Name": "Private", "Ids": [track, film, dashed(track)], "UserId": dashed(owner_id), "IsPublic": false});
+    // Jellyfin 12.4 skips ids it does not know.
+    let request = json!({"Name": "Private", "Ids": [track, missing, film, dashed(track)],
+        "UserId": dashed(owner_id), "IsPublic": false});
     let created = owner.post("/Playlists", request, 200).json();
     let playlist = created["Id"].str();
     let path = format!("/Playlists/{playlist}");
@@ -93,10 +93,11 @@ pub fn run(directory: &Path) {
     owner.call("DELETE", format!("{items}?entryIds={},{}", order[1].1, order[2].1), 204);
     let kept = [last.clone(), first.clone(), middle.clone()];
     assert_eq!(entries(&owner), kept);
-    owner.call("POST", format!("{items}?ids={film},{missing}"), 404);
-    owner.call("DELETE", format!("{items}?entryIds={},{missing}", last.1), 404);
-    owner.call("POST", format!("{items}/{}/Move/9", first.1), 400);
-    assert_eq!(entries(&owner), kept);
+    // Jellyfin 12.4 skips the ids it does not know.
+    owner.call("POST", format!("{items}?ids={missing}"), 204);
+    owner.call("DELETE", format!("{items}?entryIds={missing}"), 204);
+    owner.call("POST", format!("{items}/{}/Move/9", first.1), 204);
+    assert_eq!(entries(&owner), [last.clone(), middle.clone(), first.clone()]);
     owner.post(&path, json!({"Name": "Renamed", "Ids": [film, track, track], "Users": null, "IsPublic": null}), 204);
     let kept = [middle.clone(), last.clone(), first.clone()];
     assert_eq!(entries(&owner), kept);
@@ -146,17 +147,25 @@ pub fn run(directory: &Path) {
     guest.post(&path, json!({"Name": "Denied"}), 403);
 
     owner.post(&member, json!({"CanEdit": true}), 204);
-    owner.post(&member, json!({"CanEdit": null}), 204);
     assert_eq!(guest.get(&member)["CanEdit"], true);
+    // Jellyfin 12.4 reads a missing permission as no permission.
+    owner.post(&member, json!({"CanEdit": null}), 204);
+    assert_eq!(guest.get(&member)["CanEdit"], false);
+    owner.post(&member, json!({"CanEdit": true}), 204);
+    // Unlike in Jellyfin 12.4, only the owner decides who sees a playlist.
     guest.post(&path, json!({"IsPublic": true}), 403);
     guest.post(&path, json!({"Users": []}), 403);
+    // Clients send the visibility along with a new name.
+    guest.post(&path, json!({"Name": "Renamed by guest", "IsPublic": false}), 204);
+    assert_eq!(owner.get(&detail)["Name"], "Renamed by guest");
     guest.call("DELETE", &detail, 403);
     guest.call("POST", format!("{items}?ids={film}"), 204);
     let saved = entries(&guest);
     let (added, before) = saved.split_last().unwrap();
     assert!(before == kept && added.0 == film, "{saved:?}");
-    owner.post(&path, json!({"Ids": [], "Name": "Rollback", "Users": [{"UserId": missing}]}), 404);
-    assert_eq!(owner.get(&detail)["Name"], "Renamed");
+    // Jellyfin 12.4 does not check the people a playlist is shared with.
+    owner.post(&path, json!({"Users": [{"UserId": guest_id, "CanEdit": true}, {"UserId": missing}]}), 204);
+    assert_eq!(guest.get(&member)["CanEdit"], true);
     assert_eq!(entries(&guest), saved);
     server.stop();
 
@@ -178,6 +187,9 @@ pub fn run(directory: &Path) {
     let second = owner.call("POST", format!("/Playlists?name=Second&ids={track},{film}&mediaType=Video"), 200).json();
     let other = second["Id"].str();
     let other_path = format!("/Playlists/{other}");
+    // Without a body the playlist is private, as in Jellyfin 12.4.
+    guest.call("GET", &other_path, 404);
+    owner.post(&other_path, json!({"IsPublic": true}), 204);
     assert_eq!(guest.get(&other_path)["ItemIds"], [track, film]);
     // Playlists sharing media are similar, but only playlists the caller can see are listed.
     let found = owner.get(format!("{similar}?limit=12"));
@@ -189,7 +201,7 @@ pub fn run(directory: &Path) {
     guest.call("GET", &similar, 404);
     guest.call("GET", &collections, 404);
     assert_eq!(owner.get(format!("{CATALOG}&limit=1&startIndex=1"))["Items"][0]["Id"], other);
-    owner.call("DELETE", format!("{other_path}/Items?entryIds={}", first.1), 404);
+    owner.call("DELETE", format!("{other_path}/Items?entryIds={}", first.1), 204);
     assert_eq!(entries(&owner), saved);
     owner.post(&other_path, json!({"Ids": []}), 204);
     std::thread::scope(|scope| {
