@@ -90,16 +90,17 @@ async fn download(
 async fn attachment(app: App, video: String, source: String, index: i32) -> ApiResult<Response> {
     let missing = || ApiError(StatusCode::NOT_FOUND);
     let id = Uuid::parse_str(&video).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
-    if Uuid::parse_str(&source).ok() != Some(id) || !(0..128).contains(&index) {
+    if !(0..128).contains(&index) {
         return Err(missing());
     }
+    let id = crate::versions::resolve(&app, &id.simple().to_string(), Some(&source)).await?;
     let (path, size, modified, bytes): (String, i64, i64, i64) = sqlx::query_as(
         "SELECT items.path, size, mtime_ns, value->>'Size'
          FROM items, json_each(items.streams)
          WHERE items.id=? AND kind='Movie' AND container IN ('mkv','webm')
          AND value->>'Type'='Attachment' AND value->>'Index'=?",
     )
-    .bind(id.simple().to_string())
+    .bind(id)
     .bind(index)
     .fetch_optional(&app.db)
     .await?

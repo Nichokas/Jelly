@@ -210,7 +210,12 @@ async fn answer(
     let mut items = vec![];
     if item.media_type() == "Video" {
         for id in versions::alternates(app, &item.id).await? {
-            items.push(catalog::find(app, &user, &id).await?);
+            match catalog::find(app, &user, &id).await {
+                Ok(version) => items.push(version),
+                // A version the account may not see does not keep it from the others.
+                Err(ApiError(StatusCode::NOT_FOUND)) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     let requested = item.id.clone();
