@@ -60,7 +60,7 @@ read -rsp 'Password: ' JFRS_PASSWORD; echo
 JFRS_MEDIA=/path/to/media JFRS_DB="$HOME/jelly.db" JFRS_BIND=127.0.0.1:8097 JFRS_PASSWORD="$JFRS_PASSWORD" ./target/release/jelly
 ```
 
-See the [setup guide](docs/guide.md) for variables and [the jellyup guide](docs/jellyup.md) for trials.
+See the [setup guide](docs/guide.md) for variables and [the jellyup guide](docs/jellyup.md) for trials and for running Jelly beside Jellyfin.
 
 ## What works and what does not
 

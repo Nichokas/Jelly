@@ -59,7 +59,8 @@ if sys.argv[1:2] == ['import']:
     services['log'].append(' '.join(sys.argv[1:]) + (' beside' if running else ' after'))
     json.dump(services, open(os.environ['FAKE_STATE'], 'w'))
     sys.exit(mode == 'import-breaks' or (mode == 'late-import-breaks' and not running))
-json.dump({'cwd': os.getcwd(), 'db': os.environ['JFRS_DB'], 'reports': os.environ['JELLY_REPORT_DIR']},
+json.dump({'cwd': os.getcwd(), 'db': os.environ['JFRS_DB'], 'reports': os.environ['JELLY_REPORT_DIR'],
+           'own_id': os.environ.get('JFRS_IMPORT_OWN_ID')},
           open(os.environ['FAKE_JELLY_SEEN'], 'w'))
 if mode == 'crash':
     sys.exit(3)
@@ -127,6 +128,11 @@ class Rig:
         state.mkdir(mode=0o700, exist_ok=True)
         return subprocess.Popen(argv, cwd=state, env=dict(self.env, FAKE_JELLY_MODE=mode, **env),
                                 stderr=subprocess.PIPE, text=True)
+
+    def beside(self, state, *extra, mode='ok', bind=None, **env):
+        argv = [sys.executable, str(JELLYUP), 'beside', '--jelly', str(self.jelly), '--state', str(state),
+                '--bind', bind or f'127.0.0.1:{free_port()}', *extra]
+        return subprocess.Popen(argv, env=dict(self.env, FAKE_JELLY_MODE=mode, **env), stderr=subprocess.PIPE, text=True)
 
     def trial(self, state, *extra, **options):
         proc = self.start(state, *extra, **options)
@@ -246,6 +252,8 @@ def check_container():
     assert '--volumes-from jf:ro' in text and '--network name=proxy,alias=jf,alias=web ' in text, text
     assert '--publish 9000:8096/tcp' in text and '--env JFRS_MEDIA=/data' in text, text
     assert '--env JFRS_TMDB_TOKEN' in text and 'hidden' not in text and 'SECRET' not in text, text
+    side = ' '.join(found.command(Path('/opt/jelly'), Path('/state'), {}, network=['--publish', '127.0.0.1:8097:8096/tcp']))
+    assert '--publish 127.0.0.1:8097:8096/tcp' in side and '--network' not in side and '9000' not in side, side
     copy = found.command(Path('/opt/jelly'), Path('/state'), {}, 'import', '/config', '/config/config')
     assert copy[-4:] == ['sha256:1', 'import', '/config', '/config/config'] and '--publish' not in copy, copy
     assert copy[copy.index('--network') + 1] == 'none', copy
@@ -277,10 +285,63 @@ def check_container():
                            {'kind': 'docker', 'name': 'jf', 'container': 'jelly'})
         assert jellyup.restore(Path(folder)) and calls == [['start', 'jf']], calls
         assert not jellyup.marker_path(Path(folder)).exists()
+    # Relative folders become absolute only on the host. A container reads its own paths.
+    seen = []
+    jellyup.trial = jellyup.beside = lambda args: seen.append(args.import_from) or 0
+    with tempfile.TemporaryDirectory() as folder:
+        for argv in (['trial', '--instance', 'docker:jf', '--jelly', 'j', '--yes-stop-original', '--in-container'],
+                     ['beside', '--jelly', 'j', '--container', 'jf'], ['beside', '--jelly', 'j']):
+            sys.argv = ['jellyup', *argv, '--state', folder, '--import-from', 'data', 'config']
+            jellyup.main()
+    here = os.getcwd()
+    assert seen == [['data', 'config'], ['data', 'config'], [f'{here}/data', f'{here}/config']], seen
     refused('single folder', mounts=['/movies', '/shows'])
     refused('single folder', mounts=[])
     refused('does not publish', ports={})
     refused('network mode', network='container:vpn')
+
+
+def check_beside(rig):
+    """Jelly runs next to a Jellyfin that is never stopped, under its own server id."""
+    copy = ('--import-from', '/data', '/config')
+    state = rig.reset()
+    rig.seen_file.unlink(missing_ok=True)
+    proc = rig.beside(state, *copy, JFRS_PASSWORD='secret', JFRS_NFO_SAVER='1')
+    deadline = time.monotonic() + 20
+    while 'serves on' not in proc.stderr.readline():
+        assert time.monotonic() < deadline and proc.poll() is None
+    seen = json.loads(rig.seen_file.read_text())
+    assert seen == {'cwd': str(state), 'db': str(state / 'jelly.db'), 'reports': str(state / 'reports'),
+                    'own_id': '1'}, seen
+    proc.send_signal(signal.SIGINT)
+    _, err = proc.communicate(timeout=30)
+    assert proc.returncode == 0, err
+    assert rig.services()['log'] == ['import /data /config beside'], err
+    assert rig.services()['systemctl']['jellyfin.service'] == 'active'
+
+    # Jellyfin keeps its port, so a busy one stops jellyup before it copies anything.
+    with socket.socket() as taken:
+        taken.bind(('127.0.0.1', 0))
+        taken.listen()
+        state = rig.reset()
+        proc = rig.beside(state, *copy, bind=f'127.0.0.1:{taken.getsockname()[1]}')
+        _, err = proc.communicate(timeout=30)
+    assert proc.returncode != 0 and 'in use' in err and rig.services()['log'] == [], err
+
+    # Relative folders name places next to the caller, not inside the state directory.
+    state = rig.reset()
+    proc = rig.beside(state, '--import-from', 'data', 'config', mode='import-breaks')
+    proc.communicate(timeout=30)
+    here = os.getcwd()
+    assert rig.services()['log'] == [f'import {here}/data {here}/config beside'], rig.services()
+
+    for mode, extra, message in [('import-breaks', copy, 'import failed'), ('crash', copy, 'before it was healthy'),
+                                 ('ok', (), '--import-from')]:
+        state = rig.reset()
+        proc = rig.beside(state, *extra, mode=mode)
+        _, err = proc.communicate(timeout=30)
+        assert proc.returncode != 0 and message in err, err
+        assert rig.services()['systemctl']['jellyfin.service'] == 'active'
 
 
 def main():
@@ -312,11 +373,13 @@ def main():
         state.mkdir(mode=0o700)
         (state / 'reports').mkdir(mode=0o755)
         (state / 'reports' / 'jelly-old.json').write_text('{}')
-        code, err = rig.trial(state, '--yes-stop-original', '--duration', '2', JFRS_NFO_SAVER='1')
+        code, err = rig.trial(state, '--yes-stop-original', '--duration', '2', JFRS_NFO_SAVER='1',
+                              JFRS_IMPORT_OWN_ID='1')
         assert code == 0, err
         assert rig.services()['log'] == ['systemctl stop jellyfin.service', 'systemctl start jellyfin.service']
         seen = json.loads(rig.seen_file.read_text())
-        assert seen == {'cwd': str(state), 'db': str(state / 'jelly.db'), 'reports': str(state / 'reports')}
+        assert seen == {'cwd': str(state), 'db': str(state / 'jelly.db'), 'reports': str(state / 'reports'),
+                        'own_id': None}
         assert oct((state / 'reports').stat().st_mode & 0o777) == '0o700'
         assert not failures(state) and not (state / 'cutover.json').exists()
 
@@ -370,6 +433,10 @@ def main():
         state = rig.reset()
         code, err = rig.trial(state, *copy, mode='import-breaks')
         assert code != 0 and rig.services()['log'] == ['import /data /config beside'], err
+        state = rig.reset()
+        code, err = rig.trial(state, '--yes-stop-original', '--import-from', 'data', 'config', mode='import-breaks')
+        # rig.start runs jellyup from the state directory, as the service does.
+        assert code != 0 and rig.services()['log'] == [f'import {state}/data {state}/config beside'], (rig.services(), err)
         expect_failure(rig, 'import-failed', 'late-import-breaks', *copy)
 
         # Ctrl-C ends the trial and restores without a failure record.
@@ -431,7 +498,8 @@ def main():
         code, err = rig.trial(state, '--yes-stop-original')
         assert code != 0 and 'not running' in err and rig.services()['log'] == [], err
         check_install(rig)
-    print('PASS: jellyup detect, timed trial, docker, import, six failure kinds, stop failure, Ctrl-C, killed trial, refusals, install')
+        check_beside(rig)
+    print('PASS: jellyup detect, timed trial, docker, import, six failure kinds, stop failure, Ctrl-C, killed trial, refusals, install, beside')
 
 
 if __name__ == '__main__':

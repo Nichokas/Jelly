@@ -1,6 +1,6 @@
 # Try Jelly in place of Jellyfin with jellyup
 
-`scripts/jellyup` stops one local Jellyfin, runs Jelly on the same port, and starts Jellyfin again when the trial ends. Jelly uses its own database, so the trial does not read or change Jellyfin's data. `jellyup` needs Linux, Python 3.9 or later, and no packages outside the standard library.
+`scripts/jellyup` stops one local Jellyfin, runs Jelly on the same port, and starts Jellyfin again when the trial ends. Jelly uses its own database, so the trial does not read or change Jellyfin's data. It can also [run Jelly beside Jellyfin](#run-jelly-beside-jellyfin) on another port. `jellyup` needs Linux, Python 3.9 or later, and no packages outside the standard library.
 
 ## Find your Jellyfin
 
@@ -138,6 +138,38 @@ The next `jellyup trial` with the same `--state` also restores the original befo
 - `jellyup` cannot trial a `process:<pid>` instance outside systemd and Docker. It also refuses Docker containers started with `--rm`, network mode `none` or `container:...`, and bridged containers without a fixed host port on `8096/tcp`.
 - A restore can fail. The marker stays in place for a retry. Correct the service problem and run `jellyup restore` with the same state directory.
 
+## Run Jelly beside Jellyfin
+
+`jellyup beside` copies a running Jellyfin into Jelly and serves Jelly on another port. Jellyfin is never stopped, so both servers answer at the same time with the same accounts, passwords, watch history, metadata and media. Your account must be able to read Jellyfin's data and config folders and the media.
+
+```bash
+cargo build --release --locked
+export JFRS_MEDIA=/path/to/media
+scripts/jellyup beside --jelly "${CARGO_TARGET_DIR:-target}/release/jelly" --state ~/jelly-beside \
+	--import-from /var/lib/jellyfin /etc/jellyfin --bind 127.0.0.1:8097
+```
+
+For a Jellyfin container, pass `--container` in place of `--import-from` and `JFRS_MEDIA`. The container needs the same layout as for a trial.
+
+```bash
+scripts/jellyup beside --container jellyfin --jelly "${CARGO_TARGET_DIR:-target}/release/jelly" \
+	--state ~/jelly-beside --bind 127.0.0.1:8097
+```
+
+`--bind` defaults to `127.0.0.1:8097`. Use `0.0.0.0:8097` to reach Jelly from other devices. `jellyup` refuses a port that is already in use, copies Jellyfin while it serves, waits for `/health` for up to `--start-timeout` seconds, and runs Jelly until you press Ctrl-C. If the copy fails, Jelly does not start. In Docker, Jelly runs as container `jelly` in the original's image with its volumes read-only, on the default bridge network, and publishes `--bind` to its port 8096. It does not join the original's networks, so a reverse proxy that finds Jellyfin by name keeps reaching Jellyfin.
+
+| What | How both servers share it |
+| --- | --- |
+| Media | Both read the same files. Jelly writes no NFO files beside them, even if the shell sets `JFRS_NFO_SAVER`. Live TV recordings are written into the media folder, so schedule each recording in one server only. |
+| Accounts, sign-ins, history, metadata and settings | Copied from Jellyfin when `beside` starts, as listed in [Bring your accounts and history](#bring-your-accounts-and-history). Jellyfin's database is opened read-only. Jelly keeps its own in `<state>/jelly.db`, so the two never write to the same database. |
+| Server ID | Jelly takes a new one. Apps that knew both servers under one ID would treat them as one server and switch between the two addresses. Each app signs in to Jelly once, with the same password. |
+
+The copy runs once, at start. Changes made in Jellyfin later reach Jelly the next time you run `beside` with the same `--state`, by the same rules as a trial: what changed in Jelly stays, and for a title watched in both, the later watch date wins. Nothing made in Jelly is copied back to Jellyfin.
+
+Both servers scan, build previews and convert video on the same machine and disks. On a small machine, run scheduled scans and conversions in one of them at a time.
+
+Keep the `beside` state apart from any trial or install. Jelly refuses a database that already answers with Jellyfin's server ID. A trial with a `beside` state would make every app sign in again. To copy without `jellyup`, run `jelly import DATA CONFIG` with `JFRS_IMPORT_OWN_ID=1`, `JFRS_MEDIA` and `JFRS_DB` set.
+
 ## Install Jelly in place of Jellyfin
 
 `scripts/jellyup install` configures [`scripts/systemd`](../scripts/systemd) as `jelly.service` so Jelly keeps running across reboots while returning Jellyfin if Jelly fails. Run `install` as root with `--yes-replace-jellyfin`.
@@ -181,7 +213,7 @@ Both installs ran in disposable containers with real systemd and Docker. Rehears
 
 ## Test jellyup
 
-`scripts/check_jellyup.py` runs every trial outcome and `install` refusal check against a fake `systemctl`, a fake `docker`, and a fake Jelly in a temporary directory. It does not touch real services.
+`scripts/check_jellyup.py` runs every trial outcome, `beside` run and `install` refusal check against a fake `systemctl`, a fake `docker`, and a fake Jelly in a temporary directory. It does not touch real services.
 
 ```bash
 python3 scripts/check_jellyup.py
