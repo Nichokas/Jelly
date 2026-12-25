@@ -3,9 +3,10 @@
 //! Both serve the original media file of a library item, looked up by id only.
 //! The path comes from the database and opens through `open_media`, so a
 //! request can never name a file. `Download` adds an attachment disposition
-//! with the file's own name, as Jellyfin does. Both need the account's
-//! `EnableContentDownloading` policy and answer 403 without it, before any
-//! lookup, so a denied account learns nothing about which ids exist.
+//! with the file's own name, as Jellyfin does, and needs the account's
+//! `EnableContentDownloading` policy. Players such as Finamp stream from
+//! `File`, so that one needs only the right to play. Both answer 403 before
+//! any lookup, so a denied account learns nothing about which ids exist.
 
 use super::{get_only, mime, open_media, send_file};
 use crate::{ApiError, App, auth::User};
@@ -44,7 +45,11 @@ async fn serve(
     method: Method,
     headers: HeaderMap,
 ) -> crate::Reply<Response> {
-    if !user.can_download(&app) {
+    let allowed = match disposition {
+        Disposition::Attachment => user.can_download(&app),
+        Disposition::Inline => user.can_play(),
+    };
+    if !allowed {
         return Err(ApiError(StatusCode::FORBIDDEN).into());
     }
     let id = Uuid::parse_str(&id)
