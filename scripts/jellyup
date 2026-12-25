@@ -837,8 +837,12 @@ def disk_kind(folder):
     return {'1': 'HDD', '0': 'SSD'}.get(rotational)
 
 
-def library_size(*folders, skip=()):
-    """Raises on any unreadable folder or file, so a partial total prints as unknown."""
+def library_size(entries):
+    """Raises on any unreadable folder or file, so a partial total prints as unknown.
+
+    Each entry is a folder or file with the spots inside it to skip.
+    """
+    folders = [folder for folder, _ in entries]
     # A Docker file mount is a library entry too.
     if not all(Path(folder).is_dir() or Path(folder).is_file() for folder in folders):
         return None
@@ -847,7 +851,7 @@ def library_size(*folders, skip=()):
     def fail(error):
         raise error
 
-    for folder in folders:
+    for folder, skip in entries:
         if Path(folder).is_file():
             total += os.lstat(folder).st_size
             files += 1
@@ -946,7 +950,7 @@ def container():
 
 
 def host_media(path):
-    """The host folders behind a path inside the Jelly container, and the host folders to skip.
+    """The host folders behind a path inside the Jelly container, each with the spots in it to skip.
 
     The mount that covers the path gives one folder, and every mount below the path adds its own.
     A mount below hides what its parent source holds at that spot, so that spot is skipped.
@@ -967,12 +971,10 @@ def host_media(path):
         target, source = max(covering, key=lambda mount: len(mount[0]))
         places.append((path, source + path[len(target):]))
     elif not below:
-        return [path], []
+        return [(path, [])]
     places += below
-    folders = [host for _, host in places]
-    skip = [host + inner[len(place):] for place, host in places
-            for inner, _ in below if inner != place and under(inner, place)]
-    return folders, skip
+    return [(host, [host + inner[len(place):] for inner, _ in below if inner != place and under(inner, place)])
+            for place, host in places]
 
 
 def source_commit():
@@ -1000,12 +1002,13 @@ def report(args):
     rss, scan = usage.get('peak_rss_kib'), usage.get('last_scan_seconds')
     docker = probe(install_method).startswith('Docker')
     # A path inside the container names a different folder, or none, on this host.
-    media, skip = [args.media], []
+    entries = [(args.media, [])]
     if docker:
         try:
-            media, skip = host_media(args.media)
+            entries = host_media(args.media)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
+    media = [folder for folder, _ in entries]
     inside = ['docker', 'exec', CONTAINER] if docker else []
 
     def each(read):
@@ -1063,7 +1066,7 @@ def report(args):
             ('Disk', each(disk_kind)),
             ('Filesystem', each(mount)),
             ('Network mount', probe(lambda: 'yes' if any(mount(m) in NETWORK_FILESYSTEMS for m in media) else 'no')),
-            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(*media, skip=skip))),
+            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(entries))),
             ('Space', each(free_space)),
         ],
     }
