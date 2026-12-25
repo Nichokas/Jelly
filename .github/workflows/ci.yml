@@ -38,7 +38,8 @@ jobs:
           echo "$(jq -r .sha256 spec/lock.json)  target/openapi.json" | sha256sum -c -
       - run: cargo test --locked --workspace
         env:
-          JFRS_CONTRACT: target/openapi.json
+          # Cargo runs the tests of a package inside it.
+          JFRS_CONTRACT: ${{ github.workspace }}/target/openapi.json
       - name: Check jellyup against fake services
         run: cargo e2e jellyup
 
