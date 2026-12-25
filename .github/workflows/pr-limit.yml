@@ -28,21 +28,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
           PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
         run: |
           # Admins are exempt; a failed lookup counts as not exempt, which only applies the limit.
           role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || true)
           if [ "$role" = admin ]; then
             exit 0
           fi
-          # Every run ranks by PR number, so runs that land together keep the same three and only
-          # the excess closes itself. A run closes only its own PR, which leaves a PR that a
-          # maintainer reopened alone; an author who reopens an older PR can go over the limit.
           numbers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
             --jq ".[] | select(.user.login == env.AUTHOR and .number != (env.PR | tonumber)) | .number")
-          # The listing can lag behind the event, so this PR is added by hand.
-          numbers=$(printf '%s\n%s\n' "$numbers" "$PR" | sort -n)
-          if head -n 3 <<< "$numbers" | grep -qx "$PR"; then
-            exit 0
+          if [ "$ACTION" = reopened ]; then
+            # An author who reopens a PR while three others are open goes over the limit,
+            # whatever its number.
+            if [ "$(grep -c . <<< "$numbers")" -lt 3 ]; then
+              exit 0
+            fi
+          else
+            # Openings that land together see the same list, so ranking by PR number keeps the
+            # same three in every run and only the excess closes itself. The listing can lag
+            # behind the event, so this PR is added by hand.
+            if printf '%s\n%s\n' "$numbers" "$PR" | grep . | sort -n | head -n 3 | grep -qx "$PR"; then
+              exit 0
+            fi
           fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="Thanks for the pull request! Each person can have three open at a time, so review time spreads across everyone, and this one is the fourth. Once one of your others is merged or closed, open a new pull request from the same branch, or ask here and a maintainer can reopen this one. See [AGENTS.md](https://github.com/$GITHUB_REPOSITORY/blob/main/AGENTS.md#pull-requests)."
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -f state=closed > /dev/null
