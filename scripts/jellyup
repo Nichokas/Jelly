@@ -887,6 +887,10 @@ def disk_kind(folder):
     return {'1': 'HDD', '0': 'SSD'}.get(rotational)
 
 
+# A walk of a large library takes a while, but not this long unless a share stopped answering.
+SIZE_SECONDS = 600
+
+
 def library_size(folder, inside=()):
     """Raises on any unreadable folder or file, so a partial total prints as unknown.
 
@@ -894,7 +898,7 @@ def library_size(folder, inside=()):
     """
     if inside:
         result = subprocess.run([*inside, 'find', folder, '-type', 'f', '-printf', '%s\\n'],
-                                capture_output=True, text=True, check=False)
+                                capture_output=True, text=True, check=False, timeout=SIZE_SECONDS)
         if result.returncode:
             return None
         sizes = [int(line) for line in result.stdout.split()]
@@ -941,9 +945,11 @@ def first_line(*argv):
 
 
 def ffmpeg(inside):
-    """The FFmpeg that Jelly runs: first on PATH in its container, or the one jelly.service puts first."""
+    """The FFmpeg that Jelly runs: the one jelly.service puts first on PATH, or else the first on PATH,
+    which a trial, beside or hand run inherits."""
     bundled = Path('/usr/lib/jellyfin-ffmpeg/ffmpeg')
-    return str(bundled) if not inside and bundled.exists() else 'ffmpeg'
+    service = Path('/etc/systemd/system/jelly.service')
+    return str(bundled) if not inside and bundled.exists() and service.exists() else 'ffmpeg'
 
 
 def ffmpeg_version(inside):
@@ -1127,7 +1133,7 @@ def report(args):
             ('Filesystem', kinds),
             ('Network mount', 'unknown' if kinds.startswith('unknown') else
              'yes' if NETWORK_FILESYSTEMS & set(kinds.split(', ')) else 'no'),
-            ('Size', 'skipped' if args.no_size else probe(lambda: library_size(args.media, inside))),
+            ('Size', 'skipped' if args.no_size else probe(lambda: bounded(lambda: library_size(args.media, inside), SIZE_SECONDS))),
             ('Space', each(free_space)),
         ],
     }
