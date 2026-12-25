@@ -158,6 +158,12 @@ impl Index {
                     Self::folders(&mut rows, library, root, dir);
                 }
             }
+            let mut shelves = HashMap::<&Path, usize>::new();
+            for (path, _) in self.files.iter().filter(|_| books) {
+                *shelves
+                    .entry(path.parent().unwrap_or(Path::new("")))
+                    .or_default() += 1;
+            }
             for (path, seen) in self.files.iter().filter(|(path, _)| path.starts_with(root)) {
                 if !books && !self.is_photo(path) {
                     continue;
@@ -185,16 +191,22 @@ impl Index {
                     album.tag.clone_from(&tag);
                     album.modified = seen.modified / 1_000_000_000;
                 }
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let name = if books {
+                    // A folder with one book is that book.
+                    let folder = (dir != Path::new(root) && shelves.get(dir) == Some(&1))
+                        .then(|| dir.file_name())
+                        .flatten();
+                    crate::naming::book(&folder.map_or(stem, |folder| folder.to_string_lossy()))
+                } else {
+                    stem.into_owned()
+                };
                 let row = File {
                     library: library.clone(),
                     root: root.clone(),
                     parent,
                     kind: if books { "Book" } else { "Photo" }.into(),
-                    name: path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
+                    name,
                     path: text,
                     cover: None,
                     size: seen.size,

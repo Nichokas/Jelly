@@ -700,7 +700,8 @@ impl<'a> Batch<'a> {
                 Some(Role::Member) => (None, true),
                 None => (None, extra),
             };
-            let title = if audio || extra {
+            // A home video keeps the name of its file.
+            let title = if audio || extra || home.is_some() {
                 naming::Title {
                     name: name.clone(),
                     year: None,

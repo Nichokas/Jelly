@@ -1,3 +1,5 @@
+mod ignored;
+
 use crate::App;
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -79,11 +81,15 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         );
     }
 
+    let mut ignored = ignored::Ignored::default();
     let walk = WalkDir::new(root)
         .follow_root_links(false)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| {
+            if ignored.hides(root, entry.path(), entry.file_type().is_dir()) {
+                return false;
+            }
             entry.depth() == 0
                 || !entry
                     .file_name()
