@@ -89,7 +89,7 @@ async fn measure_tracks(app: &App) -> ApiResult<()> {
     );
     let mut after = String::new();
     loop {
-        let page: Vec<(String, String)> = sqlx::query_as(&sql)
+        let page: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&after)
             .bind(PAGE)
             .fetch_all(&app.db)
@@ -165,7 +165,7 @@ async fn measure_albums(app: &App) -> ApiResult<()> {
     );
     let mut after = String::new();
     loop {
-        let page: Vec<String> = sqlx::query_scalar(&sql)
+        let page: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&after)
             .bind(PAGE)
             .fetch_all(&app.db)
@@ -203,10 +203,11 @@ async fn measure_album(app: &App, album: &str) -> ApiResult<()> {
     .bind(album)
     .fetch_all(&mut *db)
     .await?;
-    let tracks_key: String = sqlx::query_scalar(&format!("SELECT {}", fingerprint("?")))
-        .bind(album)
-        .fetch_one(&mut *db)
-        .await?;
+    let tracks_key: String =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {}", fingerprint("?"))))
+            .bind(album)
+            .fetch_one(&mut *db)
+            .await?;
     drop(db);
     if tracks.len() < 2 || tracks.len() > MAX_ALBUM_TRACKS {
         return Ok(());
@@ -286,11 +287,11 @@ async fn measure_album(app: &App, album: &str) -> ApiResult<()> {
         .await
         .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT))??;
     // Store nothing if the album's tracks changed while it was measured.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO album_loudness(album_id,tracks,lufs) SELECT ?1,?2,?3 WHERE {}=?2
          ON CONFLICT(album_id) DO UPDATE SET tracks=excluded.tracks, lufs=excluded.lufs",
         fingerprint("?1")
-    ))
+    )))
     .bind(album)
     .bind(tracks_key)
     .bind(f64::from(lufs))
@@ -440,7 +441,7 @@ pub(crate) async fn gains(
         return Ok(HashMap::new());
     }
     let wanted = json!(items.iter().map(|(id, _)| id).collect::<Vec<_>>()).to_string();
-    let rows: Vec<Gains> = sqlx::query_as(&format!(
+    let rows: Vec<Gains> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT w.value AS id, g.track_gain AS tagged,
             (SELECT l.lufs FROM loudness l JOIN items i
                 ON i.id=l.item_id AND i.size=l.size AND i.mtime_ns=l.mtime_ns
@@ -450,7 +451,7 @@ pub(crate) async fn gains(
                 AND a.tracks={}) AS album
          FROM (SELECT DISTINCT value FROM json_each(?)) w LEFT JOIN replay_gain g ON g.item_id=w.value",
         fingerprint("a.album_id")
-    ))
+    )))
     .bind(wanted)
     .fetch_all(&mut *db)
     .await?;

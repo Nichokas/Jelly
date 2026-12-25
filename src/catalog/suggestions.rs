@@ -216,7 +216,7 @@ pub(super) async fn list(
 
 // Keep metadata sampling inside the same SQL query as the library. Both
 // sources below have already been restricted to the caller's visible files.
-pub(super) fn append_facets(sql: &mut QueryBuilder<'static, Sqlite>, q: &Browse, user: &User) {
+pub(super) fn append_facets(sql: &mut QueryBuilder<Sqlite>, q: &Browse, user: &User) {
     if !q.media_types.is_empty() && !contains(&q.media_types, "Unknown") {
         return;
     }

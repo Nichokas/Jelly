@@ -1,7 +1,14 @@
 //! Library cards as Jellyfin 12.4 draws them: a title's backdrop, darkened, with the library's
 //! name in the middle. The measurements come from its `StripCollageBuilder`.
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use image::{DynamicImage, Rgb, RgbImage, imageops};
+use skrifa::{
+    FontRef, MetadataProvider,
+    instance::{LocationRef, Size},
+    metrics::BoundingBox,
+    outline::{DrawSettings, OutlineGlyph, OutlinePen, pen::ControlBoundsPen},
+    raw::{TableProvider, tables::kern::SubtableKind},
+};
 use std::sync::LazyLock;
 
 pub(crate) const WIDTH: u32 = 960;
@@ -10,7 +17,7 @@ const EM: f32 = 112.0;
 const SHADE: f32 = 1.0 - 0x78 as f32 / 255.0;
 
 static FONT: LazyLock<FontRef<'static>> = LazyLock::new(|| {
-    FontRef::try_from_slice(include_bytes!("DejaVuSans-Bold.ttf")).expect("embedded font is valid")
+    FontRef::new(include_bytes!("DejaVuSans-Bold.ttf")).expect("embedded font is valid")
 });
 
 /// The tag of the card for a picture, which changes with the picture and the name.
@@ -42,34 +49,132 @@ pub(crate) fn draw(backdrop: &DynamicImage, name: &str) -> DynamicImage {
     card.into()
 }
 
+/// A closed glyph outline drawn into the rasterizer, `scale` pixels per font unit from `origin`.
+struct Pen {
+    raster: Rasterizer,
+    scale: f32,
+    origin: Point,
+    start: Point,
+    last: Point,
+}
+
+impl Pen {
+    fn place(&self, x: f32, y: f32) -> Point {
+        point(x * self.scale, y * -self.scale) + self.origin
+    }
+}
+
+impl OutlinePen for Pen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.start = self.place(x, y);
+        self.last = self.start;
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        let end = self.place(x, y);
+        self.raster.draw_line(self.last, end);
+        self.last = end;
+    }
+
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let (control, end) = (self.place(cx, cy), self.place(x, y));
+        self.raster.draw_quad(self.last, control, end);
+        self.last = end;
+    }
+
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        let (a, b, end) = (self.place(ax, ay), self.place(bx, by), self.place(x, y));
+        self.raster.draw_cubic(self.last, a, b, end);
+        self.last = end;
+    }
+
+    fn close(&mut self) {
+        if self.last != self.start {
+            self.raster.draw_line(self.last, self.start);
+        }
+        self.last = self.start;
+    }
+}
+
+/// The corners of a glyph in font units, or `None` for one without ink, such as a space.
+fn bounds(glyph: &OutlineGlyph) -> Option<BoundingBox> {
+    let mut pen = ControlBoundsPen::new();
+    glyph
+        .draw(
+            DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+            &mut pen,
+        )
+        .ok()?;
+    pen.bounding_box()
+        .filter(|b| b.x_min < b.x_max && b.y_min < b.y_max)
+}
+
 fn write(card: &mut RgbImage, name: &str) {
     let font = &*FONT;
-    let units = font.units_per_em().unwrap_or(1.0);
-    let scale = PxScale::from(EM * font.height_unscaled() / units);
-    let measured = font.as_scaled(scale);
-    let mut glyphs = Vec::new();
+    let (glyphs, characters) = (font.outline_glyphs(), font.charmap());
+    let scale = EM / f32::from(font.head().map_or(1, |head| head.units_per_em()));
+    let advances = font.glyph_metrics(Size::unscaled(), LocationRef::default());
+    let kerning = font.kern().ok();
+    let kern = |left, right| {
+        let pair = kerning.iter().flat_map(|table| table.subtables()).flatten();
+        pair.filter(|table| table.is_horizontal() && !table.is_variable())
+            .find_map(|table| match table.kind() {
+                Ok(SubtableKind::Format0(pairs)) => pairs.kerning(left, right),
+                _ => None,
+            })
+            .unwrap_or(0) as f32
+    };
+    let mut line = Vec::new();
     let mut width = 0.0;
     let mut last = None;
-    for id in name.chars().map(|character| font.glyph_id(character)) {
+    for id in name
+        .chars()
+        .map(|character| characters.map(character).unwrap_or_default())
+    {
         if let Some(last) = last {
-            width += measured.kern(last, id);
+            width += kern(last, id) * scale;
         }
-        glyphs.push((id, width));
-        width += measured.h_advance(id);
+        line.push((id, width));
+        width += advances.advance_width(id).unwrap_or(0.0) * scale;
         last = Some(id);
     }
-    let x_height = font
-        .outline_glyph(font.glyph_id('x').with_scale(scale))
-        .map_or(0.0, |glyph| glyph.px_bounds().height());
+    let x_height = characters
+        .map('x')
+        .and_then(|id| bounds(&glyphs.get(id)?))
+        .map_or(0.0, |b| {
+            (b.y_max * scale).ceil() - (b.y_min * scale).floor()
+        });
     let left = (WIDTH as f32 - width) / 2.0;
     let baseline = (HEIGHT as f32 + x_height) / 2.0;
-    for (id, offset) in glyphs {
-        let glyph = id.with_scale_and_position(scale, point(left + offset, baseline));
-        let Some(outline) = font.outline_glyph(glyph) else {
+    for (id, offset) in line {
+        let Some((glyph, ink)) = glyphs.get(id).and_then(|g| bounds(&g).map(|b| (g, b))) else {
             continue;
         };
-        let corner = outline.px_bounds().min;
-        outline.draw(|x, y, coverage| {
+        let x = left + offset;
+        let corner = point(
+            (x + ink.x_min * scale).floor(),
+            (baseline - ink.y_max * scale).floor(),
+        );
+        let mut pen = Pen {
+            raster: Rasterizer::new(
+                ((x + ink.x_max * scale).ceil() - corner.x) as usize,
+                ((baseline - ink.y_min * scale).ceil() - corner.y) as usize,
+            ),
+            scale,
+            origin: point(x, baseline) - corner,
+            start: point(0.0, 0.0),
+            last: point(0.0, 0.0),
+        };
+        if glyph
+            .draw(
+                DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+                &mut pen,
+            )
+            .is_err()
+        {
+            continue;
+        }
+        pen.raster.for_each_pixel_2d(|x, y, coverage| {
             let (x, y) = (
                 corner.x as i64 + i64::from(x),
                 corner.y as i64 + i64::from(y),

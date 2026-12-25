@@ -18,6 +18,15 @@ FAKE_CONTROL = r'''#!/usr/bin/env python3
 import json, os, sys
 path = os.environ['FAKE_STATE']
 state = json.load(open(path))
+
+
+def save(data):
+    # A rename, so the test reading the file while a fake writes it never sees it empty.
+    with open(path + '.tmp', 'w') as file:
+        json.dump(data, file)
+    os.replace(path + '.tmp', path)
+
+
 tool, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 if tool == 'docker':
     assert args[:2] == ['--host', 'unix:///var/run/docker.sock']
@@ -45,7 +54,7 @@ elif args[0] in ('start', 'stop'):
     up = 'active' if tool == 'systemctl' else 'running'
     services[args[1]] = up if args[0] == 'start' else ('inactive' if tool == 'systemctl' else 'exited')
     state['log'].append(f'{tool} {args[0]} {args[1]}')
-    json.dump(state, open(path, 'w'))
+    save(state)
 '''
 
 FAKE_JELLY = r'''#!/usr/bin/env python3
@@ -57,7 +66,9 @@ if sys.argv[1:2] == ['import']:
     services = json.load(open(os.environ['FAKE_STATE']))
     running = services['systemctl']['jellyfin.service'] == 'active'
     services['log'].append(' '.join(sys.argv[1:]) + (' beside' if running else ' after'))
-    json.dump(services, open(os.environ['FAKE_STATE'], 'w'))
+    with open(os.environ['FAKE_STATE'] + '.tmp', 'w') as file:
+        json.dump(services, file)
+    os.replace(os.environ['FAKE_STATE'] + '.tmp', os.environ['FAKE_STATE'])
     sys.exit(mode == 'import-breaks' or (mode == 'late-import-breaks' and not running))
 json.dump({'cwd': os.getcwd(), 'db': os.environ['JFRS_DB'], 'reports': os.environ['JELLY_REPORT_DIR'],
            'own_id': os.environ.get('JFRS_IMPORT_OWN_ID')},
@@ -169,7 +180,7 @@ def check_install(rig):
     (bin_dir / 'systemctl').write_text(systemctl.replace(
         "elif args[0] in ('start', 'stop'):",
         "elif args[0] in ('daemon-reload', 'enable'):\n"
-        "    state['log'].append(' '.join(args))\n    json.dump(state, open(path, 'w'))\n"
+        "    state['log'].append(' '.join(args))\n    save(state)\n"
         "elif args[0] in ('start', 'stop'):"))
     media = str(rig.root / 'media')
 

@@ -28,7 +28,7 @@ serde_json = "1"
 serde_urlencoded = "0.7"
 sha1 = "0.10"
 sha2 = "0.10"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite", "derive", "json"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "derive", "json"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 unicode-normalization = "0.1"
@@ -38,7 +38,8 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "server", "service", "http1"] }
 tower-service = "0.3"
 blurhash = "0.2.3"
-ab_glyph = "0.2.33"
+ab_glyph_rasterizer = "0.1.10"
+skrifa = "0.50"
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 
 [target.'cfg(unix)'.dependencies]
