@@ -1,13 +1,13 @@
 //! Independently scheduled library and maintenance jobs.
-use crate::{ApiError, ApiResult, App, diagnostics::Admin, refresh};
+use crate::{ApiError, ApiResult, App, dates, diagnostics::Admin, refresh};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post},
 };
-use chrono::{DateTime, Datelike, Timelike, Utc};
 use futures_util::FutureExt;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -449,11 +449,11 @@ impl Job {
                 .await?;
                 let cutoff = days
                     .filter(|&d| d >= 0)
-                    .and_then(|d| Utc::now().checked_sub_days(chrono::Days::new(d as u64)))
-                    .filter(|t| t.year() > 0)
+                    .and_then(dates::days_ago)
+                    .filter(|&t| dates::utc(t).year() > 0)
                     .ok_or(ApiError(StatusCode::BAD_REQUEST))?;
                 sqlx::query("DELETE FROM activity_log WHERE created_ms <= ?")
-                    .bind(cutoff.timestamp_millis())
+                    .bind(cutoff.as_millisecond())
                     .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;
@@ -501,7 +501,7 @@ impl Job {
                 let cutoff = log_retention_days(&mut *tx)
                     .await?
                     .filter(|&d| d >= 0)
-                    .and_then(|d| Utc::now().checked_sub_days(chrono::Days::new(d as u64)))
+                    .and_then(dates::days_ago)
                     .ok_or(ApiError(StatusCode::BAD_REQUEST))?;
                 let logs: Vec<(String, String)> =
                     sqlx::query_as("SELECT name, created FROM client_logs")
@@ -510,9 +510,7 @@ impl Job {
                 // Keep a log whose date cannot be read rather than guess its age.
                 let expired: Vec<String> = logs
                     .into_iter()
-                    .filter(|(_, created)| {
-                        DateTime::parse_from_rfc3339(created).is_ok_and(|t| t < cutoff)
-                    })
+                    .filter(|(_, created)| dates::timestamp(created).is_some_and(|t| t < cutoff))
                     .map(|(name, _)| name)
                     .collect();
                 sqlx::query(
@@ -709,20 +707,20 @@ impl Trigger {
         }
     }
 
-    fn delay(&self, now: DateTime<Utc>) -> Duration {
+    fn delay(&self, now: Timestamp) -> Duration {
         if self.kind == "IntervalTrigger" {
             return duration(self.interval_ticks.unwrap());
         }
-        let today =
-            i64::from(now.num_seconds_from_midnight()) * SECOND + i64::from(now.nanosecond() / 100);
-        let mut remaining = self.time_of_day_ticks.unwrap() - today;
+        let today = dates::utc(now);
+        let elapsed = today.duration_since(today.start_of_day()).as_nanos() / 100;
+        let mut remaining = self.time_of_day_ticks.unwrap() - elapsed as i64;
         let weekly = self.kind == "WeeklyTrigger";
         if weekly {
             let day = WEEKDAYS
                 .iter()
                 .position(|d| Some(*d) == self.day_of_week.as_deref())
                 .unwrap();
-            remaining += (day as i64 - i64::from(now.weekday().num_days_from_sunday())) * DAY;
+            remaining += (day as i64 - i64::from(today.weekday().to_sunday_zero_offset())) * DAY;
         }
         if remaining <= 0 {
             remaining += if weekly { 7 * DAY } else { DAY };
@@ -750,7 +748,7 @@ impl Task {
             let app = app.clone();
             self.timers.push(tokio::spawn(async move {
                 loop {
-                    sleep(trigger.delay(Utc::now())).await;
+                    sleep(trigger.delay(Timestamp::now())).await;
                     app.tasks
                         .task(job)
                         .await
@@ -781,7 +779,7 @@ impl Task {
         self.execution = Execution::Running(cancel);
         let app = app.clone();
         Some(tokio::spawn(async move {
-            let start = Utc::now();
+            let start = Timestamp::now();
             let status = tokio::select! {
                 _ = stopped => "Cancelled",
                 _ = sleep(duration(limit.unwrap_or(i64::MAX))), if limit.is_some() => "Cancelled",
@@ -814,10 +812,10 @@ impl Task {
     }
 }
 
-async fn record_result(app: &App, job: Job, start: DateTime<Utc>, status: &str) -> Value {
+async fn record_result(app: &App, job: Job, start: Timestamp, status: &str) -> Value {
     let def = job.definition();
     let result = json!({
-        "StartTimeUtc":start.to_rfc3339(), "EndTimeUtc":Utc::now().to_rfc3339(),
+        "StartTimeUtc":dates::rfc3339(start), "EndTimeUtc":dates::rfc3339(Timestamp::now()),
         "Status":status, "Name":def.name, "Key":def.key, "Id":def.id,
     });
     if let Err(error) = sqlx::query("INSERT OR REPLACE INTO settings VALUES (?, ?)")
@@ -842,7 +840,7 @@ pub(crate) async fn startup_scan(
 
 /// The first scan and administrator-initiated scans run synchronously. Report their real
 /// completion without scheduling a second scan or changing the caller's HTTP status.
-pub(crate) async fn scan_completed(app: &App, start: DateTime<Utc>) {
+pub(crate) async fn scan_completed(app: &App, start: Timestamp) {
     let result = record_result(app, Job::Scan, start, "Completed").await;
     app.tasks.task(Job::Scan).await.last = Some(result);
 }
@@ -1013,7 +1011,7 @@ mod tests {
 
     #[test]
     fn calendar_triggers_choose_the_next_utc_occurrence() {
-        let sunday = "2026-12-13T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let sunday = "2026-12-13T12:00:00Z".parse::<Timestamp>().unwrap();
         let mut trigger: Trigger = serde_json::from_value(json!({
             "Type":"DailyTrigger", "TimeOfDayTicks":DAY/2 + SECOND
         }))
