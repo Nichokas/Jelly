@@ -959,6 +959,11 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
             && (query.media_types.is_empty() || contains(&query.media_types, &p.media_type))
             && !contains(&query.exclude_item_types, "Playlist")
     });
+    let found = super::matching(app, user, query, "Playlist").await?;
+    rows.retain(|row| found.contains(&row.playlist.id));
+    if super::special_order(query) {
+        rows.sort_by_key(|row| found.iter().position(|id| *id == row.playlist.id));
+    }
     let items = self::rows(app, user, query, &rows).await?;
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),

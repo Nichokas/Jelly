@@ -892,7 +892,7 @@ class Generator:
         change = self.random.choice
         for case in self.queries(count):
             path, _, query = case.target.partition('?')
-            pairs = [part.split('=', 1) for part in query.split('&') if part]
+            pairs = [[key, value] for key, _, value in (part.partition('=') for part in query.split('&') if part)]
             how = change(['case', 'upper', 'empty', 'repeat', 'split', 'trailing', 'dashed', 'bool', 'enum-number', 'slash', 'prefix',
                           'path-case', 'method', 'accept', 'spaces', 'unknown', 'brackets', 'double-slash'])
             method, headers = case.method, None

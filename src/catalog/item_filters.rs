@@ -22,10 +22,11 @@ pub(super) async fn resolve_ratings(app: &crate::App, query: &mut Browse) -> cra
     if min.is_none() && max.is_none() && query.has_parental_rating != Some(false) && !sorted {
         return Ok(());
     }
-    let labels: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT name FROM facets WHERE kind='OfficialRating'")
-            .fetch_all(&app.db)
-            .await?;
+    let labels: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT name FROM facets WHERE kind IN ('OfficialRating','CustomRating')",
+    )
+    .fetch_all(&app.db)
+    .await?;
     if sorted {
         let scores: serde_json::Map<_, _> = labels
             .iter()
@@ -56,17 +57,29 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
         )
         .push_bind(missing);
     }
-    // Filters that only Live TV programs, placeholders, or locked items satisfy.
+    if let Some(locked) = query.is_locked {
+        sql.push(" AND (entry.id IN (SELECT owner FROM metadata WHERE details->>'LockData'=1))=")
+            .push_bind(locked);
+    }
+    // Values Jellyfin does not know leave the list whole.
+    let statuses: Vec<_> = ["Continuing", "Ended", "Unreleased"]
+        .into_iter()
+        .filter(|status| super::contains(&query.series_status, status))
+        .collect();
+    if !statuses.is_empty() {
+        sql.push(" AND entry.id IN (SELECT owner FROM metadata WHERE details->>'Status' IN (SELECT value FROM json_each(")
+            .push_bind(serde_json::json!(statuses).to_string())
+            .push(")))");
+    }
+    // Filters that only Live TV programs and placeholders satisfy.
     let nothing = [
-        query.is_locked,
         query.is_place_holder,
         query.is_series,
         query.is_news,
         query.is_kids,
         query.is_sports,
     ]
-    .contains(&Some(true))
-        || !query.series_status.is_empty();
+    .contains(&Some(true));
     if nothing {
         sql.push(" AND 0");
     }
@@ -170,7 +183,10 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
             );
         }
         sql.push(
-            "(SELECT summary->>'OfficialRating' FROM metadata WHERE owner=entry.id),'')
+            "(SELECT name FROM facets WHERE owner=entry.id AND kind='CustomRating'),
+            (SELECT name FROM facets WHERE owner=entry.series_id AND kind='CustomRating'),
+            (SELECT name FROM facets WHERE owner=entry.id AND kind='OfficialRating'),
+            (SELECT name FROM facets WHERE owner=entry.series_id AND kind='OfficialRating'),'')
             NOT IN (SELECT value FROM json_each(",
         )
         .push_bind(serde_json::json!(query.excluded_ratings).to_string())
@@ -223,12 +239,17 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
             .push_bind(number);
     }
     if !query.image_types.is_empty() {
-        sql.push(" AND entry.id IN (SELECT owner FROM item_images WHERE image_type IN (");
+        // A photo is its own cover.
+        sql.push(if contains(&query.image_types, "Primary") {
+            " AND (entry.kind='Photo' OR entry.id IN (SELECT owner FROM item_images WHERE image_type IN ("
+        } else {
+            " AND (entry.id IN (SELECT owner FROM item_images WHERE image_type IN ("
+        });
         let mut types = sql.separated(",");
         for kind in query.image_types.split(',') {
             types.push_bind(kind.trim().to_owned());
         }
-        sql.push("))");
+        sql.push(")))");
     }
 }
 

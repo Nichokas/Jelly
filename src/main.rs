@@ -269,9 +269,12 @@ async fn media_updated(
 }
 
 async fn utc_time() -> Json<Value> {
-    let received = chrono::Utc::now();
-    Json(json!({"RequestReceptionTime":received.to_rfc3339(),
-        "ResponseTransmissionTime":chrono::Utc::now().to_rfc3339()}))
+    let now = || {
+        chrono::Utc::now()
+            .format("%Y-%m-%dT%H:%M:%S%.6f0Z")
+            .to_string()
+    };
+    Json(json!({"RequestReceptionTime":now(), "ResponseTransmissionTime":now()}))
 }
 
 async fn ping() -> Json<&'static str> {
@@ -594,6 +597,7 @@ async fn run() -> anyhow::Result<()> {
             .await?;
             if column == "format" {
                 scan::name_formats(&mut schema).await?;
+                metadata::file_custom_ratings(&mut schema).await?;
             }
         }
     }

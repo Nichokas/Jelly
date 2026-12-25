@@ -1137,6 +1137,11 @@ impl Item {
         if self.has_subtitles && self.media_type() == "Video" {
             dto["HasSubtitles"] = json!(true);
         }
+        if self.media_type() == "Video"
+            && let Some(format) = self.path.as_deref().and_then(crate::naming::format_3d)
+        {
+            dto["Video3DFormat"] = json!(format);
+        }
         if self.kind == "Audio" {
             dto["HasLyrics"] = json!(self.has_lyrics);
         }
@@ -1575,6 +1580,10 @@ struct Browse {
     start_item_id: String,
     #[serde(alias = "IsMissing")]
     is_missing: Option<bool>,
+    #[serde(alias = "LocationTypes")]
+    location_types: String,
+    #[serde(alias = "ExcludeLocationTypes")]
+    exclude_location_types: String,
     #[serde(deserialize_with = "from_zero", alias = "StartIndex")]
     start_index: u32,
     #[serde(deserialize_with = "positive", alias = "Limit")]
@@ -2108,9 +2117,10 @@ fn filtered(
         sql.push(metadata).push(streams);
     }
     let resume = matches!(page, Page::Resume) || contains(&query.filters, "IsResumable");
-    let favorite = query
-        .is_favorite
-        .or(contains(&query.filters, "IsFavorite").then_some(true));
+    let favorite = query.is_favorite.or(["IsFavorite", "IsFavoriteOrLikes"]
+        .iter()
+        .any(|name| contains(&query.filters, name))
+        .then_some(true));
     let played = query.played();
     if matches!(
         projection,
@@ -2252,6 +2262,16 @@ fn filtered(
             );
         } else {
             sql.push(" AND position>0");
+        }
+    }
+    for (name, liked) in [("Likes", true), ("Dislikes", false)] {
+        if contains(&query.filters, name) {
+            sql.push(" AND (entry.id IN (SELECT item_id FROM progress WHERE rating>=6.5 AND user_id=")
+                .push_bind(user.id.clone())
+                .push(" UNION ALL SELECT entity_id FROM entity_preferences WHERE rating>=6.5 AND user_id=")
+                .push_bind(user.id.clone())
+                .push("))=")
+                .push_bind(liked);
         }
     }
     if let Some(value) = favorite {
@@ -3182,6 +3202,15 @@ async fn list(
     {
         query.parent_id = playlists::FOLDER.to_owned();
     }
+    let kinds = ["FileSystem", "Remote", "Virtual", "Offline"]
+        .into_iter()
+        .filter(|kind| contains(&query.location_types, kind))
+        .count();
+    if (1..4).contains(&kinds) {
+        query.is_missing = Some(contains(&query.location_types, "Virtual"));
+    } else if contains(&query.exclude_location_types, "Virtual") {
+        query.is_missing = Some(false);
+    }
     hierarchy::prepare(&app, &user, &mut query).await?;
     // Below a show, episodes without a file only appear among its seasons, when asked for.
     if !parent.is_empty()
@@ -3219,6 +3248,35 @@ async fn tv_item_exists(app: &App, id: &str, kind: &str) -> ApiResult<bool> {
             .fetch_one(&app.db)
             .await?;
     Ok(exists)
+}
+
+/// The collections or playlists every filter of a list lets through, in the order it asks for.
+async fn matching(app: &App, user: &User, query: &Browse, kind: &str) -> ApiResult<Vec<String>> {
+    let mut query = Browse {
+        parent_id: String::new(),
+        recursive: true,
+        include_item_types: kind.to_owned(),
+        fields: String::new(),
+        start_index: 0,
+        limit: None,
+        ..query.clone()
+    };
+    hierarchy::prepare(app, user, &mut query).await?;
+    let Json(page) = browse(app, user, query, Page::Library).await?;
+    Ok(page["Items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["Id"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// Whether a list of collections or playlists follows an order only the catalog query knows.
+fn special_order(query: &Browse) -> bool {
+    let first = query.sort_by.split(',').next().unwrap_or_default().trim();
+    !["", "Default", "SortName", "Name", "DateCreated"]
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(first))
 }
 
 /// The show and the number of a season.

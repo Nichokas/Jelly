@@ -523,8 +523,28 @@ fn enrich(details: &mut Value) -> Vec<Facet> {
     if let Some(year) = details["ProductionYear"].as_i64() {
         facets.push(Facet::new("Year", &year.to_string()));
     }
-    if let Some(rating) = details["OfficialRating"].as_str() {
-        facets.push(Facet::new("OfficialRating", rating));
+    for kind in ["OfficialRating", "CustomRating"] {
+        if let Some(rating) = details[kind].as_str().filter(|rating| !rating.is_empty()) {
+            facets.push(Facet::new(kind, rating));
+        }
     }
     facets
+}
+
+/// Files the custom ratings stored before parental control read them.
+pub async fn file_custom_ratings(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT owner,details->>'CustomRating' FROM metadata WHERE details->>'CustomRating'<>''",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for (owner, rating) in rows {
+        sqlx::query("INSERT OR IGNORE INTO facets(owner,kind,name,entity_id,person_type) VALUES(?,'CustomRating',?,?,'')")
+            .bind(owner)
+            .bind(&rating)
+            .bind(facet_id("CustomRating", &rating))
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
 }

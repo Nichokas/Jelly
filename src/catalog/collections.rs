@@ -363,7 +363,6 @@ async fn memberships(
     }
     sql.push(")");
     crate::access::restrict(&mut sql, user.hidden(), "e.id");
-    crate::access::restrict(&mut sql, user.hidden(), "e.id");
     sql.push(") SELECT id,name,is_locked,created,total,played,min(premiere) premiere,
         EXISTS(SELECT 1 FROM entity_favorites WHERE user_id=")
         .push_bind(&user.id)
@@ -565,6 +564,29 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
             && (ids.is_empty() || contains(&ids, &row.id))
             && !contains(&query.exclude_item_types, "BoxSet")
     });
+    // The year of a collection comes from its titles, which the catalog query does not see.
+    let others = Browse {
+        years: String::new(),
+        ..query.clone()
+    };
+    let found = super::matching(app, user, &others, "BoxSet").await?;
+    rows.retain(|row| found.contains(&row.id));
+    if !query.years.is_empty() {
+        let page = Scope::Page(json!(found).to_string());
+        let mut db = app.db.acquire().await?;
+        let years: std::collections::HashMap<_, _> = memberships(&mut db, user, page)
+            .await?
+            .into_iter()
+            .map(|set| (set.id, set.year))
+            .collect();
+        rows.retain(|row| {
+            let year = years.get(&row.id).copied().flatten();
+            year.is_some_and(|year| contains(&query.years, &year.to_string()))
+        });
+    }
+    if super::special_order(query) {
+        rows.sort_by_key(|row| found.iter().position(|id| *id == row.id));
+    }
     let items = self::rows(app, user, query, &rows).await?;
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
