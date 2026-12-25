@@ -1251,13 +1251,13 @@ impl User {
         if !self.is_admin(app) {
             return Err(crate::exception(StatusCode::FORBIDDEN));
         }
-        let target = sqlx::query_as::<_, Self>(&format!(
+        let target = sqlx::query_as::<_, Self>(sqlx::AssertSqlSafe(format!(
             "SELECT id, name, '' AS session_id, 0 AS stale,
                     is_admin AS admin, environment AS operator, allow_downloads AS downloads,
                     audio_transcoding, video_transcoding, {}
              FROM users WHERE id=?",
             *USER_COLUMNS
-        ))
+        )))
         .bind(id)
         .fetch_optional(&app.db)
         .await

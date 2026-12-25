@@ -97,9 +97,9 @@ async fn insert(
     let ids =
         serde_json::to_string(ids).map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     let hidden = user.visible("entries.id", "?2");
-    let found: i64 = sqlx::query_scalar(&format!(
+    let found: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM json_each(?1) JOIN entries ON entries.id=json_each.value WHERE 1{hidden}"
-    ))
+    )))
     .bind(&ids)
     .bind(user.visibility())
     .fetch_one(&mut *db)
@@ -456,12 +456,15 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
     if !user.sees_folder(FOLDER) {
         return Ok(None);
     }
-    let row: Option<Summary> = sqlx::query_as(&format!("{} WHERE c.id=?3", summary(user)))
-        .bind(&user.id)
-        .bind(user.visibility())
-        .bind(id)
-        .fetch_optional(&app.db)
-        .await?;
+    let row: Option<Summary> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{} WHERE c.id=?3",
+        summary(user)
+    )))
+    .bind(&user.id)
+    .bind(user.visibility())
+    .bind(id)
+    .fetch_optional(&app.db)
+    .await?;
     let Some(row) = row else { return Ok(None) };
     let mut item = [row.dto(app, user)];
     crate::providers::attach(app, &mut item).await?;
@@ -512,14 +515,14 @@ pub(super) async fn similar(
     if !exists(&mut tx, &id).await? {
         return Ok(None);
     }
-    let rows: Vec<Summary> = sqlx::query_as(&format!(
+    let rows: Vec<Summary> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH shared AS (SELECT other.collection_id id,count(*) score
             FROM collection_items mine JOIN collection_items other
             ON other.entry_id=mine.entry_id AND other.collection_id<>mine.collection_id
             WHERE mine.collection_id=?3 GROUP BY other.collection_id)
         {} JOIN shared ON shared.id=c.id ORDER BY shared.score DESC,c.name,c.id",
         summary(user)
-    ))
+    )))
     .bind(&user.id)
     .bind(user.visibility())
     .bind(&id)
@@ -543,10 +546,10 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
     } else {
         "ASC"
     };
-    let mut rows: Vec<Summary> = sqlx::query_as(&format!(
+    let mut rows: Vec<Summary> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{} ORDER BY {order} {direction},c.id",
         summary(user)
-    ))
+    )))
     .bind(&user.id)
     .bind(user.visibility())
     .fetch_all(&app.db)

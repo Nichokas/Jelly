@@ -39,7 +39,7 @@ pub(super) fn routes() -> Router<App> {
 const FEATURE: &str =
     "kind NOT IN ('ThemeSong','ThemeVideo','Soundtrack','Trailer','Intro','Part')";
 
-pub(super) fn restrict(sql: &mut QueryBuilder<'static, Sqlite>, query: &Browse) {
+pub(super) fn restrict(sql: &mut QueryBuilder<Sqlite>, query: &Browse) {
     if query.requests_trailers() {
         sql.push(" AND entry.id NOT IN (SELECT child FROM extras WHERE kind!='Trailer')");
         if !query.allows_type("Movie") {
@@ -98,7 +98,7 @@ pub(super) async fn counts(app: &App, items: &mut [Value]) -> ApiResult<()> {
             count(*) FILTER (WHERE kind='Part')
          FROM extras WHERE owner IN (SELECT value FROM json_each(?)) GROUP BY owner"
     );
-    let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(&sql)
+    let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(json!(ids).to_string())
         .fetch_all(&app.db)
         .await?;
@@ -166,7 +166,7 @@ async fn related(
         LEFT JOIN metadata ON metadata.owner=entry.id
         LEFT JOIN progress ON progress.item_id=entry.id AND progress.user_id=?2
         WHERE 1{hidden} ORDER BY link.part_order,{order},entry.id");
-    let rows: Vec<Item> = sqlx::query_as(&sql)
+    let rows: Vec<Item> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(json!(owners).to_string())
         .bind(&user.id)
         .bind(user.visibility())

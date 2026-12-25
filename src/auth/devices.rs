@@ -35,9 +35,11 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
             } else {
                 "TEXT"
             };
-            sqlx::raw_sql(&format!("ALTER TABLE sessions ADD COLUMN {column} {kind}"))
-                .execute(&mut *db)
-                .await?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE sessions ADD COLUMN {column} {kind}"
+            )))
+            .execute(&mut *db)
+            .await?;
         }
     }
     sqlx::raw_sql(
@@ -164,10 +166,10 @@ async fn list(
         }
         None => None,
     };
-    let devices: Vec<Device> = sqlx::query_as(&format!(
+    let devices: Vec<Device> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{DEVICES} AND (?1 IS NULL OR s.user_id = ?1)
          ORDER BY s.last_activity IS NULL, s.last_activity DESC, id"
-    ))
+    )))
     .bind(owner)
     .fetch_all(&app.db)
     .await
@@ -200,10 +202,10 @@ async fn info(
     Query(query): Query<IdQuery>,
 ) -> ApiResult<Json<Value>> {
     require_admin(&app, &user)?;
-    let device: Device = sqlx::query_as(&format!(
+    let device: Device = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{DEVICES} AND COALESCE(s.device_id, s.id) = ?
          ORDER BY s.last_activity IS NULL, s.last_activity DESC LIMIT 1"
-    ))
+    )))
     .bind(query.required()?)
     .fetch_optional(&app.db)
     .await?

@@ -112,7 +112,7 @@ mod tests {
                 included(&query),
                 order(&query),
             );
-            sqlx::query_scalar::<_, String>(&sql)
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
                 .bind(season)
                 .fetch_all(&db)
                 .await

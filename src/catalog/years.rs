@@ -79,9 +79,9 @@ fn dto(app: &App, year: i32, images: bool, user_data: bool) -> Value {
 // Jellyfin counts catalog appearances before dropping missing and duplicate years.
 // A movie in a box set or a song in a visible playlist can appear more than once.
 pub(super) fn join_links<'a>(
-    sql: &'a mut sqlx::QueryBuilder<'static, sqlx::Sqlite>,
+    sql: &'a mut sqlx::QueryBuilder<sqlx::Sqlite>,
     user: &User,
-) -> &'a mut sqlx::QueryBuilder<'static, sqlx::Sqlite> {
+) -> &'a mut sqlx::QueryBuilder<sqlx::Sqlite> {
     sql.push(
         " LEFT JOIN (SELECT linked_id,count(*) extra FROM (
         SELECT entry_id linked_id FROM collection_items WHERE ",
@@ -272,7 +272,7 @@ async fn lookup(app: &App, user: &User, wanted: impl Fn(i32) -> bool) -> ApiResu
 
 /// The years of the items the account may see.
 async fn visible(app: &App, user: &User) -> ApiResult<Vec<i32>> {
-    let years: Vec<i32> = sqlx::query_scalar(&format!(
+    let years: Vec<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT CAST(name AS INTEGER) FROM facets WHERE kind='Year'{}
          UNION SELECT year FROM music_tracks WHERE year IS NOT NULL
             AND item_id NOT IN (SELECT child FROM extras){}
@@ -280,7 +280,7 @@ async fn visible(app: &App, user: &User) -> ApiResult<Vec<i32>> {
         user.visible("owner", "?1"),
         user.visible("item_id", "?1"),
         user.visible("owner", "?1")
-    ))
+    )))
     .bind(user.visibility())
     .fetch_all(&app.db)
     .await?;

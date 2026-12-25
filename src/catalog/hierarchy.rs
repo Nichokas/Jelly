@@ -147,10 +147,10 @@ pub(super) async fn prepare(app: &App, user: &User, q: &mut Browse) -> ApiResult
         }
     }
     if user.sees_folder(playlists::FOLDER) {
-        let rows: Vec<(String, String, String)> = sqlx::query_as(&format!(
+        let rows: Vec<(String, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT id,name,media_type FROM ({})",
             playlists::VISIBLE
-        ))
+        )))
         .bind(&user.id)
         .fetch_all(&app.db)
         .await?;
@@ -274,7 +274,7 @@ pub(super) fn family_end(q: &Browse) -> &'static str {
 
 // Media properties such as resolution and trailers propagate to sets and
 // physical media folders, but not to the directory holding the sets.
-pub(super) fn media_family_end(sql: &mut sqlx::QueryBuilder<'static, sqlx::Sqlite>, q: &Browse) {
+pub(super) fn media_family_end(sql: &mut sqlx::QueryBuilder<sqlx::Sqlite>, q: &Browse) {
     sql.push(family_end(q));
     if !q.hierarchy.nodes.is_empty() {
         sql.push(" AND NOT (entry.kind='Folder' AND entry.parent_id=")

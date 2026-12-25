@@ -75,7 +75,7 @@ impl Changes {
         let rating = self
             .rating
             .or_else(|| self.likes.map(|liked| if liked { 10.0 } else { 1.0 }));
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {table}(user_id,{key},rating,favorite,played,play_count,position,last_played)
              VALUES (?1,?2,?3,coalesce(?4,0),coalesce(?5,0),coalesce(?6,0),coalesce(?7,0),?8)
              ON CONFLICT(user_id,{key}) DO UPDATE SET
@@ -83,7 +83,7 @@ impl Changes {
                 favorite=coalesce(?4,favorite), played=coalesce(?5,played),
                 play_count=coalesce(?6,play_count), position=coalesce(?7,position),
                 last_played=coalesce(?8,last_played)"
-        ))
+        )))
         .bind(user)
         .bind(id)
         .bind(rating)
@@ -153,7 +153,7 @@ impl Subject {
             Self::Container(id) => id,
         };
         let root = id == catalog::ROOT || *id == *catalog::AGGREGATE;
-        Ok(sqlx::query_scalar(&format!(
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT e.id FROM entries e JOIN items i ON i.id=e.id
             LEFT JOIN music_tracks t ON t.item_id=e.id LEFT JOIN entries s ON s.id=e.series_id
             WHERE e.id NOT IN (SELECT alternate FROM video_versions)
@@ -171,7 +171,7 @@ impl Subject {
             ORDER BY t.album_artist, t.album, t.disc, t.track, s.sort_name,
                 e.season_number, e.episode_number, e.sort_name, e.id",
             user.visible("e.id", "?3")
-        ))
+        )))
         .bind(id)
         .bind(root)
         .bind(user.visibility())
@@ -186,7 +186,7 @@ impl Subject {
 pub(crate) async fn files(app: &App, user: &User, id: &str) -> ApiResult<Vec<String>> {
     let subject = Subject::find(app, user, id).await?;
     // A playlist brings its entries in their order, repeated ones too.
-    let mut files: Vec<String> = sqlx::query_scalar(&format!(
+    let mut files: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT item_id FROM (
             SELECT item_id,ordinal,NULL album_artist,NULL album,NULL disc,NULL track,NULL title
             FROM playlist_entries WHERE playlist_id=?1
@@ -196,7 +196,7 @@ pub(crate) async fn files(app: &App, user: &User, id: &str) -> ApiResult<Vec<Str
         ) WHERE true{}
         ORDER BY ordinal, album_artist, album, disc, track, title",
         user.visible("item_id", "?2")
-    ))
+    )))
     .bind(subject.id())
     .bind(user.visibility())
     .fetch_all(&app.db)
@@ -388,7 +388,7 @@ async fn played(
             WHERE user_id=?1 AND {key} IN (SELECT value FROM json_each(?2))"
         )
     };
-    let mut query = sqlx::query(&statement)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(statement))
         .bind(&user.id)
         .bind(marked.to_string());
     if set {

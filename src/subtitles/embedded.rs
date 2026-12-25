@@ -87,9 +87,9 @@ const PGS: &str = "items.kind='Movie' AND items.container IN ('mkv','webm')
 
 /// Whether the track is one [`images`] can copy out.
 pub async fn is_image(app: &App, id: &str, index: u32) -> ApiResult<bool> {
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT 1 FROM items WHERE id=?1 AND {PGS})"
-    ))
+    )))
     .bind(id)
     .bind(index)
     .fetch_one(&app.db)
@@ -139,9 +139,9 @@ async fn open(
     condition: &str,
 ) -> ApiResult<Option<(File, i64, i64)>> {
     let missing = || ApiError(StatusCode::NOT_FOUND);
-    let row: Option<(String, i64, i64)> = sqlx::query_as(&format!(
+    let row: Option<(String, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT path,size,mtime_ns FROM items WHERE id=?1 AND {condition}"
-    ))
+    )))
     .bind(id)
     .bind(index)
     .fetch_optional(&app.db)

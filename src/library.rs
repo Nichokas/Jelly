@@ -172,10 +172,10 @@ async fn allow_videos(db: &mut SqliteConnection) -> sqlx::Result<()> {
     .bind("kind IN ('Movie','Video','Audio',")
     .execute(&mut *db)
     .await?;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "PRAGMA schema_version={}; PRAGMA writable_schema=OFF;",
         version + 1
-    ))
+    )))
     .execute(&mut *db)
     .await?;
     Ok(())
@@ -1045,10 +1045,12 @@ pub async fn sync(
     );
     let mut cursor = 0_i64;
     loop {
-        let files = sqlx::query_as::<_, (i64, String, String, String, bool)>(&select)
-            .bind(cursor)
-            .fetch_all(&mut *db)
-            .await?;
+        let files = sqlx::query_as::<_, (i64, String, String, String, bool)>(sqlx::AssertSqlSafe(
+            select.as_str(),
+        ))
+        .bind(cursor)
+        .fetch_all(&mut *db)
+        .await?;
         if files.is_empty() {
             break;
         }

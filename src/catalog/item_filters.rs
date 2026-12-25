@@ -5,7 +5,7 @@ use super::{Browse, contains};
 use crate::dates;
 use sqlx::{QueryBuilder, Sqlite};
 
-type Sql = QueryBuilder<'static, Sqlite>;
+type Sql = QueryBuilder<Sqlite>;
 
 /// Video streams of library files, as (item id, width, height).
 const VIDEO: &str = "SELECT id, video_width AS width, video_height AS height

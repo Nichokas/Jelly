@@ -117,9 +117,9 @@ pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
         .fetch_one(&mut *db)
         .await?;
         if !present {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE music_tracks ADD COLUMN {column} TEXT"
-            ))
+            )))
             .execute(&mut *db)
             .await?;
         }

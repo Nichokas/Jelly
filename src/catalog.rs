@@ -174,7 +174,7 @@ async fn library_children(app: &App, user: &User, library: &str) -> ApiResult<i6
          WHERE (album_artist_id IS NOT NULL OR artist_id IS NOT NULL)
            AND item_id NOT IN (SELECT child FROM extras){visible}"
     );
-    Ok(sqlx::query_scalar(&sql)
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(user.visibility())
         .fetch_one(&app.db)
         .await?)
@@ -248,10 +248,13 @@ async fn folders(app: &App, user: &User) -> ApiResult<Vec<Value>> {
 async fn view_dto(app: &App, user: &User, (id, name, collection): Library) -> ApiResult<Value> {
     let children: i64 = match id {
         id if id == playlists::FOLDER || id == *MANUAL_PLAYLISTS => {
-            sqlx::query_scalar(&format!("SELECT count(*) FROM ({})", playlists::VISIBLE))
-                .bind(&user.id)
-                .fetch_one(&app.db)
-                .await?
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM ({})",
+                playlists::VISIBLE
+            )))
+            .bind(&user.id)
+            .fetch_one(&app.db)
+            .await?
         }
         collections::FOLDER => {
             sqlx::query_scalar("SELECT count(*) FROM collections")
@@ -689,11 +692,11 @@ async fn catalog_counts(app: &App, user: &User, favorite: Option<bool>) -> ApiRe
         0
     };
     let (visible, lists): (i64, i64) = if user.sees_folder(playlists::FOLDER) {
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT count(*),count(*) FILTER(WHERE ?2 IS NULL OR ?2=favorite)
             FROM ({})",
             playlists::VISIBLE
-        ))
+        )))
         .bind(&user.id)
         .bind(favorite)
         .fetch_one(&app.db)
@@ -1918,7 +1921,7 @@ enum Page {
 
 // Only derived entities need the extra lookup. Keep the common file path
 // on the already joined progress row.
-fn favorite_value(sql: &mut QueryBuilder<'_, Sqlite>, user: &User) {
+fn favorite_value(sql: &mut QueryBuilder<Sqlite>, user: &User) {
     sql.push(
         " CASE WHEN entry.kind IN ('Series','Season','MusicArtist','MusicAlbum','MusicGenre','Genre','Person','Studio','Playlist','BoxSet','Photo','PhotoAlbum','Book') THEN EXISTS(
         SELECT 1 FROM entity_favorites ef WHERE ef.entity_id=entry.id AND ef.user_id=",
@@ -2041,7 +2044,7 @@ const FAMILY_END: &str = ") SELECT id FROM matched
 
 // Only visible episodes count toward a season or series, just as in episode_counts.
 fn episode_state(
-    sql: &mut QueryBuilder<'static, Sqlite>,
+    sql: &mut QueryBuilder<Sqlite>,
     user: &User,
     aggregate: &'static str,
     leaf: &'static str,
@@ -2076,7 +2079,7 @@ fn filtered(
     page: &Page,
     user: &User,
     projection: Projection,
-) -> QueryBuilder<'static, Sqlite> {
+) -> QueryBuilder<Sqlite> {
     let groups = music::groups(query, page);
     let mut sql = QueryBuilder::new("");
     if groups {
@@ -2464,7 +2467,7 @@ fn filtered(
 }
 
 /// Like Jellyfin, names filter by sort name, so `The Matrix` answers for the letter M.
-fn name_filters(sql: &mut QueryBuilder<'static, Sqlite>, query: &Browse) {
+fn name_filters(sql: &mut QueryBuilder<Sqlite>, query: &Browse) {
     for (value, op) in [
         (&query.name_starts_with_or_greater, ">="),
         (&query.name_less_than, "<"),

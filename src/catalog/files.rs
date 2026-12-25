@@ -324,7 +324,7 @@ pub(super) async fn prepare(app: &App, user: &User, q: &mut Browse, page: &Page)
 }
 
 /// Adds the file rows to the `catalog` of a list, or only those in the JSON list `ids`.
-pub(super) fn append(sql: &mut QueryBuilder<'static, Sqlite>, q: &Browse, ids: Option<&str>) {
+pub(super) fn append(sql: &mut QueryBuilder<Sqlite>, q: &Browse, ids: Option<&str>) {
     let Some(files) = &q.hierarchy.files else {
         return;
     };
@@ -349,7 +349,7 @@ pub(super) fn append(sql: &mut QueryBuilder<'static, Sqlite>, q: &Browse, ids: O
 }
 
 /// Restricts a recursive list to what lies below the library or folder `parent`.
-pub(super) fn push_tree(sql: &mut QueryBuilder<'static, Sqlite>, parent: &str) {
+pub(super) fn push_tree(sql: &mut QueryBuilder<Sqlite>, parent: &str) {
     sql.push(" AND entry.parent_id IN (WITH RECURSIVE below(id) AS (SELECT ")
         .push_bind(parent.to_owned())
         .push(
@@ -386,14 +386,14 @@ pub(super) async fn attach(
     .fetch_all(&mut *db)
     .await?;
     let albums: HashMap<String, (String, i64)> =
-        sqlx::query_as::<_, (String, String, i64)>(&format!(
+        sqlx::query_as::<_, (String, String, i64)>(sqlx::AssertSqlSafe(format!(
             "SELECT id,name,(SELECT count(*) FROM active_library_files c WHERE c.parent=f.id)
             +(SELECT count(*) FROM entries e WHERE e.parent_id=f.id AND e.kind='Video'{})
          FROM active_library_files f WHERE kind IN ('PhotoAlbum','Folder') AND (id IN (
             SELECT value FROM json_each(?1)) OR id IN (SELECT parent FROM active_library_files
             WHERE id IN (SELECT value FROM json_each(?1))))",
             user.visible("e.id", "?2")
-        ))
+        )))
         .bind(&ids)
         .bind(user.visibility())
         .fetch_all(&mut *db)
@@ -526,10 +526,10 @@ pub(crate) async fn children(app: &App, user: &User, parent: &str) -> ApiResult<
         .bind(parent)
         .fetch_all(&app.db)
         .await?;
-    let videos: i64 = sqlx::query_scalar(&format!(
+    let videos: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM entries e WHERE e.parent_id=?1 AND e.kind='Video'{}",
         user.visible("e.id", "?2")
-    ))
+    )))
     .bind(parent)
     .bind(user.visibility())
     .fetch_one(&app.db)

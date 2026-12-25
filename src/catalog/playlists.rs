@@ -80,10 +80,12 @@ pub(super) async fn has_visible(app: &App, user: &User) -> ApiResult<bool> {
     if !user.sees_folder(FOLDER) {
         return Ok(false);
     }
-    Ok(sqlx::query_scalar(&format!("SELECT EXISTS({VISIBLE})"))
-        .bind(&user.id)
-        .fetch_one(&app.db)
-        .await?)
+    Ok(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS({VISIBLE})")))
+            .bind(&user.id)
+            .fetch_one(&app.db)
+            .await?,
+    )
 }
 
 fn user_data(id: &str, favorite: bool) -> Value {
@@ -97,11 +99,13 @@ pub(super) async fn favorite_data(app: &App, user: &User, id: &str) -> ApiResult
         return Ok(None);
     }
     let id = id.replace('-', "").to_ascii_lowercase();
-    let favorite = sqlx::query_scalar(&format!("SELECT favorite FROM ({VISIBLE} AND p.id=?2)"))
-        .bind(&user.id)
-        .bind(&id)
-        .fetch_optional(&app.db)
-        .await?;
+    let favorite = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT favorite FROM ({VISIBLE} AND p.id=?2)"
+    )))
+    .bind(&user.id)
+    .bind(&id)
+    .fetch_optional(&app.db)
+    .await?;
     Ok(favorite.map(|value| user_data(&id, value)))
 }
 
@@ -112,7 +116,7 @@ impl Playlist {
         id: &str,
         access: Access,
     ) -> ApiResult<Self> {
-        let playlist: Self = sqlx::query_as(&format!("{VISIBLE} AND p.id=?2"))
+        let playlist: Self = sqlx::query_as(sqlx::AssertSqlSafe(format!("{VISIBLE} AND p.id=?2")))
             .bind(&user.id)
             .bind(uuid(id)?)
             .fetch_optional(db)
@@ -744,7 +748,7 @@ async fn tracks(
         .limit
         .map(i64::from)
         .unwrap_or(if mix { 100 } else { -1 });
-    let mut rows = sqlx::query_as::<_, Track>(&sql)
+    let mut rows = sqlx::query_as::<_, Track>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(&playlist.id)
         .bind(limit)
@@ -763,18 +767,18 @@ async fn tracks(
         rows.len() as i64
     } else if mix {
         let hidden = user.visible("entry.id", "?1");
-        sqlx::query_scalar(&format!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM entries entry JOIN items ON items.id=entry.id {filter}{hidden}"
-        ))
+        )))
         .bind(user.visibility())
         .bind(&playlist.id)
         .fetch_one(&mut *tx)
         .await?
     } else {
         let hidden = user.visible("item_id", "?2");
-        sqlx::query_scalar(&format!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT count(*) FROM playlist_entries WHERE playlist_id=?1{hidden}"
-        ))
+        )))
         .bind(&playlist.id)
         .bind(user.visibility())
         .fetch_one(&mut *tx)
@@ -849,7 +853,7 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
         return Ok(None);
     }
     let sql = format!("WITH visible AS ({VISIBLE} AND p.id=?2) {SUMMARY}");
-    let row = sqlx::query_as::<_, Summary>(&sql)
+    let row = sqlx::query_as::<_, Summary>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(id.replace('-', "").to_ascii_lowercase())
         .fetch_optional(&app.db)
@@ -893,11 +897,13 @@ pub(super) async fn similar(
     }
     let Ok(id) = uuid(id) else { return Ok(None) };
     let mut tx = app.db.begin().await?;
-    let visible: bool = sqlx::query_scalar(&format!("SELECT EXISTS({VISIBLE} AND p.id=?2)"))
-        .bind(&user.id)
-        .bind(&id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let visible: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS({VISIBLE} AND p.id=?2)"
+    )))
+    .bind(&user.id)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?;
     if !visible {
         return Ok(None);
     }
@@ -910,7 +916,7 @@ pub(super) async fn similar(
         {SUMMARY} ORDER BY (SELECT score FROM shared WHERE shared.id=visible.id) DESC,
             visible.name,visible.id"
     );
-    let rows = sqlx::query_as::<_, Summary>(&sql)
+    let rows = sqlx::query_as::<_, Summary>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(&id)
         .fetch_all(&mut *tx)
@@ -941,7 +947,7 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
     let sql = format!(
         "WITH visible AS ({VISIBLE}) {SUMMARY} ORDER BY visible.{sort} {direction}, visible.id"
     );
-    let mut rows = sqlx::query_as::<_, Summary>(&sql)
+    let mut rows = sqlx::query_as::<_, Summary>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .fetch_all(&app.db)
         .await?;

@@ -330,7 +330,7 @@ pub(crate) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
 }
 
 /// Tracks in the enabled music or mixed library `parent`, as a subquery of item IDs.
-pub(crate) fn push_tracks(sql: &mut QueryBuilder<'static, Sqlite>, parent: &str) {
+pub(crate) fn push_tracks(sql: &mut QueryBuilder<Sqlite>, parent: &str) {
     sql.push(
         "SELECT i.id FROM virtual_folders f JOIN json_each(f.paths) p
          JOIN items i ON instr(i.path,p.value || '/')=1
@@ -341,11 +341,7 @@ pub(crate) fn push_tracks(sql: &mut QueryBuilder<'static, Sqlite>, parent: &str)
 
 /// Entries in the library `parent`: its videos and tracks, their series and seasons, and the
 /// albums, artists and genres of its tracks.
-pub(crate) fn include_members(
-    sql: &mut QueryBuilder<'static, Sqlite>,
-    parent: &str,
-    recursive: bool,
-) {
+pub(crate) fn include_members(sql: &mut QueryBuilder<Sqlite>, parent: &str, recursive: bool) {
     sql.push(
         " OR entry.id IN (
         WITH matched AS (

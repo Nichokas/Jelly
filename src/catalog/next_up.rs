@@ -267,13 +267,13 @@ async fn watched_series(
 ) -> ApiResult<Vec<String>> {
     // Jellyfin keys a series on its latest LastPlayedDate. Older databases may contain
     // undated played or resumed episodes. These still count and rank last.
-    let history: Vec<(String, String, Option<f64>)> = sqlx::query_as(&format!(
+    let history: Vec<(String, String, Option<f64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT episode.id, episode.series_id, julianday(progress.last_played)
         FROM progress JOIN entries episode ON episode.id=progress.item_id
         WHERE progress.user_id=?1 AND episode.kind='Episode' AND episode.series_id IS NOT NULL
             AND (progress.last_played IS NOT NULL OR progress.played OR progress.position>0){}",
         user.visible("episode.id", "?2")
-    ))
+    )))
     .bind(&user.id)
     .bind(user.visibility())
     .fetch_all(&mut **tx)
@@ -330,7 +330,7 @@ async fn load(
     )
     .fetch_one(&mut **tx)
     .await?;
-    let rows: Vec<Episode> = sqlx::query_as(&format!(
+    let rows: Vec<Episode> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT entry.id, entry.series_id series, entry.season_number season,
             entry.episode_number number, coalesce(progress.played,0) played,
             coalesce(progress.position,0) position, julianday(progress.last_played) last_played,
@@ -345,7 +345,7 @@ async fn load(
             AND entry.id NOT IN (SELECT alternate FROM video_versions)
             AND entry.id NOT IN (SELECT child FROM extras){}",
         user.visible("entry.id", "?3")
-    ))
+    )))
     .bind(&user.id)
     .bind(serde_json::to_string(series).expect("ids serialize"))
     .bind(user.visibility())

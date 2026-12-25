@@ -9,7 +9,7 @@ use axum::{
 use serde_json::{Value, json};
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
 
-type Sql = QueryBuilder<'static, Sqlite>;
+type Sql = QueryBuilder<Sqlite>;
 const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND);
 const ARTIST: &str = "MusicArtist";
 const ALBUM: &str = "MusicAlbum";

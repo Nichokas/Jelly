@@ -413,7 +413,7 @@ async fn view_image(app: &App, user: &User, view: &str) -> ApiResult<Option<View
                 user.visible("entries.id", "?2")
             )
         };
-        if let Some((owner, kind)) = sqlx::query_as::<_, (String, String)>(&sql)
+        if let Some((owner, kind)) = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql))
             .bind(library)
             .bind(user.visibility())
             .fetch_optional(&app.db)
