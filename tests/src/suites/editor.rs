@@ -50,7 +50,7 @@ pub fn run(directory: &Path) {
     edit(json!({"LockData": false, "LockedFields": [], "CriticRating": null, "ProviderIds": {}}), 204);
     edit(
         json!({"Name": "Edited title", "Overview": null, "Genres": ["Adventure"], "People": [],
-            "ProductionYear": 2025, "Id": "wrong", "Type": "Episode", "Path": "/outside"}),
+            "ProductionYear": 2025, "Id": "0".repeat(32), "Type": "Episode", "Path": "/outside"}),
         204,
     );
     // CanDelete and CanDownload follow the caller, so compare the editor's own view.
@@ -81,7 +81,8 @@ pub fn run(directory: &Path) {
     let editor = server.client(editor.token());
     assert_eq!(editor.get(&route), detail);
     for field in ["metadataRefreshMode", "imageRefreshMode"] {
-        for (mode, wording) in [("not-a-string", "not valid"), ("4", "not valid"), ("", "invalid")] {
+        // A number that names no member is `invalid`, a word is `not valid`, as ASP.NET Core says it.
+        for (mode, wording) in [("not-a-string", "not valid"), ("4", "invalid"), ("", "invalid")] {
             let path = format!("{route}/Refresh?{field}={mode}&replaceAllMetadata=true");
             let problem = editor.call("POST", path, 400).json();
             assert_eq!(problem["errors"], json!({field: [format!("The value '{mode}' is {wording}.")]}));

@@ -41,10 +41,10 @@ pub fn run(directory: &Path) {
     let timing = |row: &Json| row.pick(&["Type", "StartTicks", "EndTicks"]);
     assert_eq!(rows.iter().map(timing).collect::<Vec<_>>(), [intro, recap.clone(), outro]);
     assert_eq!(get("?includeSegmentTypes=Intro&includeSegmentTypes=Outro"), [rows[0].clone(), rows[2].clone()]);
-    assert_eq!(get("?IncludeSegmentTypes=Recap,Outro"), rows[1..]);
+    assert_eq!(get("?IncludeSegmentTypes=Recap&IncludeSegmentTypes=Outro"), rows[1..]);
     assert!(get("?includeSegmentTypes=Commercial").is_empty());
     assert_eq!(get("?includeSegmentTypes=intro"), rows[..1]);
-    for invalid in ["", "x", "Intro,Invalid"] {
+    for invalid in ["", "x", "Intro,Invalid", "Recap,Outro"] {
         let refused = client.call("GET", format!("{path}?includeSegmentTypes={invalid}"), 400);
         assert!(refused.json()["errors"]["includeSegmentTypes"].truthy());
     }

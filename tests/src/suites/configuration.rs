@@ -128,7 +128,8 @@ fn general(server: &Server, admin: &Client, directory: &Path, defaults: &Json) {
     save(json!({"AllowClientLogUpload": true}), 204);
     save(json!({"LibraryUpdateDuration": -1}), 400);
     save(json!({"ServerName": " "}), 400);
-    save(json!({"Unsupported": true}), 400);
+    // Jellyfin 12.4 ignores fields it does not know.
+    save(json!({"Unsupported": true}), 204);
     save(json!({"ActivityLogRetentionDays": -1}), 400);
     // The dashboard's general page saves the whole configuration it was shown plus its form.
     let shown = admin.get(SYSTEM);
@@ -188,7 +189,7 @@ fn dashboard(admin: &Client, defaults: &Json) -> Json {
         json!({"RemoteClientBitrateLimit": 1_i64 << 31}),
         json!({"RemoteClientBitrateLimit": 1.5}),
         json!({"SlowResponseThresholdMs": -1}),
-        json!({"SlowResponseThresholdMs": "500"}),
+        json!({"SlowResponseThresholdMs": "long"}),
         json!({"DummyChapterDuration": 1_i64 << 31}),
         json!({"ChapterImageResolution": "P4320"}),
         json!({"ChapterImageResolution": null}),
@@ -215,7 +216,6 @@ fn dashboard(admin: &Client, defaults: &Json) -> Json {
         json!({"EnableHwAcceleration": true}),
         json!({"EnableHwEncoding": true}),
         json!({"EnableKeyFrameOnlyExtraction": null}),
-        json!({"Unknown": 1}),
     ]
     .map(|change| json!({"TrickplayOptions": trickplay.merged(change)}));
     for invalid in refused.into_iter().chain(refused_trickplay) {
@@ -297,7 +297,8 @@ fn browser_wizard(directory: &Path, password: &str) {
         guest.request("GET", STARTUP).header(name, value).expect(401);
     }
     server.client("invalid").call("GET", STARTUP, 401);
-    guest.post(STARTUP, json!({"IsStartupWizardCompleted": true}), 400);
+    // Fields outside the form are ignored, so the wizard stays open.
+    guest.post(STARTUP, json!({"IsStartupWizardCompleted": true}), 204);
     for catalog in ["Options", "Countries", "Cultures"] {
         assert!(guest.get(format!("/Localization/{catalog}")).truthy());
     }
