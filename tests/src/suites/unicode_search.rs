@@ -12,24 +12,25 @@ const ANGSTROM: &str = "A\u{30a}ngstro\u{308}m";
 const DESERET_UPPER: &str = "𐐀𐐂𐐃";
 const DESERET_LOWER: &str = "𐐨𐐪𐐫";
 
-/// Every title, in the order the server sorts them.
+/// Every title, in the order the server sorts them. Jellyfin 12.4 writes every script in Latin
+/// letters to sort it.
 const TITLES: [&str; 16] = [
+    "１２３４",
     "The Áncora",
     CAFE,
+    DESERET_UPPER,
     "An Éclair",
     "Éperdument",
     "İstanbul",
     "L’été",
     "Moon-Light",
     "Moonlight",
-    "Straße",
     "Σίσυφος",
-    "The 中文星海灯",
-    "星の海",
-    "星海灯塔",
+    "Straße",
     "A 星港",
-    "１２３４",
-    DESERET_UPPER,
+    "星海灯塔",
+    "星の海",
+    "The 中文星海灯",
 ];
 
 const SEARCHES: [(&str, &[&str]); 22] = [
@@ -51,7 +52,7 @@ const SEARCHES: [(&str, &[&str]); 22] = [
     (DESERET_LOWER, &[DESERET_UPPER]),
     ("文星海", &["The 中文星海灯"]),
     ("星海灯", &["星海灯塔", "The 中文星海灯"]),
-    ("海灯", &["The 中文星海灯", "星海灯塔"]),
+    ("海灯", &["星海灯塔", "The 中文星海灯"]),
     ("２３４", &["１２３４"]),
     ("xyzzy", &[]),
     ("***", &TITLES),
@@ -111,8 +112,8 @@ pub fn run(directory: &Path) {
         let detail = client.get(format!("/Items/{}", id.str()));
         assert!(detail["Id"] == id && detail["Name"] == name, "{detail}");
     };
-    let first = |expected: &[&str]| {
-        assert_eq!(names(&items("&limit=100")).arr()[..expected.len()], *expected, "{expected:?}");
+    let after_digits = |expected: &[&str]| {
+        assert_eq!(names(&items("&limit=100")).arr()[1..=expected.len()], *expected, "{expected:?}");
     };
 
     title("The Ångström Reel");
@@ -120,13 +121,13 @@ pub fn run(directory: &Path) {
     search("angstrom reel", &["The Ångström Reel"]);
     search(ANGSTROM, &["The Ångström Reel"]);
     search("nfo target", &[]);
-    first(&["The Áncora", "The Ångström Reel"]);
+    after_digits(&["The Áncora", "The Ångström Reel"]);
 
     title(CAFE_NIGHT);
     renamed(CAFE_NIGHT);
     search("cafe 星夜", &[CAFE_NIGHT]);
     search("angstrom", &[]);
-    first(&["The Áncora", CAFE, CAFE_NIGHT, "An Éclair"]);
+    after_digits(&["The Áncora", CAFE, CAFE_NIGHT, DESERET_UPPER]);
 
     // Jelly remembers a file that has rested for a moment, and must still notice the next edit.
     pause(3100);
@@ -149,6 +150,6 @@ pub fn run(directory: &Path) {
     search("nfo target", &["NFO target"]);
     search("cafe 星夜", &[]);
     let mut titles = TITLES.to_vec();
-    titles.insert(8, "NFO target");
+    titles.insert(10, "NFO target");
     expect("", &titles);
 }
