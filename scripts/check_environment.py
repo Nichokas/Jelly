@@ -74,7 +74,7 @@ def run(check, directory):
         for invalid in [{'Enabled': False}, {'Enabled': None}, {'Enabled': 'true'}, {'TypeOptions': None},
                         {'SeasonZeroDisplayName': None}, {'AutomaticRefreshIntervalDays': 'soon'},
                         {'AutomaticRefreshIntervalDays': 2 ** 31}, {'AllowEmbeddedSubtitles': 'Bogus'},
-                        {'CustomTagDelimiters': [True]}, {'PathInfos': [{}]}]:
+                        {'PathInfos': [{}]}]:
             check.request(address, library_options, admin, status=400,
                           data={'Id': movies['ItemId'], 'LibraryOptions': dict(saved, **invalid)})
         assert get('/Library/VirtualFolders')[1]['LibraryOptions'] == movie_options

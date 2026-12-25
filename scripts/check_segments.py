@@ -33,10 +33,10 @@ def run(check, directory):
         assert all(row['ItemId'] == item for row in rows)
         assert [{k: row[k] for k in intro} for row in rows] == [intro, recap, outro]
         assert get('?includeSegmentTypes=Intro&includeSegmentTypes=Outro') == rows[::2]
-        assert get('?IncludeSegmentTypes=Recap,Outro') == rows[1:]
+        assert get('?IncludeSegmentTypes=Recap&IncludeSegmentTypes=Outro') == rows[1:]
         assert get('?includeSegmentTypes=Commercial') == []
         assert get('?includeSegmentTypes=intro') == rows[:1]
-        for invalid in ('', 'x', 'Intro,Invalid'):
+        for invalid in ('', 'x', 'Intro,Invalid', 'Recap,Outro'):
             error = check.request(address, path + '?includeSegmentTypes=' + invalid, token, status=400)
             assert error['errors']['includeSegmentTypes']
         sidecar.write_text(json.dumps([recap]))

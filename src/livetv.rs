@@ -20,7 +20,7 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
 use std::{cmp::Ordering, collections::HashSet};
 use uuid::Uuid;
@@ -301,7 +301,7 @@ fn genre_id(name: &str) -> String {
 }
 
 fn iso(date: DateTime<Utc>) -> String {
-    date.to_rfc3339_opts(SecondsFormat::Secs, true)
+    crate::catalog::dto::date(date)
 }
 
 fn program_dto(app: &App, guide: &Guide, program: &Program, overview: bool) -> Value {
@@ -484,7 +484,9 @@ async fn channel(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Js
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     let current = current_programs(&guide, Utc::now())[index];
     let marks = timers::marks(&app, &guide).await?;
-    Ok(Json(channel_dto(&app, &guide, &marks, index, current)))
+    let mut dto = channel_dto(&app, &guide, &marks, index, current);
+    crate::catalog::dto::project(&mut dto, "*");
+    Ok(Json(dto))
 }
 
 /// Lowercased names of series this user has started, for ranking recommendations.
@@ -645,6 +647,7 @@ async fn program(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Js
     let marks = timers::marks(&app, &guide).await?;
     let mut dto = program_dto(&app, &guide, program, true);
     timers::mark(&mut dto, &marks);
+    crate::catalog::dto::project(&mut dto, "*");
     Ok(Json(dto))
 }
 

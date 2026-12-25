@@ -217,14 +217,18 @@ pub async fn sync(db: &mut SqliteConnection, paths: &BTreeSet<String>) -> sqlx::
 }
 
 async fn read(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<Lyrics>> {
-    let (path, content): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT f.path,l.content FROM items LEFT JOIN lyrics l ON l.owner=items.id
-         LEFT JOIN lyric_files f ON f.owner=items.id WHERE items.id=? AND kind='Audio'",
-    )
-    .bind(id.replace('-', ""))
-    .fetch_optional(&app.db)
-    .await?
-    .ok_or(MISSING)?;
+    let (sidecar, content, tagged): (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT lyric_files.path,content,nullif(tagged_lyrics,'') FROM items
+             LEFT JOIN lyrics ON lyrics.owner=items.id
+             LEFT JOIN lyric_files ON lyric_files.owner=items.id
+             LEFT JOIN music_tracks ON item_id=items.id
+             WHERE items.id=? AND kind='Audio'",
+        )
+        .bind(id.replace('-', ""))
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or(MISSING)?;
     if let Some(content) = content {
         let kept: Lyrics = serde_json::from_str(&content)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
@@ -233,7 +237,13 @@ async fn read(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json<
             ..kept
         }));
     }
-    let path = path.ok_or(MISSING)?;
+    // The words in the tags count only without a file beside the track.
+    let Some(path) = sidecar else {
+        return tagged
+            .and_then(|words| parse(&words, true))
+            .map(Json)
+            .ok_or(MISSING);
+    };
     let lrc = !path.to_ascii_lowercase().ends_with(".txt");
     let (file, length) = task::spawn_blocking(move || open_media(&app.media_dir, &path))
         .await

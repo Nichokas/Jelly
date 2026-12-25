@@ -1324,10 +1324,13 @@ impl Item {
         }
         let previews =
             self.media_type() == "Video" && (fields == "*" || contains(fields, "Trickplay"));
+        // Photos and books have no media sources.
+        let playable = matches!(self.media_type(), "Video" | "Audio");
         if previews
-            || fields == "*"
-            || contains(fields, "MediaStreams")
-            || contains(fields, "MediaSources")
+            || playable
+                && (fields == "*"
+                    || contains(fields, "MediaStreams")
+                    || contains(fields, "MediaSources"))
         {
             let source = self.source(app)?;
             if previews && let Some(streams) = source["MediaStreams"].as_array() {
@@ -1696,6 +1699,10 @@ impl Browse {
                 .into();
             }
             "criticrating" => "metadata.summary->>'CriticRating'",
+            // Jellyfin puts folders first when it lists one folder and last everywhere else.
+            "isfolder" if !self.recursive && !self.parent_id.is_empty() && self.ids.is_empty() => {
+                "entry.kind IN ('Movie','Video','Trailer','Audio','Episode','Photo','Book')"
+            }
             "isfolder" => {
                 "entry.kind NOT IN ('Movie','Video','Trailer','Audio','Episode','Photo','Book')"
             }
@@ -1917,7 +1924,8 @@ const COLUMNS: &str = concat!(
     (coalesce(items.has_embedded_subtitles,0)
         OR EXISTS(SELECT 1 FROM subtitles WHERE owner=entry.id)) has_subtitles,
     (EXISTS(SELECT 1 FROM lyrics WHERE owner=entry.id)
-        OR EXISTS(SELECT 1 FROM lyric_files WHERE owner=entry.id)) has_lyrics,
+        OR EXISTS(SELECT 1 FROM lyric_files WHERE owner=entry.id)
+        OR EXISTS(SELECT 1 FROM music_tracks WHERE item_id=entry.id AND tagged_lyrics<>'')) has_lyrics,
     (SELECT f.path FROM lyric_files f WHERE f.owner=entry.id) lyrics_path,
 
     CASE entry.kind

@@ -249,7 +249,8 @@ def run(check, directory):
         check.request(address, startup, Host='other.invalid', status=401)
         check.request(address, startup, status=401, **{'X-Forwarded-For': '127.0.0.1'})
         check.request(address, startup, 'invalid', status=401)
-        check.request(address, startup, data={'IsStartupWizardCompleted': True}, status=400)
+        # Fields outside the form are ignored, so the wizard stays open.
+        check.request(address, startup, data={'IsStartupWizardCompleted': True}, status=204)
         for catalog in ('Options', 'Countries', 'Cultures'):
             assert check.request(address, '/Localization/' + catalog)
         form = check.request(address, startup)

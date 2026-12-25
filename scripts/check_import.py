@@ -277,6 +277,24 @@ def run(root, original, jelly):
         assert again.returncode == 0, again.stderr.decode()
         with sqlite3.connect(root / 'retry.db') as db:
             assert db.execute("SELECT value->>'ServerName' FROM settings WHERE key='configuration'").fetchone() == ('Casa',)
+        # Beside a live Jellyfin, Jelly takes a server id of its own and refuses a database that has Jellyfin's.
+        reused = subprocess.run([jelly, 'import', folder / 'data', folder / 'config'],
+                                **(retry | {'env': retry['env'] | {'JFRS_IMPORT_OWN_ID': '1'}}))
+        assert reused.returncode == 1 and b"Jellyfin's server id" in reused.stderr, reused.stderr
+        side_address = f'127.0.0.1:{free_port()}'
+        side = env | {'JFRS_DB': str(root / 'beside.db'), 'JFRS_IMPORT_OWN_ID': '1', 'JFRS_BIND': side_address}
+        subprocess.run([jelly, 'import', folder / 'data', folder / 'config'], env=side, cwd=state_folder,
+                       check=True, capture_output=True)
+        neighbour = subprocess.Popen([jelly], env=side, cwd=state_folder, stdout=subprocess.DEVNULL)
+        try:
+            upstream._wait_ready(side_address)
+            ids = {ok(where, '/System/Info/Public')['Id'] for where in (address, side_address)}
+            assert len(ids) == 2, ids
+            assert call(side_address, '/Users/AuthenticateByName', data={
+                'Username': 'owner', 'Pw': state['password']}, device='beside')[0] == 200
+        finally:
+            neighbour.terminate()
+            neighbour.wait(timeout=20)
         first = copy()
         assert before == {path: path.stat().st_mtime_ns for path in before}, 'The import wrote to Jellyfin'
         assert 'accounts: 4' in first and 'evenings is disabled' in first, first

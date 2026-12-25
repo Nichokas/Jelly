@@ -556,9 +556,8 @@ def run(check, directory):
             post(f"/Items/RemoteSearch/Apply/{ids['meadow']}", APPLY_MEADOW, status=204)
             seen = observe(get, post, ids)
             check_answers(seen)
-            invalid = get(f"/Items/{ids['movie']}/RemoteImages?type=NoSuch", status=400)
-            assert invalid['title'] == 'One or more validation errors occurred.'
-            assert invalid['errors']['type'] == ["The value 'NoSuch' is not valid."]
+            # An optional enum reads an unknown name as no filter in Jellyfin 12.4.
+            assert get(f"/Items/{ids['movie']}/RemoteImages?type=NoSuch")['Providers']
             # The worker merges OMDb data after a TMDb apply, so wait for each expected state.
             for key, expected in APPLIED.items():
                 language, name = key

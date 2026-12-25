@@ -109,7 +109,7 @@ CREATE VIEW catalog_images AS
 /// transaction before `artwork::migrate`, whose `item_images` view reads `catalog_images`.
 pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
     // Rows without a value in these columns are probed again on the next scan.
-    for column in ["provider_ids", "released"] {
+    for column in ["provider_ids", "released", "tagged_lyrics"] {
         let present: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('music_tracks') WHERE name=?)",
         )

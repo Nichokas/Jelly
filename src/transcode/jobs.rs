@@ -304,10 +304,12 @@ impl Encodings {
                 continue;
             };
             state.refresh();
-            let at = job.boundaries[state.requested.min(job.boundaries.len() - 1)];
+            // A finished run can stand one past the last boundary.
+            let start = |index: usize| job.boundaries[index.min(job.boundaries.len() - 1)];
+            let at = start(state.requested);
             if let Some(active) = &state.run
                 && active.process.exited().is_none()
-                && job.boundaries[state.frontier()] - at > AHEAD
+                && start(state.frontier()) - at > AHEAD
             {
                 state.halt().await;
             }
@@ -315,7 +317,7 @@ impl Encodings {
                 .done
                 .keys()
                 .copied()
-                .filter(|&index| job.boundaries[index] < at - BEHIND)
+                .filter(|&index| start(index) < at - BEHIND)
                 .collect();
             for index in stale {
                 if let Some(path) = state.done.remove(&index) {

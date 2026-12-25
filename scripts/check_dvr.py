@@ -68,7 +68,7 @@ def xmltv_time(moment):
 
 
 def iso(moment):
-    return moment.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    return moment.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.0000000Z')
 
 
 def programme(channel, start, seconds, title, body=''):

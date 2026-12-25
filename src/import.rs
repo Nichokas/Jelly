@@ -267,16 +267,31 @@ impl Source {
         self.last = sqlx::query_scalar("SELECT value FROM settings WHERE key='jellyfin_import'")
             .fetch_optional(&mut *tx)
             .await?;
-        if fresh {
+        // Beside a running Jellyfin, clients that saw both under one id would merge them into one server.
+        let own_id = std::env::var("JFRS_IMPORT_OWN_ID").is_ok_and(|value| value == "1");
+        if fresh || own_id {
             // Clients file their sign-in under the server id.
             let id = std::fs::read_to_string(self.data.join("data/device.txt"))
                 .context("Cannot read Jellyfin's server id")?;
             let id = Uuid::parse_str(id.trim_start_matches('\u{feff}').trim())
-                .context("Invalid Jellyfin server id")?;
-            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('id',?)")
-                .bind(id.simple().to_string())
-                .execute(&mut *tx)
-                .await?;
+                .context("Invalid Jellyfin server id")?
+                .simple()
+                .to_string();
+            if own_id {
+                let current: Option<String> =
+                    sqlx::query_scalar("SELECT value FROM settings WHERE key='id'")
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                ensure!(
+                    current.as_deref() != Some(id.as_str()),
+                    "This database answers with Jellyfin's server id. Set JFRS_DB to a new file."
+                );
+            } else {
+                sqlx::query("INSERT OR REPLACE INTO settings VALUES ('id',?)")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
         let mut administrator = None;
         for account in accounts {

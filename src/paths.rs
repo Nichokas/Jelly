@@ -195,7 +195,10 @@ mod tests {
     async fn literal_case_and_trailing_slash_follow_the_official_route() {
         for (uri, expected) in [
             ("/GetUTCTime", "/GetUtcTime"),
-            ("/localization/cultures?x=1", "/Localization/Cultures?x=1"),
+            (
+                "/localization/cultures?api_key=k",
+                "/Localization/Cultures?api_key=k",
+            ),
             ("/items/LATEST/", "/Items/Latest"),
             ("/Items/Latest", "/Items/Latest"),
             ("/web/index.html", "/web/index.html"),
@@ -222,7 +225,7 @@ mod tests {
         for (uri, expected) in [
             (
                 format!("/users/{user}/items/{item}?UserId=x&Fields=Path"),
-                format!("/Items/{item}?Fields=Path&userId={user}"),
+                format!("/Items/{item}?userId={user}"),
             ),
             (
                 format!("/Users/{user}/Items/Resume?limit="),

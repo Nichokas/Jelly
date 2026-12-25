@@ -19,10 +19,10 @@ def run(check, directory):
         film = request(address, '/Items?includeItemTypes=Movie', owner)['Items'][0]['Id']
         request(address, '/UserFavoriteItems/' + track, owner, method='POST')
         request(address, '/Playlists', data={'Name': 'Denied'}, status=401)
-        request(address, '/Playlists', owner, data={'Name': 'Invalid', 'Ids': [track, missing]}, status=404)
         assert request(address, catalog, owner)['TotalRecordCount'] == 0
         created = request(address, '/Playlists', owner, data={
-            'Name': 'Private', 'Ids': [track, film, str(UUID(track))],
+            # Jellyfin 12.4 skips ids it does not know.
+            'Name': 'Private', 'Ids': [track, missing, film, str(UUID(track))],
             'UserId': str(UUID(owner_id)), 'IsPublic': False,
         })
         playlist_id = created['Id']
@@ -77,10 +77,11 @@ def run(check, directory):
         assert entries() == [last, *order[:-1]]
         request(address, items + f'?entryIds={order[1][1]},{order[2][1]}', owner, method='DELETE', status=204)
         assert entries() == [last, first, middle]
-        request(address, items + f'?ids={film},{missing}', owner, method='POST', status=404)
-        request(address, items + f'?entryIds={last[1]},{missing}', owner, method='DELETE', status=404)
-        request(address, items + f'/{first[1]}/Move/9', owner, method='POST', status=400)
-        assert entries() == [last, first, middle]
+        # Jellyfin 12.4 skips the ids it does not know.
+        request(address, items + f'?ids={missing}', owner, method='POST', status=204)
+        request(address, items + f'?entryIds={missing}', owner, method='DELETE', status=204)
+        request(address, items + f'/{first[1]}/Move/9', owner, method='POST', status=204)
+        assert entries() == [last, middle, first]
         request(address, path, owner, data={'Name': 'Renamed', 'Ids': [film, track, track],
                                             'Users': None, 'IsPublic': None}, status=204)
         assert entries() == [middle, last, first]
@@ -123,17 +124,23 @@ def run(check, directory):
         request(address, items + '?entryIds=' + last[1], guest, method='DELETE', status=403)
         request(address, path, guest, data={'Name': 'Denied'}, status=403)
         request(address, member, owner, data={'CanEdit': True}, status=204)
-        request(address, member, owner, data={'CanEdit': None}, status=204)
         assert request(address, member, guest)['CanEdit']
-        request(address, path, guest, data={'IsPublic': True}, status=403)
-        request(address, path, guest, data={'Users': []}, status=403)
+        # Jellyfin 12.4 reads a missing permission as no permission.
+        request(address, member, owner, data={'CanEdit': None}, status=204)
+        assert not request(address, member, guest)['CanEdit']
+        request(address, member, owner, data={'CanEdit': True}, status=204)
+        # In Jellyfin 12.4 whoever may edit a playlist may also share it.
+        request(address, path, guest, data={'IsPublic': True}, status=204)
+        assert request(address, path, owner)['OpenAccess']
+        request(address, path, guest, data={'IsPublic': False}, status=204)
         request(address, detail, guest, method='DELETE', status=403)
         request(address, items + '?ids=' + film, guest, method='POST', status=204)
         saved = entries(guest)
         assert saved[:-1] == [middle, last, first] and saved[-1][0] == film
-        request(address, path, owner, data={'Ids': [], 'Name': 'Rollback',
-                                            'Users': [{'UserId': missing}]}, status=404)
-        assert request(address, detail, owner)['Name'] == 'Renamed'
+        # Jellyfin 12.4 does not check the people a playlist is shared with.
+        request(address, path, owner, data={'Users': [
+            {'UserId': guest_id, 'CanEdit': True}, {'UserId': missing}]}, status=204)
+        assert request(address, member, guest)['CanEdit']
         assert entries(guest) == saved
 
     with check.server(directory, password) as (address, _):
@@ -152,6 +159,9 @@ def run(check, directory):
         other = request(address, f'/Playlists?name=Second&ids={track},{film}&mediaType=Video',
                         owner, method='POST')['Id']
         other_path = '/Playlists/' + other
+        # Without a body the playlist is private, as in Jellyfin 12.4.
+        request(address, other_path, guest, status=404)
+        request(address, other_path, owner, data={'IsPublic': True}, status=204)
         assert request(address, other_path, guest)['ItemIds'] == [track, film]
         # Playlists sharing media are similar, but only playlists the caller can see are listed.
         similar = request(address, detail + '/Similar?limit=12', owner)
@@ -163,7 +173,7 @@ def run(check, directory):
         request(address, detail + '/Similar', guest, status=404)
         request(address, detail + '/Collections', guest, status=404)
         assert request(address, catalog + '&limit=1&startIndex=1', owner)['Items'][0]['Id'] == other
-        request(address, other_path + '/Items?entryIds=' + first[1], owner, method='DELETE', status=404)
+        request(address, other_path + '/Items?entryIds=' + first[1], owner, method='DELETE', status=204)
         assert entries() == saved
         request(address, other_path, owner, data={'Ids': []}, status=204)
 

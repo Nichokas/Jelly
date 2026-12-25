@@ -477,6 +477,7 @@ struct MusicTags {
     year: Option<i32>,
     /// The full date, when the tag has one.
     day: Option<chrono::NaiveDate>,
+    lyrics: Option<String>,
     track_gain: Option<f32>,
     /// MusicBrainz ids by Jellyfin provider key.
     ids: serde_json::Map<String, Value>,
@@ -549,6 +550,12 @@ impl MusicTags {
                         .get(..10)
                         .and_then(|day| day.parse().ok())
                         .or(music.day);
+                }
+                // FFmpeg appends the language of an ID3 frame.
+                key if matches!(key, "lyrics" | "unsyncedlyrics" | "syncedlyrics")
+                    || key.starts_with("lyrics-") =>
+                {
+                    music.lyrics = Some(value.into())
                 }
                 _ => {}
             }
@@ -939,7 +946,7 @@ pub async fn scan_with_reset(
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
         "SELECT path,size,mtime_ns,CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM settings WHERE key='replay_gain')
-                AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND released IS NOT NULL)
+                AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND tagged_lyrics IS NOT NULL)
             ELSE NOT ? END FROM items",
     )
     .bind(upgrade_video)
@@ -980,13 +987,20 @@ pub async fn scan_with_reset(
         || previous.as_ref().is_some_and(|old| old != &nfo_key)
         || (!nfos.is_empty() && (previous.is_none() || membership_changed));
     let mut sources = crate::metadata::Sources::new(nfos, new_nfos || new_artwork.is_some());
-    let subtitle_key = crate::subtitles::fingerprint(subtitles.iter().chain(&lyrics));
+    let subtitle_key = crate::subtitles::fingerprint(&subtitles);
     let previous: Option<String> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='subtitles'")
             .fetch_optional(&app.db)
             .await?;
     let update_subtitles = previous.as_ref() != Some(&subtitle_key) || !changed.is_empty();
+    let lyrics_key = crate::subtitles::fingerprint(&lyrics);
+    let previous: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key='lyrics'")
+            .fetch_optional(&app.db)
+            .await?;
+    let update_lyrics = previous.as_ref() != Some(&lyrics_key) || !changed.is_empty();
     if !update_subtitles
+        && !update_lyrics
         && !upgrade
         && !upgrade_video
         && missing.is_empty()
@@ -1075,7 +1089,7 @@ pub async fn scan_with_reset(
         let mut music = QueryBuilder::new(
             "INSERT INTO scanned_music(
             item_id,title,artist,album_artist,album,genre,track,disc,year,
-            artist_id,album_artist_id,album_id,genre_id,provider_ids,released,name,search_name,joined_name,track_gain) ",
+            artist_id,album_artist_id,album_id,genre_id,provider_ids,released,tagged_lyrics,name,search_name,joined_name,track_gain) ",
         );
         music.push_values(audio, |mut row, (file, result)| {
             let tags = result.as_ref().map_or(&empty, |probe| &probe.music);
@@ -1105,6 +1119,7 @@ pub async fn scan_with_reset(
                 )
                 .push_bind(Value::Object(tags.ids.clone()).to_string())
                 .push_bind(tags.released())
+                .push_bind(tags.lyrics.as_deref().unwrap_or_default())
                 .push_bind(name)
                 .push_bind(key)
                 .push_bind(joined)
@@ -1177,9 +1192,9 @@ pub async fn scan_with_reset(
     }
     sqlx::query(
         "INSERT OR REPLACE INTO music_tracks(item_id,title,artist,album_artist,album,genre,track,disc,year,
-                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released)
+                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released,tagged_lyrics)
             SELECT item_id,title,artist,album_artist,album,genre,track,disc,year,
-                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released FROM scanned_music",
+                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released,tagged_lyrics FROM scanned_music",
     )
     .execute(&mut *tx)
     .await?;
@@ -1237,9 +1252,15 @@ pub async fn scan_with_reset(
     }
     if update_subtitles {
         crate::subtitles::sync(&mut tx, &subtitles).await?;
-        crate::lyrics::sync(&mut tx, &lyrics).await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('subtitles',?)")
             .bind(subtitle_key)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if update_lyrics {
+        crate::lyrics::sync(&mut tx, &lyrics).await?;
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('lyrics',?)")
+            .bind(lyrics_key)
             .execute(&mut *tx)
             .await?;
     }

@@ -414,6 +414,11 @@ fn unwrapped(query: &str) -> Option<String> {
     })
 }
 
+/// The token, which every route takes, and the options Jelly adds: `installOnRestart` of
+/// `/Packages/Installed/{name}` and `segmentContainer`, which tells the subtitles of an HLS stream
+/// how its segments count time.
+const UNDECLARED: [&str; 4] = ["ApiKey", "api_key", "installOnRestart", "segmentContainer"];
+
 /// Binds one declared parameter and appends what handlers read to `output`.
 fn bind(
     parameter: &Parameter,
@@ -523,13 +528,9 @@ pub fn query(route: &Route, raw: Option<&str>, rejection: &mut Rejection) -> Opt
             // Jellyfin does not see parameters that a route does not declare, besides the token
             // and the codec options of a stream.
             None if !streams
-                && !pair.key.eq_ignore_ascii_case("ApiKey")
-                && !pair.key.eq_ignore_ascii_case("api_key")
-                // Jelly's own option of `/Packages/Installed/{name}`.
-                && !pair.key.eq_ignore_ascii_case("installOnRestart")
-                // And of subtitle playlists, whose time map depends on the segments beside them.
-                && !(pair.key.eq_ignore_ascii_case("segmentContainer")
-                    && route.path.contains("/Subtitles/")) => {}
+                && !UNDECLARED
+                    .iter()
+                    .any(|name| pair.key.eq_ignore_ascii_case(name)) => {}
             None => output.push(format!("{}={}", encode(&pair.key), pair.raw)),
         }
     }

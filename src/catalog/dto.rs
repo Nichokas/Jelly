@@ -118,7 +118,27 @@ pub(crate) fn project(item: &mut Value, fields: &str) {
             }
         }
     }
+    for source in (item.get_mut("MediaSources").and_then(Value::as_array_mut))
+        .into_iter()
+        .flatten()
+    {
+        name_one_container(source);
+    }
     dates(item);
+}
+
+/// FFmpeg names a family of formats. Jellyfin lists the one in the file's extension.
+fn name_one_container(source: &mut Value) {
+    let Some(names) = source["Container"].as_str().filter(|n| n.contains(',')) else {
+        return;
+    };
+    let extension = (source["Path"].as_str())
+        .and_then(|path| std::path::Path::new(path).extension()?.to_str())
+        .unwrap_or_default();
+    let name = (names.split(','))
+        .find(|name| name.eq_ignore_ascii_case(extension))
+        .or(names.split(',').next());
+    source["Container"] = json!(name);
 }
 
 /// `StringExtensions.RemoveDiacritics`: accents go, and letters with a stroke lose it.

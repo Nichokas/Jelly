@@ -32,7 +32,7 @@ use std::{collections::BTreeSet, fmt::Write};
 use text::{Format, Window};
 use tokio::{io::AsyncReadExt, task};
 
-pub fn fingerprint<'a>(paths: impl Iterator<Item = &'a String>) -> String {
+pub fn fingerprint(paths: &BTreeSet<String>) -> String {
     let mut hash = Sha256::new();
     // Raised when the names are read differently, so that existing libraries follow.
     hash.update(b"names-2");

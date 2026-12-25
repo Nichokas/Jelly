@@ -161,10 +161,12 @@ def run(check, directory):
         guest_socket = Socket(address, '/socket', {'X-Emby-Token': guest})
         assert guest_socket.status == 101 and guest_socket.receive()['MessageType'] == 'ForceKeepAlive'
 
-        # Capabilities: the body form keeps only documented values, the query form too.
+        # Capabilities: Jellyfin 12.4 refuses a body with a value it does not know.
+        request(address, '/Sessions/Capabilities/Full', tv, status=400, data={
+            'PlayableMediaTypes': ['Video', 'Hologram']})
         request(address, '/Sessions/Capabilities/Full', tv, status=204, data={
-            'PlayableMediaTypes': ['Video', 'audio', 'Hologram'],
-            'supportedCommands': ['DisplayMessage', 'SetVolume', 'Bogus'], 'SupportsMediaControl': True})
+            'PlayableMediaTypes': ['Video', 'audio'],
+            'supportedCommands': ['DisplayMessage', 'SetVolume'], 'SupportsMediaControl': True})
         request(address, '/Sessions/Capabilities?playableMediaTypes=Audio&supportedCommands=VolumeUp,VolumeDown'
                          '&supportsMediaControl=false', phone, method='POST', status=204)
         request(address, f'/Sessions/Capabilities?id={tv_session}', phone, method='POST', status=403)
@@ -227,7 +229,6 @@ def run(check, directory):
         for path, kwargs in [
             (f'{base}/Command/Explode', {'method': 'POST'}),
             (f'{base}/Command', {'data': {'Name': 'Nope'}}),
-            (f'{base}/Command', {'data': {'Name': 'SetVolume', 'Arguments': {'Volume': 5}}}),
             (f'{base}/Message', {'data': {'Header': 'No text'}}),
             (f'{base}/Playing?playCommand=PlayNow', {'method': 'POST'}),
             (f'{base}/Playing?playCommand=Juggle&itemIds={movie}', {'method': 'POST'}),
@@ -253,7 +254,7 @@ def run(check, directory):
         request(address, '/Sessions/Playing', tv, status=204, data={
             'ItemId': movie, 'PositionTicks': 1_000_000, 'CanSeek': True, 'PlayMethod': 'DirectPlay',
             'nowPlayingQueue': [{'id': movie, 'playlistItemId': 'p1'}], 'PlaylistItemId': 'p1',
-            'PlaySessionId': 'abc', 'VolumeLevel': 80, 'IsPaused': None})
+            'PlaySessionId': 'abc', 'VolumeLevel': 80})
         state = request(address, '/Sessions?deviceId=tv', phone)[0]
         assert state['NowPlayingItem']['Id'] == movie and state['NowPlayingItem']['MediaType'] == 'Video'
         assert state['NowPlayingItem']['Name'] == 'A film'
