@@ -269,21 +269,15 @@ async fn render(app: &App, user: &User, rows: &[Item], query: &Browse) -> ApiRes
         .iter()
         .map(|item| item.dto(app, user, &query.fields))
         .collect::<ApiResult<_>>()?;
-    if query.enable_images != Some(false) {
-        artwork::attach(app, &mut items).await?;
-        super::hide_unrequested_ratio(&mut items, &query.fields);
-    }
+    artwork::attach_selected(app, &mut items, query.images()).await?;
     for item in &mut items {
         let Some(fields) = item.as_object_mut() else {
             continue;
         };
-        if query.enable_images == Some(false) {
-            fields.remove("ImageTags");
-            fields.remove("BackdropImageTags");
-        }
         if query.enable_user_data == Some(false) {
             fields.remove("UserData");
         }
+        super::dto::project(item, &query.fields);
     }
     Ok(items)
 }

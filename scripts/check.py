@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
@@ -368,6 +369,40 @@ def metadata(directory):
     print('PASS: movie and TV metadata, title index refresh, watch history and invalid sidecars')
 
 
+def item_fields(address, token, show, season, episodes):
+    """An item carries the optional fields a request names and no others, in Jellyfin 12.4's forms."""
+    def item(row, query=''):
+        found, = request(address, f"/Items?ids={row['Id']}{query}", token)['Items']
+        return found
+
+    headers = {}
+    request(address, '/Items/Counts', token, response_headers=headers)
+    assert {key.lower(): value for key, value in headers.items()}['content-type'] == 'application/json; charset=utf-8'
+    optional = ('CanDelete', 'CanDownload', 'EnableMediaSourceDisplay', 'LocalTrailerCount', 'PlayAccess',
+                'SpecialFeatureCount', 'Tags', 'Taglines', 'People', 'Studios')
+    detail = request(address, f"/Items/{episodes[0]['Id']}", token)
+    pilot = item(episodes[0])
+    assert not {*optional, 'ParentId', 'Etag', 'Width', 'LockData', 'LockedFields', 'DateCreated'} & pilot.keys()
+    for name in optional:
+        asked = item(episodes[0], '&fields=' + name)
+        assert asked[name] == detail[name] and asked.keys() - pilot.keys() == {name}, (name, asked.keys() - pilot.keys())
+    settings = item(episodes[0], '&fields=Settings')
+    assert settings['LockData'] is False and settings['LockedFields'] == []
+    assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z', item(show, '&fields=DateCreated')['DateCreated'])
+    # The keys of a season and an episode are the series' key and their numbers.
+    series_key = str(uuid.UUID(show['Id']))
+    assert item(show)['UserData']['Key'] == series_key
+    assert item(season)['UserData']['Key'] == series_key + '001'
+    assert [row['UserData']['Key'] for row in episodes] == [f"{series_key}001{row['IndexNumber']:03}" for row in episodes]
+    # Artwork comes from the season and the series, as far as the request wants images.
+    second = item(episodes[1])
+    assert second['ParentBackdropItemId'] == show['Id'] and second['ParentPrimaryImageItemId'] == season['Id']
+    assert second['ParentBackdropImageTags'] == show['BackdropImageTags']
+    assert second['ImageBlurHashes']['Backdrop'].keys() == set(show['BackdropImageTags'])
+    for query in ('&enableImageTypes=Primary', '&imageTypeLimit=0', '&enableImages=false'):
+        assert not {'ParentBackdropItemId', 'BackdropImageTags'} & item(episodes[1], query).keys()
+
+
 def television(directory):
     media = directory / 'media'
     movie, _ = fixture(media)
@@ -423,6 +458,7 @@ def television(directory):
         episodes = get(f'/Shows/{show_id}/Episodes?seasonId={season_id}')['Items']
         assert [item['IndexNumber'] for item in episodes] == [1, 2, 10]
         assert get(f'/Shows/{show_id}/Episodes?season=1&limit=1&startIndex=1')['Items'] == episodes[1:2]
+        item_fields(address, token, show, seasons[1], episodes)
         pilot = episodes[0]['Id']
         detail = get(f'/Items/{pilot}')
         # Jellyfin 12.4 ends every library ancestor chain at the user's root folder.
@@ -635,7 +671,8 @@ def check(directory):
         assert request(address, '/Items/' + root['Id'], token) == root
         # The root also holds the playlists folder, which views list only once it has a playlist.
         children = request(address, '/Items?parentId=' + root['Id'], token)['Items']
-        assert [item for item in children if item['Type'] != 'ManualPlaylistsFolder'] == views
+        listed = [item for item in children if item['Type'] != 'ManualPlaylistsFolder']
+        assert listed == [{key: view[key] for key in row} for view, row in zip(views, listed, strict=True)]
         suggested = request(address, '/Items/Suggestions?type=Movie&type=Audio&mediaType=Video&enableTotalRecordCount=true', token)
         assert suggested['TotalRecordCount'] == 1 and suggested['Items'][0]['Type'] == 'Movie'
         assert not request(address, '/Items/Suggestions?type=Movie&startIndex=1', token)['Items']

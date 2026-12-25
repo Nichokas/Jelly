@@ -216,11 +216,11 @@ fn summary(user: &User) -> String {
 impl Summary {
     fn dto(&self, app: &App, user: &User) -> Value {
         json!({"Id":self.id,"Name":self.name,"ServerId":app.server_id,"Type":"BoxSet",
-            "IsFolder":true,"MediaType":"Unknown","LocationType":"FileSystem",
-            "ParentId":FOLDER,"ChildCount":self.child_count,"DisplayPreferencesId":self.id,"LockData":self.is_locked,
+            "IsFolder":true,"MediaType":"Unknown","LocationType":"FileSystem","ChannelId":null,
+            "DisplayOrder":"PremiereDate","ImageBlurHashes":{},"ParentId":FOLDER,"ChildCount":self.child_count,"DisplayPreferencesId":self.id,"LockData":self.is_locked,
             "CanDelete":user.is_admin(app),"CanDownload":false,"PlayAccess":"Full",
             "ImageTags":{},"BackdropImageTags":[],
-            "UserData":{"Key":self.id,"ItemId":self.id,"PlaybackPositionTicks":0,"PlayCount":0,
+            "UserData":{"Key":super::dto::dashed(&self.id),"ItemId":self.id,"PlaybackPositionTicks":0,"PlayCount":0,
                 "IsFavorite":self.favorite,"Played":false}})
     }
 }
@@ -257,11 +257,6 @@ impl Membership {
     fn dto(&self, app: &App, user: &User, fields: &str) -> Value {
         let wants = |field| fields == "*" || contains(fields, field);
         let mut data = super::blank_user_data(&self.id);
-        data["Key"] = json!(
-            Uuid::parse_str(&self.id)
-                .map(|id| id.to_string())
-                .unwrap_or_else(|_| self.id.clone())
-        );
         data["IsFavorite"] = json!(self.favorite);
         data["Played"] = json!(self.played == self.total);
         data["PlayedPercentage"] = json!(100.0 * self.played as f64 / self.total as f64);
@@ -299,6 +294,12 @@ impl Membership {
             ("CanDownload", json!(false)),
             ("ProviderIds", json!({})),
             ("ChildCount", json!(self.total)),
+            ("DateLastMediaAdded", json!("0001-01-01T00:00:00Z")),
+            ("Etag", json!(self.id)),
+            (
+                "PlayAccess",
+                json!(if user.can_play() { "Full" } else { "None" }),
+            ),
             ("RecursiveItemCount", json!(self.total)),
             ("ParentId", json!(FOLDER)),
             ("DisplayPreferencesId", json!(self.id)),
@@ -470,6 +471,33 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
     Ok(row.map(|row| Json(row.dto(app, user))))
 }
 
+/// Rows of a collection list with the fields the request asks for.
+async fn rows(app: &App, user: &User, query: &Browse, rows: &[Summary]) -> ApiResult<Vec<Value>> {
+    let mut items: Vec<_> = rows
+        .iter()
+        .skip(query.start_index as usize)
+        .take(query.limit.unwrap_or(100).min(500) as usize)
+        .map(|row| row.dto(app, user))
+        .collect();
+    let mut db = app.db.acquire().await?;
+    attach(&mut db, app, user, &query.fields, &mut items).await?;
+    drop(db);
+    crate::artwork::attach_selected(app, &mut items, query.images()).await?;
+    for item in &mut items {
+        super::dto::project(item, &query.fields);
+        let Some(fields) = item.as_object_mut() else {
+            continue;
+        };
+        if !contains(&query.fields, "ChildCount") {
+            fields.remove("ChildCount");
+        }
+        if query.enable_user_data == Some(false) {
+            fields.remove("UserData");
+        }
+    }
+    Ok(items)
+}
+
 /// Other collections ranked by how many entries they share with `id`, or `None` when `id` is not
 /// a collection.
 pub(super) async fn similar(
@@ -500,12 +528,7 @@ pub(super) async fn similar(
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    let items: Vec<_> = rows
-        .iter()
-        .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user))
-        .collect();
+    let items = self::rows(app, user, query, &rows).await?;
     Ok(Some(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
     )))
@@ -543,12 +566,7 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
             && (ids.is_empty() || contains(&ids, &row.id))
             && !contains(&query.exclude_item_types, "BoxSet")
     });
-    let items: Vec<_> = rows
-        .iter()
-        .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user))
-        .collect();
+    let items = self::rows(app, user, query, &rows).await?;
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
     ))

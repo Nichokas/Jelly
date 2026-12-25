@@ -753,15 +753,18 @@ async fn tracks(
         }
         items.push(dto);
     }
-    for chunk in items.chunks_mut(500) {
-        artwork::attach(app, chunk).await?;
-    }
-    let enable_images = if query.image_type_limit == Some(0) {
-        Some(false)
-    } else {
-        query.enable_images
+    let types = query.image_types.join(",");
+    let images = artwork::ImageOptions {
+        enabled: query.enable_images != Some(false),
+        types: &types,
+        limit: query.image_type_limit.map_or(usize::MAX, |n| n as usize),
     };
-    artwork::apply_image_options(&mut items, enable_images, &query.image_types.join(","));
+    for chunk in items.chunks_mut(500) {
+        artwork::attach_selected(app, chunk, images).await?;
+    }
+    for item in &mut items {
+        super::dto::project(item, &query.fields);
+    }
     Ok(Json(
         json!({"Items":items,"StartIndex":query.start,"TotalRecordCount":total}),
     ))
@@ -774,15 +777,22 @@ struct Summary {
     child_count: i64,
     ticks: i64,
     favorite: bool,
+    created: i64,
 }
 
 impl Summary {
     fn dto(&self, app: &App, user: &User, include_user_data: bool) -> Value {
         let p = &self.playlist;
         let mut dto = json!({"Id":p.id,"Name":p.name,"Type":"Playlist","IsFolder":true,"MediaType":p.media_type,
-            "ServerId":app.server_id,"ParentId":FOLDER,"ChildCount":self.child_count,"RunTimeTicks":self.ticks,
+            "ServerId":app.server_id,"ParentId":FOLDER,"ChannelId":null,"LocationType":"FileSystem",
+            "RecursiveItemCount":self.child_count,"CumulativeRunTimeTicks":self.ticks,"Etag":p.id,
+            "SortName":p.name.to_lowercase(),"ImageBlurHashes":{},"ChildCount":self.child_count,"RunTimeTicks":self.ticks,
             "DisplayPreferencesId":p.id,"ImageTags":{},"BackdropImageTags":[],
             "CanDelete":user.id==p.owner_id,"CanDownload":false,"PlayAccess":"Full"});
+        if let Some(created) = chrono::DateTime::from_timestamp_secs(self.created) {
+            dto["DateCreated"] = json!(super::dto::date(created));
+            dto["DateLastMediaAdded"] = dto["DateCreated"].clone();
+        }
         if include_user_data {
             dto["UserData"] = user_data(&p.id, self.favorite);
         }
@@ -806,6 +816,25 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
         .fetch_optional(&app.db)
         .await?;
     Ok(row.map(|row| Json(row.dto(app, user, true))))
+}
+
+/// Rows of a playlist list with the fields the request asks for.
+async fn rows(app: &App, user: &User, query: &Browse, rows: &[Summary]) -> ApiResult<Vec<Value>> {
+    let mut items: Vec<_> = rows
+        .iter()
+        .skip(query.start_index as usize)
+        .take(query.limit.unwrap_or(100).min(500) as usize)
+        .map(|row| row.dto(app, user, query.enable_user_data != Some(false)))
+        .collect();
+    if contains(&query.fields, "Genres") {
+        let mut db = app.db.acquire().await?;
+        super::hierarchy::playlist_genres(&mut db, user, &mut items).await?;
+    }
+    artwork::attach_selected(app, &mut items, query.images()).await?;
+    for item in &mut items {
+        super::dto::project(item, &query.fields);
+    }
+    Ok(items)
 }
 
 /// Other playlists the caller can see, ranked by how many media items they share with `id`, or
@@ -844,12 +873,7 @@ pub(super) async fn similar(
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
-    let items: Vec<_> = rows
-        .iter()
-        .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user, query.enable_user_data != Some(false)))
-        .collect();
+    let items = self::rows(app, user, query, &rows).await?;
     Ok(Some(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
     )))
@@ -892,12 +916,7 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
             && (query.media_types.is_empty() || contains(&query.media_types, &p.media_type))
             && !contains(&query.exclude_item_types, "Playlist")
     });
-    let items: Vec<_> = rows
-        .iter()
-        .skip(query.start_index as usize)
-        .take(query.limit.unwrap_or(100).min(500) as usize)
-        .map(|row| row.dto(app, user, query.enable_user_data != Some(false)))
-        .collect();
+    let items = self::rows(app, user, query, &rows).await?;
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":rows.len(),"StartIndex":query.start_index}),
     ))

@@ -13,7 +13,7 @@ def run(check, directory):
                     '-t', '2', '-c', 'copy', str(alternate)], check=True)
     password = secrets.token_urlsafe()
     settings = {'JFRS_ADMIN': '1'}
-    movies = '/Items?includeItemTypes=Movie&fields=MediaSources'
+    movies = '/Items?includeItemTypes=Movie&fields=MediaSources,MediaSourceCount'
 
     def get(path, **kwargs):
         return check.request(address, path, token, **kwargs)

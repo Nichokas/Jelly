@@ -411,7 +411,7 @@ pub(super) async fn attach(app: &App, items: &mut [Value]) -> ApiResult<()> {
                     item["ImageTags"][image] = json!(tag);
                 }
             }
-            super::refresh_blur_hashes(item, None);
+            super::refresh_blur_hashes(item);
         }
         for person in item["People"].as_array_mut().into_iter().flatten() {
             let wanted = (

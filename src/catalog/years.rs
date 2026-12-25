@@ -235,6 +235,7 @@ pub(super) async fn by_id(app: &App, user: &User, id: &str) -> ApiResult<Option<
 async fn complete(app: &App, user: &User, year: i32) -> ApiResult<Value> {
     let mut item = dto(app, year, true, true);
     super::facets::complete_detail(app, user, &mut item).await?;
+    super::dto::project(&mut item, "*");
     Ok(item)
 }
 

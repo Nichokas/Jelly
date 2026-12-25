@@ -204,6 +204,12 @@ def run(check, directory):
         status, root = raw(address, 'GET', f'{legacy}/Items', token)
         assert [i['Name'] for i in root['Items']] == ['Movies', 'TV Shows', 'Playlists'], root
         assert {i['Type'] for i in get('/Items?includeItemTypes=Movie')['Items']} == {'Movie'}
+        # A root folder carries the requested fields like any other item, and an ID finds it in a list.
+        assert not {'ChildCount', 'PlayAccess', 'ParentId'} & root['Items'][0].keys()
+        asked = get(f'{legacy}/Items?fields=ChildCount,PlayAccess')['Items'][0]
+        assert asked['ChildCount'] == 2 and asked['PlayAccess'] == 'Full'
+        found = get(f'/Items?ids={film["Id"]},{asked["Id"]}')['Items']
+        assert [row['Id'] for row in found] == [film['Id'], asked['Id']]
 
         # D7: the year moves from the series folder name to ProductionYear, as for movies.
         show = get(f'/Items/{series}')

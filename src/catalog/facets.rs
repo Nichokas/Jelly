@@ -220,7 +220,7 @@ pub(super) async fn prepare(app: &App, user: &User, query: &mut Browse) -> ApiRe
 
 fn user_data(kind: &str, name: &str, id: &str, favorite: bool) -> Value {
     let mut data = super::blank_user_data(id);
-    data["Key"] = json!(format!("{kind}-{name}"));
+    data["Key"] = json!(format!("{kind}-{}", super::dto::unaccented(name)));
     data["IsFavorite"] = json!(favorite);
     data
 }
@@ -558,7 +558,7 @@ pub(super) async fn complete_detail(app: &App, user: &User, item: &mut Value) ->
     item["Taglines"] = json!([]);
     item["Tags"] = json!([]);
     if let Some(user_data) = item.get_mut("UserData") {
-        user_data["Key"] = json!(format!("{kind}-{name}"));
+        user_data["Key"] = json!(format!("{kind}-{}", super::dto::unaccented(&name)));
     }
     Ok(())
 }
@@ -587,7 +587,26 @@ async fn count_tracks(
         .bind(user.visibility())
         .fetch_one(&app.db)
         .await?;
-    for (field, count) in [("SongCount", songs), ("AlbumCount", albums)] {
+    // The year of an episode is that of its premiere, which has no facet either.
+    let episodes: i64 = if kind == "Year" {
+        let sql = format!(
+            "SELECT count(*) FROM entries e JOIN metadata m ON m.owner=e.id
+             WHERE e.kind='Episode' AND substr(m.summary->>'PremiereDate',1,4)=?1{}",
+            user.visible("e.id", "?2")
+        );
+        sqlx::query_scalar(&sql)
+            .bind(name)
+            .bind(user.visibility())
+            .fetch_one(&app.db)
+            .await?
+    } else {
+        0
+    };
+    for (field, count) in [
+        ("SongCount", songs),
+        ("AlbumCount", albums),
+        ("EpisodeCount", episodes),
+    ] {
         item[field] = json!(item[field].as_i64().unwrap_or(0).max(count));
     }
     let children: i64 = item
@@ -672,7 +691,8 @@ async fn with_images(
     inherit_genre_images(app, user, &mut item, true).await?;
     complete_detail(app, user, &mut item[0]).await?;
     crate::providers::attach(app, &mut item).await?;
-    let [item] = item;
+    let [mut item] = item;
+    super::dto::project(&mut item, "*");
     Ok(Json(item))
 }
 

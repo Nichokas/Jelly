@@ -342,7 +342,19 @@ fn router(
         .route("/health", get(|| async { "Healthy" }))
         .layer(axum::Extension(address))
         .layer(middleware::map_response(validation::query_rejections))
+        .layer(middleware::map_response(json_charset))
         .with_state(app)
+}
+
+/// ASP.NET names the character set of every JSON answer.
+async fn json_charset(mut response: axum::response::Response) -> axum::response::Response {
+    use axum::http::{HeaderValue, header::CONTENT_TYPE};
+    if let Some(kind) = response.headers_mut().get_mut(CONTENT_TYPE)
+        && kind == "application/json"
+    {
+        *kind = HeaderValue::from_static("application/json; charset=utf-8");
+    }
+    response
 }
 
 /// Video and audio conversion, when `JFRS_TRANSCODE=1` on Linux.

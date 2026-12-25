@@ -477,6 +477,7 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     }
     let music_only = artist_filters.iter().any(|(_, v)| !v.is_empty())
         || q.album_artists_only
+        || q.performers_only
         || !q.related.is_empty();
     if music_only && q.include_item_types.is_empty() && q.hierarchy.music {
         sql.push(" AND entry.kind!='MusicArtist'");
@@ -499,6 +500,9 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         sql.push("entry.id IN (SELECT member.id FROM members member JOIN songs m ON member.item_id=m.item_id WHERE 1");
         if q.album_artists_only {
             sql.push(" AND member.id=m.album_artist_id");
+        }
+        if q.performers_only {
+            sql.push(" AND member.id=m.artist_id");
         }
         if scoped {
             sql.push(
@@ -574,7 +578,30 @@ struct Tags {
     ticks: Option<i64>,
     track_ids: String,
     group_ids: String,
+    /// Whether a directory above the album folders carries the artist's name.
+    directory: bool,
+    /// The performer of every track of an album, in track order.
+    performers: String,
 }
+
+/// The performers of an album, those with the most tracks first.
+fn performers(tracks: &str) -> Vec<Value> {
+    let tracks: Vec<Value> = serde_json::from_str(tracks).unwrap_or_default();
+    let mut found: Vec<(String, Value, usize)> = Vec::new();
+    for track in tracks {
+        let name = track["Name"].as_str().unwrap_or_default().to_lowercase();
+        match found.iter_mut().find(|(known, ..)| *known == name) {
+            Some((.., count)) => *count += 1,
+            None => found.push((name, track, 1)),
+        }
+    }
+    found.sort_by_key(|(.., count)| std::cmp::Reverse(*count));
+    found.into_iter().map(|(_, artist, _)| artist).collect()
+}
+
+/// The directory that holds the album folder of the track at `i.path`, as `/music/Artist/`.
+const ABOVE_ALBUM: &str = "(SELECT '/'||lower(rtrim(album,replace(album,'/',''))) FROM
+    (SELECT rtrim(rtrim(i.path,replace(i.path,'/','')),'/') album))";
 
 pub(super) async fn attach<'a>(
     db: &mut SqliteConnection,
@@ -604,8 +631,18 @@ pub(super) async fn attach<'a>(
                 max(iif(m.album_artist_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))),
             'MusicBrainzAlbum',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbum',NULL)),
             'MusicBrainzReleaseGroup',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzReleaseGroup',NULL)),
-            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids
-        FROM ");
+            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids,");
+    if groups {
+        sql.push("max(member.kind='MusicArtist' AND instr(")
+            .push(ABOVE_ALBUM)
+            .push(
+                ",'/'||lower(member.name)||'/')>0) directory,
+                json_group_array(json_object('Name',m.artist,'Id',m.artist_id) ORDER BY m.disc,m.track,m.rowid)
+                    FILTER (WHERE member.kind='MusicAlbum' AND m.artist_id IS NOT NULL) performers FROM ",
+            );
+    } else {
+        sql.push("0 directory,'[]' performers FROM ");
+    }
     if groups {
         sql.push("members member");
     } else {
@@ -643,11 +680,13 @@ pub(super) async fn attach<'a>(
             }
         } else {
             item.child_count = Some(t.songs);
-            // Jellyfin adds up an album's tracks, but never an artist's.
-            item.duration_ticks = if item.kind == ARTIST {
-                Some(0)
-            } else {
-                t.ticks
+            item.by_name = item.kind == GENRE || item.kind == ARTIST && !t.directory;
+            // Jellyfin adds up the tracks of an album and of an artist that only tags name, but
+            // never those of an artist's directory.
+            item.duration_ticks = match item.kind.as_str() {
+                GENRE => None,
+                ARTIST if t.directory => Some(0),
+                _ => t.ticks,
             };
             data["SongCount"] = json!(t.songs);
             data["AlbumCount"] = json!(t.albums);
@@ -658,14 +697,16 @@ pub(super) async fn attach<'a>(
                 data["ProductionYear"] = json!(year);
                 data["PremiereDate"] = json!(format!("{year:04}-01-01T00:00:00Z"));
             }
-            let (name, id) = if item.kind == ALBUM {
-                (&t.album_artist, &t.album_artist_id)
-            } else {
-                (&t.artist, &t.artist_id)
-            };
-            if let Some(name) = name {
+            if item.kind == ALBUM {
+                let artists = performers(&t.performers);
+                data["Artists"] = artists
+                    .iter()
+                    .map(|artist| artist["Name"].clone())
+                    .collect();
+                data["ArtistItems"] = Value::Array(artists);
+            } else if let Some(name) = &t.artist {
                 data["Artists"] = json!([name]);
-                data["ArtistItems"] = json!([{"Name":name,"Id":id}]);
+                data["ArtistItems"] = json!([{"Name":name,"Id":t.artist_id}]);
             }
             if let Some(name) = &t.album_artist {
                 data["AlbumArtist"] = json!(name);
@@ -730,6 +771,7 @@ async fn list(
     q.person.clear();
     q.person_ids.clear();
     q.album_artists_only = kind == "AlbumArtist";
+    q.performers_only = kind == ARTIST;
     q.include_item_types = if q.album_artists_only { ARTIST } else { kind }.into();
     q.media_types.clear();
     // Unlike /Items, artist lists suppress the count even when all rows fit on one page.
@@ -799,6 +841,7 @@ pub(super) async fn detail(
     let mut item = page["Items"].as_array_mut().and_then(Vec::pop);
     if detailed && let Some(item) = &mut item {
         complete_detail(item);
+        super::dto::project(item, "*");
     }
     Ok(item.map(Json))
 }
@@ -808,21 +851,6 @@ fn complete_detail(item: &mut Value) {
     let kind = item["Type"].as_str().unwrap_or_default().to_owned();
     item["LocalTrailerCount"] = json!(0);
     item["SpecialFeatureCount"] = json!(0);
-    if kind != ALBUM {
-        let count = |field: &str| item[field].as_i64().unwrap_or(0);
-        item["ChildCount"] = json!(count("SongCount") + count("AlbumCount"));
-        for (field, value) in [
-            ("TrailerCount", 0),
-            ("MovieCount", 0),
-            ("SeriesCount", 0),
-            ("ProgramCount", 0),
-            ("EpisodeCount", 0),
-            ("ArtistCount", 0),
-            ("MusicVideoCount", 0),
-        ] {
-            item[field] = json!(value);
-        }
-    }
     if kind == ALBUM {
         attach_people(item);
     }
@@ -847,10 +875,6 @@ fn complete_detail(item: &mut Value) {
             fields.remove("SongCount");
         }
         _ => {}
-    }
-    if kind != GENRE {
-        let ticks = fields.get("RunTimeTicks").cloned().unwrap_or(json!(0));
-        fields.insert("CumulativeRunTimeTicks".into(), ticks);
     }
 }
 
