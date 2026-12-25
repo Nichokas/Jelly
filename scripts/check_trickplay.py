@@ -227,8 +227,10 @@ def scheduled(check, directory):
 
     def rows(where='1'):
         with closing(sqlite3.connect(directory / 'test.db')) as db:
-            return db.execute(f'SELECT layout, idx, size, mtime_ns, data FROM trickplay_sheets WHERE {where} '
-                              'ORDER BY layout, idx').fetchall()
+            found = db.execute(f'SELECT layout, idx, size, mtime_ns, data, tag FROM trickplay_sheets WHERE {where} '
+                               'ORDER BY layout, idx').fetchall()
+        # An empty column means the sheet is in the file named after its tag.
+        return [(*row, data or (directory / 'test.db.images' / tag[:2] / tag).read_bytes()) for *row, data, tag in found]
 
     def store(sql, *args):
         with closing(sqlite3.connect(directory / 'test.db')) as db:

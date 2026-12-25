@@ -7,6 +7,7 @@
 
 use crate::{
     App, artwork, auth,
+    image_store::ImageStore,
     library::{MOVIES, MUSIC, TV},
     metadata,
     providers::{self, remote::Picture},
@@ -254,7 +255,7 @@ impl Source {
     }
 
     /// Copies the server id, accounts, sign-ins and API keys. Runs before Jelly reads its id.
-    pub async fn accounts(&mut self, jelly: &SqlitePool) -> Result<()> {
+    pub async fn accounts(&mut self, jelly: &SqlitePool, images: &ImageStore) -> Result<()> {
         let accounts: Vec<Account> = sqlx::query_as("SELECT * FROM Users ORDER BY InternalId")
             .fetch_all(&self.db)
             .await
@@ -324,7 +325,8 @@ impl Source {
                 self.sessions(&mut tx, &account.id, &imported.id, None)
                     .await?;
                 self.preferences(&mut tx, &account.id, &imported.id).await?;
-                self.portrait(&mut tx, &account.id, &imported.id).await?;
+                self.portrait(&mut tx, images, &account.id, &imported.id)
+                    .await?;
             } else {
                 self.report.warnings.truncate(earlier);
                 // An older token that is missing here was signed out in Jelly. After a password
@@ -592,7 +594,13 @@ impl Source {
         Ok(())
     }
 
-    async fn portrait(&mut self, tx: &mut SqliteConnection, from: &str, to: &str) -> Result<()> {
+    async fn portrait(
+        &mut self,
+        tx: &mut SqliteConnection,
+        images: &ImageStore,
+        from: &str,
+        to: &str,
+    ) -> Result<()> {
         let path: Option<String> =
             sqlx::query_scalar("SELECT Path FROM ImageInfos WHERE UserId=? LIMIT 1")
                 .bind(from)
@@ -602,7 +610,7 @@ impl Source {
             return Ok(());
         };
         let saved = match std::fs::read(&path) {
-            Ok(bytes) => artwork::import_portrait(tx, to, bytes).await?,
+            Ok(bytes) => artwork::import_portrait(tx, images, to, bytes).await?,
             Err(_) => false,
         };
         if saved {
@@ -894,7 +902,9 @@ impl Source {
             }
             match image.read(app).await? {
                 Some(picture) => {
-                    picture.save(&mut *app.db.acquire().await?, id).await?;
+                    picture
+                        .save(&mut *app.db.acquire().await?, &app.images, id)
+                        .await?;
                     self.report.add("title images", 1);
                 }
                 None => self.report.add("skipped images", 1),
@@ -1253,7 +1263,7 @@ impl Source {
             for image in images {
                 if let Some(picture) = image.read(app).await? {
                     picture
-                        .save_entity(&mut *app.db.acquire().await?, &id)
+                        .save_entity(&mut *app.db.acquire().await?, &app.images, &id)
                         .await?;
                     self.report.add("people and studio images", 1);
                 }

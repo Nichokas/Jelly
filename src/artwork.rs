@@ -40,6 +40,7 @@ pub use edits::reset;
 /// Saves a profile picture from another server. False when Jelly cannot use the image.
 pub async fn import_portrait(
     db: &mut sqlx::SqliteConnection,
+    images: &crate::image_store::ImageStore,
     user: &str,
     bytes: Vec<u8>,
 ) -> sqlx::Result<bool> {
@@ -47,7 +48,7 @@ pub async fn import_portrait(
         return Ok(false);
     };
     let tag = blob.tag.clone();
-    blob.store(&mut *db).await?;
+    blob.store(&mut *db, images).await?;
     sqlx::query("INSERT OR REPLACE INTO user_images(user_id,tag) VALUES (?,?)")
         .bind(user)
         .bind(tag)
@@ -271,6 +272,9 @@ async fn analyze_artwork(
         _ => None,
     };
     let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let Ok(bytes) = app.images.load(tag, bytes).await else {
         return Ok(None);
     };
     let Some(analysis) = task::spawn_blocking(move || analyze_image(&bytes))
@@ -671,7 +675,8 @@ async fn infos(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Json
     let mut images = Vec::with_capacity(rows.len());
     for image in rows {
         let kind = image.image_type.as_str();
-        let mut info = json!({"ImageType":kind, "ImageTag":image.tag, "Size":image.size});
+        let size = app.images.size(&image.tag, image.size).await;
+        let mut info = json!({"ImageType":kind, "ImageTag":image.tag, "Size":size});
         if matches!(kind, "Backdrop" | "Screenshot") {
             info["ImageIndex"] = json!(image.image_index);
         }
@@ -893,6 +898,7 @@ async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> Api
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?
     };
+    let size = app.images.size(&tag, size).await;
     let size = u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let origin = match origin {
         0 => Origin::Local(path),
@@ -920,7 +926,7 @@ fn image_type(name: &str) -> ApiResult<&'static str> {
 enum Origin {
     /// A file under the media root, opened without following symlinks.
     Local(String),
-    /// A downloaded image stored in SQLite. `path` only names its format.
+    /// A downloaded image. `path` only names its format.
     Downloaded {
         owner: String,
         kind: &'static str,
@@ -1025,11 +1031,12 @@ async fn serve(
             .bind(owner)
             .bind(*index),
         };
-        query
+        let data = query
             .bind(&tag)
             .fetch_optional(&app.db)
             .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        app.images.load(&tag, data).await
     };
     let (format, length, body) = if let Some(variant) = variant {
         let format = variant.format;
