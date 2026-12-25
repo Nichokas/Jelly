@@ -318,7 +318,7 @@ pub async fn store(
         .bind(owner)
         .execute(&mut *db)
         .await?;
-    library::settle_sort_names(db).await
+    library::settle_entry_names(db).await
 }
 
 /// What the files beside these albums and artists say, keyed by id.

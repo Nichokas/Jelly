@@ -3255,11 +3255,13 @@ async fn tv_item_exists(app: &App, id: &str, kind: &str) -> ApiResult<bool> {
 }
 
 /// The collections or playlists every filter of a list lets through, in the order it asks for.
+/// The caller compares the names with the search term, as they have no search key here.
 async fn matching(app: &App, user: &User, query: &Browse, kind: &str) -> ApiResult<Vec<String>> {
     let mut query = Browse {
         parent_id: String::new(),
         recursive: true,
         include_item_types: kind.to_owned(),
+        search_term: String::new(),
         fields: String::new(),
         start_index: 0,
         limit: None,

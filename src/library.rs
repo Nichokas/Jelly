@@ -254,9 +254,14 @@ async fn settle_group_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Fills every sort name that a new or renamed entry left empty.
+/// Fills every sort name that a new or renamed entry left empty, those of music groups too.
 pub async fn settle_sort_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
     settle_group_names(&mut *db).await?;
+    settle_entry_names(db).await
+}
+
+/// Leaves music groups out, because finding new ones reads every track.
+pub async fn settle_entry_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
     type Row = (
         i64,
         String,

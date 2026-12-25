@@ -191,6 +191,8 @@ pub fn run(directory: &Path) {
     guest.call("GET", &other_path, 404);
     owner.post(&other_path, json!({"IsPublic": true}), 204);
     assert_eq!(guest.get(&other_path)["ItemIds"], [track, film]);
+    owner.post(&other_path, json!({"Name": "Road-Trip"}), 204);
+    assert_eq!(count(&owner, "&searchTerm=road%20trip"), 1);
     // Playlists sharing media are similar, but only playlists the caller can see are listed.
     let found = owner.get(format!("{similar}?limit=12"));
     assert!(found["Items"].only()["Id"] == other && found["TotalRecordCount"] == 1, "{found}");

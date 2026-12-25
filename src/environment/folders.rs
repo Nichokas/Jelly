@@ -536,7 +536,7 @@ async fn create(
                     _ => return Err(INVALID),
                 }
             }
-            "paths" => paths.push(PathBuf::from(value)),
+            "paths" => paths.extend(value.split(',').map(PathBuf::from)),
             "refreshlibrary" => refresh = value.parse().map_err(|_| INVALID)?,
             _ => (),
         }

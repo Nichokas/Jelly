@@ -431,7 +431,9 @@ fn conversions(client: &Client, movie: &str) {
     assert!(url.contains("&MaxWidth=160&MaxHeight=90"), "{url}");
     let playlist = Playlist::open(client, &url);
     assert!(playlist.master.contains("RESOLUTION=160x90") && playlist.urls.len() == 7, "{}", playlist.master);
-    let segment = fetch(client, &playlist.urls[0]);
+    let reply = call(&client.anonymous(), "GET", &playlist.urls[0], 200);
+    assert_eq!(reply.header("Cache-Control"), Some("no-store"));
+    let segment = reply.body;
     assert!(records(&segment, "crf=19.0"));
     let probed = probe(&segment);
     let video = probed["streams"].find("codec_type", "video");

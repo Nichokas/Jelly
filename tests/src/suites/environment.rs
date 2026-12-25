@@ -171,6 +171,11 @@ pub fn run(directory: &Path) {
     assert_eq!(library("Mixed")["CollectionType"], "mixed");
     assert!(!get("/Library/MediaFolders")["Items"].sole("Name", "Mixed").has("CollectionType"));
     admin.call("DELETE", format!("{FOLDERS}?name=Mixed"), 204);
+    let third = mkdir(media.join("Third"));
+    let third_path = third.to_str().unwrap();
+    admin.call("POST", at(FOLDERS, &[("name", "Pair"), ("paths", second_path), ("paths", third_path)]), 204);
+    assert_eq!(library("Pair")["Locations"], [second_path, third_path]);
+    admin.call("DELETE", format!("{FOLDERS}?name=Pair"), 204);
     assert_eq!(get(&format!("/Items/{id}"))["Name"], "Recent");
 
     let titles = |client: &Client| names(&client.get(format!("/Items?parentId={id}"))["Items"], "Name");

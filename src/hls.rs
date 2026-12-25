@@ -320,7 +320,8 @@ async fn segment(
         if fmp4 { "video/mp4" } else { "video/mp2t" },
         &method,
         &headers,
-        Response::builder(),
+        // The token can come in a header that shared caches do not look at.
+        Response::builder().header(header::CACHE_CONTROL, "no-store"),
     )
     .await
 }
