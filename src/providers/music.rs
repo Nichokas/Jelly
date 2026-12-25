@@ -522,8 +522,8 @@ fn date(text: Option<&str>) -> Option<(u32, String)> {
     let (Some(Some(year)), month, day) = (parts.next(), parts.next(), parts.next()) else {
         return None;
     };
-    let date = chrono::NaiveDate::from_ymd_opt(
-        year as i32,
+    let date = crate::dates::calendar(
+        year,
         month.unwrap_or(Some(1)).unwrap_or(0),
         day.unwrap_or(Some(1)).unwrap_or(0),
     )?;

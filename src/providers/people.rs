@@ -102,7 +102,7 @@ pub(crate) async fn refresh(app: &App) -> ApiResult<()> {
     let mut cursor = String::new();
     let mut failed = 0_usize;
     loop {
-        let stale = chrono::Utc::now().timestamp() - STALE_SECONDS;
+        let stale = jiff::Timestamp::now().as_second() - STALE_SECONDS;
         let batch: Vec<(String, String)> = sqlx::query_as(
             "SELECT f.entity_id,min(f.name) FROM facets f
              LEFT JOIN provider_checks c ON c.owner=f.entity_id AND c.provider=?3
@@ -173,7 +173,7 @@ async fn refresh_person(app: &App, id: &str, name: &str) -> ApiResult<()> {
             }
         }
     }
-    let now = chrono::Utc::now().timestamp().to_string();
+    let now = jiff::Timestamp::now().as_second().to_string();
     checked(&mut tx, id, REFRESHED, &now).await?;
     tx.commit().await?;
     Ok(())

@@ -4,7 +4,7 @@ use axum::{
     Json,
     extract::{Query, State},
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, SqliteConnection};
 
@@ -37,7 +37,7 @@ pub(crate) async fn user_event(
 ) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO activity_log(created_ms, kind, name, overview, severity, user_id, short_overview)
         VALUES (?,?,?,'','Information',?,?)")
-        .bind(Utc::now().timestamp_millis()).bind(kind).bind(name).bind(id)
+        .bind(Timestamp::now().as_millisecond()).bind(kind).bind(name).bind(id)
         .bind(remote.map(|ip| format!("IP address: {ip}")))
         .execute(&mut *db).await?;
     trim(db).await
@@ -71,7 +71,7 @@ pub(crate) async fn download(
                 '', 'Information', s.user_id, 'App: ' || s.client || ', Device: ' || s.device_name, ?
          FROM sessions s LEFT JOIN entries e ON e.id = ? WHERE s.id = ?",
     )
-    .bind(Utc::now().timestamp_millis())
+    .bind(Timestamp::now().as_millisecond())
     .bind(&user.name)
     .bind(filename)
     .bind(id)
@@ -104,7 +104,7 @@ pub(super) async fn record(app: &App, stats: &Stats, kind: &str, name: &str) -> 
     sqlx::query(
         "INSERT INTO activity_log(created_ms, kind, name, overview, severity) VALUES (?,?,?,?,?)",
     )
-    .bind(Utc::now().timestamp_millis())
+    .bind(Timestamp::now().as_millisecond())
     .bind(kind)
     .bind(name)
     .bind(overview)
@@ -147,13 +147,13 @@ pub(super) async fn entries(
             "startindex" => start = value.parse().map_err(|_| bad())?,
             "limit" => limit = value.parse().map_err(|_| bad())?,
             "mindate" | "maxdate" => {
-                let time = DateTime::parse_from_rfc3339(value).map_err(|_| bad())?;
+                let time = crate::dates::timestamp(value).ok_or_else(bad)?;
                 sql.push(if key.eq_ignore_ascii_case("mindate") {
                     " AND created_ms >= "
                 } else {
                     " AND created_ms <= "
                 })
-                .push_bind(time.timestamp_millis());
+                .push_bind(time.as_millisecond());
             }
             "name" | "overview" | "username" | "shortoverview" => {
                 sql.push(match key.to_ascii_lowercase().as_str() {
@@ -235,10 +235,10 @@ pub(super) async fn entries(
     let total = rows.len();
     let mut items = Vec::new();
     for row in rows.into_iter().skip(start).take(limit) {
-        let date = DateTime::from_timestamp_millis(row.created_ms).ok_or(super::UNAVAILABLE)?;
+        let date = Timestamp::from_millisecond(row.created_ms).map_err(|_| super::UNAVAILABLE)?;
         let mut item = json!({
             "Id":row.id, "Name":row.name, "Type":row.kind,
-            "Severity":row.severity, "Date":date.to_rfc3339(),
+            "Severity":row.severity, "Date":crate::dates::rfc3339(date),
             "UserId":row.user_id.unwrap_or_else(|| uuid::Uuid::nil().simple().to_string())
         });
         if !row.overview.is_empty() {

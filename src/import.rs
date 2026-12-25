@@ -6,7 +6,7 @@
 //! last run are added. A watch state that changed in Jelly gives way only to a later play date. Item ids differ between the servers, so titles match by path.
 
 use crate::{
-    App, artwork, auth,
+    App, artwork, auth, dates,
     image_store::ImageStore,
     library::{MOVIES, MUSIC, TV},
     metadata,
@@ -14,7 +14,7 @@ use crate::{
     subtitles,
 };
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use jiff::{Timestamp, civil::DateTime};
 use roxmltree::{Document, Node};
 use serde_json::{Map, Value, json};
 use sqlx::{
@@ -98,18 +98,15 @@ fn simple(id: &str) -> String {
     id.replace('-', "").to_ascii_lowercase()
 }
 
-fn date(text: &str) -> Option<DateTime<Utc>> {
-    let date = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
-        .ok()?
-        .and_utc();
+fn date(text: &str) -> Option<Timestamp> {
+    let date = dates::from_utc(DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).ok()?);
     // Jellyfin writes year 1 for "never".
-    (date.timestamp() > 0).then_some(date)
+    (date.as_second() > 0).then_some(date)
 }
 
 fn premiere(text: &str) -> Option<String> {
-    let date = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f").ok()?;
-    (chrono::Datelike::year(&date) > 1)
-        .then(|| date.and_utc().to_rfc3339_opts(SecondsFormat::Secs, true))
+    let date = DateTime::strptime("%Y-%m-%d %H:%M:%S%.f", text).ok()?;
+    (date.year() > 1).then(|| dates::zulu(dates::from_utc(date), 0))
 }
 
 fn list(text: Option<&str>) -> Vec<String> {
@@ -248,7 +245,9 @@ impl Source {
             config,
             accounts: HashMap::new(),
             folders,
-            started: Utc::now().format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+            started: dates::utc(Timestamp::now())
+                .strftime("%Y-%m-%d %H:%M:%S%.6f")
+                .to_string(),
             last: None,
             report,
         })
@@ -310,7 +309,7 @@ impl Source {
                     .last_login_date
                     .as_deref()
                     .and_then(date)
-                    .map(|d| d.timestamp()),
+                    .map(Timestamp::as_second),
             )
             .await
             .with_context(|| format!("Cannot import the account {}", account.username))?;
@@ -350,7 +349,7 @@ impl Source {
                     .fetch_all(&self.db)
                     .await?;
             for (name, token, created) in keys {
-                let created = date(&created).map(|d| d.timestamp());
+                let created = date(&created).map(Timestamp::as_second);
                 auth::import_key(&mut tx, &owner, &name, &token, created).await?;
                 self.report.add("API keys", 1);
             }
@@ -488,7 +487,7 @@ impl Source {
                     &device.app_name,
                     &device.app_version,
                 ],
-                date(&device.date_last_activity).map(|d| d.timestamp()),
+                date(&device.date_last_activity).map(Timestamp::as_second),
             )
             .await?;
             self.report.add("sign-ins", usize::from(added.is_some()));
@@ -804,7 +803,7 @@ impl Source {
             if let Some(created) = item.date_created.as_deref().and_then(date) {
                 // Keeps the order of recently added titles.
                 sqlx::query("UPDATE items SET added=? WHERE id=?")
-                    .bind(created.timestamp())
+                    .bind(created.as_second())
                     .bind(&id)
                     .execute(&app.db)
                     .await?;
@@ -1137,7 +1136,7 @@ impl Source {
                     .last_played_date
                     .as_deref()
                     .and_then(date)
-                    .map(|date| date.to_rfc3339()),
+                    .map(dates::rfc3339),
             )
             .bind(rating)
             .bind(&id)
@@ -1413,7 +1412,7 @@ mod tests {
     #[test]
     fn jellyfin_dates_and_ratings() {
         assert_eq!(
-            date("2026-12-21 16:13:24.2145784").unwrap().timestamp(),
+            date("2026-12-21 16:13:24.2145784").unwrap().as_second(),
             1_797_869_604
         );
         assert_eq!(date("0001-01-01 00:00:00"), None);

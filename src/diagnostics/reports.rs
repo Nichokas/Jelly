@@ -60,7 +60,7 @@ impl Reports {
             return;
         }
         event["version"] = json!(env!("CARGO_PKG_VERSION"));
-        event["timestamp"] = json!(chrono::Utc::now().to_rfc3339());
+        event["timestamp"] = json!(crate::dates::rfc3339(jiff::Timestamp::now()));
         if let Err(error) = self.publish(&event) {
             self.reported.store(false, Ordering::Relaxed);
             eprintln!("Could not save incident report: {error}");

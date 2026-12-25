@@ -1,4 +1,5 @@
 [env]
-# SQLite 3.54 compiles most of Jelly's cached queries again on every run, because sqlx clears their
-# parameters after each use and a parameter could change the plan. This keeps the first plan.
+# sqlx clears a statement's parameters after each use. SQLite 3.54 then compiles the statement again
+# on every run if a parameter could change its plan: 292 us instead of 57 us for Jelly's access
+# check. This flag keeps the first plan, so plans no longer adapt to parameter values.
 LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_QPSG"

@@ -7,7 +7,7 @@
 
 use super::providers::Provider;
 use crate::{App, stream::open_media};
-use chrono::{DateTime, Duration, FixedOffset, NaiveDateTime, TimeZone, Utc};
+use jiff::{SignedDuration, Timestamp, civil::DateTime, tz::Offset};
 use regex_lite::Regex;
 use roxmltree::{Document, Node, ParsingOptions};
 use std::{
@@ -24,7 +24,7 @@ const MAX_NODES: u32 = 2_000_000;
 const MAX_CHANNELS: usize = 2_000;
 const MAX_PROGRAMS: usize = 100_000;
 /// Programs that ended longer ago than this are dropped when the guide loads.
-const KEEP_AIRED: Duration = Duration::days(1);
+const KEEP_AIRED: SignedDuration = crate::dates::DAY;
 
 pub struct Channel {
     pub id: String,
@@ -39,8 +39,8 @@ pub struct Program {
     pub title: String,
     pub episode_title: Option<String>,
     pub overview: Option<String>,
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
     pub genres: Vec<String>,
     pub year: Option<i32>,
     pub season: Option<i32>,
@@ -98,7 +98,7 @@ pub(super) async fn load_provider(app: &App, provider: &Provider) -> Arc<Guide> 
         return guide.clone();
     }
     let guide = match read(&mut file, size).await {
-        Ok(xml) => task::spawn_blocking(move || parse(&xml, Utc::now()))
+        Ok(xml) => task::spawn_blocking(move || parse(&xml, Timestamp::now()))
             .await
             .unwrap_or(Err("parser panicked")),
         Err(error) => Err(error),
@@ -152,7 +152,7 @@ fn is_number(value: &str) -> bool {
 }
 
 /// XMLTV time: `YYYYMMDDhhmm[ss] [±hhmm]`, UTC when the offset is absent.
-pub fn time(value: &str) -> Option<DateTime<Utc>> {
+pub fn time(value: &str) -> Option<Timestamp> {
     let value = value.trim();
     let split = value
         .find(|c: char| !c.is_ascii_digit())
@@ -163,9 +163,9 @@ pub fn time(value: &str) -> Option<DateTime<Utc>> {
         14 => digits.to_owned(),
         _ => return None,
     };
-    let naive = NaiveDateTime::parse_from_str(&digits, "%Y%m%d%H%M%S").ok()?;
+    let naive = DateTime::strptime("%Y%m%d%H%M%S", &digits).ok()?;
     let zone = zone.trim();
-    let offset = match zone {
+    let offset: i32 = match zone {
         "" | "Z" | "UTC" | "GMT" => 0,
         _ => {
             let (sign, rest) = match zone.as_bytes()[0] {
@@ -181,10 +181,10 @@ pub fn time(value: &str) -> Option<DateTime<Utc>> {
             sign * (hours * 3600 + minutes * 60)
         }
     };
-    let local = FixedOffset::east_opt(offset)?
-        .from_local_datetime(&naive)
-        .single()?;
-    Some(local.with_timezone(&Utc))
+    if offset.abs() >= 86_400 {
+        return None;
+    }
+    Offset::from_seconds(offset).ok()?.to_timestamp(naive).ok()
 }
 
 /// Season and episode numbers, one-based, from `xmltv_ns` or an `SxxEyy` label.
@@ -233,7 +233,7 @@ fn id(key: &str) -> String {
     .to_string()
 }
 
-pub fn parse(xml: &str, now: DateTime<Utc>) -> Result<Guide, &'static str> {
+pub fn parse(xml: &str, now: Timestamp) -> Result<Guide, &'static str> {
     // XMLTV files usually reference `xmltv.dtd`, which is never fetched. An internal
     // subset could declare expanding entities, so it is refused.
     if let Some(start) = xml.find("<!DOCTYPE") {
@@ -371,7 +371,7 @@ pub fn parse(xml: &str, now: DateTime<Utc>) -> Result<Guide, &'static str> {
             continue;
         }
         let channel = &guide.channels[program.channel].id;
-        let key = format!("program:{channel}:{}", program.start.timestamp());
+        let key = format!("program:{channel}:{}", program.start.as_second());
         if !ids.insert(key.clone()) {
             continue;
         }

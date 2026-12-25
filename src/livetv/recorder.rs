@@ -22,9 +22,9 @@ use super::{
     tuners::{self, Input, Tuned},
     xmltv::{self, Guide, Program},
 };
-use crate::{ApiError, ApiResult, App, child::Reaped, stream};
+use crate::{ApiError, ApiResult, App, child::Reaped, dates, stream};
 use axum::http::StatusCode;
-use chrono::{DateTime, Duration, Local, Utc};
+use jiff::Timestamp;
 use std::{
     collections::HashMap,
     io::Write,
@@ -51,8 +51,8 @@ const CHUNK: usize = 64 * 1024;
 /// A recording in progress, by timer ID.
 struct Active {
     cancel: CancellationToken,
-    deadline: watch::Sender<DateTime<Utc>>,
-    end: DateTime<Utc>,
+    deadline: watch::Sender<Timestamp>,
+    end: Timestamp,
     post_required: bool,
 }
 
@@ -138,16 +138,16 @@ struct Due {
 }
 
 impl Due {
-    fn start(&self) -> DateTime<Utc> {
-        DateTime::from_timestamp(self.start_at, 0).unwrap_or_default()
+    fn start(&self) -> Timestamp {
+        dates::from_seconds(self.start_at)
     }
 
-    fn end(&self) -> DateTime<Utc> {
-        DateTime::from_timestamp(self.end_at, 0).unwrap_or_default()
+    fn end(&self) -> Timestamp {
+        dates::from_seconds(self.end_at)
     }
 
-    fn deadline(&self) -> DateTime<Utc> {
-        self.end() + Duration::seconds(self.post_padding)
+    fn deadline(&self) -> Timestamp {
+        dates::add_seconds(self.end(), self.post_padding)
     }
 }
 
@@ -170,7 +170,7 @@ async fn pass(app: &App) -> ApiResult<()> {
         *last_sync = Some((key, Instant::now()));
     }
     follow_active(app).await?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let due: Vec<Due> = sqlx::query_as(
         "SELECT id, program_id, series_timer_id, channel_id, name, overview, start_at, end_at,
             status, pre_padding, post_padding, pre_required, post_required
@@ -178,7 +178,7 @@ async fn pass(app: &App) -> ApiResult<()> {
          WHERE NOT cancelled AND status IN ('New', 'ConflictedNotOk') AND start_at - pre_padding <= ?
          ORDER BY priority DESC, start_at, id",
     )
-    .bind(now.timestamp())
+    .bind(now.as_second())
     .fetch_all(&app.db)
     .await?;
     for timer in due {
@@ -230,9 +230,9 @@ async fn follow_active(app: &App) -> ApiResult<()> {
         };
         match row {
             Some((false, end, post, required)) => {
-                entry.end = DateTime::from_timestamp(end, 0).unwrap_or_default();
+                entry.end = dates::from_seconds(end);
                 entry.post_required = required;
-                let deadline = entry.end + Duration::seconds(post);
+                let deadline = dates::add_seconds(entry.end, post);
                 entry.deadline.send_if_modified(|current| {
                     let changed = *current != deadline;
                     *current = deadline;
@@ -247,7 +247,7 @@ async fn follow_active(app: &App) -> ApiResult<()> {
 
 /// Ends recordings that are past their program and whose post-padding is optional, so a
 /// conflicting timer gets their tuner on the next pass.
-fn yield_optional_padding(now: DateTime<Utc>) {
+fn yield_optional_padding(now: Timestamp) {
     for entry in active().values() {
         if now >= entry.end && !entry.post_required {
             entry.cancel.cancel();
@@ -271,7 +271,7 @@ struct Meta {
     is_kids: bool,
     is_sports: bool,
     is_repeat: bool,
-    start: DateTime<Utc>,
+    start: Timestamp,
 }
 
 impl Meta {
@@ -369,10 +369,8 @@ fn valid_name(name: &str) -> String {
     }
 }
 
-fn date_string(date: DateTime<Utc>) -> String {
-    date.with_timezone(&Local)
-        .format("%Y_%m_%d_%H_%M_%S")
-        .to_string()
+fn date_string(date: Timestamp) -> String {
+    dates::local(date).strftime("%Y_%m_%d_%H_%M_%S").to_string()
 }
 
 /// `RecordingHelper.GetRecordingName`.
@@ -504,15 +502,7 @@ fn nfo(meta: &Meta) -> String {
         add("showtitle", Some(meta.name.clone()));
         add("season", meta.season.map(|n| n.to_string()));
         add("episode", meta.episode.map(|n| n.to_string()));
-        add(
-            "aired",
-            Some(
-                meta.start
-                    .with_timezone(&Local)
-                    .format("%Y-%m-%d")
-                    .to_string(),
-            ),
-        );
+        add("aired", Some(dates::local(meta.start).date().to_string()));
         "episodedetails"
     } else {
         add("title", Some(meta.name.clone()));
@@ -650,7 +640,7 @@ async fn begin(app: &App, guide: &Guide, index: usize, timer: Due, tuned: Tuned)
     .bind(timer.end_at)
     .bind(timer.pre_padding)
     .bind(timer.post_padding)
-    .bind(Utc::now().timestamp())
+    .bind(Timestamp::now().as_second())
     .execute(&app.db)
     .await?;
     set_status(app, &timer.id, "InProgress").await?;
@@ -750,7 +740,7 @@ async fn capture(
     tuned: Tuned,
     file: std::fs::File,
     cancel: CancellationToken,
-    mut until: watch::Receiver<DateTime<Utc>>,
+    mut until: watch::Receiver<Timestamp>,
 ) -> Outcome {
     let mut file = tokio::fs::File::from_std(file);
     let mut written = 0u64;
@@ -769,7 +759,8 @@ async fn capture(
         };
         let mut buffer = vec![0u8; CHUNK];
         let ended = loop {
-            let wait = (*until.borrow() - Utc::now()).to_std().unwrap_or_default();
+            let wait = std::time::Duration::try_from(*until.borrow() - Timestamp::now())
+                .unwrap_or_default();
             tokio::select! {
                 read = output.read(&mut buffer) => match read {
                     Ok(0) | Err(_) => break None,
@@ -783,7 +774,7 @@ async fn capture(
                 () = cancel.cancelled() => break Some(Outcome::Completed),
                 () = tuned.cancel.cancelled() => break Some(Outcome::Error),
                 () = tokio::time::sleep(wait) => {
-                    if Utc::now() >= *until.borrow() {
+                    if Timestamp::now() >= *until.borrow() {
                         break Some(Outcome::Completed);
                     }
                 }
@@ -890,7 +881,7 @@ mod tests {
             is_kids: false,
             is_sports: false,
             is_repeat: false,
-            start: DateTime::from_timestamp(0, 0).unwrap(),
+            start: Timestamp::UNIX_EPOCH,
         }
     }
 

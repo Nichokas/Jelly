@@ -563,8 +563,8 @@ struct Row {
 }
 
 fn timestamp(seconds: Option<i64>) -> Option<String> {
-    let time = chrono::DateTime::from_timestamp(seconds?, 0)?;
-    Some(time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    let time = jiff::Timestamp::from_second(seconds?).ok()?;
+    Some(crate::dates::zulu(time, 0))
 }
 
 const ROWS: &str = "SELECT s.id, s.user_id, u.name AS user_name,
@@ -1019,7 +1019,7 @@ pub async fn report(app: &App, user: &User, kind: Report, info: PlaybackInfo) ->
     if item_summary(app, &item).await?.is_none() {
         return Ok(());
     }
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let short = |text: Option<String>| text.map(|text| capped(&text, 128));
     let state = PlayState {
         position_ticks: info.position_ticks,
@@ -1096,7 +1096,7 @@ pub async fn reconcile(app: &App) {
 }
 
 pub fn ping(app: &App, user: &User) {
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     app.sessions.update(user.session_id(), |activity| {
         if activity.playing.is_some() {
             activity.last_playback_check_in = Some(now);
