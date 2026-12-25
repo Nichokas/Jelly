@@ -1,5 +1,6 @@
 pub(crate) mod activity;
 pub(crate) mod reports;
+pub(crate) mod usage;
 
 use crate::{ApiError, ApiResult, App, auth::User, environment::storage_libraries, scan::Stats};
 use axum::{
@@ -9,7 +10,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{env, path::Path, time::Duration};
@@ -60,7 +61,7 @@ struct Startup {
 
 pub async fn startup(app: &App, stats: &Stats) -> anyhow::Result<()> {
     let record = Startup {
-        timestamp: Utc::now().timestamp_millis(),
+        timestamp: Timestamp::now().as_millisecond(),
         added: stats.added,
         updated: stats.updated,
         unchanged: stats.unchanged,
@@ -83,9 +84,11 @@ async fn read_log(app: &App) -> ApiResult<(String, String, String)> {
         .fetch_one(&app.db)
         .await?;
     let record: Startup = serde_json::from_str(&value).map_err(|_| UNAVAILABLE)?;
-    let timestamp = DateTime::from_timestamp_millis(record.timestamp).ok_or(UNAVAILABLE)?;
-    let name = timestamp.format("log_%Y%m%d.log").to_string();
-    let date = timestamp.to_rfc3339();
+    let timestamp = Timestamp::from_millisecond(record.timestamp).map_err(|_| UNAVAILABLE)?;
+    let name = crate::dates::utc(timestamp)
+        .strftime("log_%Y%m%d.log")
+        .to_string();
+    let date = crate::dates::rfc3339(timestamp);
     let text = format!(
         "{date} Startup scan: added={}, updated={}, unchanged={}, removed={}, probe_failures={}\n",
         record.added, record.updated, record.unchanged, record.removed, record.probe_failures
@@ -121,7 +124,7 @@ async fn upload(
     }
     sqlx::query("INSERT INTO client_logs VALUES (?,?,?)")
         .bind(&name)
-        .bind(Utc::now().to_rfc3339())
+        .bind(crate::dates::rfc3339(Timestamp::now()))
         .bind(text)
         .execute(&mut *tx)
         .await?;

@@ -11,7 +11,6 @@ argon2 = { version = "0.5", features = ["std"] }
 base64 = "0.22.1"
 axum = { version = "0.8", features = ["ws"] }
 cap-std = "3"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flate2 = "1"
 futures-util = "0.3"
 http-range-header = "0.4"
@@ -40,6 +39,7 @@ hyper-util = { version = "0.1.22", features = ["tokio", "server", "service", "ht
 tower-service = "0.3"
 blurhash = "0.2.3"
 ab_glyph = "0.2.33"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

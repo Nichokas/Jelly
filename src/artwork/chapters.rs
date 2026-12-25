@@ -235,7 +235,7 @@ async fn refresh_video(app: &App, settings: &Settings, video: &Video) -> ApiResu
             )
             .bind(data)
             .bind(tag)
-            .bind(date(chrono::Utc::now()))
+            .bind(crate::dates::zulu(jiff::Timestamp::now(), 7))
             .bind(&video.id)
             .bind(index)
             .bind(video.size)
@@ -363,13 +363,6 @@ fn image_time(start: i64, runtime: i64) -> i64 {
     } else {
         start
     }
-}
-
-fn date(time: chrono::DateTime<chrono::Utc>) -> String {
-    use chrono::Timelike;
-    // .NET writes seven fractional digits, a precision chrono does not format.
-    let fraction = time.nanosecond() % 1_000_000_000 / 100;
-    format!("{}.{fraction:07}Z", time.format("%Y-%m-%dT%H:%M:%S"))
 }
 
 const BUSY: ApiError = ApiError(axum::http::StatusCode::SERVICE_UNAVAILABLE);
@@ -676,7 +669,5 @@ mod tests {
         assert_eq!(bounds("MatchSource"), None);
         assert!(needs_name("  ") && needs_name("5") && needs_name("01:02:03.5"));
         assert!(!needs_name("Act 1") && !needs_name(":5"));
-        let at = "2026-12-20T10:11:12.5Z".parse().unwrap();
-        assert_eq!(date(at), "2026-12-20T10:11:12.5000000Z");
     }
 }

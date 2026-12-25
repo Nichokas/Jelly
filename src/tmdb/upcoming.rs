@@ -1,8 +1,8 @@
 //! Refresh TMDb placeholders separately from file metadata. Series need a known TMDb id,
 //! and no network request is made until the operator explicitly enables an import mode.
 use super::{Provider, UPSTREAM, lookup};
-use crate::{ApiResult, App, library, metadata};
-use chrono::{Days, NaiveDate, Utc};
+use crate::{ApiResult, App, dates, library, metadata};
+use jiff::{Timestamp, civil::Date};
 use serde_json::Value;
 use sqlx::SqliteConnection;
 use std::{collections::HashSet, env, time::Duration};
@@ -110,7 +110,7 @@ pub(crate) async fn refresh(app: &App) -> ApiResult<()> {
 struct Episode {
     season: i64,
     number: i64,
-    date: NaiveDate,
+    date: Date,
     details: Value,
 }
 
@@ -120,8 +120,8 @@ async fn refresh_series(app: &App, provider: &Provider, id: &str, key: u64) -> A
     if show["id"] != key {
         return Err(UPSTREAM);
     }
-    let today = Utc::now().date_naive();
-    let grace = today - Days::new(7);
+    let today = dates::utc(Timestamp::now()).date();
+    let grace = today - dates::DAY * 7;
     let mut episodes = Vec::new();
     let mut seen = HashSet::new();
     for season in show["seasons"].as_array().ok_or(UPSTREAM)? {
@@ -147,10 +147,7 @@ async fn refresh_series(app: &App, provider: &Provider, id: &str, key: u64) -> A
             if row["season_number"] != n || !seen.insert((n, number)) {
                 return Err(UPSTREAM);
             }
-            let Some(date) = row["air_date"]
-                .as_str()
-                .and_then(|s| s.parse::<NaiveDate>().ok())
-            else {
+            let Some(date) = row["air_date"].as_str().and_then(dates::day) else {
                 continue;
             };
             if (date > today && !unaired()) || (date < grace && !missing()) {

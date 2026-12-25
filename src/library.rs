@@ -380,11 +380,9 @@ impl<'a> Batch<'a> {
             season: Some(season),
             episode: number,
             episode_end: numbers.end,
-            year: title.year.or_else(|| {
-                numbers
-                    .date
-                    .map(|date| i64::from(chrono::Datelike::year(&date)))
-            }),
+            year: title
+                .year
+                .or_else(|| numbers.date.map(|date| i64::from(date.year()))),
         };
         self.index(entry, dir, &name, false, pictures);
     }
