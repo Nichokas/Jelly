@@ -840,6 +840,14 @@ def mount(folder):
     return best[1] if best else None
 
 
+def mounts_below(folder):
+    """Mount points inside folder, so a library that spans several filesystems reports each one."""
+    target = str(Path(folder).resolve())
+    with open('/proc/self/mountinfo') as lines:
+        points = {line.split()[4].replace('\\040', ' ') for line in lines}
+    return sorted(point for point in points if point.startswith(target.rstrip('/') + '/') and point != target)
+
+
 def disk_kind(folder):
     """HDD or SSD from the kernel's rotational flag, or None for stacked devices such as ZFS or LVM."""
     device = os.stat(folder).st_dev
@@ -1011,6 +1019,11 @@ def report(args):
             media = host_media(args.media)
         except (OSError, ValueError, subprocess.SubprocessError):
             media = []
+    else:
+        try:
+            media += mounts_below(args.media)
+        except OSError:
+            pass
     inside = [*control('docker', False), 'exec', CONTAINER] if docker else []
 
     def version():
