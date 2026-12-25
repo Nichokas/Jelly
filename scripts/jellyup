@@ -1068,8 +1068,10 @@ def report(args):
         return ', '.join(map(str, dict.fromkeys(kinds))) if media else None
 
     def each(read):
-        values = dict.fromkeys(str(probe(lambda folder=folder: bounded(lambda: read(folder)))) for folder in media)
-        return ', '.join(values) or 'unknown'
+        # One deadline for the whole row, however many folders it reads.
+        def read_all():
+            return ', '.join(dict.fromkeys(str(probe(lambda folder=folder: read(folder))) for folder in media))
+        return probe(lambda: bounded(read_all))
 
     kinds = probe(lambda: bounded(filesystems))
     memory = probe(meminfo) if platform.system() == 'Linux' else {}
