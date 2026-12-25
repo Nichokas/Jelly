@@ -470,6 +470,8 @@ struct MusicTags {
     track: Option<i32>,
     disc: Option<i32>,
     year: Option<i32>,
+    /// The full date, when the tag has one.
+    day: Option<chrono::NaiveDate>,
     track_gain: Option<f32>,
     /// MusicBrainz ids by Jellyfin provider key.
     ids: serde_json::Map<String, Value>,
@@ -492,6 +494,14 @@ const MUSICBRAINZ_TAGS: [(&str, &str); 12] = [
 ];
 
 impl MusicTags {
+    fn released(&self) -> String {
+        match (self.day, self.year) {
+            (Some(day), _) => day.to_string(),
+            (None, Some(year)) => format!("{year:04}-01-01"),
+            (None, None) => String::new(),
+        }
+    }
+
     fn parse(tags: &Value) -> Self {
         let mut music = Self::default();
         let number = |value: &str| value.split('/').next()?.trim().parse::<i32>().ok();
@@ -529,7 +539,11 @@ impl MusicTags {
                     music.year = value
                         .get(..4)
                         .and_then(|year| year.parse().ok())
-                        .or(music.year)
+                        .or(music.year);
+                    music.day = value
+                        .get(..10)
+                        .and_then(|day| day.parse().ok())
+                        .or(music.day);
                 }
                 _ => {}
             }
@@ -920,7 +934,7 @@ pub async fn scan_with_reset(
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
         "SELECT path,size,mtime_ns,CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM settings WHERE key='replay_gain')
-                AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND provider_ids IS NOT NULL)
+                AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND released IS NOT NULL)
             ELSE NOT ? END FROM items",
     )
     .bind(upgrade_video)
@@ -1055,7 +1069,7 @@ pub async fn scan_with_reset(
         let mut music = QueryBuilder::new(
             "INSERT INTO scanned_music(
             item_id,title,artist,album_artist,album,genre,track,disc,year,
-            artist_id,album_artist_id,album_id,genre_id,provider_ids,name,search_name,joined_name,track_gain) ",
+            artist_id,album_artist_id,album_id,genre_id,provider_ids,released,name,search_name,joined_name,track_gain) ",
         );
         music.push_values(audio, |mut row, (file, result)| {
             let tags = result.as_ref().map_or(&empty, |probe| &probe.music);
@@ -1084,6 +1098,7 @@ pub async fn scan_with_reset(
                         .map(|name| music_id("MusicGenre", name)),
                 )
                 .push_bind(Value::Object(tags.ids.clone()).to_string())
+                .push_bind(tags.released())
                 .push_bind(name)
                 .push_bind(key)
                 .push_bind(joined)
@@ -1155,9 +1170,10 @@ pub async fn scan_with_reset(
         .await?;
     }
     sqlx::query(
-        "INSERT OR REPLACE INTO music_tracks
+        "INSERT OR REPLACE INTO music_tracks(item_id,title,artist,album_artist,album,genre,track,disc,year,
+                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released)
             SELECT item_id,title,artist,album_artist,album,genre,track,disc,year,
-                   artist_id,album_artist_id,album_id,genre_id,provider_ids FROM scanned_music",
+                   artist_id,album_artist_id,album_id,genre_id,provider_ids,released FROM scanned_music",
     )
     .execute(&mut *tx)
     .await?;
@@ -1201,6 +1217,13 @@ pub async fn scan_with_reset(
     crate::catalog::refresh_library_roots(&mut tx).await?;
     if synced {
         sources.apply(&mut tx, &app.media_dir, reset).await?;
+        // An NFO file knows better when its title was added.
+        sqlx::query(
+            "UPDATE items SET added=unixepoch(details->>'DateCreated') FROM metadata
+             WHERE owner=items.id AND unixepoch(details->>'DateCreated')>0",
+        )
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
             .bind(nfo_key)
             .execute(&mut *tx)

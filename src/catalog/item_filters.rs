@@ -1,7 +1,7 @@
 //! Item property filters of `/Items`: video quality, metadata presence, ratings, dates,
 //! index numbers and images, plus the Live TV program flags no library item carries.
 
-use super::Browse;
+use super::{Browse, contains};
 use sqlx::{QueryBuilder, Sqlite};
 
 type Sql = QueryBuilder<'static, Sqlite>;
@@ -18,13 +18,21 @@ pub(super) async fn resolve_ratings(app: &crate::App, query: &mut Browse) -> cra
     use crate::access::score;
     let min = score(&query.min_official_rating);
     let max = score(&query.max_official_rating);
-    if min.is_none() && max.is_none() && query.has_parental_rating != Some(false) {
+    let sorted = contains(&query.sort_by, "OfficialRating");
+    if min.is_none() && max.is_none() && query.has_parental_rating != Some(false) && !sorted {
         return Ok(());
     }
     let labels: Vec<String> =
         sqlx::query_scalar("SELECT DISTINCT name FROM facets WHERE kind='OfficialRating'")
             .fetch_all(&app.db)
             .await?;
+    if sorted {
+        let scores: serde_json::Map<_, _> = labels
+            .iter()
+            .filter_map(|label| Some((label.clone(), score(label)?.0.into())))
+            .collect();
+        query.rating_scores = serde_json::Value::Object(scores).to_string();
+    }
     query.excluded_ratings = labels
         .into_iter()
         .filter(|label| {
@@ -174,16 +182,20 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
     for (op, date) in bounds {
         // Missing dates satisfy neither bound. Use the same earliest date as
         // the projected collection and music album metadata.
-        sql.push(" AND (CASE entry.kind WHEN 'Audio' THEN
-            (SELECT printf('%04d-01-01T00:00:00',year) FROM music_tracks WHERE item_id=entry.id AND year IS NOT NULL)");
+        sql.push(
+            " AND (CASE entry.kind WHEN 'Audio' THEN
+            (SELECT nullif(released,'')||'T00:00:00' FROM music_tracks WHERE item_id=entry.id)",
+        );
         if !query.hierarchy.nodes.is_empty() {
             sql.push(" WHEN 'BoxSet' THEN (SELECT min(substr(m.summary->>'PremiereDate',1,19))
                 FROM collection_items c JOIN visible_entries v ON v.id=c.entry_id JOIN metadata m ON m.owner=v.id
                 WHERE c.collection_id=entry.id)");
         }
         if groups {
-            sql.push(" WHEN 'MusicAlbum' THEN (SELECT printf('%04d-01-01T00:00:00',min(t.year))
-                FROM members m JOIN music_tracks t ON t.item_id=m.item_id WHERE m.id=entry.id HAVING min(t.year) IS NOT NULL)");
+            sql.push(
+                " WHEN 'MusicAlbum' THEN (SELECT min(nullif(t.released,''))||'T00:00:00'
+                FROM members m JOIN music_tracks t ON t.item_id=m.item_id WHERE m.id=entry.id)",
+            );
         }
         sql.push(" ELSE (SELECT substr(summary->>'PremiereDate',1,19) FROM metadata WHERE owner=entry.id) END)")
             .push(op).push_bind(date);

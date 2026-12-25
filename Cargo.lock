@@ -55,6 +55,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "any_ascii"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90c6333e01ba7235575b6ab53e5af10f1c327927fd97c36462917e289557ea64"
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1121,6 +1127,7 @@ name = "jelly"
 version = "0.1.0-alpha.1"
 dependencies = [
  "ab_glyph",
+ "any_ascii",
  "anyhow",
  "argon2",
  "axum",

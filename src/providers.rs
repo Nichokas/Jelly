@@ -108,16 +108,21 @@ CREATE VIEW catalog_images AS
 /// Creates the entity tables and rebuilds `catalog_images` over them. Run inside the schema
 /// transaction before `artwork::migrate`, whose `item_images` view reads `catalog_images`.
 pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
-    let tagged: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('music_tracks') WHERE name='provider_ids')",
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    if !tagged {
-        // Rows without the column are probed again on the next scan.
-        sqlx::query("ALTER TABLE music_tracks ADD COLUMN provider_ids TEXT")
+    // Rows without a value in these columns are probed again on the next scan.
+    for column in ["provider_ids", "released"] {
+        let present: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('music_tracks') WHERE name=?)",
+        )
+        .bind(column)
+        .fetch_one(&mut *db)
+        .await?;
+        if !present {
+            sqlx::query(&format!(
+                "ALTER TABLE music_tracks ADD COLUMN {column} TEXT"
+            ))
             .execute(&mut *db)
             .await?;
+        }
     }
     sqlx::raw_sql(SCHEMA).execute(&mut *db).await?;
     sqlx::raw_sql(options::SCHEMA).execute(&mut *db).await?;

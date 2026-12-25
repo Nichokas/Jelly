@@ -69,7 +69,9 @@ CREATE TABLE IF NOT EXISTS music_tracks(
     album_artist_id TEXT,
     album_id TEXT,
     genre_id TEXT,
-    provider_ids TEXT
+    provider_ids TEXT,
+    -- The day of release, or the first of the tagged year. Empty for a track without a date.
+    released TEXT
 );
 CREATE INDEX IF NOT EXISTS music_artist ON music_tracks(artist_id);
 CREATE INDEX IF NOT EXISTS music_album_artist ON music_tracks(album_artist_id);
@@ -83,6 +85,11 @@ CREATE INDEX IF NOT EXISTS music_album_artist_present ON music_tracks(album_arti
 CREATE INDEX IF NOT EXISTS music_tagged_artists ON music_tracks(album_artist_id, artist_id, item_id) WHERE album_artist_id IS NOT NULL OR artist_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS music_disc_track ON music_tracks(item_id, disc, track) WHERE disc IS NOT NULL OR track IS NOT NULL;
 -- ReplayGain values in dB from scanned tags. Replacing music_tracks rows removes old tags.
+-- Jellyfin's SortName of the albums, artists and genres that tracks name.
+CREATE TABLE IF NOT EXISTS group_names(
+    id TEXT PRIMARY KEY,
+    sort_name TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS replay_gain(
     item_id TEXT PRIMARY KEY REFERENCES music_tracks(item_id) ON DELETE CASCADE,
     track_gain REAL NOT NULL

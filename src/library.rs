@@ -102,7 +102,25 @@ pub fn sort_name(title: &str) -> String {
             }
         }
     }
-    key
+    if key.is_ascii() { key } else { latin(&key) }
+}
+
+/// Spells a title of another script in Latin letters, close to what ICU gives Jellyfin, so that
+/// it sorts between the others and answers for a letter.
+fn latin(name: &str) -> String {
+    let mut spelled = String::with_capacity(name.len() * 2);
+    for letter in name.chars() {
+        // ICU sets each Chinese character apart from what precedes it.
+        if matches!(letter, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{3ffff}')
+            && !spelled.is_empty()
+            && !spelled.ends_with(' ')
+        {
+            spelled.push(' ');
+        }
+        spelled.push_str(&any_ascii::any_ascii_char(letter).to_ascii_lowercase());
+    }
+    spelled.retain(|c| !c.is_ascii_punctuation() || "$+<=>^`|~".contains(c));
+    spelled
 }
 
 /// Drops tables of an older shape that the next scan fills again. Run before `schema.sql`.
@@ -193,11 +211,52 @@ pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
     )
     .execute(&mut *db)
     .await?;
+    let spelled: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key='latin_sort_names')")
+            .fetch_one(&mut *db)
+            .await?;
+    if !spelled {
+        sqlx::raw_sql(
+            "UPDATE entries SET sort_name='' WHERE sort_name GLOB '*[^ -~]*';
+             INSERT INTO settings VALUES ('latin_sort_names','1');",
+        )
+        .execute(&mut *db)
+        .await?;
+    }
     settle_sort_names(db).await
+}
+
+/// Stores the sort names of the albums, artists and genres that tracks name for the first time.
+async fn settle_group_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    let groups: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id,min(name) FROM (
+            SELECT album_id id,album name FROM music_tracks
+            UNION SELECT artist_id,artist FROM music_tracks
+            UNION SELECT album_artist_id,album_artist FROM music_tracks
+            UNION SELECT genre_id,genre FROM music_tracks)
+         WHERE id IS NOT NULL AND name IS NOT NULL AND id NOT IN (SELECT id FROM group_names)
+         GROUP BY id",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    let names: Vec<_> = groups
+        .iter()
+        .map(|(id, name)| (id, sort_name(name)))
+        .collect();
+    if !names.is_empty() {
+        sqlx::query(
+            "INSERT OR REPLACE INTO group_names SELECT value->>0,value->>1 FROM json_each(?)",
+        )
+        .bind(json!(names).to_string())
+        .execute(db)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Fills every sort name that a new or renamed entry left empty.
 pub async fn settle_sort_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    settle_group_names(&mut *db).await?;
     type Row = (
         i64,
         String,

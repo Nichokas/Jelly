@@ -123,8 +123,7 @@ pub(super) async fn stream(
     Extension(user): Extension<crate::auth::User>,
     Path(id): Path<String>,
     Query(mut limits): Query<Limits>,
-    Query(parameters): Query<Vec<(String, String)>>,
-    RawQuery(raw): RawQuery,
+    (Query(parameters), RawQuery(raw)): (Query<Vec<(String, String)>>, RawQuery),
     method: Method,
     headers: HeaderMap,
 ) -> ApiResult<Response> {

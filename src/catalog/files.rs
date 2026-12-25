@@ -183,6 +183,7 @@ impl Index {
                     album.cover = Some(text.clone());
                     album.size = seen.size;
                     album.tag.clone_from(&tag);
+                    album.modified = seen.modified / 1_000_000_000;
                 }
                 let row = File {
                     library: library.clone(),
@@ -446,7 +447,8 @@ impl File {
         });
         if folder {
             value["IsFolder"] = json!(true);
-        } else {
+        }
+        if self.modified > 0 {
             value["DateCreated"] =
                 json!(chrono::DateTime::from_timestamp_secs(self.modified).map(super::dto::date));
         }

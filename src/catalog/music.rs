@@ -168,7 +168,8 @@ fn append_group_union(
     if kinds.is_empty() {
         return;
     }
-    sql.push(" UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,lower(min(name)),kind,")
+    sql.push(" UNION ALL SELECT NULL,id,min(name),lower(min(name)),NULL,
+        coalesce((SELECT sort_name FROM group_names WHERE group_names.id=found.id),lower(min(name))),kind,")
         .push_bind(MUSIC)
         .push(",NULL,NULL,NULL,NULL,NULL FROM (");
     let mut first = true;
@@ -224,7 +225,7 @@ fn append_group_union(
             _ => {}
         }
     }
-    sql.push(") GROUP BY id");
+    sql.push(") found GROUP BY id");
 }
 
 pub(super) fn catalog(sql: &mut Sql, q: &Browse, page: &Page, user: &User) {
@@ -580,6 +581,7 @@ struct Tags {
     track: Option<i64>,
     disc: Option<i64>,
     year: Option<i64>,
+    released: Option<String>,
     genres: String,
     tracks: i64,
     /// The tracks and albums that count for the artist: in `/Artists` only those it performs.
@@ -634,7 +636,7 @@ pub(super) async fn attach<'a>(
         members(&mut sql, user);
     }
     sql.push(" SELECT member.id,m.artist,m.artist_id,m.album_artist,m.album_artist_id,m.album,m.album_id,
-        m.track,m.disc,min(m.year) year,count(*) tracks,
+        m.track,m.disc,min(m.year) year,min(nullif(m.released,'')) released,count(*) tracks,
         count(iif(NOT ")
         .push_bind(performers_only)
         .push(" OR m.artist_id=member.id,1,NULL)) songs,
@@ -712,7 +714,9 @@ pub(super) async fn attach<'a>(
         if matches!(item.kind.as_str(), "Audio" | ALBUM) {
             if let Some(year) = t.year {
                 data["ProductionYear"] = json!(year);
-                data["PremiereDate"] = json!(format!("{year:04}-01-01T00:00:00Z"));
+            }
+            if let Some(day) = &t.released {
+                data["PremiereDate"] = json!(format!("{day}T00:00:00Z"));
             }
             if item.kind == ALBUM {
                 let artists = performers(&t.performers);
