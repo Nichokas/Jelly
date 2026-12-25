@@ -13,14 +13,14 @@ pub(crate) use recorder::{recover, start};
 pub(crate) use tuners::{channel_sources, has_hosts};
 mod xmltv;
 
-use crate::{ApiError, ApiResult, App, auth::User};
+use crate::{ApiError, ApiResult, App, auth::User, dates};
 use axum::{
     Extension, Json, Router,
     extract::{Path, RawQuery, State},
     http::StatusCode,
     routing::get,
 };
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use jiff::{Timestamp, civil};
 use serde_json::{Map, Value, json};
 use std::{cmp::Ordering, collections::HashSet};
 use uuid::Uuid;
@@ -48,10 +48,10 @@ pub fn routes() -> Router<App> {
 #[derive(Default)]
 struct Params {
     channel_ids: Vec<String>,
-    min_start: Option<DateTime<Utc>>,
-    max_start: Option<DateTime<Utc>>,
-    min_end: Option<DateTime<Utc>>,
-    max_end: Option<DateTime<Utc>>,
+    min_start: Option<Timestamp>,
+    max_start: Option<Timestamp>,
+    min_end: Option<Timestamp>,
+    max_end: Option<Timestamp>,
     has_aired: Option<bool>,
     is_airing: Option<bool>,
     is_movie: Option<bool>,
@@ -93,22 +93,15 @@ fn boolean(value: &str) -> ApiResult<bool> {
     }
 }
 
-fn date(value: &str) -> ApiResult<DateTime<Utc>> {
+fn date(value: &str) -> ApiResult<Timestamp> {
     // A `+hh:mm` offset arrives as a space when the client did not percent-encode it.
     let value = value.trim().replace(' ', "+");
-    DateTime::parse_from_rfc3339(&value)
-        .map(|date| date.with_timezone(&Utc))
-        .ok()
+    dates::timestamp(&value)
         .or_else(|| {
-            NaiveDateTime::parse_from_str(value.trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S%.f")
+            civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S%.f", value.trim_end_matches('Z'))
                 .ok()
-                .map(|date| date.and_utc())
-        })
-        .or_else(|| {
-            NaiveDate::parse_from_str(&value, "%Y-%m-%d")
-                .ok()
-                .and_then(|date| date.and_hms_opt(0, 0, 0))
-                .map(|date| date.and_utc())
+                .or_else(|| dates::day(&value).map(dates::midnight))
+                .map(dates::from_utc)
         })
         .ok_or_else(bad)
 }
@@ -238,7 +231,7 @@ impl Params {
         &self,
         guide: &Guide,
         program: &Program,
-        now: DateTime<Utc>,
+        now: Timestamp,
         series: Option<&str>,
     ) -> bool {
         let airing = program.start <= now && now < program.end;
@@ -297,8 +290,8 @@ fn genre_id(name: &str) -> String {
         .to_string()
 }
 
-fn iso(date: DateTime<Utc>) -> String {
-    crate::catalog::dto::date(date)
+fn iso(date: Timestamp) -> String {
+    crate::catalog::dto::date(dates::utc(date))
 }
 
 fn program_dto(app: &App, guide: &Guide, program: &Program, overview: bool) -> Value {
@@ -308,7 +301,7 @@ fn program_dto(app: &App, guide: &Guide, program: &Program, overview: bool) -> V
         "MediaType": "Video", "IsFolder": false, "ImageTags": {},
         "ChannelId": channel.id, "ChannelName": channel.name,
         "StartDate": iso(program.start), "EndDate": iso(program.end),
-        "RunTimeTicks": (program.end - program.start).num_milliseconds() * 10_000,
+        "RunTimeTicks": (program.end - program.start).as_millis() * 10_000,
         "IsMovie": program.is_movie, "IsSeries": program.is_series, "IsNews": program.is_news,
         "IsKids": program.is_kids, "IsSports": program.is_sports, "IsRepeat": program.is_repeat,
         "IsPremiere": program.is_premiere, "IsLive": program.is_live,
@@ -377,7 +370,7 @@ fn result(total: usize, start: usize, items: Vec<Value>) -> Json<Value> {
 
 async fn guide_info(State(app): State<App>) -> Json<Value> {
     let guide = xmltv::load(&app).await;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let end = guide
         .programs
         .iter()
@@ -389,7 +382,7 @@ async fn guide_info(State(app): State<App>) -> Json<Value> {
 }
 
 /// The program airing now on each channel, found in one pass over the sorted guide.
-fn current_programs(guide: &Guide, now: DateTime<Utc>) -> Vec<Option<&Program>> {
+fn current_programs(guide: &Guide, now: Timestamp) -> Vec<Option<&Program>> {
     let mut current = vec![None; guide.channels.len()];
     for program in guide.programs.iter().take_while(|p| p.start <= now) {
         if now < program.end {
@@ -407,7 +400,7 @@ fn channel_number(number: Option<&str>) -> (bool, f64) {
 async fn channels(State(app): State<App>, RawQuery(query): RawQuery) -> ApiResult<Json<Value>> {
     let params = Params::from_query(query)?;
     let guide = xmltv::load(&app).await;
-    let now = Utc::now();
+    let now = Timestamp::now();
     // XMLTV has no radio flag, and channels have no stored favorites or ratings.
     let none = params.radio == Some(true)
         || params.is_favorite == Some(true)
@@ -479,7 +472,7 @@ async fn channel(State(app): State<App>, Path(id): Path<String>) -> ApiResult<Js
         .iter()
         .position(|channel| channel.id == id)
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let current = current_programs(&guide, Utc::now())[index];
+    let current = current_programs(&guide, Timestamp::now())[index];
     let marks = timers::marks(&app, &guide).await?;
     let mut dto = channel_dto(&app, &guide, &marks, index, current);
     crate::catalog::dto::project(&mut dto, "*");
@@ -527,7 +520,7 @@ async fn search(app: App, user: User, params: Params, recommended: bool) -> ApiR
         None => series,
     };
     let guide = xmltv::load(&app).await;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut found: Vec<&Program> = guide
         .programs
         .iter()
@@ -628,7 +621,7 @@ pub async fn item(app: &App, user: &User, id: &str) -> ApiResult<Option<Value>> 
         .iter()
         .position(|channel| channel.id == id)
         .map(|index| {
-            let current = current_programs(&guide, Utc::now())[index];
+            let current = current_programs(&guide, Timestamp::now())[index];
             channel_dto(app, &guide, &marks, index, current)
         }))
 }

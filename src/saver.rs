@@ -336,12 +336,8 @@ fn document(item: &Item, name: &str, details: &Value, children: &str) -> String 
         }
     }
     let premiere = text("PremiereDate")
-        .and_then(|date| chrono::DateTime::parse_from_rfc3339(date).ok())
-        .map(|date| {
-            date.with_timezone(&chrono::Utc)
-                .format("%Y-%m-%d")
-                .to_string()
-        });
+        .and_then(crate::dates::parse_rfc3339)
+        .map(|(date, _)| date.date().to_string());
     if let Some(date) = &premiere {
         match item.kind.as_str() {
             "Episode" => add("aired", date),

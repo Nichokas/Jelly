@@ -211,6 +211,22 @@ On start, `ExecStartPre` runs `docker start` on the original container and calls
 
 Both installs ran in disposable containers with real systemd and Docker. Rehearsals verified cutover, preserved server IDs, kept existing Jellyfin sessions working, and answered a reverse proxy by container name. They also confirmed that Jellyfin returns in 5 to 7 seconds after killing Jelly, survives a reboot, and returns cleanly with `systemctl disable --now jelly`.
 
+## Print a usage report
+
+```bash
+scripts/jellyup report --media /path/to/media
+```
+
+For Docker, pass the media path inside the Jelly container, as for `install`: `report` counts the library and runs the FFmpeg probes inside the `jelly` container, and reads disk, filesystem and space from the host folders Docker mounts there. Outside Docker, a `trial` or `beside` run names its binary with `--jelly` so the report can ask it for its version; after `install` the report reads `/opt/jelly/jelly`. Add `--no-size` to skip walking a large or network library. `report` prints Markdown to paste into a GitHub issue. It changes nothing and sends nothing. With `--usage`, it also reads the file that Jelly writes when [`JELLY_USAGE_FILE`](guide.md#count-requests-jelly-cannot-serve) is set and adds the counted routes, running time, peak memory and last scan time. It lists:
+
+- **Jelly:** version, the commit of the jellyup source tree, how Jelly is installed, the container image and its limits, running time, peak memory, last scan time, and database type and size (`--db`, default `/var/lib/jelly/jelly.db`).
+- **System:** OS release, kernel, uptime, Python, cargo, rustc, FFmpeg, FFmpeg hardware acceleration methods with render or NVIDIA devices, and Docker.
+- **CPU:** model, architecture, x86-64 level or ARM features, threads and usable threads, load, and the cgroup CPU limit.
+- **Memory:** total, available, type and speed (needs `dmidecode`, usually as root), swap, zram, and the cgroup memory limit.
+- **Library storage:** HDD or SSD, filesystem, network mount, size and file count, and free space.
+
+A value the platform does not expose prints as `unknown`. The report leaves out host names, paths, user names and addresses. Review it before posting.
+
 ## Test jellyup
 
 [`cargo e2e jellyup`](../tests/src/tools/jellyup.rs) runs every trial outcome, `beside` run and `install` refusal check against a fake `systemctl`, a fake `docker`, and a fake Jelly in a temporary directory. It does not touch real services.

@@ -1,5 +1,5 @@
 //! What Jellyfin 12.4 sends for an item, whichever part of the catalog describes it.
-use chrono::{DateTime, SecondsFormat, Timelike, Utc};
+use jiff::civil::DateTime;
 use serde_json::{Value, json};
 
 /// The `ItemFields` value that turns each optional key on. Every other key is always sent.
@@ -369,10 +369,9 @@ const DATES: [&str; 4] = [
 
 /// Jellyfin writes seven fraction digits when the milliseconds are zero and otherwise drops the
 /// trailing zeros of the fraction.
-pub(crate) fn date(value: DateTime<Utc>) -> String {
-    let ticks = value.nanosecond() / 100 % 10_000_000;
-    let seconds = value.to_rfc3339_opts(SecondsFormat::Secs, true);
-    let seconds = seconds.trim_end_matches('Z');
+pub(crate) fn date(value: DateTime) -> String {
+    let ticks = value.subsec_nanosecond() / 100;
+    let seconds = value.strftime("%Y-%m-%dT%H:%M:%S");
     let fraction = format!("{ticks:07}");
     if ticks < 10_000 {
         format!("{seconds}.{fraction}Z")
@@ -383,11 +382,8 @@ pub(crate) fn date(value: DateTime<Utc>) -> String {
 
 /// Writes one stored date the way Jellyfin does.
 pub(crate) fn rewrite(value: &mut Value) {
-    if let Some(parsed) = value
-        .as_str()
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-    {
-        *value = json!(date(parsed.with_timezone(&Utc)));
+    if let Some((parsed, _)) = value.as_str().and_then(crate::dates::parse_rfc3339) {
+        *value = json!(date(parsed));
     }
 }
 

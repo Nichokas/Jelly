@@ -320,7 +320,7 @@ pub struct Episode {
     /// The last episode in a file that holds several.
     pub end: Option<i64>,
     /// Daily shows carry a date in place of a number.
-    pub date: Option<chrono::NaiveDate>,
+    pub date: Option<jiff::civil::Date>,
 }
 
 enum Pattern {
@@ -441,11 +441,7 @@ pub fn episode(path: &str) -> Option<Episode> {
             let parts = pattern.captures(path.as_str()).ok()??;
             let part = |name: &str| parts[name].parse::<u32>().ok();
             // Jellyfin takes any date-shaped name for a daily episode, even an impossible date.
-            let date = chrono::NaiveDate::from_ymd_opt(
-                part("year")?.try_into().ok()?,
-                part("month")?,
-                part("day")?,
-            );
+            let date = crate::dates::calendar(part("year")?, part("month")?, part("day")?);
             Some(Episode {
                 date,
                 ..Episode::default()

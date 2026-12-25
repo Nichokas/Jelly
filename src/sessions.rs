@@ -563,8 +563,8 @@ struct Row {
 }
 
 fn timestamp(seconds: Option<i64>) -> Option<String> {
-    let time = chrono::DateTime::from_timestamp(seconds?, 0)?;
-    Some(time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    let time = jiff::Timestamp::from_second(seconds?).ok()?;
+    Some(crate::dates::zulu(time, 0))
 }
 
 const ROWS: &str = "SELECT s.id, s.user_id, u.name AS user_name,
@@ -1016,7 +1016,7 @@ impl PlaybackInfo {
 
 /// Records a playback report from the caller's own session as its now-playing state.
 pub async fn report(app: &App, user: &User, kind: Report, info: PlaybackInfo) -> ApiResult<()> {
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     let item = item_key(&info.item_id).unwrap_or_default();
     // A report may leave the item out. It still shows that the session is alive.
     if item_summary(app, &item).await?.is_none() {
@@ -1108,7 +1108,7 @@ pub fn additional_users(app: &App, user: &User) -> Vec<String> {
 
 /// Records that the caller's session is still playing.
 pub fn ping(app: &App, user: &User) {
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     app.sessions.update(user.session_id(), |activity| {
         if activity.playing.is_some() {
             activity.last_playback_check_in = Some(now);

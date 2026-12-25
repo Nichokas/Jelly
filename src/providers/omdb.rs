@@ -105,8 +105,8 @@ fn hit(row: &Value) -> Option<Value> {
     if let Some(year) = year(row) {
         hit["ProductionYear"] = json!(year);
     }
-    if let Some(date) = text(row, "Released")
-        .and_then(|date| chrono::NaiveDate::parse_from_str(&date, "%d %b %Y").ok())
+    if let Some(date) =
+        text(row, "Released").and_then(|date| jiff::civil::Date::strptime("%d %b %Y", &date).ok())
     {
         hit["PremiereDate"] = json!(format!("{date}T00:00:00.0000000Z"));
     }

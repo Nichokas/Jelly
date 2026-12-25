@@ -1,6 +1,10 @@
 //! Dates as .NET's `DateTime.Parse` reads them for the invariant culture. A date without a zone is
 //! UTC, one without a time starts the day, and `1/8/2026` is the eighth of January.
-use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, SecondsFormat, TimeDelta, Utc};
+use crate::dates;
+use jiff::{
+    SignedDuration, Timestamp,
+    civil::{Date, DateTime, Time},
+};
 
 const MONTHS: [&str; 12] = [
     "january",
@@ -26,15 +30,11 @@ const DAYS: [&str; 7] = [
     "sunday",
 ];
 
-fn written(date: NaiveDateTime) -> String {
-    date.and_utc().to_rfc3339_opts(SecondsFormat::AutoSi, true)
-}
-
 /// The date as RFC 3339 in UTC.
 pub fn parse(text: &str) -> Option<String> {
     let text = text.trim();
     let Some(colon) = text.find(':') else {
-        return Some(written(date(text)?.and_time(NaiveTime::MIN)));
+        return Some(dates::zulu_auto(dates::midnight(date(text)?)));
     };
     let hour = text[..colon]
         .rfind(|c: char| !c.is_ascii_digit())
@@ -43,23 +43,23 @@ pub fn parse(text: &str) -> Option<String> {
         });
     let (day, clock) = text.split_at(hour);
     let day = match day.trim_end_matches([' ', ',']) {
-        "" => Utc::now().date_naive(),
+        "" => dates::utc(Timestamp::now()).date(),
         separated if separated.len() < day.len() => date(separated)?,
         joined => date(joined.strip_suffix(['T', 't'])?)?,
     };
     let (time, offset) = time(clock)?;
-    written(day.and_time(time).checked_sub_signed(offset)?).into()
+    dates::zulu_auto(day.to_datetime(time).checked_sub(offset).ok()?).into()
 }
 
 /// `yyyyMMddHHmmss`, which old clients send as `datePlayed`.
 pub fn compact(text: &str) -> Option<String> {
     (text.len() == 14 && text.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| NaiveDateTime::parse_from_str(text, "%Y%m%d%H%M%S").ok())
+        .then(|| DateTime::strptime("%Y%m%d%H%M%S", text).ok())
         .flatten()
-        .map(written)
+        .map(dates::zulu_auto)
 }
 
-fn date(text: &str) -> Option<NaiveDate> {
+fn date(text: &str) -> Option<Date> {
     let (mut numbers, mut month) = (Vec::new(), None);
     for word in text
         .split([' ', ',', '/', '-', '.'])
@@ -77,7 +77,7 @@ fn date(text: &str) -> Option<NaiveDate> {
             _ => return None,
         }
     }
-    let this_year = Utc::now().year();
+    let this_year = i32::from(dates::utc(Timestamp::now()).year());
     let is_year = |(value, digits): (u32, usize)| digits >= 3 || value > 31;
     let year = |(value, digits): (u32, usize)| match (value, digits) {
         (0..=49, 1..=2) => 2000 + value as i32,
@@ -98,11 +98,11 @@ fn date(text: &str) -> Option<NaiveDate> {
     };
     (1..=9999)
         .contains(&y)
-        .then(|| NaiveDate::from_ymd_opt(y, m, d))?
+        .then(|| dates::calendar(y as u32, m, d))?
 }
 
 /// The time of day and its distance from UTC.
-fn time(text: &str) -> Option<(NaiveTime, TimeDelta)> {
+fn time(text: &str) -> Option<(Time, SignedDuration)> {
     let end = text
         .find(|c: char| !(c.is_ascii_digit() || c == ':' || c == '.'))
         .unwrap_or(text.len());
@@ -135,14 +135,20 @@ fn time(text: &str) -> Option<(NaiveTime, TimeDelta)> {
         hour = hour % 12 + if afternoon { 12 } else { 0 };
         zone = zone[found.len()..].trim_start();
     }
-    let time = NaiveTime::from_hms_nano_opt(hour, minute, second, nanos)?;
+    let time = Time::new(
+        hour.try_into().ok()?,
+        minute.try_into().ok()?,
+        second.try_into().ok()?,
+        nanos,
+    )
+    .ok()?;
     Some((time, offset(zone)?))
 }
 
 /// `Z`, `GMT` or a signed offset such as `+02:00`, `+0200` and `-2`. Nothing is UTC.
-fn offset(zone: &str) -> Option<TimeDelta> {
+fn offset(zone: &str) -> Option<SignedDuration> {
     if zone.is_empty() || zone.eq_ignore_ascii_case("Z") || zone.eq_ignore_ascii_case("GMT") {
-        return Some(TimeDelta::zero());
+        return Some(SignedDuration::ZERO);
     }
     let digits = zone
         .strip_prefix(['+', '-'])
@@ -160,7 +166,7 @@ fn offset(zone: &str) -> Option<TimeDelta> {
     if hours > 14 || minutes > 59 {
         return None;
     }
-    let distance = TimeDelta::minutes(hours * 60 + minutes);
+    let distance = SignedDuration::from_mins(hours * 60 + minutes);
     Some(if zone.starts_with('-') {
         -distance
     } else {
@@ -170,15 +176,13 @@ fn offset(zone: &str) -> Option<TimeDelta> {
 
 /// A date in the form `parse` and Jelly's handlers exchange.
 #[cfg(test)]
-fn instant(text: &str) -> Option<chrono::DateTime<Utc>> {
-    parse(text)?.parse().ok()
+fn instant(text: &str) -> Option<Timestamp> {
+    dates::timestamp(&parse(text)?)
 }
 
 #[test]
 fn reads_the_forms_dotnet_reads() {
-    let day = "2026-01-08T00:00:00Z"
-        .parse::<chrono::DateTime<Utc>>()
-        .unwrap();
+    let day = dates::timestamp("2026-01-08T00:00:00Z").unwrap();
     for text in [
         "2026-01-08",
         "2026-1-8",

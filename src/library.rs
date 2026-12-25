@@ -4,8 +4,8 @@ use crate::{
     artwork::local::{Pictures, Subject},
     naming::{self, Library},
 };
-use chrono::NaiveDate;
 use futures_util::TryStreamExt;
+use jiff::civil::Date;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, SqliteConnection};
@@ -671,7 +671,7 @@ fn subject<'a>(kind: &'static str, dir: &'a Path, stem: &'a str, mixed: bool) ->
 }
 
 /// Item details that come from a path.
-fn facts(ids: Map<String, Value>, year: Option<i64>, date: Option<NaiveDate>) -> Value {
+fn facts(ids: Map<String, Value>, year: Option<i64>, date: Option<Date>) -> Value {
     let mut facts = json!({});
     if !ids.is_empty() {
         facts["ProviderIds"] = Value::Object(ids);
@@ -923,11 +923,9 @@ impl<'a> Batch<'a> {
             season: Some(season),
             episode: number,
             episode_end: numbers.end,
-            year: title.year.or_else(|| {
-                numbers
-                    .date
-                    .map(|date| i64::from(chrono::Datelike::year(&date)))
-            }),
+            year: title
+                .year
+                .or_else(|| numbers.date.map(|date| i64::from(date.year()))),
         };
         let ids = naming::ids(&name, &SERIES_IDS[..4]);
         let mut known = facts(ids, entry.year, numbers.date);

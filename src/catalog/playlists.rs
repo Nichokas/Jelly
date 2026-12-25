@@ -828,8 +828,8 @@ impl Summary {
             "SortName":p.name.to_lowercase(),"ImageBlurHashes":{},"ChildCount":self.child_count,"RunTimeTicks":self.ticks,
             "DisplayPreferencesId":p.id,"ImageTags":{},"BackdropImageTags":[],
             "CanDelete":user.id==p.owner_id,"CanDownload":false,"PlayAccess":"Full"});
-        if let Some(created) = chrono::DateTime::from_timestamp_secs(self.created) {
-            dto["DateCreated"] = json!(super::dto::date(created));
+        if let Ok(created) = jiff::Timestamp::from_second(self.created) {
+            dto["DateCreated"] = json!(super::dto::date(crate::dates::utc(created)));
             dto["DateLastMediaAdded"] = dto["DateCreated"].clone();
         }
         if include_user_data {

@@ -2,6 +2,7 @@
 //! index numbers and images, plus the Live TV program flags no library item carries.
 
 use super::{Browse, contains};
+use crate::dates;
 use sqlx::{QueryBuilder, Sqlite};
 
 type Sql = QueryBuilder<'static, Sqlite>;
@@ -204,7 +205,9 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse, groups: bool) {
     if let Some(unaired) = query.is_unaired {
         bounds.push((
             if unaired { ">" } else { "<=" },
-            chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+            dates::utc(jiff::Timestamp::now())
+                .strftime("%Y-%m-%dT%H:%M:%S")
+                .to_string(),
         ));
     }
     for (op, date) in bounds {
@@ -258,12 +261,8 @@ fn timestamp(value: &str) -> Option<String> {
     if value.is_empty() {
         return None;
     }
-    let parsed = chrono::DateTime::parse_from_rfc3339(value)
-        .map(|date| date.naive_utc())
-        .or_else(|_| {
-            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
-                .map(|date| date.and_hms_opt(0, 0, 0).unwrap_or_default())
-        })
-        .ok()?;
-    Some(parsed.format("%Y-%m-%dT%H:%M:%S").to_string())
+    let parsed = dates::parse_rfc3339(value)
+        .map(|(date, _)| date)
+        .or_else(|| dates::day(value).map(dates::midnight))?;
+    Some(parsed.strftime("%Y-%m-%dT%H:%M:%S").to_string())
 }

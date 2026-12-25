@@ -133,7 +133,7 @@ pub(crate) async fn person(app: &App, id: u64) -> ApiResult<Option<(Value, Optio
         details["Overview"] = json!(biography);
     }
     for (key, field) in [("birthday", "PremiereDate"), ("deathday", "EndDate")] {
-        if let Some(date) = text(key).and_then(|date| date.parse::<chrono::NaiveDate>().ok()) {
+        if let Some(date) = text(key).and_then(crate::dates::day) {
             details[field] = json!(format!("{date}T00:00:00.0000000Z"));
         }
     }
@@ -251,9 +251,9 @@ fn result(kind: &str, row: &Value) -> Option<Value> {
         .as_str()
         .or_else(|| row["first_air_date"].as_str())
         .or_else(|| row["air_date"].as_str())
-        && let Ok(date) = date.parse::<chrono::NaiveDate>()
+        && let Some(date) = crate::dates::day(date)
     {
-        data["ProductionYear"] = json!(chrono::Datelike::year(&date));
+        data["ProductionYear"] = json!(date.year());
         data["PremiereDate"] = json!(format!("{date}T00:00:00.0000000Z"));
     }
     if let Some(path) = row["poster_path"]

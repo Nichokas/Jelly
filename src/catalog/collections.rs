@@ -320,9 +320,9 @@ impl Membership {
             dto["LockData"] = json!(self.is_locked);
         }
         if wants("DateCreated")
-            && let Some(date) = chrono::DateTime::from_timestamp_secs(self.created)
+            && let Ok(date) = jiff::Timestamp::from_second(self.created)
         {
-            dto["DateCreated"] = json!(date.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+            dto["DateCreated"] = json!(crate::dates::zulu(date, 6));
         }
         dto
     }

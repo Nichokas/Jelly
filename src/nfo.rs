@@ -1,6 +1,7 @@
 //! Reads Kodi's NFO files the way Jellyfin 12.4 does: elements apply in document order, a later
 //! value replaces an earlier one, and a syntax error keeps everything that stood before it.
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use crate::dates;
+use jiff::civil::DateTime;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -95,20 +96,18 @@ fn unsigned(value: &str) -> Option<f64> {
         .then(|| single(value))?
 }
 
-fn day(node: Node<'_, '_>) -> Result<Option<DateTime<Utc>>, Stop> {
+fn day(node: Node<'_, '_>) -> Result<Option<DateTime>, Stop> {
     let value = raw(node)?;
     Ok((value.len() == 10)
-        .then(|| NaiveDate::parse_from_str(&value, "%Y-%m-%d").ok())
+        .then(|| dates::day(&value))
         .flatten()
-        .and_then(|date| date.and_hms_opt(0, 0, 0))
-        .map(|date| date.and_utc()))
+        .map(dates::midnight))
 }
 
-fn moment(value: &str) -> Option<DateTime<Utc>> {
+fn moment(value: &str) -> Option<DateTime> {
     let value = value.trim();
-    DateTime::parse_from_rfc3339(value)
-        .map(|date| date.with_timezone(&Utc))
-        .ok()
+    dates::parse_rfc3339(value)
+        .map(|(date, _)| date)
         .or_else(|| {
             [
                 "%Y-%m-%d %H:%M:%S%.f",
@@ -116,14 +115,13 @@ fn moment(value: &str) -> Option<DateTime<Utc>> {
                 "%Y-%m-%d %H:%M",
             ]
             .iter()
-            .find_map(|format| NaiveDateTime::parse_from_str(value, format).ok())
-            .or_else(|| value.parse::<NaiveDate>().ok()?.and_hms_opt(0, 0, 0))
-            .map(|date| date.and_utc())
+            .find_map(|format| DateTime::strptime(format, value).ok())
+            .or_else(|| dates::day(value).map(dates::midnight))
         })
 }
 
-fn stamp(date: DateTime<Utc>) -> Value {
-    json!(date.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+fn stamp(date: DateTime) -> Value {
+    json!(dates::zulu_auto(date))
 }
 
 fn valid_id(provider: &str, id: &str) -> bool {

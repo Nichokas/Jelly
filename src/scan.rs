@@ -538,7 +538,7 @@ struct MusicTags {
     disc: Option<i32>,
     year: Option<i32>,
     /// The full date, when the tag has one.
-    day: Option<chrono::NaiveDate>,
+    day: Option<jiff::civil::Date>,
     lyrics: Option<String>,
     track_gain: Option<f32>,
     /// MusicBrainz ids by Jellyfin provider key.
@@ -1051,7 +1051,7 @@ pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
 /// The scan of a start. If a task takes the lock first, this waits instead of giving up.
 pub async fn scan_in_turn(app: &crate::App) -> anyhow::Result<Stats> {
     let turn = app.scan_lock.lock().await;
-    scan_holding(app, turn, None, None).await
+    timed(scan_holding(app, turn, None, None)).await
 }
 
 pub async fn scan_with_reset(
@@ -1063,7 +1063,14 @@ pub async fn scan_with_reset(
         .scan_lock
         .try_lock()
         .context("scan already in progress")?;
-    scan_holding(app, turn, reset, reset_images).await
+    timed(scan_holding(app, turn, reset, reset_images)).await
+}
+
+async fn timed(scan: impl Future<Output = anyhow::Result<Stats>>) -> anyhow::Result<Stats> {
+    let started = std::time::Instant::now();
+    let stats = scan.await;
+    crate::diagnostics::usage::scan_finished(started.elapsed(), stats.is_err());
+    stats
 }
 
 async fn scan_holding(

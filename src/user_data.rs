@@ -6,7 +6,7 @@
 use crate::{
     ApiError, ApiResult, App,
     auth::User,
-    catalog, sessions,
+    catalog, dates, sessions,
     sessions::{PlaybackInfo, Report},
     versions,
 };
@@ -17,7 +17,7 @@ use axum::{
     http::{Method, StatusCode},
     routing::post,
 };
-use chrono::Utc;
+use jiff::{Timestamp, civil::DateTime};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
@@ -332,9 +332,9 @@ struct Marking {
 
 /// `datePlayed`, which older clients write as `yyyyMMddHHmmss`.
 fn date_played(text: &str) -> ApiResult<String> {
-    let compact = chrono::NaiveDateTime::parse_from_str(text, "%Y%m%d%H%M%S");
+    let compact = DateTime::strptime("%Y%m%d%H%M%S", text);
     match compact {
-        Ok(time) if text.len() == 14 => Ok(time.and_utc().to_rfc3339()),
+        Ok(time) if text.len() == 14 => Ok(dates::rfc3339(dates::from_utc(time))),
         _ => crate::body::date(text).ok_or(ApiError(StatusCode::BAD_REQUEST)),
     }
 }
@@ -392,7 +392,7 @@ async fn played(
         .bind(&user.id)
         .bind(marked.to_string());
     if set {
-        query = query.bind(requested).bind(Utc::now().to_rfc3339());
+        query = query.bind(requested).bind(dates::rfc3339(Timestamp::now()));
     }
     query.execute(&app.db).await?;
     // Announcing a whole library would cost a lookup per file. Clients reload such a view anyway.
@@ -551,7 +551,7 @@ async fn save_report(
     let Some(mut state) = state else {
         return Ok(());
     };
-    let now = Utc::now().to_rfc3339();
+    let now = dates::rfc3339(Timestamp::now());
     match (kind, position) {
         (Report::Start, _) => {
             state.play_count += 1;

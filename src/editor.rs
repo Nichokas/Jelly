@@ -223,7 +223,7 @@ fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
                 .is_some_and(|year| (1..=9999).contains(&year)),
             "PremiereDate" => field
                 .as_str()
-                .is_some_and(|date| chrono::DateTime::parse_from_rfc3339(date).is_ok()),
+                .is_some_and(|date| crate::dates::parse_rfc3339(date).is_some()),
             "CommunityRating" => field
                 .as_f64()
                 .is_some_and(|rating| (0.0..=10.0).contains(&rating)),

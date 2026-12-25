@@ -5,7 +5,7 @@
 //! know and answers 400 with the field at fault. [`bind`] applies those rules once, from a table
 //! of types that `cargo e2e extract-bodies` makes, and hands on a body with Jellyfin's own names
 //! and types.
-use crate::{ApiError, App, auth::User, problem_details, validation_problem};
+use crate::{ApiError, App, auth::User, dates, problem_details, validation_problem};
 use axum::{
     Json,
     body::{Body, to_bytes},
@@ -14,6 +14,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use jiff::civil::DateTime;
 use mime_guess::{Mime, mime::JSON};
 use serde::Deserialize;
 use serde_json::{Map, Number, Value, json};
@@ -326,25 +327,15 @@ fn scalar(kind: &str, value: Value, path: &str) -> Bound {
 
 /// An ISO 8601 date with an optional time and offset, in UTC.
 pub(crate) fn date(text: &str) -> Option<String> {
-    use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
-    let time = DateTime::parse_from_rfc3339(text)
-        .map(|time| time.to_utc())
-        .ok()
+    let time = dates::parse_rfc3339(text)
+        .map(|(time, _)| time)
         .or_else(|| {
             ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
                 .iter()
-                .find_map(|format| NaiveDateTime::parse_from_str(text, format).ok())
-                .or_else(|| {
-                    let day = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
-                    day.and_hms_opt(0, 0, 0)
-                })
-                .map(|time| time.and_utc())
-        })?;
-    Some(DateTime::<Utc>::to_rfc3339_opts(
-        &time,
-        SecondsFormat::AutoSi,
-        true,
-    ))
+                .find_map(|format| DateTime::strptime(format, text).ok())
+        })
+        .or_else(|| dates::day(text).map(dates::midnight))?;
+    Some(dates::zulu_auto(time))
 }
 
 fn is_json(headers: &HeaderMap) -> bool {

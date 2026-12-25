@@ -464,8 +464,9 @@ impl File {
             value["IsFolder"] = json!(true);
         }
         if self.modified > 0 {
-            value["DateCreated"] =
-                json!(chrono::DateTime::from_timestamp_secs(self.modified).map(super::dto::date));
+            value["DateCreated"] = json!(super::dto::date(crate::dates::utc(
+                crate::dates::from_seconds(self.modified)
+            )));
         }
         if self.picture().is_some() {
             value["ImageTags"]["Primary"] = json!(self.tag);

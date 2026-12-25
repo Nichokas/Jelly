@@ -1031,8 +1031,9 @@ impl Item {
     fn date_created(&self) -> Value {
         json!(
             self.added
-                .and_then(chrono::DateTime::from_timestamp_secs)
-                .map_or_else(|| "0001-01-01T00:00:00Z".to_owned(), dto::date)
+                .and_then(|added| jiff::Timestamp::from_second(added).ok())
+                .map(|added| dto::date(crate::dates::utc(added)))
+                .unwrap_or_else(|| "0001-01-01T00:00:00Z".to_owned())
         )
     }
 
