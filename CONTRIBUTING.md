@@ -31,11 +31,11 @@ On every pull request and push to `main`, [the CI workflow](.github/workflows/ci
 - `contract` downloads the pinned Jellyfin 12.4.0 OpenAPI schema and installs FFmpeg, fonts, and `@jellyfin/sdk@1.0.2`. It runs `suites` with `JFRS_CONTRACT`, `JFRS_COVERAGE`, and `JFRS_SDK_CHECK=1`, then checks `diff -u docs/operations.tsv target/operations.tsv`.
 - `jellyfin` downloads the Jellyfin 12.4.0 archive and runs `import`, `jellyup-live`, and `diff-params --skip-build`.
 - `web` runs in parallel beside `jellyfin` using the same archive for `jellyfin-web`. It uses the Chrome of the runner, enables unprivileged user namespaces, and runs `web-smoke` and `web-e2e --targets jelly`.
-- `zap` starts Jelly with an administrator and a `viewer` account, then runs the [ZAP plan](.github/zap/plan.yaml) against the pinned schema, minus `/Sessions/Logout`, with the viewer's token. It uploads the alerts to code scanning and fails on high-risk ones. It drops card numbers that ZAP sees inside a random `traceId`.
+- `zap` starts Jelly with an administrator and a `viewer` account, then runs the [ZAP plan](.github/zap/plan.yaml) against the pinned schema, minus `/Sessions/Logout`, with the viewer's token. It uploads every alert to code scanning and fails on high-risk ones.
 
 [The security workflow](.github/workflows/security.yml) runs CodeQL for Rust, except on `tests/`, `cargo deny check` with [`deny.toml`](deny.toml), and OSV-Scanner on `Cargo.lock`, on every pull request, every push to `main` and every Monday. `deny.toml` also fails on unmaintained, unsound and yanked crates anywhere in the tree. Neither ignores any advisory, so both fail until each one is fixed.
 
-Renovate opens one Monday pull request for minor and patch Cargo updates, merges it itself when it holds only patches and CI passes, and keeps the pinned GitHub Actions current. See [`renovate.json`](renovate.json).
+Every Monday, Renovate opens one pull request for compatible Cargo updates (patches, and minors from 1.0 up) and one for the pinned GitHub Actions, and merges each itself once every check passes. Major versions and 0.x minors, which Cargo treats as breaking, get their own pull request and wait for a person. Renovate skips releases less than three days old. See [`renovate.json`](renovate.json).
 
 The suites start temporary loopback servers and generate MP4, FLAC, PNG, and NFO files. They check playback, conversion, state after restarts, TV navigation, image access, metadata edits, filters, and similar titles. They compare paginated search results to a scan of the fixture titles. We wrote these tests for Jelly.
 
