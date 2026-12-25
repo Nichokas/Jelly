@@ -827,25 +827,32 @@ def zram():
     return ', '.join(size(s) for s in sizes if s) or 'none'
 
 
-def mount(folder):
-    """The filesystem type of the mount that holds folder, from the longest matching mount point."""
-    target, best = str(Path(folder).resolve()), None
+def mount_table():
+    """Mount points and their filesystem types, read from the table alone, so a stale network
+    mount cannot block the read."""
+    table = {}
     with open('/proc/self/mountinfo') as lines:
         for line in lines:
             fields, _, rest = line.partition(' - ')
-            point = fields.split()[4].replace('\\040', ' ')
-            if (target == point or target.startswith(point.rstrip('/') + '/')) and (
-                    best is None or len(point) > len(best[0])):
-                best = (point, rest.split()[0])
-    return best[1] if best else None
+            # The kernel writes space, tab, newline and backslash in a path as octal escapes.
+            point = re.sub(r'\\([0-7]{3})', lambda escape: chr(int(escape[1], 8)), fields.split()[4])
+            table[point] = rest.split()[0]
+    return table
 
 
-def mounts_below(folder):
-    """Mount points inside folder, so a library that spans several filesystems reports each one."""
+def mount(folder):
+    """The filesystem type of the mount that holds folder, from the longest matching mount point."""
+    target, table = str(Path(folder).resolve()), mount_table()
+    points = [point for point in table if target == point or target.startswith(point.rstrip('/') + '/')]
+    return table[max(points, key=len)] if points else None
+
+
+def types_below(folder):
+    """Filesystem types of the mounts inside folder, so a library that spans several filesystems
+    reports each one without touching them."""
     target = str(Path(folder).resolve())
-    with open('/proc/self/mountinfo') as lines:
-        points = {line.split()[4].replace('\\040', ' ') for line in lines}
-    return sorted(point for point in points if point.startswith(target.rstrip('/') + '/') and point != target)
+    return [kind for point, kind in sorted(mount_table().items())
+            if point.startswith(target.rstrip('/') + '/') and point != target]
 
 
 def disk_kind(folder):
@@ -1019,11 +1026,6 @@ def report(args):
             media = host_media(args.media)
         except (OSError, ValueError, subprocess.SubprocessError):
             media = []
-    else:
-        try:
-            media += mounts_below(args.media)
-        except OSError:
-            pass
     inside = [*control('docker', False), 'exec', CONTAINER] if docker else []
 
     def version():
@@ -1037,6 +1039,11 @@ def report(args):
         # jellyup install puts the binary here; a trial or beside run names its own with --jelly.
         installed = Path('/opt/jelly/jelly')
         return first_line(str(installed), '--version') if installed.exists() else None
+
+    def filesystems():
+        # A native library's nested mounts come from the mount table only; Docker's are in media.
+        kinds = [mount(folder) for folder in media] + ([] if docker else types_below(args.media))
+        return list(dict.fromkeys(kinds))
 
     def each(read):
         values = dict.fromkeys(str(probe(lambda folder=folder: read(folder))) for folder in media)
@@ -1092,8 +1099,8 @@ def report(args):
         ],
         'Library storage': [
             ('Disk', each(disk_kind)),
-            ('Filesystem', each(mount)),
-            ('Network mount', probe(lambda: ('yes' if any(mount(m) in NETWORK_FILESYSTEMS for m in media) else 'no')
+            ('Filesystem', probe(lambda: ', '.join(map(str, filesystems())) if media else None)),
+            ('Network mount', probe(lambda: ('yes' if NETWORK_FILESYSTEMS & set(filesystems()) else 'no')
                                     if media else None)),
             ('Size', 'skipped' if args.no_size else probe(lambda: library_size(args.media, inside))),
             ('Space', each(free_space)),
