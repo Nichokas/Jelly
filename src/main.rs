@@ -539,6 +539,7 @@ async fn main() -> anyhow::Result<()> {
         ("video_streams", "INTEGER NOT NULL DEFAULT 0"),
         ("video_width", "INTEGER"),
         ("video_height", "INTEGER"),
+        ("format", "TEXT NOT NULL DEFAULT ''"),
     ] {
         let present: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name=?)",
@@ -552,6 +553,9 @@ async fn main() -> anyhow::Result<()> {
             ))
             .execute(&mut *schema)
             .await?;
+            if column == "format" {
+                scan::name_formats(&mut schema).await?;
+            }
         }
     }
     sqlx::raw_sql(

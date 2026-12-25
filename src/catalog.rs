@@ -708,7 +708,7 @@ pub struct Item {
     series_id: Option<String>,
     series_name: Option<String>,
     season_name: Option<String>,
-    path: Option<String>,
+    pub path: Option<String>,
     added: Option<i64>,
     mtime_ns: Option<i64>,
     series_studio: Option<String>,
@@ -727,6 +727,7 @@ pub struct Item {
     episode_end: Option<i64>,
     child_count: Option<i64>,
     pub container: String,
+    format: String,
     pub size: i64,
     pub duration_ticks: Option<i64>,
     streams: String,
@@ -756,15 +757,12 @@ pub struct Item {
 pub(crate) const MP4_ALIASES: &str = "mov,mp4,m4a,3gp,3g2,mj2";
 
 impl Item {
-    // FFmpeg identifies MP4 video by its demuxer names. Playback selects a single alias.
+    // FFmpeg identifies a format by its demuxer names. Playback selects a single alias.
     pub fn container_names(&self) -> &str {
-        if matches!(
-            self.container.as_str(),
-            "mp4" | "m4a" | "m4b" | "m4v" | "mov" | "3gp"
-        ) {
-            MP4_ALIASES
-        } else {
+        if self.format.is_empty() {
             &self.container
+        } else {
+            &self.format
         }
     }
 
@@ -1918,7 +1916,7 @@ const COLUMNS: &str = concat!(
     (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
     (SELECT json_extract(own.details,'$.ProviderIds') FROM metadata own WHERE own.owner=entry.id) own_ids,
     (SELECT json_extract(show.details,'$.ProviderIds') FROM metadata show WHERE show.owner=entry.series_id) series_ids,
-    coalesce(container,'') container,coalesce(size,0) size,duration_ticks,
+    coalesce(container,'') container,coalesce(items.format,'') format,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played,
     coalesce(play_count,0) play_count,last_played,rating,
     (coalesce(items.has_embedded_subtitles,0)
