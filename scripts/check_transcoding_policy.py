@@ -37,8 +37,8 @@ def run(check, directory):
 
         ts = offered()[1] + '&EnableAutoStreamCopy=false'
         for allow_audio, allow_video in [(False, True), (True, False), (False, False)]:
-            changes = {**viewer['Policy'], audio: allow_audio, video: allow_video}
-            check.request(address, path, admin, data=changes, status=204)
+            changes = {audio: allow_audio, video: allow_video}
+            check.request(address, path, admin, data=dict(viewer['Policy'], **changes), status=204)
             current = get('/Users/Me')['Policy']
             assert current[audio] == allow_audio and current[video] == allow_video
             assert get(original)[1] == movie.read_bytes()

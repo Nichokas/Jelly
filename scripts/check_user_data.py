@@ -49,11 +49,11 @@ def run(check, directory: Path):
         album = find('MusicAlbum', 'Album')
         views = {view['Name']: view['Id'] for view in call('/UserViews')['Items']}
         season = next(row['Id'] for row in call(f'/Shows/{show}/Seasons')['Items'] if row['IndexNumber'] == 1)
-        box = call(f"/Collections?name=Box&ids={find('Movie', 'Film')},{show}", 'POST')['Id']
+        box = call(f"/Collections?name=Box&ids={find('Movie', 'Film (2020)')},{show}", 'POST')['Id']
 
         # Marking a container marks the files in it, and the answer already counts them.
         for item, files in ((show, ['Show'] * 3), (season, ['Show'] * 2), (album, ['Song 1', 'Song 2']),
-                            (box, ['Film', 'Show', 'Show', 'Show']), (views['Movies'], ['Film', 'Next']),
+                            (box, ['Film (2020)', 'Show', 'Show', 'Show']), (views['Movies'], ['Film (2020)', 'Next (2021)']),
                             (views['TV Shows'], ['Other', 'Show', 'Show', 'Show']), (views['Music'], ['Song 1', 'Song 2'])):
             answer = call('/UserPlayedItems/' + item, 'POST')
             assert played() == files, (item, played())
@@ -69,7 +69,7 @@ def run(check, directory: Path):
         assert call(f'/UserFavoriteItems/{show}', 'POST')['IsFavorite'] and not call(f'/UserFavoriteItems/{show}', 'DELETE')['IsFavorite']
         call('/UserPlayedItems/' + 'f' * 32, 'POST', status=404)
 
-        film = find('Movie', 'Film')
+        film = find('Movie', 'Film (2020)')
         second = 10_000_000
 
         def state():

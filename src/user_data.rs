@@ -119,7 +119,8 @@ impl Subject {
                 OR EXISTS(SELECT 1 FROM playlists WHERE id=?1)
                 OR EXISTS(SELECT 1 FROM music_tracks WHERE album_id=?1)
                 OR EXISTS(SELECT 1 FROM music_tracks WHERE album_artist_id=?1)
-                OR EXISTS(SELECT 1 FROM music_tracks WHERE artist_id=?1)",
+                OR EXISTS(SELECT 1 FROM music_tracks WHERE artist_id=?1)
+                OR EXISTS(SELECT 1 FROM library_files WHERE id=?1 AND kind IN ('Folder','PhotoAlbum'))",
         )
         .bind(&id)
         .fetch_one(&app.db)
@@ -127,16 +128,15 @@ impl Subject {
         if file {
             return Ok(Self::File(id));
         }
-        match catalog::item_user_data(app, user, &id).await {
-            Ok(_) if container => Ok(Self::Container(id)),
-            Ok(_) => Ok(Self::Entity(id)),
-            Err(ApiError(StatusCode::NOT_FOUND))
-                if user.sees_folder(&id) && catalog::is_library(app, &id).await? =>
-            {
-                Ok(Self::Container(id))
-            }
-            Err(error) => Err(error),
+        if user.sees_folder(&id) && catalog::is_library(app, &id).await? {
+            return Ok(Self::Container(id));
         }
+        let _ = catalog::item_user_data(app, user, &id).await?;
+        Ok(if container {
+            Self::Container(id)
+        } else {
+            Self::Entity(id)
+        })
     }
 
     fn id(&self) -> &str {
@@ -163,6 +163,8 @@ impl Subject {
                 OR EXISTS(SELECT 1 FROM playlist_entries p WHERE p.playlist_id=?1 AND p.item_id=e.id)
                 OR EXISTS(SELECT 1 FROM collection_items c
                     WHERE c.collection_id=?1 AND c.entry_id IN (e.id,e.parent_id,e.series_id))
+                OR EXISTS(SELECT 1 FROM library_files f
+                    WHERE f.id=?1 AND f.kind IN ('Folder','PhotoAlbum') AND instr(i.path,f.path || '/')=1)
                 OR EXISTS(SELECT 1 FROM virtual_folders f JOIN json_each(f.paths) path
                     WHERE f.id=?1 AND f.options->>'Enabled'=1 AND instr(i.path,path.value || '/')=1))
               {}
@@ -223,6 +225,7 @@ pub(crate) async fn overlay(app: &App, user: &User, id: &str, data: &mut Value) 
     data["PlaybackPositionTicks"] = json!(position);
     if let Some(date) = last_played {
         data["LastPlayedDate"] = json!(date);
+        catalog::dto::rewrite(&mut data["LastPlayedDate"]);
     }
     Ok(())
 }

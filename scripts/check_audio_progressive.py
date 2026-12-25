@@ -112,7 +112,7 @@ def run(check, directory):
         guest_pw = secrets.token_urlsafe()
         guest = check.request(address, '/Users/New', admin, data={'Name': 'guest', 'Password': guest_pw})
         check.request(address, f"/Users/{guest['Id']}/Policy", admin,
-                      data={'EnableAudioPlaybackTranscoding': False}, status=204)
+                      data=dict(guest['Policy'], EnableAudioPlaybackTranscoding=False), status=204)
         token = check.login(address, guest_pw, 'guest')
         check.request(address, path + '?audioCodec=aac', token, status=403)
         for route in ['stream', 'stream.flac', 'universal']:

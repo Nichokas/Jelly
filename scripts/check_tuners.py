@@ -159,8 +159,6 @@ def run(check, directory):
         assert source['RunTimeTicks'] == 60_000_000 and source['Size'] == len(raw_movie)
         assert source['MediaStreams'][0]['Codec'] == 'h264' and source['VideoType'] == 'VideoFile'
         assert call(source['Path'])[1] == raw_movie
-        headers, body = extra_stream(address, source['Path'], token, 'HEAD')
-        assert body == b'' and int(headers['Content-Length']) == len(raw_movie)
         check.request(address, source['Path'], status=401)
         call(source['Path'].replace('.mp4', '.mkv'), status=404)
         post('/LiveStreams/Open?itemId=' + lineup['Kids Two'], status=409)

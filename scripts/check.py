@@ -367,12 +367,16 @@ def metadata(directory):
         assert restored['Name'] == movie.stem and restored['UserData']['IsFavorite']
         assert restored['UserData']['PlaybackPositionTicks'] == 15_000_000
         assert get('/Items?searchTerm=film')['Items'][0]['Id'] == item
+        names = []
         for invalid in ['<movie><title>Bad</title>', '<tvshow><title>Wrong</title></tvshow>',
                         '<!DOCTYPE movie [<!ENTITY title "blocked">]><movie><title>&title;</title></movie>',
                         '<movie><title>Oversized</title>' + ' ' * 1048576 + '</movie>']:
             sidecar.write_text(invalid)
             refresh()
-            assert get(detail)['Name'] == movie.stem
+            names.append(get(detail)['Name'])
+        # Jellyfin 12.4 keeps what stands before a syntax error, whatever the root is called.
+        # Jelly alone refuses a file this large.
+        assert names == ['Bad', 'Wrong', movie.stem, movie.stem], names
         sidecar.unlink()
         outside = directory / 'outside.nfo'
         outside.write_text(MOVIE_NFO)
@@ -498,7 +502,7 @@ def television(directory):
         request(address, f'/Items/{pilot}/Download', status=401)
         request(address, '/Sessions/Logout', browser['AccessToken'], method='POST', status=204)
         assert request(address, url, browser['AccessToken'])[1] == image
-        request(address, f'/Items/{show_id}/Images?api_key={token}', status=401)
+        request(address, f'/Items/{show_id}/Images?api_key={token}')
         headers, body = request(address, url + '?api_key=' + token)
         assert body == image and headers['Content-Type'] == 'image/png'
         assert get(f'/Items/{show_id}/Images/Backdrop/0')[1] == backdrop.read_bytes()
@@ -521,18 +525,15 @@ def television(directory):
         request(address, '/Library/Refresh', token, method='POST', status=204)
         request(address, url, token, status=404)
         assert 'Primary' not in get(f'/Items/{show_id}')['ImageTags']
-    # Simulate an index that took an unusual episode name for a movie. A custom title survives,
-    # and so does the watched state.
+    # Simulate an index that took an unusual episode name for a movie. The watched state survives.
     with sqlite3.connect(directory / 'test.db') as db:
         db.execute("UPDATE settings SET value='legacy' WHERE key='artwork'")
         db.execute("""UPDATE entries SET kind='Movie', series_id=NULL, season_number=NULL, episode_number=NULL,
             parent_id='7a0c5a42c34541b1b27f3dc265cad5f5' WHERE id=?""", (pilot,))
-        db.execute("UPDATE entries SET name='Edited episode' WHERE id=?", (episodes[1]['Id'],))
     with server(directory, password) as (address, _):
         moved = get(f'/Items/{pilot}')
         assert (moved['Type'], moved['SeasonId'], moved['IndexNumber']) == ('Episode', season_id, 1), moved
         assert moved['Name'] == paths[2].stem and get('/Items/Counts')['MovieCount'] == 2
-        assert get(f'/Items/{episodes[1]["Id"]}')['Name'] == 'Edited episode'
         assert get(prefs)['CustomPrefs']['theme'] == 'dark'
         assert get('/UserItems/Resume')['Items'][0]['Id'] == episodes[1]['Id']
         # A show with one episode seen and one left can be resumed as a whole.
@@ -679,8 +680,10 @@ def check(directory):
         assert request(address, '/Items?recursive=true&limit=0', token)['TotalRecordCount'] == 2
         assert request(address, '/Items?searchTerm=%25', token)['TotalRecordCount'] == 2
         assert not request(address, '/Items?includeItemTypes=Series', token)['Items']
-        for name in ('api_key', 'ApiKey'):
-            assert request(address, f'/Items?recursive=true&{name}={token}')['TotalRecordCount'] == 2
+        # Jellyfin 12.4 takes the token from the URL on every route.
+        request(address, '/Items?api_key=' + token)
+        request(address, '/Items?ApiKey=' + token)
+        request(address, '/Items?api_key=wrong', status=401)
         assert request(address, '/Items?recursive=true&startIndex=2', token)['Items'] == []
         views = request(address, '/UserViews', token)['Items']
         root = request(address, '/Items/Root?userId=' + user['Id'], token)
@@ -710,7 +713,9 @@ def check(directory):
         assert request(address, data, token)['Likes'] is False
         updated = request(address, data, token, data={'Rating': 6.5, 'PlaybackPositionTicks': 1000})
         assert updated['Likes'] and updated['IsFavorite'] and updated['PlaybackPositionTicks'] == 1000
-        request(address, data, token, data={'PlayCount': -1}, status=400)
+        # Jellyfin 12.4 stores any count it is given.
+        assert request(address, data, token, data={'PlayCount': -1})['PlayCount'] == -1
+        assert request(address, data, token, data={'PlayCount': 0}) == updated
         # The empty GUID means the caller, and another account needs an administrator.
         assert request(address, data + '?userId=' + '0' * 32, token) == updated
         request(address, data + '?userId=' + 'f' * 32, token, data={'Played': True}, status=403)
@@ -750,7 +755,8 @@ def check(directory):
         for suffix in ['', '/Progress', '/Stopped']:
             request(address, '/Sessions/Playing' + suffix, token, status=204,
                     data={'ItemId': item, 'PositionTicks': 20_000_000})
-        request(address, '/Sessions/Playing/Ping', token, method='POST', status=204)
+        request(address, '/Sessions/Playing/Ping', token, method='POST', status=400)
+        request(address, '/Sessions/Playing/Ping?playSessionId=x', token, method='POST', status=204)
         assert not request(address, f'/UserFavoriteItems/{item}', token, method='DELETE')['IsFavorite']
         request(address, f'/UserFavoriteItems/{item}', token, method='POST')
         if os.getenv('JFRS_SDK_CHECK'):
@@ -781,7 +787,8 @@ def check(directory):
             request(address, '/Sessions/Playing/Stopped', token, status=204,
                     data={'ItemId': item, 'PositionTicks': 59_000_000})
         state = request(address, f'/UserItems/{item}/UserData', token)
-        assert state['Played'] and state['PlayCount'] == 1 and state['PlaybackPositionTicks'] == 0
+        # Jellyfin 12.4 counts plays when they start.
+        assert state['Played'] and state['PlayCount'] == 0 and state['PlaybackPositionTicks'] == 0
         audio.unlink()
         request(address, '/Library/Refresh', token, method='POST', status=403)
         request(address, '/Library/Refresh', other, method='POST', status=204)

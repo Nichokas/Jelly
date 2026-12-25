@@ -47,9 +47,11 @@ def run(check, directory):
         admin = check.login(address, password)
         check.request(address, update, admin, data=options, status=204)
         upload(admin, base64.b64encode(png), 204)
-        for invalid in [[], dict(SplashscreenEnabled='true'), dict(CustomCss=[]),
-                        dict(SplashscreenLocation='/etc/passwd')]:
+        for invalid in [[], dict(SplashscreenEnabled='true'), dict(CustomCss=[])]:
             check.request(address, update, admin, data=invalid, status=400)
+        # The body may name a file, as in Jellyfin 12.4, but Jelly never reads it.
+        check.request(address, update, admin, data=dict(options, SplashscreenLocation='/etc/passwd'), status=204)
+        assert check.request(address, splash)[1] == png
         upload(admin, png[:32], 400)
         upload(admin, png, 400, 'image/jpeg')
         upload(admin, base64.b64encode(png), 400, 'image/jpeg')

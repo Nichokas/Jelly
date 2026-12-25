@@ -45,7 +45,7 @@ def run(check, directory):
         providers = request(address, '/Auth/Providers', admin)
         assert providers == [{'Name': 'Local password', 'Id': 'Local'}]
         assert request(address, '/Users/Me', admin)['Policy']['AuthenticationProviderId'] == 'Local'
-        assert request(address, '/Auth/PasswordResetProviders', admin) == []
+        assert request(address, '/Auth/PasswordResetProviders', admin) == [{'Name': 'Disabled', 'Id': 'Disabled'}]
         assert request(address, '/Users/Me', admin)['Policy']['PasswordResetProviderId'] == 'Disabled'
         listing = request(address, '/Devices', admin)
         assert not {viewer, guest, admin} & set(json.dumps(listing).split('"'))

@@ -155,8 +155,10 @@ def run(check, directory):
         request(address, '/Sessions/Logout', tablet, method='POST', status=204)
         sign_in(address, 'alice', alice_password, 'laptop')
         policy(address, admin, alice_id, {'PasswordResetProviderId': 'Default'}, status=400)
-        # Jellyfin Web saves an empty provider when GET /Auth/PasswordResetProviders lists none.
-        policy(address, admin, alice_id, {'PasswordResetProviderId': ''})
+        # Jellyfin Web saves the first provider listed, and Jellyfin 12.4 refuses an empty one.
+        listed, = request(address, '/Auth/PasswordResetProviders', admin)
+        policy(address, admin, alice_id, {'PasswordResetProviderId': ''}, status=400)
+        policy(address, admin, alice_id, {'PasswordResetProviderId': listed['Id']})
         assert request(address, f'/Users/{alice_id}', admin)['Policy']['PasswordResetProviderId'] == 'Disabled'
         policy(address, admin, alice_id, {'MaxActiveSessions': 0, 'BlockedTags': [], 'EnableLiveTvAccess': False})
         policy(address, admin, alice_id, {'EnableContentDownloading': True, 'IsHidden': False})
@@ -209,7 +211,7 @@ def run(check, directory):
                       'CastReceiverId': '1234ABCD', 'AudioLanguagePreference': 'eng',
                       'SubtitleLanguagePreference': 'spa'}, status=204)
         configuration = me(address, alice)['Configuration']
-        assert configuration['SubtitleMode'] == 'Always' and configuration['OrderedViews'] == [view]
+        assert configuration['SubtitleMode'] == 'Always' and configuration['OrderedViews'] == [view.replace('-', '')]
         assert configuration['CastReceiverId'] == 'F007D354'
         assert configuration['AudioLanguagePreference'] == 'eng'
         assert configuration['SubtitleLanguagePreference'] == 'spa'
@@ -261,7 +263,7 @@ def run(check, directory):
         assert request(address, '/Users/ForgotPassword', data={'EnteredUsername': 'alicia'})['Action'] == 'ContactAdmin'
         request(address, '/Users/ForgotPassword', data={}, status=400)
         assert request(address, '/Users/ForgotPassword/Pin', data={'Pin': '1234'}) == {'Success': False, 'UsersReset': []}
-        assert request(address, '/Auth/PasswordResetProviders', admin) == []
+        assert request(address, '/Auth/PasswordResetProviders', admin) == [listed]
         last_login = me(address, alice)['LastLoginDate']
         dumped = str(request(address, '/Users', admin))
         for secret in [alice_password, admin_password, admin, alice, 'argon2', 'not-a-hash', 'AccessToken']:

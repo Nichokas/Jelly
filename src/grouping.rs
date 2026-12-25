@@ -95,7 +95,9 @@ fn stacks(files: &[&str]) -> Vec<(String, Vec<usize>)> {
     found
         .into_iter()
         .filter(|stack| stack.parts.len() > 1)
-        .map(|stack| {
+        .map(|mut stack| {
+            // The tenth part plays after the second.
+            stack.parts.sort_by(|a, b| natural(&a.0, &b.0));
             let parts = stack.parts.into_iter().map(|(_, file)| file).collect();
             (stack.name.to_owned(), parts)
         })

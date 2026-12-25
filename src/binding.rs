@@ -524,7 +524,9 @@ pub fn query(route: &Route, raw: Option<&str>, rejection: &mut Rejection) -> Opt
             // and the codec options of a stream.
             None if !streams
                 && !pair.key.eq_ignore_ascii_case("ApiKey")
-                && !pair.key.eq_ignore_ascii_case("api_key") => {}
+                && !pair.key.eq_ignore_ascii_case("api_key")
+                // Jelly's own option of `/Packages/Installed/{name}`.
+                && !pair.key.eq_ignore_ascii_case("installOnRestart") => {}
             None => output.push(format!("{}={}", encode(&pair.key), pair.raw)),
         }
     }

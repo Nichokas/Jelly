@@ -57,7 +57,9 @@ def run(check, directory):
         assert sources(get('/Items/' + main)) == [main, cut]
         assert sources(get(play)) == [main, cut]
         assert sources(get(play, data={'MediaSourceId': cut})) == [cut]
-        assert sources(get(play + '?mediaSourceId=' + main)) == [main]
+        # Only the POST of Jellyfin 12.4 chooses a version.
+        assert sources(get(play + '?mediaSourceId=' + main)) == [main, cut]
+        assert sources(get(play + '?mediaSourceId=' + main, method='POST')) == [main]
         get('/Sessions/Playing/Progress', data={'ItemId': main, 'MediaSourceId': cut,
                                                 'SubtitleStreamIndex': -1}, status=204)
         primary, alternate_source = get(play)['MediaSources']
@@ -65,7 +67,7 @@ def run(check, directory):
         assert alternate_source['DefaultSubtitleStreamIndex'] == -1
         assert get(stream)[1] == original.read_bytes()
         assert get(stream + '?mediaSourceId=' + cut)[1] == alternate.read_bytes()
-        get(stream + '?mediaSourceId=' + uuid4().hex, status=404)
+        get(stream + '?mediaSourceId=' + uuid4().hex, status=400)
         get('/Library/Refresh', method='POST', status=204)
 
     with check.server(directory, password) as (address, _):
@@ -78,7 +80,7 @@ def run(check, directory):
         token = check.login(address, password)
         get(split, method='DELETE', status=204)
         assert sources(get(play)) == [main]
-        assert get(play + '?mediaSourceId=' + cut)['ErrorCode'] == 'NoCompatibleStream'
+        assert get(play + '?mediaSourceId=' + cut, method='POST')['ErrorCode'] == 'NoCompatibleStream'
         assert get(movies)['TotalRecordCount'] == 2
         assert get('/Items/Counts')['MovieCount'] == 2
         assert get(f'/Videos/{cut}/stream.mp4')[1] == alternate.read_bytes()
