@@ -42,6 +42,7 @@ pub use edits::reset;
 /// Saves a profile picture from another server. False when Jelly cannot use the image.
 pub async fn import_portrait(
     db: &mut sqlx::SqliteConnection,
+    images: &crate::image_store::ImageStore,
     user: &str,
     bytes: Vec<u8>,
 ) -> sqlx::Result<bool> {
@@ -49,7 +50,7 @@ pub async fn import_portrait(
         return Ok(false);
     };
     let tag = blob.tag.clone();
-    blob.store(&mut *db).await?;
+    blob.store(&mut *db, images).await?;
     sqlx::query("INSERT OR REPLACE INTO user_images(user_id,tag) VALUES (?,?)")
         .bind(user)
         .bind(tag)
@@ -274,6 +275,9 @@ async fn analyze_artwork(
     let Some(bytes) = bytes else {
         return Ok(None);
     };
+    let Ok(bytes) = app.images.load(tag, bytes).await else {
+        return Ok(None);
+    };
     let Some(analysis) = task::spawn_blocking(move || analyze_image(&bytes))
         .await
         .ok()
@@ -284,6 +288,37 @@ async fn analyze_artwork(
     remember_analysis(app, tag, analysis.clone()).await;
     Ok(Some(analysis))
 }
+
+/// Analyzes the pictures no page has shown yet, so the first visit does not wait for it.
+pub(crate) async fn analyze_new(app: &App) -> ApiResult<()> {
+    let rows: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT owner,image_type,tag,path,downloaded FROM catalog_images c
+         WHERE NOT EXISTS(SELECT 1 FROM image_analyses a WHERE a.tag=c.tag) ORDER BY path",
+    )
+    .fetch_all(&app.db)
+    .await?;
+    for (owner, kind, tag, path, origin) in rows {
+        let _turn = PAGES.write().await;
+        analyze_artwork(app, &path, &owner, &kind, &tag, origin).await?;
+    }
+    Ok(())
+}
+
+/// Every second picture of a page, from the first or from the one after it.
+async fn analyze_half(
+    app: &App,
+    rows: &[(String, String, String, String, i64)],
+    first: usize,
+) -> ApiResult<()> {
+    for (owner, kind, tag, path, origin) in rows.iter().skip(first).step_by(2) {
+        analyze_artwork(app, path, owner, kind, tag, *origin).await?;
+    }
+    Ok(())
+}
+
+/// Pages that wait for pictures share this, and `analyze_new` takes it alone for each picture. So
+/// it holds up a page for one picture at most.
+static PAGES: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 /// Adds the BlurHash of the picture with this tag to an item's `ImageBlurHashes`.
 fn add_hash(hashes: &mut Map<String, Value>, kind: &str, tag: &str) {
@@ -575,8 +610,13 @@ pub(crate) async fn attach_selected(
             .fetch_all(&app.db)
             .await?
     };
-    for (owner, kind, tag, path, origin) in &rows {
-        analyze_artwork(app, path, owner, kind, tag, *origin).await?;
+    if rows
+        .iter()
+        .any(|(_, _, tag, ..)| cached_analysis(tag).is_none())
+    {
+        let _turn = PAGES.read().await;
+        // Two at a time, so the disk reads one picture while the processor decodes another.
+        tokio::try_join!(analyze_half(app, &rows, 0), analyze_half(app, &rows, 1))?;
     }
 
     let mut by_owner = HashMap::<String, Tags>::new();
@@ -773,7 +813,8 @@ async fn infos(
     let mut images = Vec::with_capacity(rows.len());
     for image in rows {
         let kind = image.image_type.as_str();
-        let mut info = json!({"ImageType":kind, "ImageTag":image.tag, "Size":image.size});
+        let size = app.images.size(&image.tag, image.size).await;
+        let mut info = json!({"ImageType":kind, "ImageTag":image.tag, "Size":size});
         if matches!(kind, "Backdrop" | "Screenshot") {
             info["ImageIndex"] = json!(image.image_index);
         }
@@ -1002,6 +1043,7 @@ async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> Api
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?
     };
+    let size = app.images.size(&tag, size).await;
     let size = u64::try_from(size).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
     let origin = match origin {
         0 => Origin::Local(path),
@@ -1029,7 +1071,7 @@ fn image_type(name: &str) -> ApiResult<&'static str> {
 enum Origin {
     /// A file under the media root, opened without following symlinks.
     Local(String),
-    /// A downloaded image stored in SQLite. `path` only names its format.
+    /// A downloaded image. `path` only names its format.
     Downloaded {
         owner: String,
         kind: &'static str,
@@ -1162,11 +1204,12 @@ async fn serve(
             .bind(owner)
             .bind(*index),
         };
-        query
+        let data = query
             .bind(&tag)
             .fetch_optional(&app.db)
             .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND))
+            .ok_or(ApiError(StatusCode::NOT_FOUND))?;
+        app.images.load(&tag, data).await
     };
     let (format, length, body) = if let Some(variant) = variant {
         let format = variant.format;

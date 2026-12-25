@@ -42,6 +42,8 @@ struct Snapshot {
     extras: crate::extras::Index,
     pictures: crate::library::Sidecars,
     nfos: crate::library::Sidecars,
+    known_nfos: HashMap<String, Nfo>,
+    new_nfos: Vec<(String, Nfo)>,
     subtitles: BTreeSet<String>,
     lyrics: BTreeSet<String>,
     folders: crate::library::Folders,
@@ -51,8 +53,39 @@ struct Snapshot {
     stats: Stats,
 }
 
-// Sidecar editors can preserve both file size and mtime. Hash bounded NFO
-// contents during the blocking inventory pass, without reprobing media.
+/// The content hash of an NFO file, and the state of the file it was read in.
+struct Nfo {
+    stamp: String,
+    revision: String,
+}
+
+/// Sidecar editors can preserve both file size and mtime, but no program can set the time of the
+/// last status change. `None` when that is too recent to notice another write within the same
+/// clock tick, or when the platform has no such time.
+fn nfo_stamp(metadata: &std::fs::Metadata) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let now = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?;
+        (metadata.ctime() < i64::try_from(now.as_secs()).ok()? - 2).then(|| {
+            // Starts anew when the revision itself changes, see `nfo_revision`.
+            format!(
+                "2:{}:{}.{}:{}.{}",
+                metadata.size(),
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+                metadata.ctime(),
+                metadata.ctime_nsec()
+            )
+        })
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+// Hash bounded NFO contents during the blocking inventory pass, without reprobing media.
 fn nfo_revision(app: &App, path: &str) -> Option<String> {
     use crate::metadata::MAX_NFO_BYTES;
     use sha2::{Digest, Sha256};
@@ -86,23 +119,25 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
     let mut ignored = ignored::Ignored::default();
     let walk = WalkDir::new(root)
         .follow_root_links(false)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|entry| {
-            if ignored.hides(root, entry.path(), entry.file_type().is_dir()) {
-                return false;
-            }
-            entry.depth() == 0
-                || !entry
+        .follow_links(false);
+    // File systems store inodes in this order, so a hard disk reads them in one sweep.
+    #[cfg(unix)]
+    let walk = walk.sort_by_key(walkdir::DirEntryExt::ino);
+    let walk = walk.into_iter().filter_entry(|entry| {
+        if ignored.hides(root, entry.path(), entry.file_type().is_dir()) {
+            return false;
+        }
+        entry.depth() == 0
+            || !entry
+                .file_name()
+                .to_str()
+                .is_some_and(crate::naming::ignored)
+            || (entry.file_type().is_dir()
+                && entry
                     .file_name()
                     .to_str()
-                    .is_some_and(crate::naming::ignored)
-                || (entry.file_type().is_dir()
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(crate::artwork::local::is_picture_folder))
-        });
+                    .is_some_and(crate::artwork::local::is_picture_folder))
+    });
     for entry in walk {
         let entry = match entry {
             Err(error)
@@ -192,8 +227,16 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             continue;
         }
         if kind == "Nfo" {
-            if let Some(revision) = nfo_revision(app, path) {
-                snapshot.nfos.add(path, size, revision);
+            let stamp = nfo_stamp(&metadata);
+            let known = snapshot.known_nfos.remove(path);
+            if let Some(known) = known.filter(|known| Some(&known.stamp) == stamp.as_ref()) {
+                snapshot.nfos.add(path, size, known.revision);
+            } else if let Some(revision) = nfo_revision(app, path) {
+                snapshot.nfos.add(path, size, &revision);
+                if let Some(stamp) = stamp {
+                    let nfo = Nfo { stamp, revision };
+                    snapshot.new_nfos.push((path.to_owned(), nfo));
+                }
             }
             continue;
         }
@@ -963,8 +1006,40 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
     Ok((file, result))
 }
 
+async fn save_nfo_revisions(
+    app: &App,
+    removed: HashMap<String, Nfo>,
+    new: Vec<(String, Nfo)>,
+) -> sqlx::Result<()> {
+    if removed.is_empty() && new.is_empty() {
+        return Ok(());
+    }
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    for path in removed.into_keys() {
+        sqlx::query("DELETE FROM nfo_revisions WHERE path=?")
+            .bind(path)
+            .execute(&mut *tx)
+            .await?;
+    }
+    for (path, nfo) in new {
+        sqlx::query("INSERT OR REPLACE INTO nfo_revisions VALUES (?,?,?)")
+            .bind(path)
+            .bind(nfo.stamp)
+            .bind(nfo.revision)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}
+
 pub async fn scan(app: &crate::App) -> anyhow::Result<Stats> {
     scan_with_reset(app, None, None).await
+}
+
+/// The scan of a start. If a task takes the lock first, this waits instead of giving up.
+pub async fn scan_in_turn(app: &crate::App) -> anyhow::Result<Stats> {
+    let turn = app.scan_lock.lock().await;
+    scan_holding(app, turn, None, None).await
 }
 
 pub async fn scan_with_reset(
@@ -972,10 +1047,19 @@ pub async fn scan_with_reset(
     reset: Option<&str>,
     reset_images: Option<&str>,
 ) -> anyhow::Result<Stats> {
-    let _guard = app
+    let turn = app
         .scan_lock
         .try_lock()
         .context("scan already in progress")?;
+    scan_holding(app, turn, reset, reset_images).await
+}
+
+async fn scan_holding(
+    app: &crate::App,
+    _turn: tokio::sync::MutexGuard<'_, ()>,
+    reset: Option<&str>,
+    reset_images: Option<&str>,
+) -> anyhow::Result<Stats> {
     let (upgrade, upgrade_video) = sqlx::query_as::<_, (bool, bool)>(
         "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE key='extras'),
                 NOT EXISTS(SELECT 1 FROM settings WHERE key='stream_details')",
@@ -1013,12 +1097,22 @@ pub async fn scan_with_reset(
         snapshot.missing.insert(path, (size, mtime, complete));
     }
     drop(rows);
+    let mut rows = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT path,stamp,revision FROM nfo_revisions",
+    )
+    .fetch(&app.db);
+    while let Some((path, stamp, revision)) = rows.try_next().await? {
+        snapshot.known_nfos.insert(path, Nfo { stamp, revision });
+    }
+    drop(rows);
     let scanner = app.clone();
     let Snapshot {
         library_files,
         extras,
         pictures,
         nfos,
+        known_nfos,
+        new_nfos,
         subtitles,
         lyrics,
         folders,
@@ -1028,6 +1122,7 @@ pub async fn scan_with_reset(
         mut stats,
     } = spawn_blocking(move || inventory(&scanner, snapshot)).await??;
     library_files.save(app).await?;
+    save_nfo_revisions(app, known_nfos, new_nfos).await?;
     // Revisit existing entries once when the filename fallback changes.
     let homes = crate::library::home_videos_fingerprint(&mut *app.db.acquire().await?).await?;
     let fingerprint = format!("jellyfin-names-5:{}:{homes}", pictures.fingerprint());

@@ -325,6 +325,7 @@ const INPUT_PROTOCOL: &str = "pipe";
 
 fn ffmpeg() -> Command {
     let mut command = Command::new("ffmpeg");
+    crate::child::background(&mut command);
     command.env_clear().kill_on_drop(true);
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);

@@ -97,11 +97,11 @@ CREATE VIEW catalog_images AS
     UNION ALL
     -- An album without a picture shows the cover in its first track that has one.
     SELECT t.album_id,'Primary','extracted.jpg',x.tag,length(x.data),4,0
-    FROM music_tracks t JOIN extracted_images x ON x.owner=t.item_id
-    WHERE t.album_id IS NOT NULL
-      AND t.item_id=(SELECT s.item_id FROM music_tracks s JOIN extracted_images y ON y.owner=s.item_id
-                     WHERE s.album_id=t.album_id ORDER BY s.disc,s.track,s.item_id LIMIT 1)
-      AND NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=t.album_id AND a.image_type='Primary')
+    FROM (SELECT DISTINCT album_id FROM music_tracks WHERE album_id IS NOT NULL) t
+    JOIN extracted_images x
+      ON x.owner=(SELECT s.item_id FROM music_tracks s JOIN extracted_images y ON y.owner=s.item_id
+                  WHERE s.album_id=t.album_id ORDER BY s.disc,s.track,s.item_id LIMIT 1)
+    WHERE NOT EXISTS (SELECT 1 FROM artwork a WHERE a.owner=t.album_id AND a.image_type='Primary')
       AND NOT EXISTS (SELECT 1 FROM entity_images e WHERE e.entity_id=t.album_id AND e.image_type='Primary');
 ";
 
@@ -194,11 +194,21 @@ pub fn start(app: &App) {
     let app = app.clone();
     tokio::spawn(async move {
         loop {
+            if let Err(error) = app.images.take_in(&app.db).await {
+                eprintln!("Moving images out of the database paused: {error}");
+            }
+            if let Err(error) = crate::artwork::analyze_new(&app).await {
+                eprintln!("Artwork analysis paused: {}", error.0);
+            }
             if let Err(error) = run(&app).await {
                 eprintln!("Metadata providers paused: {}", error.0);
             }
             if let Err(error) = local_images::fill_gaps(&app).await {
                 eprintln!("Local image providers paused: {}", error.0);
+            }
+            // Again, for the pictures that these providers added.
+            if let Err(error) = crate::artwork::analyze_new(&app).await {
+                eprintln!("Artwork analysis paused: {}", error.0);
             }
             app.providers.signal.notified().await;
         }
@@ -454,7 +464,7 @@ async fn download_pending(app: &App) -> ApiResult<()> {
         }
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
         for picture in pictures {
-            picture.save_entity(&mut tx, &id).await?;
+            picture.save_entity(&mut tx, &app.images, &id).await?;
         }
         sqlx::query("UPDATE entity_metadata SET pending='[]' WHERE entity_id=? AND pending=?")
             .bind(&id)
@@ -740,9 +750,13 @@ async fn download(
             if Record::load(&mut tx, &item.id).await?.details != item.details {
                 return Err(ApiError(StatusCode::CONFLICT));
             }
-            picture.save(&mut tx, &item.id).await?;
+            picture.save(&mut tx, &app.images, &item.id).await?;
         }
-        Target::Entity(entity) => picture.save_entity(&mut tx, &entity.id).await?,
+        Target::Entity(entity) => {
+            picture
+                .save_entity(&mut tx, &app.images, &entity.id)
+                .await?
+        }
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

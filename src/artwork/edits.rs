@@ -9,7 +9,7 @@
 //! client copy of the old one goes stale.
 
 use super::{IMAGE_TYPES, owner_id};
-use crate::{ApiError, ApiResult, App, auth::User};
+use crate::{ApiError, ApiResult, App, auth::User, image_store::ImageStore};
 use axum::{
     Extension,
     body::{Body, to_bytes},
@@ -163,12 +163,14 @@ impl Blob {
         Ok(Self { tag, path, data })
     }
 
-    pub async fn store(self, db: &mut SqliteConnection) -> sqlx::Result<()> {
+    pub async fn store(self, db: &mut SqliteConnection, images: &ImageStore) -> sqlx::Result<()> {
+        let size = self.data.len() as i64;
+        let data = images.keep(&self.tag, self.data).await;
         sqlx::query("INSERT OR IGNORE INTO image_blobs(tag, path, size, data) VALUES(?, ?, ?, ?)")
             .bind(self.tag)
             .bind(self.path)
-            .bind(self.data.len() as i64)
-            .bind(self.data)
+            .bind(size)
+            .bind(data)
             .execute(db)
             .await?;
         Ok(())
@@ -280,7 +282,7 @@ async fn change(
     };
     edit(&mut slots)?;
     if let Some(blob) = blob {
-        blob.store(&mut tx).await?;
+        blob.store(&mut tx, &app.images).await?;
     }
     if slots == natural {
         sqlx::query("DELETE FROM image_edits WHERE owner = ? AND image_type = ?")

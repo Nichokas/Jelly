@@ -229,11 +229,12 @@ async fn refresh_video(app: &App, settings: &Settings, video: &Video) -> ApiResu
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
+            let data = app.images.keep(&tag, bytes.to_vec()).await;
             sqlx::query(
                 "UPDATE chapter_images SET data=?, tag=?, modified=?
                  WHERE item_id=? AND idx=? AND size=? AND mtime_ns=?",
             )
-            .bind(&bytes[..])
+            .bind(data)
             .bind(tag)
             .bind(date(chrono::Utc::now()))
             .bind(&video.id)
@@ -377,6 +378,7 @@ const MISSING: ApiError = ApiError(axum::http::StatusCode::NOT_FOUND);
 
 fn command(program: &str, input: std::fs::File) -> Command {
     let mut command = Command::new(program);
+    crate::child::background(&mut command);
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
@@ -527,7 +529,11 @@ pub(super) async fn picture(
     .bind(index)
     .fetch_optional(&app.db)
     .await?;
-    Ok(row.and_then(|(tag, size)| Some((tag, u64::try_from(size).ok()?))))
+    let Some((tag, stored)) = row else {
+        return Ok(None);
+    };
+    let size = app.images.size(&tag, stored).await;
+    Ok(u64::try_from(size).ok().map(|size| (tag, size)))
 }
 
 /// Replaces the dummy `Chapters` of listed videos with the chapters the task stored, with the

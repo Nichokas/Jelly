@@ -106,13 +106,15 @@ pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
                     let Some(data) = source.extract(app, methods).await else {
                         continue;
                     };
+                    let tag = tag(&data);
+                    let data = app.images.keep(&tag, data).await;
                     // Recheck the file, current fetchers and active roots after FFmpeg.
                     sqlx::query(&format!(
                         "INSERT OR IGNORE INTO extracted_images(owner,library,tag,data)
                          SELECT i.id,l.library_id,?4,?5 FROM items i JOIN entries e ON i.id=e.id
                          LEFT JOIN extras x ON x.child=i.id JOIN library_type_options l ON l.library_id=?2
                          WHERE {MEMBER} AND i.id=?6 AND i.size=?7 AND i.mtime_ns=?8 AND l.type_options=?9"
-                    )).bind(kind).bind(&id).bind(builtin).bind(tag(&data)).bind(data)
+                    )).bind(kind).bind(&id).bind(builtin).bind(tag).bind(data)
                         .bind(&source.id).bind(source.size).bind(source.mtime_ns).bind(&saved)
                         .execute(&app.db).await?;
                 }

@@ -86,7 +86,7 @@ pub(super) async fn upload(
     let blob = edits::Blob::read(&headers, body).await?;
     let tag = blob.tag.clone();
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    blob.store(&mut tx).await?;
+    blob.store(&mut tx, &app.images).await?;
     sqlx::query("INSERT OR REPLACE INTO user_images(user_id, tag) VALUES(?, ?)")
         .bind(id)
         .bind(tag)

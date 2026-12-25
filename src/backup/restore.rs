@@ -1,6 +1,7 @@
 use super::{
     Admin, ApiError, ApiResult, App, MISSING, UNAVAILABLE, backup_directory, directory, read,
 };
+use crate::image_store::ImageStore;
 use anyhow::{Context, ensure};
 use axum::{Json, extract::State, http::StatusCode};
 use serde::Deserialize;
@@ -103,7 +104,7 @@ pub(super) async fn stage(
 }
 
 /// Run before the first connection pool opens. Only the staged copy is modified.
-pub async fn apply_pending(file: &Path, root: &Path) -> anyhow::Result<()> {
+pub async fn apply_pending(file: &Path, root: &Path, images: &ImageStore) -> anyhow::Result<()> {
     if !enabled() || !fs::try_exists(file).await? {
         return Ok(());
     }
@@ -137,6 +138,11 @@ pub async fn apply_pending(file: &Path, root: &Path) -> anyhow::Result<()> {
         .execute(&mut restored)
         .await?;
     restored.close().await?;
+    // Jelly deletes picture files that the restored database does not name.
+    images
+        .put_back(&mut current)
+        .await
+        .context("Cannot add the pictures to the previous database")?;
     current.close().await?;
     let rollback = dir.join(format!("before-restore-{}.sqlite", Uuid::new_v4()));
     fs::hard_link(&file, &rollback)

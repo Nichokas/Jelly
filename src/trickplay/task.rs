@@ -1,6 +1,6 @@
 //! Jellyfin's Generate Trickplay Images task. It draws every sheet of the videos in libraries
-//! with `EnableTrickplayImageExtraction` and keeps them in SQLite, where the preview route reads
-//! them before it draws a sheet on demand.
+//! with `EnableTrickplayImageExtraction` and keeps them in the image store, where the preview
+//! route reads them before it draws a sheet on demand.
 use super::{Layout, Options, layouts, sheets::render, stamp};
 use crate::{ApiResult, App, library};
 use serde_json::Value;
@@ -50,7 +50,7 @@ pub async fn refresh(app: &App) -> ApiResult<()> {
     run(app, false).await
 }
 
-/// Import Jellyfin's adjacent .trickplay sheets into SQLite when the library requests
+/// Import Jellyfin's adjacent .trickplay sheets when the library requests
 /// internal storage. The original files remain usable by Jellyfin after an alpha trial.
 pub async fn migrate(app: &App) -> ApiResult<()> {
     run(app, true).await
@@ -171,20 +171,23 @@ async fn refresh_video(app: &App, options: &Options, video: &Video, import: bool
                 sheet.into()
             } else {
                 let input = file.try_clone().map_err(|_| super::BUSY)?;
-                timeout(SHEET_LIMIT, render(input.into(), layout, index))
+                timeout(SHEET_LIMIT, render(input.into(), layout, index, true))
                     .await
                     .map_err(|_| super::BUSY)??
             };
+            let tag = crate::providers::tag(&bytes);
+            let data = app.images.keep(&tag, bytes.to_vec()).await;
             // The video may have been removed while its sheet was drawn.
             sqlx::query(
-                "INSERT OR REPLACE INTO trickplay_sheets(item_id,layout,idx,size,mtime_ns,data)
-                 SELECT id,?,?,?,?,? FROM items WHERE id=?",
+                "INSERT OR REPLACE INTO trickplay_sheets(item_id,layout,idx,size,mtime_ns,tag,data)
+                 SELECT id,?,?,?,?,?,? FROM items WHERE id=?",
             )
             .bind(&key)
             .bind(index as i64)
             .bind(size)
             .bind(mtime)
-            .bind(&bytes[..])
+            .bind(tag)
+            .bind(data)
             .bind(&video.id)
             .execute(&app.db)
             .await?;

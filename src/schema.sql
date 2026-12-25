@@ -22,6 +22,12 @@ CREATE INDEX IF NOT EXISTS by_name ON items(name, id);
 CREATE INDEX IF NOT EXISTS by_kind ON items(kind, name, id);
 CREATE INDEX IF NOT EXISTS by_added ON items(added DESC, id);
 CREATE INDEX IF NOT EXISTS items_latest ON items(added DESC, mtime_ns DESC, id);
+-- The content hash of each NFO file, valid while the file keeps this stamp.
+CREATE TABLE IF NOT EXISTS nfo_revisions(
+    path TEXT PRIMARY KEY,
+    stamp TEXT NOT NULL,
+    revision TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS video_versions(
     alternate TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
     main TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,

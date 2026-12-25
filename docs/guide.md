@@ -16,7 +16,7 @@ export JFRS_PASSWORD
 ./target/release/jelly
 ```
 
-The server prints its listening address after scanning. `JFRS_BIND` defaults to `127.0.0.1:8096`. Use a different loopback port to run beside another server. Without `JFRS_WEB`, Jelly runs the API only. Try `curl http://127.0.0.1:8096/System/Info/Public`.
+The server prints its listening address after scanning. The first start answers no requests until the scan ends. Later starts serve the known library at once and scan in the background. `JFRS_BIND` defaults to `127.0.0.1:8096`. Use a different loopback port to run beside another server. Without `JFRS_WEB`, Jelly runs the API only. Try `curl http://127.0.0.1:8096/System/Info/Public`.
 
 Existing installations can keep their `JFRS_*` settings. Without `JFRS_DB`, Jelly reuses `jellyfin-rs.db` in the working directory if present. Otherwise it creates `jelly.db`. Back up the database before upgrading.
 
@@ -81,6 +81,17 @@ Artists, albums and genres appear only through songs the account can see. Unlike
 - `LoginAttemptsBeforeLockout` disables the account after that many wrong passwords in a row. `0` stores the default of 3, or 5 for an administrator, and `-1` never locks. `InvalidLoginAttemptCount` reports the count, and a correct password resets it. Set `IsDisabled: false` to unlock the account. The `JFRS_USER` account is never locked.
 - `EnableContentDeletion` and `EnableContentDeletionFromFolders` are stored and reported. Jelly never deletes media files.
 - With video conversion disabled, `EnablePlaybackRemuxing` lets Jelly copy compatible video and audio tracks into HLS segments. This requires `JFRS_TRANSCODE=1`. If either track needs encoding, Jelly declines playback.
+
+## Run on a small server
+
+Jelly needs little memory, but the disk and the processor limit what it can do at once. These choices help most on a machine with a hard disk, 1 GB of memory or an old processor. [Measurements on a simulated small server](../benchmarks/lowspec.md) show what to expect.
+
+- Point `JFRS_DB` at an SSD if the machine has one. The media can stay on the hard disk.
+- Leave `JFRS_TRANSCODE` unset if your devices play your files directly. Otherwise set `JFRS_TRANSCODE_LIMIT=1`.
+- Scan less often. Every scan visits each media folder, which wakes a sleeping disk. Change the interval under Dashboard → Scheduled Tasks → Scan Media Library.
+- Leave trickplay and chapter image extraction off, or schedule them at night. Both decode every video.
+
+After a scan, Jelly prepares new pictures and draws a frame for each episode without one. It does this in the background, one at a time. The FFmpeg processes behind this work run at a lower processor priority.
 
 ## Use Jellyfin Web
 
@@ -152,17 +163,17 @@ For chapter-like markers, place `Film.segments.json` beside `Film.mp4`. Use a JS
 
 **`EnableContentDownloading` is not an access control.** Direct playback through `/Videos/{id}/stream` and `/Audio/{id}/stream` needs no download permission and returns the same bytes. The flag controls only the two download routes.
 
-SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a single catalog update. The scanner still keeps a path inventory in memory. It runs one probe per logical CPU core. Corrupt media can appear with no streams. Fix or replace the file and refresh. Do not refresh while the library is unmounted.
+SQLite runs in WAL mode. Scans stage probe results in batches of 100 before a single catalog update. The scanner still keeps a path inventory in memory. It runs one probe per logical CPU core. A rescan reads an NFO file only if the file changed. Corrupt media can appear with no streams. Fix or replace the file and refresh. Do not refresh while the library is unmounted.
 
 ## Seek previews and attachments
 
 On Linux, Jelly generates seek previews when a client requests them. Dashboard settings control the sampling interval, widths, tile layout, JPEG quality and keyframe selection. Jelly enforces a one-second minimum interval and limits sheet size. Large on-demand requests use keyframes to bound decoding work. Rendering uses software FFmpeg.
 
-Enable trickplay image extraction on a library to have **Generate Trickplay Images** precompute JPEG sheets in the SQLite database. This can increase database and backup sizes. The task keeps completed sheets if interrupted. On its next run it removes sheets for videos that no enabled library needs. Clients must authenticate each image request. The playlist contains no credentials.
+Enable trickplay image extraction on a library to have **Generate Trickplay Images** precompute JPEG sheets. They take up space in the [picture folder](#back-up-the-database) and in backups. The task keeps completed sheets if interrupted. On its next run it removes sheets for videos that no enabled library needs. Clients must authenticate each image request. The playlist contains no credentials.
 
 **Migrate Trickplay Image Location** imports matching JPEG sheets from existing Jellyfin folders such as `Movie.trickplay/320 - 10x10/0.jpg` when extraction is enabled and `SaveTrickplayWithMedia` is off. It keeps the original files. Jelly does not export sheets to the media folder.
 
-Jelly indexes Matroska attachments during scanning. The first scan after this upgrade runs FFprobe once on each existing video to populate device profile fields and subtitle delivery URLs. Large libraries may take longer to start. Attachments appear in `MediaSources[].MediaAttachments`. On Linux, FFmpeg extracts them on demand with a 16 MiB limit per attachment and at most two extractions at once.
+Jelly indexes Matroska attachments during scanning. The first scan after this upgrade runs FFprobe once on each existing video to populate device profile fields and subtitle delivery URLs. The previous details stay available until it finishes. Attachments appear in `MediaSources[].MediaAttachments`. On Linux, FFmpeg extracts them on demand with a 16 MiB limit per attachment and at most two extractions at once.
 
 ## Organize TV shows and artwork
 
@@ -199,7 +210,7 @@ The Movies, Music and TV Shows libraries show a card like the ones Jellyfin 12.4
 
 ### Edit artwork and avatars
 
-Administrators can upload, reorder, or hide images for movies, episodes, series, and seasons. Jelly stores edits in SQLite and leaves the original files untouched. A regular library refresh keeps your edits. To discard edits and downloaded images for one item, send `POST /Items/{id}/Refresh?replaceAllImages=true`. Jelly then shows the local artwork again.
+Administrators can upload, reorder, or hide images for movies, episodes, series, and seasons. Jelly stores edits beside its database and leaves the original files untouched. A regular library refresh keeps your edits. To discard edits and downloaded images for one item, send `POST /Items/{id}/Refresh?replaceAllImages=true`. Jelly then shows the local artwork again.
 
 Users can manage their own profile picture through `/UserImage`. Administrators can also manage another user's picture. Account listings and sign-in responses report the picture as `PrimaryImageTag`. Deleting an account deletes its picture. Each uploaded image must be at most 10 MiB and 12 megapixels, with neither side longer than 8192 pixels.
 
@@ -341,7 +352,7 @@ Administrators can manage the following settings.
 - **Application keys.** `POST /Auth/Keys?app=Example` creates a key and returns it in the `X-Emby-Token` header. Keys follow the issuing administrator’s account and session revocations. As in Jellyfin 12.4, `GET /Auth/Keys` returns the key itself in `AccessToken`, because the dashboard and other tools read it back, so the database stores keys as plain text. Protect the database file like a password. Revoke a key with `DELETE /Auth/Keys/{key}`.
 - **Tasks.** Schedule jobs independently at startup, at intervals, daily or weekly. **Refresh Guide** reloads the XMLTV file, updates timers and refreshes registered HDHomeRun lineups daily. The task is hidden without a registered tuner. **Media Segment Scan** runs enabled segment providers every 12 hours. **Keyframe Extractor** is manual by default. It stores keyframes for HLS remuxing. **Clean Log Directory** removes uploaded client logs older than `LogFileRetentionDays` (three days by default). **Clean Transcode Directory** removes expired files in Jelly job directories after one day. Every six hours, **Optimize database** reclaims unused SQLite pages and refreshes query statistics for a populated library. It skips the run if a scan is in progress. SQLite may need up to twice the database size in free disk space during compaction. `ActivityLogRetentionDays` defaults to 30. Setting it to zero removes the entire activity history on the next cleanup. Send `null` to restore the default. `POST /System/Shutdown` stops Jelly. `POST /System/Restart` replaces the process on Unix. A service manager may relaunch a stopped process.
 
-A positive `DummyChapterDuration` sets the chapter spacing in seconds for video entries up to 12 hours long. Set it to zero to turn automatic chapters off. Chapter names are in English. Enable chapter image extraction on a library and run **Extract Chapter Images** to generate previews in SQLite. Jelly handles up to 1,024 chapters per video. Changing the resolution does not regenerate existing images. A positive `RemoteClientBitrateLimit` caps playback negotiation for remote clients. It does not limit direct file downloads or treat forwarded headers as a trusted source of client IP addresses.
+A positive `DummyChapterDuration` sets the chapter spacing in seconds for video entries up to 12 hours long. Set it to zero to turn automatic chapters off. Chapter names are in English. Enable chapter image extraction on a library and run **Extract Chapter Images** to generate previews. Jelly handles up to 1,024 chapters per video. Changing the resolution does not regenerate existing images. A positive `RemoteClientBitrateLimit` caps playback negotiation for remote clients. It does not limit direct file downloads or treat forwarded headers as a trusted source of client IP addresses.
 
 Enable `EnableLUFSScan` on a music library for daily **Audio Normalization**. Jelly reads ReplayGain track tags during scanning and uses FFmpeg to measure untagged tracks and multi-track albums. The first scan after upgrading rechecks audio tags. Changes in size or modification time invalidate measured gains.
 
@@ -351,7 +362,11 @@ When a scan loses a file, Jelly keeps its watched state and favorites separately
 
 ### Back up the database
 
-`POST /Backup/Create` saves a SQLite snapshot under `<database>.backups`. Back up media and sidecars separately. To restore a listed snapshot, set `JFRS_RESTORE=1`, start Jelly, and send its filename as `ArchiveFileName` to `POST /Backup/Restore`. Keep the option enabled for the next restart. Jelly checks integrity, server ID and media root before replacing the database. It retains the previous database as `before-restore-<uuid>.sqlite` and clears sessions and Quick Connect approvals. Changes made after the snapshot will be absent from the restored database.
+Jelly keeps downloaded, uploaded and extracted pictures as files in `<database>.images`, so the database stays small. **This folder is not a cache.** Move or copy it together with the database.
+
+`POST /Backup/Create` saves a SQLite snapshot under `<database>.backups`. The snapshot includes the pictures and needs no other file. Back up media and sidecars separately. To restore a listed snapshot, set `JFRS_RESTORE=1`, start Jelly, and send its filename as `ArchiveFileName` to `POST /Backup/Restore`. Keep the option enabled for the next restart. Jelly checks integrity, server ID and media root before replacing the database. It retains the previous database as `before-restore-<uuid>.sqlite` and clears sessions and Quick Connect approvals. Changes made after the snapshot will be absent from the restored database.
+
+Databases from older versions hold the pictures themselves. Jelly moves them to files in the background after the next scan, and the **Optimize database** task then shrinks the database. An older Jelly cannot show pictures that were moved. Create a backup first if you may want to go back.
 
 ### Local channels and dashboard extensions
 
@@ -393,7 +408,7 @@ This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Add ratings, studio artwork and music details
 
-Jellyfin 12.4 includes these providers in addition to TMDb. All are off by default and send names or IDs to an external service once enabled. A background worker runs them after startup, after each library refresh and after edits. It queries each item once per provider ID and stores results and images in SQLite, so they remain available offline. A provider that fails leaves the others running. Without the Artwork Repository list, studios are checked again on the next run.
+Jellyfin 12.4 includes these providers in addition to TMDb. All are off by default and send names or IDs to an external service once enabled. A background worker runs them after startup, after each library refresh and after edits. It queries each item once per provider ID and stores results in SQLite and images beside it, so they remain available offline. A provider that fails leaves the others running. Without the Artwork Repository list, studios are checked again on the next run.
 
 | Provider | Enable | Adds |
 | --- | --- | --- |
