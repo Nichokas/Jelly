@@ -14,7 +14,7 @@ use std::{
     process::Stdio,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -97,19 +97,25 @@ impl Encodings {
     /// A slot for a new progressive conversion, ending the owner's other conversions first.
     pub(super) async fn slot(&self, owner: &Owner) -> ApiResult<OwnedSemaphorePermit> {
         self.end(|other| other == owner, None).await;
-        self.acquire(owner, None).await
+        self.acquire(owner, None)
+            .await?
+            .ok_or(ApiError(StatusCode::TOO_MANY_REQUESTS))
     }
 
     /// A free slot, or one taken from a run that a client stopped requesting or that the same
     /// device started, since a device plays one title at a time.
+    ///
+    /// `None` asks an HLS job to try again soon, because another job of its device has the slot and a
+    /// client waits for its segment. Jobs that stopped each other then would never finish one.
     async fn acquire(
         &self,
         owner: &Owner,
         except: Option<&Job>,
-    ) -> ApiResult<OwnedSemaphorePermit> {
+    ) -> ApiResult<Option<OwnedSemaphorePermit>> {
         if let Ok(slot) = self.slots.clone().try_acquire_owned() {
-            return Ok(slot);
+            return Ok(Some(slot));
         }
+        let mut again = false;
         let mut jobs = self.jobs.lock().unwrap().clone();
         jobs.sort_by_key(|job| *job.touched.lock().unwrap());
         for job in jobs {
@@ -119,14 +125,26 @@ impl Encodings {
             {
                 continue;
             }
-            if let Ok(mut state) = job.state.try_lock()
-                && state.run.is_some()
-            {
-                state.halt().await;
-                if let Ok(slot) = self.slots.clone().try_acquire_owned() {
-                    return Ok(slot);
-                }
+            let Ok(mut state) = job.state.try_lock() else {
+                // It may be starting a run.
+                again |= same_device;
+                continue;
+            };
+            if state.run.is_none() {
+                continue;
             }
+            if same_device && except.is_some() && job.waiting.load(Ordering::Relaxed) > 0 {
+                again = true;
+                continue;
+            }
+            state.halt().await;
+            if let Ok(slot) = self.slots.clone().try_acquire_owned() {
+                return Ok(Some(slot));
+            }
+            again = true;
+        }
+        if again && except.is_some() {
+            return Ok(None);
         }
         Err(ApiError(StatusCode::TOO_MANY_REQUESTS))
     }
@@ -231,6 +249,7 @@ impl Encodings {
             dir,
             text,
             touched: Mutex::new(Instant::now()),
+            waiting: AtomicUsize::new(0),
             state: tokio::sync::Mutex::default(),
         });
         let (job, evicted) = {
@@ -241,7 +260,8 @@ impl Encodings {
                 jobs.push(job.clone());
                 let mut evicted = Vec::new();
                 while jobs.len() > self.max_jobs {
-                    let oldest = (0..jobs.len())
+                    // Not the new job, which waiting requests for the others may have outrun.
+                    let oldest = (0..jobs.len() - 1)
                         .min_by_key(|&i| *jobs[i].touched.lock().unwrap())
                         .unwrap();
                     evicted.push(jobs.remove(oldest));
@@ -363,7 +383,25 @@ pub struct Job {
     dir: PathBuf,
     text: Option<String>,
     touched: Mutex<Instant>,
+    /// Requests that wait for a segment.
+    waiting: AtomicUsize,
     state: tokio::sync::Mutex<State>,
+}
+
+/// Counts a request as waiting until it is answered or its client leaves.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl<'a> Waiting<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 struct Active {
@@ -524,8 +562,9 @@ impl Job {
         index: Option<usize>,
     ) -> ApiResult<tokio::fs::File> {
         let deadline = Instant::now() + Duration::from_secs(90);
+        let _waiting = Waiting::new(&self.waiting);
         loop {
-            {
+            let started = {
                 let mut state = self.state.lock().await;
                 // Newer play sessions took this job's place, as when every slot is busy.
                 if state.removed {
@@ -555,31 +594,38 @@ impl Job {
                 });
                 let restart = self.restart_index(wanted);
                 match running {
-                    Some((start, None, ahead)) if start <= wanted && ahead <= GAP => {}
+                    Some((start, None, ahead)) if start <= wanted && ahead <= GAP => true,
                     Some((start, Some(_), _)) if start == restart => {
                         state.halt().await;
                         return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
                     }
                     _ => self.start(&mut state, encodings, app, restart).await?,
                 }
-            }
+            };
             if Instant::now() > deadline {
-                return Err(ApiError(StatusCode::GATEWAY_TIMEOUT));
+                return Err(ApiError(if started {
+                    StatusCode::GATEWAY_TIMEOUT
+                } else {
+                    StatusCode::TOO_MANY_REQUESTS
+                }));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 
+    /// Starts a run at a segment. `false` means that no slot is free yet.
     async fn start(
         &self,
         state: &mut State,
         encodings: &Encodings,
         app: &App,
         index: usize,
-    ) -> ApiResult<()> {
+    ) -> ApiResult<bool> {
         let failure = || ApiError(StatusCode::INTERNAL_SERVER_ERROR);
         state.halt().await;
-        let slot = encodings.acquire(&self.owner, Some(self)).await?;
+        let Some(slot) = encodings.acquire(&self.owner, Some(self)).await? else {
+            return Ok(false);
+        };
         state.runs += 1;
         let dir = self.dir.join(format!("run{}", state.runs));
         tokio::fs::create_dir(&dir).await.map_err(|_| failure())?;
@@ -649,7 +695,7 @@ impl Job {
             dir,
             process: Run::spawn(child, slot),
         });
-        Ok(())
+        Ok(true)
     }
 }
 
