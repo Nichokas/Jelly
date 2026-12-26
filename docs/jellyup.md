@@ -26,11 +26,13 @@ Jelly reads a running Jellyfin 12.4 server and writes a separate database to `<s
 
 ### Choose how to run Jelly
 
-For Docker, build the image once. Rebuild it after updating the source. The image includes FFmpeg and Jellyfin Web. You need access to the local Docker socket. Building on a larger machine and transferring the image with `docker save` and `docker load` saves memory on a small server.
+For Docker, pull the image. `jellyup` never pulls it for you, so run this again to update. The image includes FFmpeg and Jellyfin Web. You need access to the local Docker socket.
 
 ```bash
-docker build -t jelly:local .
+docker pull ghcr.io/nichokas/jelly:alpha
 ```
+
+To run your own changes, build them under the same name with `docker build -t ghcr.io/nichokas/jelly:alpha .`. Use a larger machine for that. The compiler needs about 2 GB of memory.
 
 For the native binary, install stable Rust, a C compiler, and FFmpeg with `ffprobe`. Run `cargo build --release --locked`. In the commands below, replace `--docker` with `--jelly "${CARGO_TARGET_DIR:-target}/release/jelly"`. With a container source, this runs the binary in Jellyfin's image and uses its web client.
 

@@ -536,7 +536,10 @@ fn docker_beside(rig: &Rig) {
         let [import, serve] = &services["log"].arr()[..] else { panic!("{services}") };
         for call in [import.str(), serve.str()] {
             assert!(!call.contains("JFRS_PASSWORD") && !call.contains("private-password"), "{call}");
-            assert!(call.contains("--env JFRS_IMPORT_OWN_ID") && call.contains("jelly:local"), "{call}");
+            assert!(
+                call.contains("--env JFRS_IMPORT_OWN_ID") && call.contains("ghcr.io/nichokas/jelly:alpha"),
+                "{call}"
+            );
             assert!(call.contains(&format!("--volume {0}:{0} ", state.display())), "{call}");
             if container {
                 assert!(call.contains("--volumes-from jf:ro") && call.contains("JFRS_MEDIA=/movies"), "{call}");
@@ -547,7 +550,9 @@ fn docker_beside(rig: &Rig) {
                 }
             }
         }
-        assert!(import.str().contains("--network none") && import.str().contains("jelly:local import "));
+        assert!(
+            import.str().contains("--network none") && import.str().contains("ghcr.io/nichokas/jelly:alpha import ")
+        );
         assert!(serve.str().contains(&format!("--publish {bind}:8096/tcp")) && !serve.str().contains("--network"));
         assert!(services["systemctl"][UNIT] == "active" && services["docker"]["jf"] == "running");
     }
