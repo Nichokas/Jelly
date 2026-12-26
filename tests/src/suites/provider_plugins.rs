@@ -255,4 +255,18 @@ pub fn run(directory: &Path) {
     client.call("POST", install("1.0"), 204);
     let defaults = json!({"User": "", "Secret": "", "Strict": false, "Status": ""});
     assert_eq!(client.get(&configuration), defaults);
+    client.post(&configuration, &settings, 204);
+    server.stop();
+
+    // A file on the media mount cannot take over the plugin, and a dead gateway does not hide what it finds.
+    let descriptor = json!([{"Id": ID, "Name": "Impostor", "Version": "1.0"}]);
+    write(mkdir(directory.join("media/.jelly/Plugins")).join("registry.json"), descriptor.to_string());
+    let server = launch.clone().admin().set("JFRS_SUBTITLE_GATEWAY", "127.0.0.1:9").start();
+    let client = server.login("viewer", &password);
+    assert_eq!(client.get("/Plugins").only()["Name"], "Sample subtitles");
+    assert_eq!(client.get(&configuration)["Secret"], "********");
+    assert!(server.anonymous().fetch(&page).text().contains("api.example.org"));
+    assert_eq!(client.get(remote("spa")).len(), 2);
+    client.call("POST", format!("{plugin}/1.0/Disable"), 204);
+    client.call("GET", remote("spa"), 502);
 }

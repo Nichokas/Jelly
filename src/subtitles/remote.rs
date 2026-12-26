@@ -123,11 +123,17 @@ async fn search(
         .fetch_optional(&app.db)
         .await?
         .ok_or(MISSING)?;
-    let mut rows = match source {
-        Some(gateway) => lookup(&gateway, &item, &title, &language, filter.perfect).await?,
-        None => vec![],
+    let found = match source {
+        Some(gateway) => lookup(&gateway, &item, &title, &language, filter.perfect).await,
+        None => Ok(vec![]),
     };
-    rows.extend(offers(&app, &item, &language, filter.perfect).await?);
+    let offers = offers(&app, &item, &language, filter.perfect).await?;
+    let mut rows = match found {
+        // What the plugins found is worth showing without the gateway.
+        Err(_) if !offers.is_empty() => vec![],
+        found => found?,
+    };
+    rows.extend(offers);
     Ok(Json(rows))
 }
 

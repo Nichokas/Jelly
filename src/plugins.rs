@@ -163,6 +163,10 @@ async fn registry(app: &App) -> ApiResult<Vec<Plugin>> {
     if plugins.iter().any(|plugin| !ids.insert(plugin.id.clone())) {
         return Err(UNAVAILABLE);
     }
+    let modules = modules::installed(app).await?;
+    // Otherwise a file on the media mount could take over a module's settings and its page, which
+    // is public.
+    plugins.retain(|plugin| modules.iter().all(|about| about.id != plugin.id));
     let settings: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
         "SELECT key,value FROM settings WHERE key GLOB 'dashboard:*'",
     )
@@ -180,21 +184,17 @@ async fn registry(app: &App) -> ApiResult<Vec<Plugin>> {
             installed.push(plugin);
         }
     }
-    for about in modules::installed(app).await? {
-        if !ids.contains(&about.id) {
-            installed.push(Plugin {
-                id: about.id.clone(),
-                name: about.name.clone(),
-                version: about.version.clone(),
-                description: about.description.clone(),
-                configuration_file_name: None,
-                disabled: false,
-                installed: true,
-                config: Value::Null,
-                about: Some(about),
-            });
-        }
-    }
+    installed.extend(modules.into_iter().map(|about| Plugin {
+        id: about.id.clone(),
+        name: about.name.clone(),
+        version: about.version.clone(),
+        description: about.description.clone(),
+        configuration_file_name: None,
+        disabled: false,
+        installed: true,
+        config: Value::Null,
+        about: Some(about),
+    }));
     installed.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     plugins.extend(installed);
     plugins.retain(|plugin| metadata::by_id(&plugin.id).is_none());

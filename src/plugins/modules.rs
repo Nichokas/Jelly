@@ -150,7 +150,7 @@ impl About {
             .settings
             .iter()
             .map(|Setting { key, label, kind }| {
-                let label = super::escape(label);
+                let label = text(label);
                 let kind = match kind {
                     Kind::Bool => {
                         return format!(
@@ -166,11 +166,16 @@ impl About {
             })
             .collect();
         PAGE.replace("{id}", &self.id)
-            .replace("{hosts}", &super::escape(&self.hosts.join(", ")))
+            .replace("{hosts}", &text(&self.hosts.join(", ")))
             .replace("{fields}", &fields)
-            .replace("{description}", &super::escape(&self.description))
-            .replace("{name}", &super::escape(&self.name))
+            .replace("{description}", &text(&self.description))
+            .replace("{name}", &text(&self.name))
     }
+}
+
+/// Escapes a value for the page. Without braces it cannot look like a place for another value.
+fn text(value: &str) -> String {
+    super::escape(value).replace('{', "&#123;")
 }
 
 const PAGE: &str = r##"<div data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
@@ -387,5 +392,7 @@ mod tests {
         assert_eq!(cleared["Password"], "");
         assert!(about.update(&config, &json!({"Strict": "yes"})).is_err());
         assert!(!about.page().contains("<b>"));
+        let braces = self::about(json!({"description": "Set {name}"})).unwrap();
+        assert!(braces.page().contains("Set &#123;name}"));
     }
 }
