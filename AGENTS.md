@@ -25,7 +25,7 @@ Portable plugins live in `plugins/`, one folder each:
 After a change, run `cargo e2e plugin-wasm` and commit what it writes. For a new plugin, copy `plugins/open-subtitles` and add its folder to `PUBLISHED` in `tests/src/tools/plugin_wasm.rs`, to `renovate.json` and to `.github/workflows/security.yml`.
 
 - **Version 1 of the interface is a promise.** `src/plugins/runtime.rs` and `src/plugins/subtitles.rs` describe it. Installed modules depend on it, so add to it without changing what exists. An incompatible change needs a new version.
-- **A published module never changes.** Servers compare its SHA-256 with the manifest, so every change needs a new version in `plugin.json` and a line in `CHANGELOG.md`. That is also why these plugins have their own lockfiles: an update of Jelly's dependencies must not change them.
+- **A published module never changes.** Servers compare its SHA-256 with the manifest, so every change needs a new version in `plugin.json` and a line such as `- 1.0.1.0: What changed.` in `CHANGELOG.md`. That is also why these plugins have their own lockfiles: an update of Jelly's dependencies must not change them.
 - **Merging to `main` publishes.** Released servers see the new manifest at once, before they get a new Jelly. A plugin that needs a change in Jelly has to wait for the release that has it.
 - **Don't widen the sandbox for one plugin.** Its limits on memory, time, requests and hosts protect small servers and people's data. `THREAT-MODEL.md` lists them in I54 to I57.
 - **Tests never contact GitHub or a real provider.** The harness points `JFRS_PLUGIN_GATEWAY` at a closed port. A suite that needs answers points it at a fake server, as `tests/src/suites/provider_plugins.rs` does.

@@ -40,13 +40,18 @@ fn build(package: &str, workspace: &Path, flags: &[String]) -> Vec<u8> {
 fn list(manifest: &mut Vec<Value>, plugin: &str, category: &str, module: &[u8]) -> String {
     let directory = repository().join("plugins").join(plugin);
     let about: Value = serde_json::from_slice(&read(directory.join("plugin.json"))).expect("plugin.json is valid");
-    let file = format!("modules/{plugin}-{}.wasm", about["version"].as_str().expect("the plugin has a version"));
+    let version = about["version"].as_str().expect("the plugin has a version");
+    let file = |version: &str| format!("modules/{plugin}-{version}.wasm");
+    let source = |version: &str| format!("{SOURCE}/{}", file(version));
+    let checksum = |module: &[u8]| format!("{:x}", Sha256::digest(module));
+    let changelog = read_text(directory.join("CHANGELOG.md"));
+    let change = changelog.lines().find_map(|line| line.strip_prefix(&format!("- {version}: ")));
     let release = json!({
-        "version": about["version"],
-        "changelog": read_text(directory.join("CHANGELOG.md")).trim(),
+        "version": version,
+        "changelog": change.unwrap_or_else(|| panic!("CHANGELOG.md of {plugin} has no line for {version}")),
         "targetAbi": "jelly-1",
-        "sourceUrl": format!("{SOURCE}/{file}"),
-        "checksum": format!("{:x}", Sha256::digest(module)),
+        "sourceUrl": source(version),
+        "checksum": checksum(module),
     });
     let index = manifest.iter().position(|entry| entry["guid"] == about["id"]).unwrap_or_else(|| {
         manifest.push(json!({"versions": []}));
@@ -57,6 +62,13 @@ fn list(manifest: &mut Vec<Value>, plugin: &str, category: &str, module: &[u8]) 
         Some(known) => *known = release,
         None => versions.insert(0, release),
     }
+    // CI keeps published modules from changing, so this keeps their entries from pointing elsewhere.
+    for old in versions.iter().filter(|known| known["version"] != version) {
+        let number = old["version"].as_str().expect("a version is text");
+        let module = read(repository().join("plugins").join(file(number)));
+        assert_eq!(old["sourceUrl"], source(number), "{plugin} {number} has another address");
+        assert_eq!(old["checksum"], checksum(&module), "{plugin} {number} has another checksum");
+    }
     manifest[index] = json!({
         "guid": about["id"],
         "name": about["name"],
@@ -66,7 +78,7 @@ fn list(manifest: &mut Vec<Value>, plugin: &str, category: &str, module: &[u8]) 
         "category": category,
         "versions": versions,
     });
-    file
+    file(version)
 }
 
 pub fn main(arguments: Vec<String>) -> ExitCode {
