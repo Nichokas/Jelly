@@ -8,7 +8,7 @@ These rules are for everyone who changes Jelly, people and coding agents alike. 
 2. **Kind to spinning disks.** Many users keep their library on HDDs, where a random read costs milliseconds. Prefer sequential reads, batch writes and never write on every request. Don't wake idle disks without a reason.
 3. **Behaves like Jellyfin, isn't Jellyfin.** Existing Jellyfin clients must work unmodified, so follow the Jellyfin API and, when unsure about behavior, match what Jellyfin does. But never copy Jellyfin's code. It was designed for bigger machines and a different runtime, so in many cases its solution is not the right one for Jelly. It is also GPL, and copying it would break Jelly's MIT license.
 4. **Simple.** Implement what is needed now. Every option, layer or dependency added "just in case" costs memory, review time and maintenance.
-5. **Private by default.** People self-host to keep control of their data. Nothing leaves the server unless the user explicitly runs it.
+5. **Private by default.** People self-host to keep control of their data. Nothing leaves the server unless the user explicitly runs it. The one exception is the update check that `jellyup install` turns on: every night it asks GitHub for a new release, sends nothing about the server or its library, and stops with `jellyup auto off`.
 
 ## Security issues
 

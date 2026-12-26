@@ -1,0 +1,39 @@
+# The archives of a release, taken from the image that CI tested. It compiles nothing.
+name: Pack the tested binaries
+description: Writes one archive per platform and their SHA256SUMS to release/. Needs a checkout and a registry login.
+
+inputs:
+  image:
+    description: The tested image
+    required: true
+  version:
+    description: The name of this build in the archive names, which jellyup looks for
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - shell: bash
+      env:
+        TESTED: ${{ inputs.image }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        docker buildx build --platform linux/amd64,linux/amd64/v2,linux/arm64 --build-arg TESTED --output out - <<'END'
+        ARG TESTED
+        FROM $TESTED AS image
+        FROM scratch
+        COPY --from=image /usr/local/bin/jelly /usr/share/doc/jelly/ /
+        END
+        mkdir release
+        while read -r platform cpu; do
+          name=jelly-$VERSION-linux-$cpu
+          mv "out/$platform" "$name"
+          install -m 755 scripts/jellyup "$name/"
+          tar -czf "release/$name.tar.gz" --owner=0 --group=0 "$name"
+        done <<'END'
+        linux_amd64 x86_64
+        linux_amd64_v2 x86_64-v2
+        linux_arm64 aarch64
+        END
+        cd release && sha256sum -- *.tar.gz > SHA256SUMS

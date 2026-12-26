@@ -3,14 +3,17 @@
 //! The fakes are this same program under other names. They share one JSON file with the state of
 //! each service and a log of every change.
 
+use std::collections::HashMap;
 use std::io::{BufRead, Read};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+use sha2::{Digest, Sha256};
 
 use crate::harness::*;
 use crate::json;
@@ -135,7 +138,7 @@ fn fake_control(tool: &str, path: &Path, mut arguments: Vec<String>) -> bool {
             state.set("containers", left);
             write(path, state.to_string());
         }
-        "daemon-reload" | "enable" => save(path, state, arguments.join(" ")),
+        "daemon-reload" | "enable" | "disable" => save(path, state, arguments.join(" ")),
         action @ ("start" | "stop") => {
             if !variable(&format!("FAKE_{}_FAILS", action.to_uppercase())).is_empty() {
                 return false;
@@ -430,11 +433,14 @@ pub fn main(_arguments: Vec<String>) -> ExitCode {
     trials(&rig);
     interruptions(&rig);
     install(&rig);
-    update(&rig);
+    let installed = Installed::new(&rig);
+    update(&installed);
+    channels(&installed);
+    drop(installed);
     beside(&rig);
     docker_beside(&rig);
     println!(
-        "ok: jellyup detect, timed trial, docker, import, failure kinds, Ctrl-C, killed trial, refusals, install, update, beside, wait"
+        "ok: jellyup detect, timed trial, docker, import, failure kinds, Ctrl-C, killed trial, refusals, install, update, channels, beside, wait"
     );
     ExitCode::SUCCESS
 }
@@ -844,7 +850,10 @@ fn install(rig: &Rig) {
     let (code, error) = install(&media, jelly, &[("FAKE_FAILS", "id")]);
     assert_eq!(code, 0, "{error}");
     assert!(read_text(calls).contains("useradd --system"));
-    rig.logged(["daemon-reload", "enable --now --no-block jelly"]);
+    let nightly = "enable --now jelly-update.timer";
+    rig.logged(["daemon-reload", "enable --now --no-block jelly", "daemon-reload", nightly]);
+    let service = read_text(root.join("etc/systemd/system/jelly-update.service"));
+    assert!(service.contains("\nExecStart=/opt/jelly/jellyup update --from releases --unless-watching\n"), "{service}");
     let unit = root.join("etc/systemd/system/jelly.service");
     let text = read_text(&unit);
     assert!(text.contains(&format!("JFRS_MEDIA={media}\n")) && text.contains(&format!("RequiresMountsFor={media}\n")));
@@ -947,10 +956,11 @@ impl Installed<'_> {
     /// A Jelly that behaves as `mode` says. Every one but the old one changes the database it opens.
     fn build(&self, version: &str, mode: &str) -> String {
         let jelly = self.rig.jelly.display();
+        let number = if version == "old" { "0.1.0-alpha.2" } else { "0.1.0-alpha.10" };
         let migrate =
             if version == "old" { "" } else { "for end in '' -wal -shm; do echo new >> \"$JFRS_DB$end\"; done" };
         format!(
-            "#!/bin/sh\n# {version}\n[ \"$1\" = --version ] && exit\n{migrate}\nexport FAKE_JELLY_MODE={mode}\nexec {jelly} \"$@\"\n"
+            "#!/bin/sh\n# {version}\n[ \"$1\" = --version ] && echo {number} && exit\n{migrate}\nexport FAKE_JELLY_MODE={mode}\nexec {jelly} \"$@\"\n"
         )
     }
 
@@ -966,13 +976,20 @@ impl Installed<'_> {
     }
 
     fn command(&self, jelly: &Path, env: Env) -> Command {
-        let (host, jelly) = (self.host.to_str().unwrap(), jelly.to_str().unwrap());
-        let env = [&[("FAKE_PORT", self.port.as_str())], env].concat();
-        self.rig.jellyup(&["update", "--root", host, "--jelly", jelly], &env)
+        let host = self.host.to_str().unwrap();
+        self.jellyup(&["update", "--root", host, "--jelly", jelly.to_str().unwrap()], env)
+    }
+
+    fn jellyup(&self, arguments: &[&str], env: Env) -> Command {
+        self.rig.jellyup(arguments, &[&[("FAKE_PORT", self.port.as_str())], env].concat())
     }
 
     fn update(&self, jelly: &Path, env: Env) -> (i32, String) {
-        let done = self.command(jelly, env).output().unwrap();
+        self.output(self.command(jelly, env))
+    }
+
+    fn output(&self, mut command: Command) -> (i32, String) {
+        let done = command.output().unwrap();
         let text = [done.stdout, done.stderr].concat();
         (done.status.code().unwrap_or(-1), String::from_utf8(text).unwrap())
     }
@@ -1001,14 +1018,14 @@ impl Installed<'_> {
 }
 
 /// Updates the Jelly in the fake root. The old one must survive everything that can go wrong.
-fn update(rig: &Rig) {
+fn update(installed: &Installed) {
+    let rig = installed.rig;
     let calls = rig.root.join("calls");
     let script = format!(
         "#!/bin/sh\necho runuser \"$@\" >> {}\n[ \"$FAKE_FAILS\" != runuser ] || exit 1\nshift 3\nexec \"$@\"\n",
         calls.display()
     );
     write_executable(rig.root.join("bin/runuser"), script);
-    let installed = Installed::new(rig);
     let (host, state) = (&installed.host, installed.host.join("var/lib/jelly"));
     let unit = host.join("etc/systemd/system/jelly.service");
     let good = installed.new_jelly("ok");
@@ -1121,6 +1138,175 @@ fn update(rig: &Rig) {
     update.signal(libc::SIGHUP);
     assert!(!update.wait(secs(60)).expect("the update ends").success());
     installed.rolled_back();
+}
+
+/// Stands in for the releases on GitHub.
+struct Published {
+    server: Fake,
+    files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    folder: PathBuf,
+}
+
+impl Published {
+    fn new(rig: &Rig) -> Published {
+        let files = Arc::<Mutex<HashMap<String, Vec<u8>>>>::default();
+        let shared = files.clone();
+        let server = Fake::serve(move |request| match shared.lock().unwrap().get(request.path()) {
+            Some(body) => Reply::new(200, "", body.clone()),
+            None => Reply::status(404),
+        });
+        Published { server, files, folder: mkdir(rig.root.join("published")) }
+    }
+
+    /// Publishes these tags, all with the same `files`, and nothing else.
+    fn replace(&self, tags: &[&str], files: &[(&str, String)]) {
+        let inside = self.folder.join("jelly");
+        if inside.exists() {
+            remove_dir(&inside);
+        }
+        mkdir(&inside);
+        for (name, text) in files {
+            write_executable(inside.join(name), text);
+        }
+        let archive = self.folder.join("archive.tar.gz");
+        run(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&self.folder).arg("jelly"));
+        let archive = read(archive);
+        let digest: String = Sha256::digest(&archive).iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut served = self.files.lock().unwrap();
+        served.clear();
+        let mut releases = Vec::new();
+        for tag in tags {
+            let version = tag.strip_prefix('v').unwrap_or(tag);
+            let mut sums = String::new();
+            let mut assets = vec![format!("/{tag}/SHA256SUMS")];
+            for cpu in ["x86_64", "x86_64-v2", "aarch64"] {
+                let name = format!("jelly-{version}-linux-{cpu}.tar.gz");
+                sums += &format!("{digest}  {name}\n");
+                assets.push(format!("/{tag}/{name}"));
+                served.insert(format!("/{tag}/{name}"), archive.clone());
+            }
+            served.insert(format!("/{tag}/SHA256SUMS"), sums.into());
+            let assets: Vec<_> = assets
+                .iter()
+                .map(|path| {
+                    let url = format!("http://127.0.0.1:{}{path}", self.server.port);
+                    json!({"name": path.rsplit('/').next().unwrap(), "browser_download_url": url})
+                })
+                .collect();
+            releases.push(json!({"tag_name": *tag, "draft": false, "prerelease": true, "assets": assets}));
+        }
+        if let Some(nightly) = releases.iter().find(|release| release["tag_name"] == "nightly") {
+            served.insert("/tags/nightly".into(), nightly.to_string().into());
+        }
+        served.insert("/".into(), Json::from(releases).to_string().into());
+    }
+
+    /// Whether an archive of this release was downloaded.
+    fn sent(&self, tag: &str) -> bool {
+        self.server.log().iter().any(|request| request.path().starts_with(&format!("/{tag}/jelly-")))
+    }
+}
+
+/// Updates from published builds, and the timer that does it every night.
+fn channels(installed: &Installed) {
+    let rig = installed.rig;
+    let published = Published::new(rig);
+    let (host, github) = (installed.host.to_str().unwrap(), published.server.url(""));
+    let update = |channel: &str, extra: &[&str]| {
+        let arguments = [&["update", "--root", host, "--github", &github, "--from", channel], extra].concat();
+        installed.output(installed.jellyup(&arguments, &[]))
+    };
+    let script = || ("jellyup", read_text(repository().join("scripts/jellyup")));
+    let good = || [("jelly", installed.build("new", "ok")), script()];
+
+    // Never the same or an older version, and no download to find that out.
+    installed.reset(false);
+    published.replace(&["v0.1.0-alpha.2", "v0.1.0-alpha.1", "nightly"], &good());
+    let (code, text) = update("releases", &[]);
+    assert!(code == 0 && text.contains("Nothing to do") && !published.sent("v0.1.0-alpha.2"), "{text}");
+    installed.runs("old");
+
+    // A damaged archive, and one from before releases had jellyup.
+    published.replace(&["v0.1.0-alpha.10"], &good());
+    for (name, body) in published.files.lock().unwrap().iter_mut() {
+        if name.ends_with(".gz") {
+            body.push(0);
+        }
+    }
+    let (code, text) = update("releases", &[]);
+    assert!(code != 0 && text.contains("checksum"), "{text}");
+    published.replace(&["v0.1.0-alpha.10"], &good()[..1]);
+    let (code, text) = update("releases", &[]);
+    assert!(code != 0 && text.contains("has no jellyup"), "{text}");
+    installed.runs("old");
+
+    published.replace(&["nightly", "v0.1.0-alpha.2"], &good());
+    let (code, text) = update("nightly", &[]);
+    assert!(code == 0 && text.contains("updated"), "{text}");
+    installed.runs("new");
+    let (code, text) = update("nightly", &[]);
+    assert!(code == 0 && text.contains("already"), "{text}");
+
+    // A final version is newer than its prereleases.
+    published.replace(&["v0.1.0-alpha.11", "v0.1.0", "v0.0.9"], &good());
+    let (code, text) = update("releases", &[]);
+    assert!(code == 0 && published.sent("v0.1.0") && !published.sent("v0.1.0-alpha.11"), "{text}");
+
+    // The nightly run leaves a viewer alone.
+    installed.reset(true);
+    published.replace(&["v0.1.0-alpha.9", "v0.1.0-alpha.10"], &good());
+    let database = installed.host.join("var/lib/jelly/jelly.db");
+    remove(&database);
+    remove(database.with_extension("db-wal"));
+    let played = |minutes: i64| {
+        let time =
+            (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes)).strftime("%Y-%m-%dT%H:%M:%S.%6f+00:00");
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS progress(last_played TEXT); DELETE FROM progress").unwrap();
+        db.execute("INSERT INTO progress VALUES (?1)", [time.to_string()]).unwrap();
+    };
+    played(3);
+    let (code, text) = update("releases", &["--unless-watching"]);
+    assert!(code == 0 && text.contains("watching"), "{text}");
+    installed.runs("old");
+    played(30);
+    let (code, text) = update("releases", &["--unless-watching"]);
+    assert!(code == 0 && installed.serving() && !published.sent("v0.1.0-alpha.9"), "{text}");
+    installed.runs("new");
+
+    // A build that failed once must not interrupt the server every night.
+    installed.reset(true);
+    published.replace(&["v0.1.0-alpha.10"], &[("jelly", installed.build("new", "crash")), script()]);
+    let (code, text) = update("releases", &[]);
+    assert!(code != 0 && text.contains("old Jelly is running again"), "{text}");
+    let log = load(&rig.services)["log"].clone();
+    let (code, text) = update("releases", &[]);
+    let rejected = installed.host.join("opt/jelly/rejected");
+    assert!(code == 0 && text.contains(&format!("remove {}", rejected.display())), "{text}");
+    assert_eq!(load(&rig.services)["log"], log);
+    remove(rejected);
+    installed.rolled_back();
+
+    // The timer names its channel, and repeating a choice changes nothing.
+    installed.reset(false);
+    let auto = |channel: &str| {
+        rig.reset();
+        let (code, text) = installed.output(installed.jellyup(&["auto", channel, "--root", host], &[]));
+        assert_eq!(code, 0, "{text}");
+    };
+    let units = installed.host.join("etc/systemd/system");
+    let (service, timer) = (units.join("jelly-update.service"), units.join("jelly-update.timer"));
+    for channel in ["nightly", "nightly", "releases"] {
+        auto(channel);
+        assert!(read_text(&service).contains(&format!("update --from {channel} --unless-watching\n")));
+        assert!(timer.exists());
+        rig.logged(["daemon-reload", "enable --now jelly-update.timer"]);
+    }
+    auto("off");
+    rig.logged(["disable --now jelly-update.timer", "daemon-reload"]);
+    assert!(!service.exists() && !timer.exists());
+    auto("off");
+    rig.logged(["daemon-reload"]);
 }
 
 /// Loads jellyup, answers its docker calls and prints what it read and the commands it built.
