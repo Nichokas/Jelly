@@ -1,10 +1,14 @@
-//! Optional loopback gateway for administrator-selected subtitles. GET /search accepts
-//! itemId, title, language and returns RemoteSubtitleInfo rows. GET /subtitles/{id}
-//! returns one such row plus ItemId and Data (UTF-8 SRT or WebVTT text).
+//! Subtitle searches, through the installed plugins and an optional loopback gateway.
+//!
+//! The gateway serves administrator-selected subtitles. GET /search accepts itemId, title,
+//! language and returns RemoteSubtitleInfo rows. GET /subtitles/{id} returns one such row plus
+//! ItemId and Data (UTF-8 SRT or WebVTT text).
 use super::edits::{Upload, store};
 use crate::{
     ApiError, ApiResult, App,
     auth::{Requires, SubtitleManagement},
+    plugins::subtitles::{Offer, providers},
+    stream::open_media_file,
     tmdb::Http,
 };
 use axum::{
@@ -14,7 +18,13 @@ use axum::{
     routing::get,
 };
 use serde::{Deserialize, Serialize};
-use std::{env, net::SocketAddr, sync::Arc};
+use serde_json::{Value, json};
+use std::{
+    env,
+    io::{self, Read, Seek, SeekFrom},
+    net::SocketAddr,
+    sync::Arc,
+};
 
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND);
 const UPSTREAM: ApiError = ApiError(StatusCode::BAD_GATEWAY);
@@ -73,6 +83,19 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Info {
+    fn offered(offer: Offer, provider: &str) -> Self {
+        Self {
+            id: offer.id,
+            name: offer.name,
+            provider_name: provider.to_owned(),
+            format: "srt".to_owned(),
+            language: offer.language,
+            is_hash_match: offer.hash_match,
+            forced: offer.forced,
+            hearing_impaired: offer.hearing_impaired,
+        }
+    }
+
     fn valid(&self) -> bool {
         valid_id(&self.id)
             && self.language.len() == 3
@@ -100,12 +123,110 @@ async fn search(
         .fetch_optional(&app.db)
         .await?
         .ok_or(MISSING)?;
-    let Some(gateway) = source else {
-        return Ok(Json(vec![]));
+    let found = match source {
+        Some(gateway) => lookup(&gateway, &item, &title, &language, filter.perfect).await,
+        None => Ok(vec![]),
     };
-    Ok(Json(
-        lookup(&gateway, &item, &title, &language, filter.perfect).await?,
-    ))
+    let offers = offers(&app, &item, &language, filter.perfect).await;
+    // What one source found is worth showing without the other.
+    let rows = match (found, offers) {
+        (Ok(mut rows), Ok(offers)) => {
+            rows.extend(offers);
+            rows
+        }
+        (Ok(rows), Err(_)) | (Err(_), Ok(rows)) if !rows.is_empty() => rows,
+        (Err(error), _) | (_, Err(error)) => return Err(error),
+    };
+    Ok(Json(rows))
+}
+
+/// What the plugins find. One that fails does not hide what the others found.
+async fn offers(app: &App, item: &str, language: &str, perfect: bool) -> ApiResult<Vec<Info>> {
+    let providers = providers(app).await?;
+    let language = language.to_ascii_lowercase();
+    if providers.is_empty()
+        || language.len() != 3
+        || !language.bytes().all(|b| b.is_ascii_lowercase())
+    {
+        return Ok(vec![]);
+    }
+    let video = describe(app, item).await?;
+    let short = crate::playback::short_language_code(&language);
+    let mut rows = vec![];
+    for provider in providers {
+        if let Ok(offers) = provider.search(app, &language, &short, &video).await {
+            let offers = offers
+                .into_iter()
+                .filter(|offer| !perfect || offer.hash_match);
+            rows.extend(offers.map(|offer| Info::offered(offer, provider.name())));
+        }
+    }
+    Ok(rows)
+}
+
+#[derive(sqlx::FromRow)]
+struct Facts {
+    path: String,
+    kind: String,
+    name: String,
+    year: Option<i64>,
+    season_number: Option<i64>,
+    episode_number: Option<i64>,
+    ids: Option<sqlx::types::Json<Value>>,
+    series: Option<String>,
+    series_ids: Option<sqlx::types::Json<Value>>,
+}
+
+/// What a plugin learns about a video. Its path is no part of it, but without metadata the title
+/// comes from the file name.
+async fn describe(app: &App, item: &str) -> ApiResult<Value> {
+    let facts: Facts = sqlx::query_as(
+        "SELECT i.path,e.kind,e.name,coalesce(m.summary->>'ProductionYear',e.year) year,e.season_number,e.episode_number,series.name series,
+         m.details->'$.ProviderIds' ids,
+         (SELECT details->'$.ProviderIds' FROM metadata WHERE owner=e.series_id) series_ids
+         FROM items i JOIN entries e ON e.id=i.id LEFT JOIN entries series ON series.id=e.series_id
+         LEFT JOIN metadata m ON m.owner=e.id
+         WHERE i.id=?",
+    )
+    .bind(item)
+    .fetch_optional(&app.db)
+    .await?
+    .ok_or(MISSING)?;
+    let root = app.media_dir.clone();
+    let hash = tokio::task::spawn_blocking(move || {
+        let (file, size) = open_media_file(&root, &facts.path).ok()?;
+        movie_hash(file, size).ok()?
+    })
+    .await
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+    let ids = facts.ids.unwrap_or_default();
+    let series_ids = facts.series_ids.unwrap_or_default();
+    Ok(json!({
+        "kind": facts.kind, "title": facts.name, "year": facts.year,
+        "season": facts.season_number, "episode": facts.episode_number, "series": facts.series,
+        "imdb": ids["Imdb"], "tmdb": ids["Tmdb"],
+        "series_imdb": series_ids["Imdb"], "series_tmdb": series_ids["Tmdb"],
+        "hash": hash,
+    }))
+}
+
+/// The hash that subtitle sites use to recognize a file: its size plus the first and last 64 KiB
+/// as little-endian integers. Smaller files have none.
+fn movie_hash(mut file: impl Read + Seek, size: u64) -> io::Result<Option<String>> {
+    const PART: usize = 64 << 10;
+    if size < 2 * PART as u64 {
+        return Ok(None);
+    }
+    let mut hash = size;
+    let mut part = vec![0; PART];
+    for start in [0, size - PART as u64] {
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut part)?;
+        for word in part.as_chunks().0 {
+            hash = hash.wrapping_add(u64::from_le_bytes(*word));
+        }
+    }
+    Ok(Some(format!("{hash:016x}")))
 }
 
 async fn lookup(
@@ -139,7 +260,8 @@ async fn lookup(
 struct Document {
     #[serde(flatten)]
     info: Info,
-    item_id: String,
+    /// The gateway always names the item. A plugin offers a subtitle for whatever was searched.
+    item_id: Option<String>,
     data: String,
 }
 
@@ -160,12 +282,35 @@ async fn fetch(source: Source, id: &str) -> ApiResult<Document> {
     Ok(doc)
 }
 
+/// The subtitle with this id, from the plugin that offered it or else from the gateway.
+async fn document(app: &App, source: Source, id: &str) -> ApiResult<Document> {
+    for provider in providers(app).await? {
+        if let Some((offer, data)) = provider.fetch(app, id).await? {
+            let info = Info::offered(offer, provider.name());
+            if !info.valid() || !data.contains(" --> ") {
+                return Err(UPSTREAM);
+            }
+            return Ok(Document {
+                info,
+                item_id: None,
+                data,
+            });
+        }
+    }
+    let doc = fetch(source, id).await?;
+    if doc.item_id.is_none() {
+        return Err(UPSTREAM);
+    }
+    Ok(doc)
+}
+
 async fn preview(
     _: Requires<SubtitleManagement>,
+    State(app): State<App>,
     Extension(source): Extension<Source>,
     Path(id): Path<String>,
 ) -> ApiResult<([(header::HeaderName, &'static str); 1], String)> {
-    let doc = fetch(source, &id).await?;
+    let doc = document(&app, source, &id).await?;
     let mime = if doc.info.format == "vtt" {
         "text/vtt; charset=utf-8"
     } else {
@@ -180,8 +325,10 @@ async fn download(
     Extension(source): Extension<Source>,
     Path((item, id)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    let doc = fetch(source, &id).await?;
-    if doc.item_id.replace('-', "") != item.replace('-', "") {
+    let doc = document(&app, source, &id).await?;
+    if let Some(owner) = &doc.item_id
+        && owner.replace('-', "") != item.replace('-', "")
+    {
         return Err(MISSING);
     }
     store(&app, &item, doc.upload()).await
@@ -203,8 +350,8 @@ impl Document {
 struct Video {
     id: String,
     name: String,
-    streams: sqlx::types::Json<serde_json::Value>,
-    options: sqlx::types::Json<serde_json::Value>,
+    streams: sqlx::types::Json<Value>,
+    options: sqlx::types::Json<Value>,
 }
 
 /// Never submit titles without both a loopback gateway and selected library languages.
@@ -268,7 +415,10 @@ pub(crate) async fn download_missing(app: &App) -> ApiResult<()> {
                     continue;
                 };
                 let doc = fetch(Some(gateway.clone()), &row.id).await?;
-                if doc.item_id.replace('-', "") != item
+                if doc
+                    .item_id
+                    .as_ref()
+                    .is_none_or(|id| id.replace('-', "") != item)
                     || !doc.info.language.eq_ignore_ascii_case(language)
                     || doc.info.provider_name != row.provider_name
                     || (perfect && !doc.info.is_hash_match)
@@ -278,5 +428,22 @@ pub(crate) async fn download_missing(app: &App) -> ApiResult<()> {
                 super::edits::save(app, &item, doc.upload(), true).await?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hash_adds_the_size_and_both_ends() {
+        let hash = |bytes: &[u8]| movie_hash(io::Cursor::new(bytes), bytes.len() as u64).unwrap();
+        assert_eq!(hash(&[0; 131_071]), None);
+        assert_eq!(hash(&[0; 131_072]).unwrap(), "0000000000020000");
+        let mut bytes = vec![0; 200_000];
+        bytes[8] = 1;
+        bytes[100_000] = 0xff;
+        bytes[199_999] = 0xff;
+        assert_eq!(hash(&bytes).unwrap(), "ff00000000030d41");
     }
 }

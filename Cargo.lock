@@ -1472,6 +1472,7 @@ dependencies = [
  "unicode-normalization",
  "uuid",
  "walkdir",
+ "wat",
  "zip",
 ]
 

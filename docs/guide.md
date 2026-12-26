@@ -404,7 +404,21 @@ Dashboard extensions use [JSON descriptors](../tests/src/suites/plugins.rs) in `
 
 To update selected local dashboard descriptors automatically, set `JFRS_PLUGIN_AUTO_UPDATE` to a space-separated list of installed plugin IDs. **Update Plugins** checks enabled local repositories at startup and daily. It skips disabled plugins, pending installations and native providers. Only select IDs from repositories you trust.
 
-To browse standard Jellyfin package manifests, set `JFRS_PLUGIN_MANIFEST_URLS` to a whitespace-separated list of exact HTTPS manifest URLs. Restart Jelly and add the same URLs in Dashboard → Plugins → Manage Repositories. HTTP is accepted only for loopback IP addresses. Jelly reads up to 2 MiB per manifest and skips unavailable repositories. Remote packages are read-only. Local packages and the built-in Intro Skipper take precedence when IDs coincide.
+To browse standard Jellyfin package manifests, set `JFRS_PLUGIN_MANIFEST_URLS` to a whitespace-separated list of exact HTTPS manifest URLs. Restart Jelly and add the same URLs in Dashboard → Plugins → Manage Repositories. HTTP is accepted only for loopback IP addresses. Jelly reads up to 2 MiB per manifest and skips unavailable repositories. Packages made for Jellyfin are only listed. Local packages and the built-in Intro Skipper take precedence when IDs coincide.
+
+### Install plugins
+
+Jelly has its own plugin repository. Nothing contacts it until you add it in Dashboard → Plugins → Manage Repositories:
+
+```
+https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins/manifest.json
+```
+
+Its plugins then appear in the catalog and work as soon as you install them, without a restart. To allow another repository, add its manifest to `JFRS_PLUGIN_MANIFEST_URLS`.
+
+A plugin is one WebAssembly module of up to 4 MiB. Jelly compares its SHA-256 with the manifest, stores it in SQLite and loads it only while it works. A plugin sees neither files nor paths. It can connect only to the servers that its settings page lists. Install a newer version from the catalog to update it, which keeps its settings. Removing a plugin deletes them.
+
+For now, plugins can add subtitle providers. The [interface](../src/plugins/subtitles.rs) describes what they receive and return. In a manifest, versions for Jelly have the `targetAbi` `jelly-1`, a SHA-256 `checksum` and a `sourceUrl` in the folder of the manifest or below it.
 
 ### Detect introductions and credits
 
@@ -493,7 +507,7 @@ Jellyfin Web shows Collections and Playlists when at least one group of that typ
 
 Place UTF-8 SRT, WebVTT, ASS or SSA files next to a movie or episode. Use the same filename stem, optionally followed by a language code and flags. For example, `A film.spa.forced.srt` and `A film.eng.vtt` belong to `A film.mp4`. Refresh the library after adding, removing, or renaming files.
 
-Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators and accounts with `EnableSubtitleManagement` can upload SRT and WebVTT subtitles. Edits live in SQLite. For provider searches and downloads, set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../tests/src/suites/remote_subtitles.rs). The daily **Download missing subtitles** task uses that gateway for languages selected in the built-in Movies and TV Shows libraries. It skips existing tracks, respects audio-language and embedded-subtitle exclusions, and saves downloads in SQLite. FFmpeg extracts embedded text subtitles from Matroska and WebM and `mov_text` tracks from MP4, M4V and MOV. Outside Linux the embedded extractor needs FFmpeg with the `fd:` protocol. Players that draw ASS or PGS subtitles, such as Jellyfin Web, receive the original track and the video plays unconverted. PGS tracks come from Matroska files. FFmpeg reads the whole file to collect a track, so the first subtitle of a long film can take a while. Other players get ASS as plain text, or a converted video with the image subtitles drawn in if `JFRS_TRANSCODE=1`. Without it, the video plays without them. DVD and DVB subtitles still need conversion.
+Jelly lists sidecars in playback info and supports basic cue conversion and time ranges. The limit is 2 MiB per subtitle file. Conversion does not preserve every styling or positioning directive. Administrators and accounts with `EnableSubtitleManagement` can upload SRT and WebVTT subtitles. Edits live in SQLite. To search for subtitles online, [install](#install-plugins) the **Open Subtitles** plugin and enter an API key in its settings. The search is in the subtitle editor of each video. You can also set `JFRS_SUBTITLE_GATEWAY` to a loopback socket address implementing the [gateway protocol](../tests/src/suites/remote_subtitles.rs). The daily **Download missing subtitles** task uses only that gateway, not plugins, for languages selected in the built-in Movies and TV Shows libraries. It skips existing tracks, respects audio-language and embedded-subtitle exclusions, and saves downloads in SQLite. FFmpeg extracts embedded text subtitles from Matroska and WebM and `mov_text` tracks from MP4, M4V and MOV. Outside Linux the embedded extractor needs FFmpeg with the `fd:` protocol. Players that draw ASS or PGS subtitles, such as Jellyfin Web, receive the original track and the video plays unconverted. PGS tracks come from Matroska files. FFmpeg reads the whole file to collect a track, so the first subtitle of a long film can take a while. Other players get ASS as plain text, or a converted video with the image subtitles drawn in if `JFRS_TRANSCODE=1`. Without it, the video plays without them. DVD and DVB subtitles still need conversion.
 
 ### Add fallback fonts
 

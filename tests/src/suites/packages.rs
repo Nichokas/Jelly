@@ -108,7 +108,8 @@ pub fn run(directory: &Path) {
     let server = managed.clone().set("JFRS_PLUGIN_AUTO_UPDATE", dashed(&key)).start();
     let client = server.login("viewer", &password);
     let update = || client.run_task(UPDATE_TASK, secs(5));
-    assert_eq!(version(&client), "1.10");
+    // The task also runs at startup, in the background.
+    wait_for(secs(10), "the update at startup", || (version(&client) == "1.10").then_some(()));
     client.call("POST", &install_old, 204);
     client.post("/Repositories", [&disabled], 204);
     update();
@@ -124,7 +125,7 @@ pub fn run(directory: &Path) {
     remote_manifests(&managed, &password, &repository, &key);
 }
 
-/// Jellyfin manifests can be read from the addresses the operator approved, but not installed from.
+/// Jellyfin manifests can be read from the addresses the operator approved. Its assemblies cannot be installed.
 fn remote_manifests(managed: &Launch, password: &str, local: &Json, local_key: &str) {
     let key = random_id();
     let version = json!({"version": "1.2.3.4", "changelog": "New", "targetAbi": "10.9.0.0", "checksum": "0".repeat(32),
@@ -174,11 +175,13 @@ fn remote_manifests(managed: &Launch, password: &str, local: &Json, local_key: &
     }
     fake.clear();
     client.call("POST", "/Packages/Installed/Sample", 404);
+    assert_eq!(hits(), ["/manifest.json", "/redirect"]);
     assert_eq!(client.get("/Plugins"), json!([]));
     client.post("/Repositories", [repository.with("Enabled", false)], 204);
     assert_eq!(package_names(&client), ["Intro Skipper"]);
     client.post("/Repositories", [&repository], 204);
     server.stop();
+    fake.clear();
 
     let server = unapproved.start();
     let client = server.login("viewer", password);

@@ -43,6 +43,23 @@ pub(crate) fn language_code(name: &str) -> Option<&'static str> {
         .map(String::as_str)
 }
 
+/// The two-letter code of a language with this three-letter code, or nothing.
+pub(crate) fn short_language_code(code: &str) -> String {
+    let cultures: Vec<Value> =
+        serde_json::from_str(include_str!("../localization/Cultures.json")).unwrap();
+    let mut short = cultures
+        .iter()
+        .filter(|row| {
+            let codes = row["ThreeLetterISOLanguageNames"].as_array();
+            codes.into_iter().flatten().any(|known| known == code)
+        })
+        .filter_map(|row| row["TwoLetterISOLanguageName"].as_str());
+    short
+        .find(|short| short.len() == 2)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 pub(super) fn languages(value: &Value) -> Vec<String> {
     let Some(key) = value.as_str().filter(|s| !s.is_empty()) else {
         return Vec::new();

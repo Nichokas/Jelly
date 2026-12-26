@@ -53,6 +53,7 @@ pub fn descriptor() -> super::Plugin {
         disabled: false,
         installed: true,
         config: Value::Object(DEFAULTS.clone()),
+        about: None,
     }
 }
 

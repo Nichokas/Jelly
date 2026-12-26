@@ -2,7 +2,7 @@ mod conditions;
 mod plan;
 mod profiles;
 mod tracks;
-pub(crate) use tracks::language_code;
+pub(crate) use tracks::{language_code, short_language_code};
 
 use plan::{AudioChoice, Wish};
 use profiles::{Delivery, Device, Fields};
