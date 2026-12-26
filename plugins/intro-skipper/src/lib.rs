@@ -250,7 +250,7 @@ fn shared_with(
                     reference: seconds(alignment, 0),
                     other: seconds(alignment, alignment.shift),
                 })
-                .find(|support| {
+                .filter(|support| {
                     (intro || support.reference.0 >= items[reference].duration * 0.5)
                         && (fits(reference, support.reference) || fits(item, support.other))
                 }),
@@ -284,34 +284,32 @@ fn shared_with(
         .collect()
 }
 
-/// Keeps the supports for one passage, the one that most episodes repeat. The median of different
-/// passages would be a time that none of them contains.
-fn largest_agreement(supports: Vec<Support>) -> Vec<Support> {
+/// Keeps the supports for one passage, the one that most episodes repeat, with one support for each
+/// episode. The median of different passages would be a time that none of them contains.
+///
+/// `supports` lists the episodes in order, and the best passage of each episode first.
+fn largest_agreement(mut supports: Vec<Support>) -> Vec<Support> {
     let agree = |a: &Support, b: &Support| {
         let ((a_start, a_end), (b_start, b_end)) = (a.reference, b.reference);
         let shorter = (a_end - a_start).min(b_end - b_start);
         a_end.min(b_end) - a_start.max(b_start) >= shorter * 0.5
     };
-    let votes = |support: &Support| {
-        supports
-            .iter()
-            .filter(|other| agree(support, other))
-            .count()
+    let agreeing = |support: &Support| {
+        let mut kept: Vec<usize> = (0..supports.len())
+            .filter(|&index| agree(support, &supports[index]))
+            .collect();
+        kept.dedup_by_key(|index| supports[*index].item);
+        kept
     };
     // The first of equals, so that the result does not depend on anything else.
-    let Some(best) = (0..supports.len())
-        .rev()
-        .max_by_key(|&index| votes(&supports[index]))
-    else {
-        return supports;
-    };
-    let kept: Vec<bool> = supports
+    let kept = supports
         .iter()
-        .map(|support| agree(&supports[best], support))
-        .collect();
-    let mut kept = kept.into_iter();
-    let mut supports = supports;
-    supports.retain(|_| kept.next().unwrap_or_default());
+        .map(agreeing)
+        .rev()
+        .max_by_key(Vec::len)
+        .unwrap_or_default();
+    let mut index = 0..;
+    supports.retain(|_| index.next().is_some_and(|index| kept.contains(&index)));
     supports
 }
 
@@ -572,6 +570,23 @@ mod tests {
             let items: Vec<_> = found.iter().map(|segment| segment.0).collect();
             assert_eq!(items, [expected], "{found:?}");
         }
+    }
+
+    #[test]
+    fn a_passage_of_two_episodes_does_not_hide_the_intro_of_the_season() {
+        let season = [
+            episode(1, &[(1, 20.0, 60.0), (2, 120.0, 90.0)]),
+            episode(2, &[(1, 30.0, 60.0), (2, 140.0, 90.0)]),
+            episode(3, &[(1, 40.0, 60.0)]),
+            episode(4, &[(1, 50.0, 60.0)]),
+        ];
+        let expected = [
+            (0, 20.0, 80.0),
+            (1, 30.0, 90.0),
+            (2, 40.0, 100.0),
+            (3, 50.0, 110.0),
+        ];
+        assert_intros(&season, &expected);
     }
 
     #[test]

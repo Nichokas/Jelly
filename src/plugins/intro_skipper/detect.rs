@@ -80,7 +80,7 @@ struct Evidence {
     fingerprint: Vec<u32>,
     blackframes: Vec<Interval>,
     chapters: Vec<Chapter>,
-    error: Option<String>,
+    error: Option<Failure>,
 }
 
 #[derive(Deserialize, sqlx::Type)]
@@ -205,19 +205,39 @@ fn decode_fingerprint(bytes: &[u8], frames: i64) -> Option<Vec<u32>> {
     )
 }
 
+#[derive(Clone, Debug)]
+struct Failure {
+    message: String,
+    /// The disk or `ffmpeg` was missing. Other failures come from the file, and reading all of it
+    /// again after every scan would keep a disk busy for nothing.
+    retry: bool,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retry: false,
+        }
+    }
+}
+
 async fn output(
     mut command: Command,
     limit: Duration,
     what: &str,
-) -> Result<std::process::Output, String> {
+) -> Result<std::process::Output, Failure> {
     let output = timeout(limit, command.output())
         .await
         .map_err(|_| format!("{what} timed out"))?
-        .map_err(|error| format!("failed to start {what}: {error}"))?;
+        .map_err(|error| Failure {
+            message: format!("failed to start {what}: {error}"),
+            retry: true,
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.lines().take(4).collect::<Vec<_>>().join(" ");
-        return Err(format!("{what} failed: {stderr}"));
+        return Err(format!("{what} failed: {stderr}").into());
     }
     Ok(output)
 }
@@ -239,7 +259,7 @@ fn command(program: &str) -> Command {
     command
 }
 
-async fn fingerprint_process(input: &str, limit: Duration) -> Result<Vec<u32>, String> {
+async fn fingerprint_process(input: &str, limit: Duration) -> Result<Vec<u32>, Failure> {
     let mut command = command("ffmpeg");
     command.args([
         "-v",
@@ -263,7 +283,9 @@ async fn fingerprint_process(input: &str, limit: Duration) -> Result<Vec<u32>, S
     ]);
     let output = output(command, limit, "chromaprint analysis").await?;
     if !output.stdout.len().is_multiple_of(4) {
-        return Err("chromaprint output is not a sequence of 32-bit points".into());
+        return Err("chromaprint output is not a sequence of 32-bit points"
+            .to_owned()
+            .into());
     }
     Ok(output
         .stdout
@@ -300,7 +322,7 @@ async fn blackframe_process(
     input: &str,
     limit: Duration,
     settings: &AnalysisSettings,
-) -> Result<Vec<Interval>, String> {
+) -> Result<Vec<Interval>, Failure> {
     let mut command = command("ffmpeg");
     let picture = (settings.black_frame_minimum_percentage as f64 / 100.0).clamp(0.01, 1.0);
     let pixel = (settings.black_frame_threshold as f64 / 255.0).clamp(0.0, 1.0);
@@ -324,7 +346,7 @@ async fn blackframe_process(
     Ok(blackframe_ranges(&output.stderr))
 }
 
-async fn chapter_process(input: &str, limit: Duration) -> Result<Vec<Chapter>, String> {
+async fn chapter_process(input: &str, limit: Duration) -> Result<Vec<Chapter>, Failure> {
     let mut command = command("ffprobe");
     command.args([
         "-v",
@@ -357,16 +379,21 @@ async fn chapter_process(input: &str, limit: Duration) -> Result<Vec<Chapter>, S
 /// What `ffmpeg` found out. A part that failed is `None`.
 struct Probe {
     fingerprint: Option<Vec<u32>>,
-    visual: Option<(Vec<Interval>, Vec<Chapter>)>,
-    error: Option<String>,
+    blackframes: Option<Vec<Interval>>,
+    chapters: Option<Vec<Chapter>>,
+    error: Option<Failure>,
 }
 
 impl Probe {
-    fn failed(error: String) -> Self {
+    fn unreadable(message: String) -> Self {
         Self {
             fingerprint: None,
-            visual: None,
-            error: Some(error),
+            blackframes: None,
+            chapters: None,
+            error: Some(Failure {
+                message,
+                retry: true,
+            }),
         }
     }
 }
@@ -382,10 +409,10 @@ async fn probe_media(
     let input = match spawn_blocking(move || open_media_file(&root, &path)).await {
         Ok(Ok((input, _))) => input,
         Ok(Err(error)) => {
-            return Probe::failed(format!("open failed: {error:?}"));
+            return Probe::unreadable(format!("open failed: {error:?}"));
         }
         Err(error) => {
-            return Probe::failed(format!("open task failed: {error}"));
+            return Probe::unreadable(format!("open task failed: {error}"));
         }
     };
     #[cfg(target_os = "linux")]
@@ -397,7 +424,7 @@ async fn probe_media(
     let input_path = app.root.join(&media.path).to_string_lossy().into_owned();
     let limit = Duration::from_secs(settings.scan_timeout_seconds as u64);
     let mut errors = Vec::new();
-    let mut kept = |error| errors.push(error);
+    let mut kept = |error: Failure| errors.push(error);
     let fingerprint = if fingerprint_needed {
         fingerprint_process(&input_path, limit)
             .await
@@ -415,10 +442,14 @@ async fn probe_media(
         .map_err(&mut kept)
         .ok();
     drop(input);
-    let error = (!errors.is_empty()).then(|| errors.join("; "));
+    let error = errors.into_iter().reduce(|all, error| Failure {
+        message: format!("{}; {}", all.message, error.message),
+        retry: all.retry || error.retry,
+    });
     Probe {
         fingerprint,
-        visual: blackframes.zip(chapters),
+        blackframes,
+        chapters,
         error,
     }
 }
@@ -456,7 +487,7 @@ async fn evidence(
     let needs_visual = visual.is_none();
     let mut error = None;
     if needs_fingerprint || needs_visual {
-        // A failed probe is not cached, because the disk or FFmpeg may be fine in the next pass.
+        // A failed probe is not cached, so it runs again whenever the group is decided again.
         let probe = probe_media(app, &media, settings, needs_fingerprint).await;
         error = probe.error;
         if let Some(new_fingerprint) = probe.fingerprint {
@@ -484,31 +515,37 @@ async fn evidence(
             }
             fingerprint = Some(new_fingerprint);
         }
-        if needs_visual && let Some((blackframes, chapters)) = probe.visual {
-            if let (Ok(black_json), Ok(chapter_json)) = (
-                serde_json::to_string(&blackframes),
-                serde_json::to_string(&chapters),
-            ) && let Err(database) = sqlx::query(
-                "INSERT OR REPLACE INTO intro_skipper_evidence
+        if needs_visual {
+            if let (Some(blackframes), Some(chapters)) = (&probe.blackframes, &probe.chapters)
+                && let (Ok(black_json), Ok(chapter_json)) = (
+                    serde_json::to_string(blackframes),
+                    serde_json::to_string(chapters),
+                )
+                && let Err(database) = sqlx::query(
+                    "INSERT OR REPLACE INTO intro_skipper_evidence
                  (item_id,size,mtime_ns,duration_ticks,settings_hash,blackframes,chapters)
                  VALUES(?,?,?,?,?,?,?)",
-            )
-            .bind(&media.id)
-            .bind(media.size)
-            .bind(media.mtime_ns)
-            .bind(media.duration_ticks)
-            .bind(hash)
-            .bind(black_json)
-            .bind(chapter_json)
-            .execute(&app.db)
-            .await
+                )
+                .bind(&media.id)
+                .bind(media.size)
+                .bind(media.mtime_ns)
+                .bind(media.duration_ticks)
+                .bind(hash)
+                .bind(black_json)
+                .bind(chapter_json)
+                .execute(&app.db)
+                .await
             {
                 eprintln!(
                     "Intro Skipper evidence cache write failed for {}: {database}",
                     media.path
                 );
             }
-            visual = Some((blackframes, chapters));
+            // What one probe found still counts when the other failed.
+            visual = Some((
+                probe.blackframes.unwrap_or_default(),
+                probe.chapters.unwrap_or_default(),
+            ));
         }
     }
     let (blackframes, chapters) = visual.unwrap_or_default();
@@ -628,8 +665,12 @@ async fn persist(
             .execute(&mut *tx)
             .await?;
         }
-        // A group with an unreadable file is decided again in the next pass.
-        if group.iter().any(|item| item.error.is_some()) {
+        // Without a signature the group is decided again in the next pass.
+        if group
+            .iter()
+            .flat_map(|item| &item.error)
+            .any(|error| error.retry)
+        {
             continue;
         }
         for item in group {
@@ -702,7 +743,7 @@ async fn analyze(app: &App) -> ApiResult<RunStats> {
         .count();
     for item in &evidence {
         if let Some(error) = &item.error {
-            eprintln!("Intro Skipper: {}: {error}", item.media.path);
+            eprintln!("Intro Skipper: {}: {}", item.media.path, error.message);
         }
     }
 

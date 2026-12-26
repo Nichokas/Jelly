@@ -341,4 +341,19 @@ pub fn run(directory: &Path) {
          UPDATE intro_skipper_evidence SET chapters={title} WHERE item_id='{changed}'"
     );
     assert_eq!(untouched(&update), 8);
+
+    // Without a picture there are no black frames to look for, and the chapters still count.
+    let metadata = directory.join("chapters.txt");
+    write(&metadata, chapters(100.0, 5.0, 80.0));
+    let mut command = ffmpeg();
+    command.args(["-f", "lavfi", "-i", "sine=duration=100", "-f", "ffmetadata", "-i"]).arg(&metadata);
+    command.args("-map 0:a -map_chapters 1 -c:a aac".split(' '));
+    crate::harness::run(command.arg(directory.join("media/Silent Screen (2020).mkv")));
+    untouched("");
+    let query = "SELECT count(*) FROM intro_skipper_segments
+        WHERE source='chapter' AND item_id IN (SELECT id FROM items WHERE path LIKE '%Silent Screen%')";
+    let found = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(found, 2);
+    // Reading that file again would fail again, so it waits for a change like the other files.
+    assert_eq!(untouched(""), 10);
 }
