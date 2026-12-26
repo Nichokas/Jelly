@@ -9,6 +9,8 @@ trial    stops one systemd or Docker instance, runs Jelly with its own state,
 restore  restarts an original left stopped by a trial that was killed.
 install  keeps Jelly running as a service in place of a packaged or Docker Jellyfin.
 update   replaces an installed Jelly, and puts the old one back if the new one does not stay up.
+         With --from it downloads the new one from GitHub.
+auto     runs that update every night, or stops doing it.
 wait     waits for a Docker Jellyfin to become healthy.
 report   prints the opt-in usage report as Markdown for a GitHub issue. Nothing is sent.
 bench    times a fixed workload on a throwaway database and prints it after the report.
@@ -36,8 +38,12 @@ import tempfile
 import threading
 import time
 import gzip
+import hashlib
 import http.client
-from contextlib import contextmanager
+import tarfile
+import urllib.error
+import urllib.request
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -810,7 +816,7 @@ def install(args):
     text = (source / 'systemd/jelly.service').read_text().replace('/srv/media', args.media)
     if any(media.is_relative_to(home) for home in ('/home', '/root', '/run/user')):
         text = text.replace('ProtectHome=yes', 'ProtectHome=read-only')
-    return enable(unit, text)
+    return enable(root, unit, text)
 
 
 def install_docker(args, root, source, unit):
@@ -831,7 +837,7 @@ def install_docker(args, root, source, unit):
     step('install', '-D', '-m', '755', jelly, root / 'opt/jelly/jelly')
     step('install', '-D', '-m', '755', source / 'jellyup', root / 'opt/jelly/jellyup')
     text = (source / 'systemd/jelly-docker.service').read_text()
-    return enable(unit, text.replace('@CONTAINER@', name).replace('@MEDIA@', original.media))
+    return enable(root, unit, text.replace('@CONTAINER@', name).replace('@MEDIA@', original.media))
 
 
 def need_binary(jelly):
@@ -839,11 +845,17 @@ def need_binary(jelly):
         sys.exit(f'jellyup: {jelly} is missing. Build it first: cargo build --release --locked')
 
 
+def ask_version(jelly, original):
+    """Run `jelly --version` where the service runs Jelly."""
+    if original:
+        return docker('run', '--rm', '--network', 'none', '--volume', f'{jelly}:/jelly:ro', '--entrypoint', '/jelly',
+                      original.image, '--version')
+    return run(['runuser', '-u', 'jelly', '--', str(jelly), '--version'])
+
+
 def need_to_run(jelly, original):
     """A binary built on a newer system than the image would only fail after the switch."""
-    probe = docker('run', '--rm', '--network', 'none', '--volume', f'{jelly}:/jelly:ro', '--entrypoint', '/jelly',
-                   original.image, '--version')
-    if probe.returncode:
+    if ask_version(jelly, original).returncode:
         sys.exit(f'jellyup: {jelly} does not run in the image of {original.name}. Remove it and run this again')
 
 
@@ -870,7 +882,7 @@ def add_account():
              '--user-group', 'jelly')
 
 
-def enable(unit, text):
+def enable(root, unit, text):
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(text)
     unit.chmod(0o644)
@@ -878,61 +890,273 @@ def enable(unit, text):
     step('systemctl', 'enable', '--now', '--no-block', 'jelly')
     print('Jelly is taking over from Jellyfin. Follow it with: journalctl -fu jelly')
     print('Go back to Jellyfin with: systemctl disable --now jelly')
-    return 0
+    return schedule(root, 'releases')
 
 
 def update(args):
-    """Replace the installed files with this source tree's. Checks everything before it stops Jelly."""
+    """Replace the installed files with this source tree's, or with published ones."""
     root, script = args.root, Path(__file__).resolve()
     if root == Path('/') and os.geteuid() != 0:
         sys.exit('jellyup: run update as root, for example with sudo')
     unit, folder = root / 'etc/systemd/system/jelly.service', root / 'opt/jelly'
     if not unit.is_file():
         sys.exit(f'jellyup: {unit} is missing. Use jellyup install first')
-    if script == (folder / 'jellyup').resolve():
-        sys.exit('jellyup: this is the installed copy. Run scripts/jellyup update from the new source tree')
-    text, jelly = unit.read_text(), args.jelly.resolve()
-    in_container = '--in-container' in text
-    if in_container:
+    if not args.channel and script == (folder / 'jellyup').resolve():
+        sys.exit('jellyup: this is the installed copy. Run update --from releases, '
+                 'or scripts/jellyup update from the new source tree')
+    text, original = unit.read_text(), None
+    if '--in-container' in text:
         name = re.search(r'--instance docker:(\S+)', text)
         if not name:
             sys.exit(f'jellyup: {unit} does not name the Jellyfin container')
-        if not jelly.is_file():
-            jelly = build(script.parent.parent)
-        need_to_run(jelly, Original(name[1], '/'))
+        original = Original(name[1], '/')
+    with locked_state(folder):
+        if not args.channel:
+            jelly = args.jelly.resolve()
+            if original and not jelly.is_file():
+                jelly = build(script.parent.parent)
+            return replace(args, original, jelly, script)
+        # Beside the installed files, because /tmp is often in memory. A killed update may have left one.
+        downloads = folder / 'download'
+        shutil.rmtree(downloads, ignore_errors=True)
+        downloads.mkdir(mode=0o700)
+        try:
+            digest = download(args, original, downloads)
+            return replace(args, original, downloads / 'jelly', downloads / 'jellyup', digest) if digest else 0
+        finally:
+            shutil.rmtree(downloads, ignore_errors=True)
+
+
+def replace(args, original, jelly, script, digest=None):
+    """Checks everything before it stops Jelly. `digest` names the archive that the files came from."""
+    folder, state = args.root / 'opt/jelly', args.root / 'var/lib/jelly'
+    if original:
+        need_to_run(jelly, original)
     else:
         need_binary(jelly)
-    with locked_state(folder):
-        sources = {folder / 'jelly': jelly, folder / 'jellyup': script}
-        stopped = run(['systemctl', 'is-active', 'jelly']).stdout.strip() in ('inactive', 'failed')
-        start = ' It is stopped. Start it with: systemctl start jelly' if stopped else ''
-        state = root / 'var/lib/jelly'
-        # A killed update left what may be the only way back. It must not be replaced until this Jelly works.
-        if not stopped and (folder / 'jelly.previous').exists():
-            if not took_over(state):
-                sys.exit(f'jellyup: the installed Jelly did not stay up. Check: journalctl -u jelly\n'
-                         f'The old files are in {folder}/*.previous and the old database in {state}/before-update')
-            discard(state)
-            tidy(sources, 'new', 'previous')
-        if all(filecmp.cmp(source, file, shallow=False) for file, source in sources.items()):
-            print(f'Jelly is already up to date.{start}')
-            return 0
-        try:
-            for file, source in sources.items():
-                step('install', '-m', '755', source, f'{file}.new')
-            if not in_container:
-                tried = run(['runuser', '-u', 'jelly', '--', f'{folder}/jelly.new', '--version'])
-                if tried.returncode:
-                    sys.exit(f'jellyup: {jelly} does not run here: {tried.stderr.strip()}\nNothing has changed')
-        except BaseException:
-            tidy(sources, 'new')  # An earlier update that was killed may have left the only way back.
-            raise
-        if not stopped:
-            return switch(list(sources), state)
-        for file in sources:
-            os.replace(f'{file}.new', file)
-        print(f'Jelly is updated.{start}')
+    sources = {folder / 'jelly': jelly, folder / 'jellyup': script}
+    stopped = run(['systemctl', 'is-active', 'jelly']).stdout.strip() in ('inactive', 'failed')
+    start = ' It is stopped. Start it with: systemctl start jelly' if stopped else ''
+    # A killed update left what may be the only way back. It must not be replaced until this Jelly works.
+    if not stopped and (folder / 'jelly.previous').exists():
+        if not took_over(state):
+            sys.exit(f'jellyup: the installed Jelly did not stay up. Check: journalctl -u jelly\n'
+                     f'The old files are in {folder}/*.previous and the old database in {state}/before-update')
+        discard(state)
+        tidy(sources, 'new', 'previous')
+    if all(filecmp.cmp(source, file, shallow=False) for file, source in sources.items()):
+        print(f'Jelly is already up to date.{start}')
         return 0
+    try:
+        for file, source in sources.items():
+            step('install', '-m', '755', source, f'{file}.new')
+        if not original:
+            tried = ask_version(folder / 'jelly.new', None)
+            if tried.returncode:
+                sys.exit(f'jellyup: {jelly} does not run here: {tried.stderr.strip()}\nNothing has changed')
+        # Last, because the steps above can take a while on a slow disk.
+        if args.unless_in_use and not stopped:
+            # After a boot, Jelly may still be taking over.
+            if not took_over(state):
+                sys.exit('jellyup: Jelly is not serving, so it was not updated. Check: journalctl -u jelly')
+            if in_use(state):
+                tidy(sources, 'new')
+                print('Someone is using Jelly, so it was not updated.')
+                return 0
+    except BaseException:
+        tidy(sources, 'new')  # An earlier update that was killed may have left the only way back.
+        raise
+    if not stopped:
+        return switch(list(sources), state, digest)
+    for file in sources:
+        os.replace(f'{file}.new', file)
+    print(f'Jelly is updated.{start}')
+    return 0
+
+
+# Every request of a signed-in app counts, at most a minute late. A player reports its position every few seconds.
+# API keys do not count, because the programs that hold them may ask all day.
+# The SQLite of Ubuntu 22.04 has no unixepoch() and cannot parse an index of Jelly's. The pragma makes it skip that
+# index, and the database stays read-only.
+ACTIVE = '''
+import sqlite3, sys
+database = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True, timeout=30)
+database.execute('PRAGMA writable_schema=ON')
+print(database.execute("""SELECT EXISTS(SELECT 1 FROM sessions WHERE last_activity > strftime('%s', 'now') - 300
+    AND id NOT IN (SELECT session_id FROM app_keys))""").fetchone()[0])
+'''
+
+
+def in_use(state):
+    asked = run(['runuser', '-u', 'jelly', '--', 'python3', '-I', '-c', ACTIVE, str(state / 'jelly.db')])
+    if asked.returncode:
+        sys.exit(f'jellyup: could not tell whether someone is using Jelly: {asked.stderr.strip()}')
+    return asked.stdout.strip() != '0'
+
+
+# Published builds.
+
+RELEASES = 'https://api.github.com/repos/Nichokas/Jelly/releases'
+MIB = 1 << 20
+
+
+class SecureRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, target):
+        if request.full_url.startswith('https://') and not target.startswith('https://'):
+            raise urllib.error.URLError(f'refused a redirect to {target}')
+        return super().redirect_request(request, response, code, message, headers, target)
+
+
+def fetch(args, url, file, limit):
+    """Stream a file to disk and return its SHA-256."""
+    if args.root == Path('/') and not url.startswith('https://'):
+        sys.exit(f'jellyup: refused to download from {url}')
+    digest, size, deadline = hashlib.sha256(), 0, time.monotonic() + 900
+    request = urllib.request.Request(url, headers={'User-Agent': 'jellyup'})
+    try:
+        with urllib.request.build_opener(SecureRedirects).open(request, timeout=30) as response, open(file, 'wb') as out:
+            while block := response.read1(MIB // 4):  # Returns what has arrived, so a slow server meets the deadline.
+                size += len(block)
+                if size > limit or time.monotonic() > deadline:
+                    sys.exit(f'jellyup: {url} is too big or too slow')
+                digest.update(block)
+                out.write(block)
+    except (OSError, http.client.HTTPException) as error:
+        sys.exit(f'jellyup: could not download {url}: {error}')
+    return digest.hexdigest()
+
+
+def version_key(text):
+    """Orders versions as SemVer does, or None for another tag. A final version comes after its prereleases."""
+    parts = re.fullmatch(r'v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?', text)
+    if not parts:
+        return None
+    pre = [(0, int(p), '') if p.isdigit() else (1, 0, p) for p in parts[4].split('.')] if parts[4] else []
+    return [int(n) for n in parts.groups()[:3]], not pre, pre
+
+
+def architecture():
+    if platform.machine() == 'aarch64':
+        return 'aarch64'
+    if platform.machine() != 'x86_64':
+        sys.exit(f'jellyup: there are no builds for {platform.machine()}. Update from a source tree')
+    flags = re.search(r'^flags\s*:(.*)$', Path('/proc/cpuinfo').read_text(), re.MULTILINE)
+    return 'x86_64-v2' if flags and X86_LEVELS[0][1] <= set(flags[1].split()) else 'x86_64'
+
+
+def download(args, original, folder):
+    """Put `jelly` and `jellyup` of the channel in this folder. Returns the archive's SHA-256, or None."""
+    listing = folder / 'releases.json'
+    try:
+        if args.channel == 'nightly':
+            fetch(args, f'{args.github}/tags/nightly', listing, 4 * MIB)
+            release = json.loads(listing.read_text())
+        else:
+            fetch(args, f'{args.github}?per_page=30', listing, 4 * MIB)
+            found = [r for r in json.loads(listing.read_text()) if not r['draft'] and version_key(r['tag_name'])]
+            if not found:
+                sys.exit('jellyup: there is no release yet')
+            release = max(found, key=lambda r: version_key(r['tag_name']))
+            version = release['tag_name'].removeprefix('v')
+            installed = ask_version(args.root / 'opt/jelly/jelly', original).stdout.strip()
+            # A Jelly too old to know its version is older than every release.
+            if version_key(installed) and version_key(installed) >= version_key(version):
+                print(f'Jelly {installed} is installed and the newest release is {version}. Nothing to do.')
+                return None
+        # Name, address and checksum come in one answer, so they always belong together. Nightly keeps the build before.
+        ending = f'-linux-{architecture()}.tar.gz'
+        asset = max((a for a in release['assets'] if a['name'].endswith(ending) and a['state'] == 'uploaded'),
+                    key=lambda a: a['created_at'])
+        name, digest = asset['name'], asset['digest'].removeprefix('sha256:')
+        rejected = args.root / 'opt/jelly/rejected'
+        if rejected.exists() and rejected.read_text().strip() == digest:
+            print(f'{name} did not stay up before, so it is skipped. To try it again, remove {rejected}')
+            return None
+        if fetch(args, asset['browser_download_url'], folder / 'archive', 200 * MIB) != digest:
+            sys.exit(f'jellyup: {name} does not match its checksum. Nothing has changed')
+        unpack(folder / 'archive', folder)
+    except (ValueError, KeyError, TypeError, AttributeError, tarfile.TarError) as error:
+        sys.exit(f'jellyup: the download is not usable ({type(error).__name__}: {error}). Nothing has changed')
+    if not (folder / 'jellyup').is_file():
+        sys.exit(f'jellyup: {name} has no jellyup, so it cannot replace an installed Jelly. Nothing has changed')
+    return digest
+
+
+def unpack(archive, folder):
+    """Writes only the two files, under names of its own, so the archive cannot choose a path."""
+    with tarfile.open(archive, 'r:gz') as contents:
+        for member in contents:
+            name = Path(member.name).name
+            if name in ('jelly', 'jellyup') and member.isreg() and member.size <= 500 * MIB:
+                with contents.extractfile(member) as source, open(folder / name, 'wb') as out:
+                    shutil.copyfileobj(source, out)
+                (folder / name).chmod(0o755)
+
+
+# In this file, because the installed copy has no scripts/systemd beside it.
+
+UPDATE_SERVICE = '''# Written by jellyup auto, which also names the channel. Change it with jellyup auto.
+[Unit]
+Description=Update Jelly from {channel}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/jelly/jellyup update --from {channel} --unless-in-use
+# Copying the database and going back to the old version can take long on a slow disk.
+TimeoutStartSec=infinity
+TimeoutStopSec=15min
+KillMode=mixed
+'''
+
+# Without Persistent, a machine that was off at night does not restart Jelly during the day.
+UPDATE_TIMER = '''# Written by jellyup auto. Stop it with: /opt/jelly/jellyup auto off
+[Unit]
+Description=Update Jelly at night
+
+[Timer]
+OnCalendar=*-*-* 02:00
+RandomizedDelaySec=3h
+
+[Install]
+WantedBy=timers.target
+'''
+
+
+def auto(args):
+    if args.root == Path('/') and os.geteuid() != 0:
+        sys.exit('jellyup: run auto as root, for example with sudo')
+    if args.channel != 'off':
+        if not (args.root / 'etc/systemd/system/jelly.service').is_file():
+            sys.exit('jellyup: Jelly is not installed as a service. Use jellyup install first')
+        if run([str(args.root / 'opt/jelly/jellyup'), 'auto', '--help']).returncode:
+            sys.exit('jellyup: the installed jellyup cannot update itself yet. Run scripts/jellyup update first')
+    return schedule(args.root, args.channel)
+
+
+def schedule(root, channel):
+    """Turn the nightly update on for a channel, or off. Safe to repeat."""
+    units = root / 'etc/systemd/system'
+    service, timer = units / 'jelly-update.service', units / 'jelly-update.timer'
+    if channel == 'off':
+        if timer.exists():
+            step('systemctl', 'disable', '--now', timer.name)
+            # An update that is halfway goes back to the old Jelly first, which can take minutes.
+            subprocess.run(['systemctl', 'stop', service.name])
+        for unit in (timer, service):
+            unit.unlink(missing_ok=True)
+        step('systemctl', 'daemon-reload')
+        print('Jelly no longer updates itself.')
+        return 0
+    for unit, text in ((service, UPDATE_SERVICE.format(channel=channel)), (timer, UPDATE_TIMER)):
+        unit.write_text(text)
+        unit.chmod(0o644)
+    step('systemctl', 'daemon-reload')
+    step('systemctl', 'enable', '--now', timer.name)
+    print(f'Jelly asks GitHub for updates from {channel} every night and installs them unless someone is using Jelly.\n'
+          'Stop that with: sudo /opt/jelly/jellyup auto off')
+    return 0
 
 
 # The jelly account owns the state folder, so root must not follow links in it. $1 is that folder.
@@ -955,7 +1179,11 @@ def as_jelly(script, state):
     finish('runuser', '-u', 'jelly', '--', 'sh', '-ec', script, 'sh', str(state))
 
 
-def switch(files, state):
+class NotServing(RuntimeError):
+    pass
+
+
+def switch(files, state, digest=None):
     """Restart Jelly with the staged files. After any failure, bring back the old files and database."""
     for file in files:
         Path(f'{file}.previous').unlink(missing_ok=True)
@@ -974,7 +1202,7 @@ def switch(files, state):
             os.replace(f'{file}.new', file)
         finish('systemctl', 'start', 'jelly')
         if not took_over(state):
-            raise RuntimeError('the new Jelly did not stay up')
+            raise NotServing('the new Jelly did not stay up')
     except Exception as error:  # Bring the old one back, whatever went wrong.
         failure = error
     finally:
@@ -996,6 +1224,11 @@ def switch(files, state):
                 back = 'it did not stay up'
         except Exception as error:
             back = str(error)
+        if digest and isinstance(failure, NotServing) and not back:
+            # Otherwise one bad build would interrupt this server every night. If the old one fails too, as during
+            # a shutdown, the build may be fine.
+            with suppress(OSError):
+                files[0].with_name('rejected').write_text(digest + '\n')
     if back:
         # Whatever is left in .previous and before-update is the only way back, so it stays.
         sys.exit(f'jellyup: the update failed ({failure}), and so did the return to the old Jelly ({back}). '
@@ -1833,10 +2066,20 @@ def main():
     install_command.add_argument('--container', help='replace this Docker container instead of a packaged Jellyfin')
     install_command.add_argument('--yes-replace-jellyfin', action='store_true', required=True,
                                  help='confirm that Jelly may take over from Jellyfin')
-    update_command = commands.add_parser('update', help='replace an installed Jelly with the one from this source tree')
-    for command in (install_command, update_command):
+    update_command = commands.add_parser('update', help='replace an installed Jelly with the one from this source tree, '
+                                         'or from GitHub')
+    update_source = update_command.add_mutually_exclusive_group()
+    update_source.add_argument('--from', dest='channel', choices=('releases', 'nightly'),
+                               help='download the newest release, or the newest commit that passed every check')
+    update_command.add_argument('--unless-in-use', action='store_true',
+                                help='do nothing if an app used Jelly in the last five minutes')
+    update_command.add_argument('--github', default=RELEASES, help=argparse.SUPPRESS)
+    auto_command = commands.add_parser('auto', help='update an installed Jelly every night, or stop doing it')
+    auto_command.add_argument('channel', choices=('releases', 'nightly', 'off'))
+    for command in (install_command, update_source):
         command.add_argument('--jelly', type=Path, help='path to the Jelly executable',
                              default=Path(__file__).resolve().parent.parent / 'target/release/jelly')
+    for command in (install_command, update_command, auto_command):
         command.add_argument('--root', type=Path, default=Path('/'), help=argparse.SUPPRESS)
     report_command = commands.add_parser('report', help='print the usage report for a GitHub issue (read-only)')
     bench_command = commands.add_parser('bench', help='time a fixed workload and print it with the report (read-only)')
@@ -1860,6 +2103,8 @@ def main():
         return install(args)
     if args.command == 'update':
         return update(args)
+    if args.command == 'auto':
+        return auto(args)
     if args.command == 'report':
         return report(args)
     if args.command == 'bench':

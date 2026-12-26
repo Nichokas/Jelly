@@ -30,9 +30,10 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           ACTION: ${{ github.event.action }}
         run: |
-          # Admins are exempt; a failed lookup counts as not exempt, which only applies the limit.
+          # The owner and maintainers are exempt: in a personal repository, the collaborators the
+          # owner invites have write. A failed lookup counts as not exempt, which only applies the limit.
           role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || true)
-          if [ "$role" = admin ]; then
+          if [ "$role" = admin ] || [ "$role" = write ]; then
             exit 0
           fi
           numbers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \

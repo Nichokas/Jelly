@@ -23,20 +23,49 @@ In our tests, Jelly searched titles **14× faster** (P95, eight clients) and use
 
 Orange is Jelly. Hatched bars are Jellyfin. [Search tests · 24 titles](benchmarks/clients.md) · [Restart, memory and CPU · 44 movies, ¼ core](benchmarks/README.md)
 
-## Try Jelly alongside Jellyfin
+## Set up
 
-Keep Jellyfin running. Jelly copies accounts, history and metadata into its own database and reads the same files at the same paths.
+You need Linux with Python 3.9+ and a running Jellyfin 12.4. Jelly copies its accounts, history and metadata into its own database. First, get Jelly:
 
-Run from the repository root on Linux with Python 3.9+ and Docker. Replace `jellyfin` with your container name.
+```bash
+git clone https://github.com/Nichokas/Jelly && cd Jelly && mkdir -p target/release
+curl -fL "https://github.com/Nichokas/Jelly/releases/download/v0.1.0-alpha.2/jelly-0.1.0-alpha.2-linux-$(uname -m).tar.gz" |
+	tar -xz -C target/release --strip-components=1
+```
+
+### Next to Jellyfin
+
+Jellyfin keeps running. Open `http://127.0.0.1:8097` and sign in with your usual account.
+
+**Docker.** Replace `jellyfin` with your container's name. Stop Jelly with `docker rm --force jelly`.
 
 ```bash
 docker pull ghcr.io/nichokas/jelly:alpha
 scripts/jellyup beside --docker --container jellyfin --state ~/jelly-beside
 ```
 
-Open `http://127.0.0.1:8097` in a browser, or add it to your Jellyfin client, and sign in. Jelly keeps running after you close the terminal. To stop it, run `docker rm --force jelly`.
+**Bare metal.** Stop Jelly with Ctrl-C.
 
-[Native setup and import limits](docs/jellyup.md#run-jelly-beside-jellyfin) · [Fresh install](docs/guide.md) · [Compatibility](PORTING.md) · [Test results](findings/params.md) · [Contributing](CONTRIBUTING.md) · [Testing](docs/testing.md)
+```bash
+export JFRS_MEDIA=/path/to/media JFRS_WEB=/usr/share/jellyfin/web PATH=/usr/lib/jellyfin-ffmpeg:$PATH
+scripts/jellyup beside --jelly target/release/jelly --state ~/jelly-beside \
+	--import-from /var/lib/jellyfin /etc/jellyfin
+```
+
+### In place of Jellyfin
+
+Jelly takes over Jellyfin's address and starts at boot. If Jelly fails, Jellyfin comes back by itself. You need systemd.
+
+```bash
+# Docker
+sudo scripts/jellyup install --container jellyfin --yes-replace-jellyfin
+# Bare metal
+sudo scripts/jellyup install --media /path/to/media --yes-replace-jellyfin
+```
+
+Go back to Jellyfin with `sudo systemctl disable --now jelly`.
+
+[All options and limits](docs/jellyup.md) · [Fresh install](docs/guide.md) · [Compatibility](PORTING.md) · [Test results](findings/params.md) · [Contributing](CONTRIBUTING.md) · [Testing](docs/testing.md)
 
 ## Credits
 

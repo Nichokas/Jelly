@@ -282,25 +282,29 @@ pub fn run(directory: &Path) {
             == 8
     });
 
-    // Disabling hides the plugin task; uninstalling removes both surfaces. Reinstalling is the
+    // Disabling or uninstalling hides the plugin's tasks and its segments. Reinstalling is the
     // catalog path a dashboard user follows.
     let listed = |id: &str| client.get("/ScheduledTasks").iter().any(|task| task["Id"] == id);
     client.call("POST", format!("{base}/{VERSION}/Disable"), 204);
     assert_eq!(installed(&client).unwrap()["Status"], "Disabled");
     assert!(!listed(TASK) && !listed(CACHE_TASK));
+    assert_eq!(client.get(&hidden)["TotalRecordCount"], 0);
     client.call("POST", format!("{base}/{VERSION}/Enable"), 204);
     assert!(listed(TASK) && listed(CACHE_TASK));
+    assert_eq!(client.get(&hidden)["TotalRecordCount"], 2);
     client.call("DELETE", &base, 204);
     assert_eq!(installed(&client), None);
     assert!(!listed(TASK) && !listed(CACHE_TASK));
+    assert_eq!(client.get(&hidden)["TotalRecordCount"], 0);
     server.stop();
 
-    // Results remain visible from SQLite after a restart, before any manual task invocation.
+    // Results stay in SQLite, so a reinstall after a restart shows them without a new analysis.
     let server = launch.start();
     let client = server.login("viewer", &password);
     assert_eq!(installed(&client), None);
-    assert_eq!(client.get(&hidden)["TotalRecordCount"], 2);
+    assert_eq!(client.get(&hidden)["TotalRecordCount"], 0);
     client.call("POST", format!("/Packages/Installed/Intro%20Skipper?assemblyGuid={ID}"), 204);
+    assert_eq!(client.get(&hidden)["TotalRecordCount"], 2);
     server.stop();
 
     // Marks the stored rows, runs one pass and counts the rows that it left alone.
