@@ -332,16 +332,27 @@ pub fn run(directory: &Path) {
     std::fs::set_permissions(&expected[1].file, PermissionsExt::from_mode(0o000)).unwrap();
     // Its segments stay, and the other episodes get new ones.
     assert_eq!(untouched(&forget), 2);
-    let query = "SELECT count(*) FROM intro_skipper_segments";
-    let stored = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap();
-    assert_eq!(stored, 8);
+    let stored = || {
+        let query = "SELECT count(*) FROM intro_skipper_segments";
+        database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(stored(), 8);
     assert_eq!(cached(), 0);
     // The signature goes with the segments that it was for, or those settings would skip the season.
     let query = "SELECT count(*) FROM intro_skipper_decided";
     let signed = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap();
     assert_eq!(signed, 0);
+    // Turning intros off removes all of them at once, and that file keeps its credits.
+    let scan_intros = |on: bool| {
+        format!(
+            "UPDATE settings SET value=json_set(value, '$.ScanIntroduction', json('{on}'))
+             WHERE key='dashboard:{ID}:config'"
+        )
+    };
+    assert_eq!(untouched(&scan_intros(false)), 1);
+    assert_eq!(stored(), 4);
     std::fs::set_permissions(&expected[1].file, permissions).unwrap();
-    assert_eq!(untouched(""), 0);
+    assert_eq!(untouched(&scan_intros(true)), 0);
     assert_eq!(cached(), 2);
     // This chapter title does not fit in the plugin's memory. The season keeps its earlier segments.
     let title = "json_array(json_object('start', 1, 'end', 2, 'title', printf('%.*c', 70000000, 'a')))";

@@ -636,6 +636,7 @@ async fn persist(
     app: &App,
     decided: &[(Vec<Evidence>, Vec<Segment>)],
     signatures: &HashMap<String, String>,
+    settings: &AnalysisSettings,
     hash: &str,
 ) -> ApiResult<()> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -651,11 +652,17 @@ async fn persist(
                 .bind(&item.media.id)
                 .execute(&mut *tx)
                 .await?;
-            if !retry {
-                sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=?")
-                    .bind(&item.media.id)
-                    .execute(&mut *tx)
-                    .await?;
+            for (kind, wanted) in [
+                (Kind::Intro, settings.scan_introduction),
+                (Kind::Outro, settings.scan_credits),
+            ] {
+                if !(retry && wanted) {
+                    sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=?")
+                        .bind(&item.media.id)
+                        .bind(kind)
+                        .execute(&mut *tx)
+                        .await?;
+                }
             }
         }
         if retry {
@@ -793,7 +800,7 @@ async fn analyze(app: &App) -> ApiResult<RunStats> {
         }
     }
     if settings.update_media_segments {
-        persist(app, &decided, &signatures, &hash).await?;
+        persist(app, &decided, &signatures, &settings, &hash).await?;
     }
     Ok(stats)
 }
