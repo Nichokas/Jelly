@@ -108,7 +108,8 @@ pub fn run(directory: &Path) {
     let server = managed.clone().set("JFRS_PLUGIN_AUTO_UPDATE", dashed(&key)).start();
     let client = server.login("viewer", &password);
     let update = || client.run_task(UPDATE_TASK, secs(5));
-    assert_eq!(version(&client), "1.10");
+    // The task also runs at startup, in the background.
+    wait_for(secs(10), "the update at startup", || (version(&client) == "1.10").then_some(()));
     client.call("POST", &install_old, 204);
     client.post("/Repositories", [&disabled], 204);
     update();
