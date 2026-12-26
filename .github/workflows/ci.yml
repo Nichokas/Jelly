@@ -319,9 +319,10 @@ jobs:
             exit
           fi
           # Someone can rerun the CI of an old commit, which must not take servers back to it.
-          if [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/nightly...$GITHUB_SHA" --jq .status)" = behind ]; then
-            exit
-          fi
+          case $(gh api "repos/$GITHUB_REPOSITORY/compare/nightly...$GITHUB_SHA" --jq .status) in
+            ahead | identical) ;;
+            *) echo "nightly is not an ancestor of this commit, so it stays"; exit ;;
+          esac
           gh release upload nightly --clobber release/*
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
           gh release edit nightly --notes "$notes"

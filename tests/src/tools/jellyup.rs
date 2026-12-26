@@ -1306,7 +1306,7 @@ fn channels(installed: &Installed) {
         rig.logged(["daemon-reload", "enable --now jelly-update.timer"]);
     }
     auto("off");
-    rig.logged(["disable --now jelly-update.timer", "daemon-reload"]);
+    rig.logged(["disable --now jelly-update.timer", "systemctl stop jelly-update.service", "daemon-reload"]);
     assert!(!service.exists() && !timer.exists());
     auto("off");
     rig.logged(["daemon-reload"]);

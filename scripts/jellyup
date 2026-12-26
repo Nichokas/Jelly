@@ -947,9 +947,13 @@ def replace(args, original, jelly, script, digest=None):
     if all(filecmp.cmp(source, file, shallow=False) for file, source in sources.items()):
         print(f'Jelly is already up to date.{start}')
         return 0
-    if args.unless_in_use and not stopped and in_use(state):
-        print('Someone is using Jelly, so it was not updated.')
-        return 0
+    if args.unless_in_use and not stopped:
+        # After a boot, Jelly may still be taking over.
+        if not took_over(state):
+            sys.exit('jellyup: Jelly is not serving, so it was not updated. Check: journalctl -u jelly')
+        if in_use(state):
+            print('Someone is using Jelly, so it was not updated.')
+            return 0
     try:
         for file, source in sources.items():
             step('install', '-m', '755', source, f'{file}.new')
@@ -1009,7 +1013,7 @@ def fetch(args, url, file, limit):
     request = urllib.request.Request(url, headers={'User-Agent': 'jellyup'})
     try:
         with urllib.request.build_opener(SecureRedirects).open(request, timeout=30) as response, open(file, 'wb') as out:
-            while block := response.read(MIB // 4):
+            while block := response.read1(MIB // 4):  # Returns what has arrived, so a slow server meets the deadline.
                 size += len(block)
                 if size > limit or time.monotonic() > deadline:
                     sys.exit(f'jellyup: {url} is too big or too slow')
@@ -1135,6 +1139,8 @@ def schedule(root, channel):
     if channel == 'off':
         if timer.exists():
             step('systemctl', 'disable', '--now', timer.name)
+            # An update that is halfway goes back to the old Jelly first, which can take minutes.
+            subprocess.run(['systemctl', 'stop', service.name])
         for unit in (timer, service):
             unit.unlink(missing_ok=True)
         step('systemctl', 'daemon-reload')
