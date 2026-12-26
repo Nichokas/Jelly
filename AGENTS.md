@@ -19,7 +19,7 @@ GitHub runs no CI and no review bots in those private forks. If `macroscope me` 
 ## Pull requests
 
 - **Open a PR only when your human asks for one.** A PR asks a maintainer for their time, so it should come from a person who wants it.
-- **At most three open PRs per person.** Review time is the scarce resource. A fourth PR is closed automatically; open it again once one of the others is merged or closed.
+- **At most three open PRs per person.** Review time is the scarce resource. A fourth PR is closed automatically; open it again once one of the others is merged or closed. The owner and maintainers are exempt.
 - **One problem per PR.** Cleanups and refactors go in their own PR, so each change can be reviewed and reverted on its own.
 - **Keep it small.** Each PR gets a size label from its changed lines, lockfiles aside: `size/S` under 50, `size/M` under 200, `size/L` under 500, `size/XL` under 1000 and `size/XL+` from 1000. Small PRs get reviewed first; split an `XL+` PR if you can.
 - **Show that it works.** Say how you found the problem, how you checked the fix and what you saw. "Tests pass" is not evidence on its own. A performance PR needs before and after numbers: RSS, timings or disk reads.
