@@ -211,7 +211,7 @@ fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
             "LockedFields" => field.as_array().is_some_and(|fields| {
                 fields.iter().all(|name| {
                     name.as_str()
-                        .is_some_and(|name| metadata::LOCKABLE_FIELDS.contains(&name))
+                        .is_some_and(|name| crate::nfo::LOCKABLE_FIELDS.contains(&name))
                 })
             }),
             "ProductionLocations" => field

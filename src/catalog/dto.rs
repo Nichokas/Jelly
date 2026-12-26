@@ -94,6 +94,12 @@ fn unset(key: &str) -> Option<Value> {
     })
 }
 
+pub(super) fn contains(values: &str, value: &str) -> bool {
+    values
+        .split(',')
+        .any(|part| part.trim().eq_ignore_ascii_case(value))
+}
+
 /// Leaves exactly the optional keys that `fields` asks for, `*` being all of them.
 pub(crate) fn project(item: &mut Value, fields: &str) {
     let id = item["Id"].clone();
@@ -104,11 +110,11 @@ pub(crate) fn project(item: &mut Value, fields: &str) {
         return;
     };
     let ratio = "PrimaryImageAspectRatio";
-    if !borrowed && fields != "*" && !super::contains(fields, ratio) {
+    if !borrowed && fields != "*" && !contains(fields, ratio) {
         keys.remove(ratio);
     }
     for (key, field) in GATES {
-        if fields != "*" && !super::contains(fields, field) {
+        if fields != "*" && !contains(fields, field) {
             keys.remove(key);
         } else if keys.get(key).is_none_or(Value::is_null) {
             if let Some(value) = unset(key) {
