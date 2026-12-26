@@ -67,6 +67,7 @@ fn fake_control(tool: &str, path: &Path, mut arguments: Vec<String>) -> bool {
                 println!("{name} loaded {} {detail} Jellyfin Media Server", status.str());
             }
         }
+        "ps" if arguments.iter().any(|arg| arg == "--quiet") => {}
         "ps" => {
             for (name, status) in state[tool].obj() {
                 let row = json!({"Names": name, "Image": "jellyfin/jellyfin", "State": status,
@@ -78,7 +79,23 @@ fn fake_control(tool: &str, path: &Path, mut arguments: Vec<String>) -> bool {
         "inspect" if arguments[2] == "{{.HostConfig.AutoRemove}}" => {
             println!("{}", std::env::var("FAKE_AUTO_REMOVE").unwrap_or("false".into()));
         }
+        "inspect" if arguments[2] == "container" => {
+            if !is_up {
+                return false;
+            }
+            let env = ["JELLYFIN_DATA_DIR=/data", "JELLYFIN_CONFIG_DIR=/config", "JELLYFIN_WEB_DIR=/web"];
+            let ports = json!({"8096/tcp": [{"HostIp": "127.0.0.1", "HostPort": variable("FAKE_PORT")}]});
+            let info = json!([{"Image": "jf-image", "Config": {"Env": env}, "Mounts": [],
+                "HostConfig": {"NetworkMode": "bridge", "PortBindings": ports},
+                "NetworkSettings": {"Networks": {"bridge": {}}}}]);
+            println!("{info}");
+        }
         "inspect" => println!("{is_up}"),
+        "run" => {
+            save(path, state, arguments.join(" "));
+            assert!(std::env::var_os("JFRS_PASSWORD").is_none());
+            return arguments.iter().any(|arg| arg == "import") || !fake_jelly(path, &[]);
+        }
         "daemon-reload" | "enable" => save(path, state, arguments.join(" ")),
         action @ ("start" | "stop") => {
             if !variable(&format!("FAKE_{}_FAILS", action.to_uppercase())).is_empty() {
@@ -272,8 +289,9 @@ pub fn main(_arguments: Vec<String>) -> ExitCode {
     interruptions(&rig);
     install(&rig);
     beside(&rig);
+    docker_beside(&rig);
     println!(
-        "ok: jellyup detect, timed trial, docker, import, failure kinds, Ctrl-C, killed trial, refusals, install, beside"
+        "ok: jellyup detect, timed trial, docker, import, failure kinds, Ctrl-C, killed trial, refusals, install, beside, wait"
     );
     ExitCode::SUCCESS
 }
@@ -425,24 +443,32 @@ fn interruptions(rig: &Rig) {
 }
 
 /// Jelly runs next to a Jellyfin that is never stopped, under its own server id.
-fn beside(rig: &Rig) {
-    let import = ["--import-from", "/data", "/config"];
-    let free = || format!("127.0.0.1:{}", free_port());
-    let state = rig.reset();
-    remove(&rig.seen);
-    let mut running = rig.beside(&state, &free(), &import, &[("JFRS_PASSWORD", "secret"), ("JFRS_NFO_SAVER", "1")]);
+fn check_beside(rig: &Rig, state: &Path, mut running: Process) {
     wait_until(secs(20), "Jelly to start", || {
-        assert!(running.running());
+        if !running.running() {
+            let mut error = String::new();
+            running.child.stderr.take().unwrap().read_to_string(&mut error).unwrap();
+            panic!("{error}");
+        }
         rig.seen.exists() && !read(&rig.seen).is_empty()
     });
     // jellyup says where Jelly answers once it is healthy.
     let mut lines = std::io::BufReader::new(running.child.stderr.take().unwrap()).lines();
     let line = lines.find(|line| line.as_ref().unwrap().contains("serves on"));
     assert!(line.is_some(), "jellyup never said that Jelly serves");
-    assert_eq!(load(&rig.seen), environment(&state, "1"));
+    assert_eq!(load(&rig.seen), environment(state, "1"));
     running.signal(libc::SIGINT);
     let status = running.wait(secs(30)).expect("jellyup stops");
     assert!(status.success(), "{:?}", lines.collect::<Vec<_>>());
+}
+
+fn beside(rig: &Rig) {
+    let import = ["--import-from", "/data", "/config"];
+    let free = || format!("127.0.0.1:{}", free_port());
+    let state = rig.reset();
+    remove(&rig.seen);
+    let running = rig.beside(&state, &free(), &import, &[("JFRS_PASSWORD", "secret"), ("JFRS_NFO_SAVER", "1")]);
+    check_beside(rig, &state, running);
     rig.logged(["import /data /config beside"]);
     assert_eq!(rig.status(), "active");
 
@@ -463,6 +489,68 @@ fn beside(rig: &Rig) {
     refused(&rig.reset(), &free(), &import, "import-breaks", "import failed");
     refused(&rig.reset(), &free(), &import, "crash", "before it was healthy");
     refused(&rig.reset(), &free(), &[], "ok", "--import-from");
+}
+
+fn docker_beside(rig: &Rig) {
+    rig.reset();
+    let original = Fake::serve(|_| Reply::new(200, "", "Healthy"));
+    let port = original.port.to_string();
+    let env = [("FAKE_PORT", port.as_str()), ("JFRS_PASSWORD", "private-password")];
+    let (code, _, error) = rig.run(&["wait", "--container", "jf"], &env);
+    assert_eq!(code, 0, "{error}");
+    assert_eq!(original.log()[0].path(), "/health");
+    let state = rig.reset();
+    let both = ["beside", "--docker", "--jelly", "j", "--state", state.to_str().unwrap(), "--container", "jf"];
+    assert_eq!(rig.run(&both, &env).0, 2);
+    rig.logged([]);
+
+    let data = mkdir(rig.root.join("data"));
+    let config = mkdir(rig.root.join("config"));
+    let media = rig.root.join("media");
+    let nested = data.join("jelly");
+    let invalid = [
+        "beside",
+        "--docker",
+        "--state",
+        nested.to_str().unwrap(),
+        "--import-from",
+        data.to_str().unwrap(),
+        config.to_str().unwrap(),
+    ];
+    let (code, _, error) = rig.run(&invalid, &env);
+    assert!(code != 0 && error.contains("separate") && !nested.exists(), "{error}");
+    rig.logged([]);
+
+    for container in [false, true] {
+        let state = rig.reset();
+        let bind = format!("127.0.0.1:{}", free_port());
+        let mut args = vec!["beside", "--docker", "--state", state.to_str().unwrap(), "--bind", &bind];
+        if container {
+            args.extend(["--container", "jf", "--media", "/movies"]);
+        } else {
+            args.extend(["--import-from", data.to_str().unwrap(), config.to_str().unwrap()]);
+        }
+        remove(&rig.seen);
+        check_beside(rig, &state, Process::spawn(&mut rig.jellyup(&args, &env)));
+        let services = load(&rig.services);
+        let [import, serve] = &services["log"].arr()[..] else { panic!("{services}") };
+        for call in [import.str(), serve.str()] {
+            assert!(!call.contains("JFRS_PASSWORD") && !call.contains("private-password"), "{call}");
+            assert!(call.contains("--env JFRS_IMPORT_OWN_ID") && call.contains("jelly:local"), "{call}");
+            assert!(call.contains(&format!("--volume {0}:{0} ", state.display())), "{call}");
+            if container {
+                assert!(call.contains("--volumes-from jf:ro") && call.contains("JFRS_MEDIA=/movies"), "{call}");
+            } else {
+                assert!(call.contains(&format!("--volume {0}:{0}:ro", media.display())), "{call}");
+                for folder in [&data, &config] {
+                    assert_eq!(call.contains(&format!("--volume {0}:{0}:ro", folder.display())), call == import.str());
+                }
+            }
+        }
+        assert!(import.str().contains("--network none") && import.str().contains("jelly:local import "));
+        assert!(serve.str().contains(&format!("--publish {bind}:8096/tcp")) && !serve.str().contains("--network"));
+        assert!(services["systemctl"][UNIT] == "active" && services["docker"]["jf"] == "running");
+    }
 }
 
 /// Installs into a fake root. Every refusal must leave it empty.

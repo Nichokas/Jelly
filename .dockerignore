@@ -1,0 +1,9 @@
+*
+!Cargo.toml
+!Cargo.lock
+!.cargo/config.toml
+!src/
+!tests/Cargo.toml
+!tests/src/main.rs
+!docs/routes.tsv
+!docs/enums.tsv
