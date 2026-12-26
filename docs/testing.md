@@ -22,7 +22,7 @@ npm install --no-save --no-package-lock --ignore-scripts @jellyfin/sdk@1.0.2
 JFRS_SDK_CHECK=1 cargo e2e suites
 ```
 
-On every pull request and push to `main`, [the CI workflow](../.github/workflows/ci.yml) runs six jobs:
+On every pull request and push to `main`, [the CI workflow](../.github/workflows/ci.yml) runs these jobs:
 
 - `rust` runs the format, lint and unit test commands above, then `cargo e2e jellyup`. It sets `JFRS_CONTRACT` to the pinned schema, because the tests of the coverage accounting skip themselves without it.
 - `build` builds Jelly and the tests with `--config .cargo/ci.toml` and uploads both binaries for the downstream jobs. That profile leaves Jelly unoptimized with debug assertions while keeping dependencies optimized.
@@ -30,6 +30,9 @@ On every pull request and push to `main`, [the CI workflow](../.github/workflows
 - `jellyfin` downloads the Jellyfin 12.4.0 archive and runs `import`, `jellyup-live`, and `diff-params --skip-build`.
 - `web` runs in parallel beside `jellyfin` using the same archive for `jellyfin-web`. It uses the Chrome of the runner, enables unprivileged user namespaces, and runs `web-smoke` and `web-e2e --targets jelly`.
 - `zap` starts Jelly with an administrator and a `viewer` account, then runs the [ZAP plan](../.github/zap/plan.yaml) against the pinned schema, minus `/Sessions/Logout`, with the viewer's token. It uploads every alert to code scanning and fails on high-risk ones.
+- `image` runs only on `main`, after the others pass. It calls [the image workflow](../.github/workflows/image.yml), which builds the Docker image for `amd64`, `amd64/v2` and `arm64`, plays a film and opens the web client on each, and publishes them as `alpha` and `sha-<commit>`. Pull requests that change the image run the same workflow without publishing.
+
+To release, set the version in `Cargo.toml`, wait until CI has published the image of that commit, then push the tag `v<version>` on it. [The release workflow](../.github/workflows/release.yml) gives that image the version tag and attaches its binaries to a GitHub release.
 
 [The security workflow](../.github/workflows/security.yml) runs CodeQL for Rust, except on `tests/`, `cargo deny check` with [`deny.toml`](../deny.toml), and OSV-Scanner on `Cargo.lock`, on every pull request, every push to `main` and every Monday. `deny.toml` also fails on unmaintained, unsound and yanked crates anywhere in the tree. Neither ignores any advisory, so both fail until each one is fixed.
 
