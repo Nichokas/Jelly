@@ -304,12 +304,10 @@ impl Encodings {
                 continue;
             };
             state.refresh();
-            // A finished run can stand one past the last boundary.
-            let start = |index: usize| job.boundaries[index.min(job.boundaries.len() - 1)];
-            let at = start(state.requested);
+            let at = job.segment_start(state.requested);
             if let Some(active) = &state.run
                 && active.process.exited().is_none()
-                && start(state.frontier()) - at > AHEAD
+                && job.segment_start(state.frontier()) - at > AHEAD
             {
                 state.halt().await;
             }
@@ -317,7 +315,7 @@ impl Encodings {
                 .done
                 .keys()
                 .copied()
-                .filter(|&index| start(index) < at - BEHIND)
+                .filter(|&index| job.segment_start(index) < at - BEHIND)
                 .collect();
             for index in stale {
                 if let Some(path) = state.done.remove(&index) {
@@ -482,6 +480,11 @@ fn remux_segments(starts: Vec<f64>, length: f64) -> (Arc<[f64]>, f64) {
 }
 
 impl Job {
+    fn segment_start(&self, index: usize) -> f64 {
+        // FFmpeg can write an extra segment if the scan underestimated the duration.
+        self.boundaries[index.min(self.boundaries.len() - 1)]
+    }
+
     fn restart_index(&self, requested: usize) -> usize {
         if !self.plan.copies_video() || self.length == EVERY_KEYFRAME {
             return requested;
@@ -540,7 +543,7 @@ impl Job {
                     (
                         active.start,
                         active.process.exited(),
-                        self.boundaries[wanted] - self.boundaries[state.frontier()],
+                        self.segment_start(wanted) - self.segment_start(state.frontier()),
                     )
                 });
                 let restart = self.restart_index(wanted);

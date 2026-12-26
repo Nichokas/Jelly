@@ -1,6 +1,7 @@
 //! What a scan has to change when only a sidecar, a folder or a merge of versions did.
 
 use std::path::Path;
+use std::process::Command;
 
 use crate::harness::media::{fixture, link};
 use crate::harness::*;
@@ -97,6 +98,12 @@ pub fn run(directory: &Path) {
     assert_eq!(versions("Alpha"), 3);
     client.call("DELETE", format!("/Videos/{alpha}/AlternateSources"), 204);
     assert_eq!((versions("Cuts"), versions("Alpha")), (2, 1));
+
+    // Do this last because the hard links share a modification time.
+    let future = add("Movies/Far future/Far future.mp4");
+    crate::harness::run(Command::new("touch").args(["-d", "2420-01-01"]).arg(future));
+    client.refresh();
+    assert_eq!(versions("Far future"), 1);
 }
 
 fn write_path(media: &Path, path: &str, text: &str) -> std::path::PathBuf {

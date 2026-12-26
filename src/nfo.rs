@@ -232,22 +232,25 @@ impl Item {
             kind = named;
         }
         let cast = |kind: &str| matches!(kind, "Actor" | "GuestStar");
-        let same = |old: &Value| {
-            let known = old["Type"].as_str().unwrap_or_default();
-            old["Name"].as_str().unwrap_or_default().to_lowercase() == name.to_lowercase()
-                && (known == kind || cast(known) && cast(kind))
-        };
-        let plays = |old: &Value| old["Role"].as_str().unwrap_or_default().to_lowercase();
-        let place = self
-            .people
-            .iter()
-            .position(|old| same(old) && plays(old) == given.to_lowercase())
-            .or_else(|| {
-                self.people
-                    .iter()
-                    .position(|old| same(old) && (given.is_empty() || plays(old).is_empty()))
-            });
-        let Some(place) = place else {
+        let mut matched = None;
+        for person in &mut self.people {
+            let known = person["Type"].as_str().unwrap_or_default();
+            let same_kind = known == kind || cast(known) && cast(kind);
+            let old_name = person["Name"].as_str().unwrap_or_default();
+            if !same_kind || !old_name.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let old_role = person["Role"].as_str().unwrap_or_default();
+            if old_role.eq_ignore_ascii_case(given) {
+                matched = Some(person);
+                break;
+            }
+            // A missing role only matches if no later credit has the exact role.
+            if given.is_empty() || old_role.is_empty() {
+                matched.get_or_insert(person);
+            }
+        }
+        let Some(person) = matched else {
             let mut person = json!({"Name": name, "Type": kind, "Role": given});
             if let Some(order) = order {
                 person["SortOrder"] = json!(order);
@@ -255,7 +258,6 @@ impl Item {
             self.people.push(person);
             return;
         };
-        let person = &mut self.people[place];
         if !given.is_empty() {
             person["Role"] = json!(given);
         }
@@ -856,6 +858,27 @@ mod tests {
         assert_eq!(
             found,
             json!({"Name": "A / B", "IndexNumber": 1, "IndexNumberEnd": 2})
+        );
+    }
+
+    #[test]
+    fn credits_merge_by_role_or_fall_back_to_the_first_credit() {
+        let found = parse(
+            "<movie>
+             <actor><name>Ann</name><role>Lee</role></actor>
+             <actor><name>Ann</name><role>Sam</role></actor>
+             <actor><name>ann</name><role>SAM</role></actor>
+             <actor><name>ANN</name><type>GuestStar</type></actor>
+             </movie>",
+            "Movie",
+        )
+        .unwrap();
+        assert_eq!(
+            found["People"],
+            json!([
+                {"Name": "Ann", "Type": "Actor", "Role": "SAM"},
+                {"Name": "Ann", "Type": "GuestStar", "Role": "Lee"}
+            ])
         );
     }
 

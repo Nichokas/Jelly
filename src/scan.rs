@@ -215,11 +215,16 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         {
             with_videos.insert(dir.to_owned());
         }
-        let metadata = entry.metadata()?;
-        let size = i64::try_from(metadata.len())?;
-        let mtime_ns = match metadata.modified()?.duration_since(UNIX_EPOCH) {
-            Ok(age) => i64::try_from(age.as_nanos())?,
-            Err(before) => -i64::try_from(before.duration().as_nanos())?,
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
+        // Filesystems can represent dates outside the range of signed nanoseconds.
+        let nanos = |age: Duration| i64::try_from(age.as_nanos()).unwrap_or(i64::MAX);
+        let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+        let mtime_ns = match modified.duration_since(UNIX_EPOCH) {
+            Ok(after) => nanos(after),
+            Err(before) => -nanos(before.duration()),
         };
         if matches!(kind, "Image" | "Book" | "Movie") && !pictures_only {
             snapshot.library_files.add(path, kind, size, mtime_ns);
@@ -997,25 +1002,44 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
             "format_tags:stream_tags=replaygain_track_gain,REPLAYGAIN_TRACK_GAIN",
         ]);
     }
-    command.stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true)
+    command
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
             "format=duration,format_name:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data:chapter=start_time:chapter_tags=title",
             "-of", "json", "-i"])
         .arg(path);
-    let result = match timeout(Duration::from_secs(15), command.output()).await {
-        Ok(output) => {
-            let output = output.context("running ffprobe")?;
-            if output.status.success() {
-                parse_probe(&output.stdout, &file)
-            } else {
-                None
-            }
-        }
-        Err(_) => None,
+    let result = match timeout(Duration::from_secs(15), probe_output(command)).await {
+        Ok(Some(bytes)) => parse_probe(&bytes, &file),
+        _ => None,
     };
     Ok((file, result))
+}
+
+async fn probe_output(mut command: Command) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+
+    // A container tag can fill memory well before the probe times out.
+    const PROBE_BYTES: u64 = 16 * 1024 * 1024;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut bytes = Vec::new();
+    child
+        .stdout
+        .take()?
+        .take(PROBE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    if bytes.len() as u64 > PROBE_BYTES || !child.wait().await.ok()?.success() {
+        return None;
+    }
+    Some(bytes)
 }
 
 async fn save_nfo_revisions(
