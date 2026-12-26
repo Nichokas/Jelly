@@ -170,9 +170,15 @@ impl Playlist {
             .bind(&self.id)
             .execute(&mut *db)
             .await?;
+        self.append_entries(db, entries).await
+    }
+
+    async fn append_entries(&self, db: &mut SqliteConnection, entries: &[Entry]) -> ApiResult<()> {
+        // Deleting media can leave gaps in the ordinals.
         let result = sqlx::query(
             "INSERT INTO playlist_entries(playlist_id,ordinal,entry_id,item_id)
-            SELECT ?,e.key,e.value->>'entry_id',i.id FROM json_each(?) e
+            SELECT ?1,(SELECT coalesce(max(ordinal)+1,0) FROM playlist_entries WHERE playlist_id=?1)
+                + e.key,e.value->>'entry_id',i.id FROM json_each(?2) e
             JOIN items i ON i.id=e.value->>'item_id'",
         )
         .bind(&self.id)
@@ -504,6 +510,11 @@ impl Edit {
         let playlist = Playlist::load(&mut tx, user, id, Access::Edit)
             .await
             .map_err(missing_playlist)?;
+        if let Edit::Add(new, None) = self {
+            playlist.append_entries(&mut tx, &new).await?;
+            tx.commit().await.map_err(ApiError::from)?;
+            return Ok(StatusCode::NO_CONTENT);
+        }
         let mut entries = playlist.entries(&mut tx).await?;
         match self {
             Edit::Add(new, position) => {
