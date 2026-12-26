@@ -221,6 +221,11 @@ pub fn run(directory: &Path) {
     remove(audio);
     owner.refresh();
     assert_eq!(entries(&owner), [middle.clone(), added.clone()]);
+    // Removing the track left gaps between the surviving films.
+    owner.call("POST", format!("{items}?ids={film},{missing},{film}"), 204);
+    let [a, b, third, fourth]: [_; 4] = entries(&owner).try_into().unwrap();
+    assert_eq!([a, b], [middle.clone(), added.clone()]);
+    assert!(third.0 == film && fourth.0 == film && third.1 != fourth.1);
     owner.call("POST", format!("{items}/{}/Move/1", middle.1), 204);
-    assert_eq!(entries(&owner), [added.clone(), middle]);
+    assert_eq!(entries(&owner), [added.clone(), middle, third, fourth]);
 }
