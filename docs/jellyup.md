@@ -210,7 +210,7 @@ The next `jellyup trial` with the same `--state` also restores the original befo
 
 `scripts/jellyup install` configures [`scripts/systemd`](../scripts/systemd) as `jelly.service` so Jelly keeps running across reboots while returning Jellyfin if Jelly fails. Run `install` as root with `--yes-replace-jellyfin`.
 
-`install` checks every requirement first, changes nothing in Jellyfin if it refuses, and never overwrites an existing `/etc/systemd/system/jelly.service`. To update Jelly later, replace `/opt/jelly/jelly` and run `sudo systemctl restart jelly`. To go back to Jellyfin, run `sudo systemctl disable --now jelly`.
+`install` checks every requirement first, changes nothing in Jellyfin if it refuses, and never overwrites an existing `/etc/systemd/system/jelly.service`. To update Jelly later, see [Update Jelly](#update-jelly). To go back to Jellyfin, run `sudo systemctl disable --now jelly`.
 
 Both unit files set `JFRS_TRANSCODE=1` and store state in `/var/lib/jelly` with mode `0700`. They read optional variables such as `JFRS_TMDB_TOKEN` from `/etc/jelly/env`. Keep that file readable only by root. Both units wait for the original in `ExecStartPre` and restore Jellyfin in `ExecStopPost` with `jellyup restore --state /var/lib/jelly`. Check `journalctl -u jelly` for import summaries and exit reasons.
 
@@ -243,9 +243,34 @@ If `target/release/jelly` is missing, `install` compiles Jelly in a `rust:1-book
 
 On start, `ExecStartPre` runs `docker start` on the original container and calls `jellyup wait --container` for up to 120 seconds before starting the trial. Jelly runs in the original's image with `--volumes-from` read-only, `--cap-drop ALL`, `--cap-add DAC_OVERRIDE`, and `--security-opt no-new-privileges`. It joins the original's networks with the original's container name as an alias outside `bridge`, and keeps its published ports. Initial and post-stop imports run with `--network none`. Any `JFRS_*` and `JELLY_*` names in `/etc/jelly/env` are passed without values on the command line so secrets stay out of `ps`. Because Docker lacks a hold drop-in, `docker compose up` can start the original container again while Jelly holds its port.
 
+### Update Jelly
+
+`jellyup update` replaces the installed `jelly` and `jellyup` with the ones from your source tree. It downloads nothing and never runs by itself. Update when nobody is watching, because it restarts Jelly.
+
+```bash
+git pull
+cargo build --release --locked
+sudo scripts/jellyup update
+```
+
+Pass `--jelly PATH` if the binary is not at `target/release/jelly`, for example because you set `CARGO_TARGET_DIR`. For a Docker install, skip `cargo build`. If `target/release/jelly` is missing, `update` compiles Jelly in a container as `install` does.
+
+1. `update` checks that the new binary runs on this machine, or in the Jellyfin container's image, while the old Jelly still serves.
+2. It stops Jelly, so Jellyfin comes back for a while. Then it copies the database to `/var/lib/jelly/before-update`, which needs free space for a second `jelly.db`.
+3. It replaces both files, starts Jelly, and waits until Jelly has taken over from Jellyfin and answered for five seconds.
+4. If any step fails, or you press Ctrl-C or lose the connection, it puts back the old files and the database copy and starts the old Jelly. Watch history that the new Jelly saved in the meantime is lost.
+
+If Jelly was stopped, `update` only replaces the files. It copies no database then, and it removes the copy after a successful update. [Create a backup](guide.md#back-up-the-database) first if you may want to go back later.
+
+`update` does not change `jelly.service`, `49-jelly.rules` or `jellyfin-hold.conf`, because you may have edited them. Compare them with [`scripts/systemd`](../scripts/systemd) when a new version changes that folder.
+
+If `update` itself is killed or the machine loses power, run it again. It removes the leftover copies and never restores them, because they may be older than your watch history.
+
 ### Rehearsals
 
 Both installs ran in disposable containers with real systemd and Docker. Rehearsals verified cutover, preserved server IDs, kept existing Jellyfin sessions working, and answered a reverse proxy by container name. They also confirmed that Jellyfin returns in 5 to 7 seconds after killing Jelly, survives a reboot, and returns cleanly with `systemctl disable --now jelly`.
+
+`update` ran in the same kind of containers on both installs. A Jelly that crashed on start was rolled back in both. On the packaged install, so were a lost connection and a disk without room for the database copy, and a killed `update` left a Jelly that worked.
 
 ## Print a usage report
 

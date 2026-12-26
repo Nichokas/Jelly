@@ -8,6 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::harness::*;
@@ -64,6 +66,9 @@ fn fake_control(tool: &str, path: &Path, mut arguments: Vec<String>) -> bool {
     }
     let up = if tool == "docker" { "running" } else { "active" };
     let last = arguments.last().unwrap().clone();
+    if tool == "systemctl" && last == "jelly" && arguments[0] != "enable" {
+        return fake_unit(path, &arguments[0]);
+    }
     let is_up = state[tool].get(&last).is_some_and(|status| *status == up);
     match arguments[0].as_str() {
         "list-units" => {
@@ -109,6 +114,7 @@ fn fake_control(tool: &str, path: &Path, mut arguments: Vec<String>) -> bool {
             println!("{info}");
         }
         "inspect" => println!("{is_up}"),
+        "run" if arguments.iter().any(|arg| arg == "ldd") => return variable("FAKE_FAILS") != "ldd",
         "run" => {
             assert!(std::env::var_os("JFRS_PASSWORD").is_none());
             if arguments.iter().any(|arg| arg == "import") {
@@ -188,6 +194,40 @@ fn start_container(path: &Path, mut state: Json, arguments: &[String]) -> bool {
         println!("{id}");
     }
     !fails
+}
+
+/// The unit that `jellyup install` writes. It runs the installed files, so a test sees which ones took over.
+fn fake_unit(path: &Path, action: &str) -> bool {
+    let host = path.with_file_name("host");
+    let saved = host.join("jelly.pid");
+    let pid: Option<i32> = std::fs::read_to_string(&saved).ok().and_then(|pid| pid.parse().ok());
+    // A process that ended but was not reaped has an empty command line.
+    let up = || pid.is_some_and(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|line| !line.is_empty()));
+    if action == "is-active" {
+        println!("{}", if up() { "active" } else { "inactive" });
+        return up();
+    }
+    if action == "stop" {
+        if up() {
+            // SAFETY: kill has no memory effects.
+            unsafe { libc::kill(pid.unwrap(), libc::SIGTERM) };
+        }
+        wait_until(secs(60), "the end of the Jelly service", || !up());
+        save(path, load(path), "systemctl stop jelly".into());
+        return true;
+    }
+    assert_eq!(action, "start");
+    save(path, load(path), "systemctl start jelly".into());
+    let state = host.join("var/lib/jelly");
+    let mut service = Command::new("python3");
+    service.arg(host.join("opt/jelly/jellyup")).args(["trial", "--instance", "systemd:jellyfin.service", GO]);
+    service.arg("--jelly").arg(host.join("opt/jelly/jelly")).arg("--state").arg(&state);
+    service.arg("--import-from").arg(host.join("var/lib/jellyfin")).arg(host.join("etc/jellyfin"));
+    service.args(["--interval", ".3", "--bind", &format!("127.0.0.1:{}", variable("FAKE_PORT"))]);
+    let journal = std::fs::File::options().create(true).append(true).open(host.join("journal")).unwrap();
+    service.current_dir(state).stdin(Stdio::null()).stdout(Stdio::null()).stderr(journal);
+    write(saved, service.spawn().unwrap().id().to_string());
+    true
 }
 
 /// Returns whether Jelly failed. `FAKE_JELLY_MODE` says how.
@@ -390,10 +430,11 @@ pub fn main(_arguments: Vec<String>) -> ExitCode {
     trials(&rig);
     interruptions(&rig);
     install(&rig);
+    update(&rig);
     beside(&rig);
     docker_beside(&rig);
     println!(
-        "ok: jellyup detect, timed trial, docker, import, failure kinds, Ctrl-C, killed trial, refusals, install, beside, wait"
+        "ok: jellyup detect, timed trial, docker, import, failure kinds, Ctrl-C, killed trial, refusals, install, update, beside, wait"
     );
     ExitCode::SUCCESS
 }
@@ -504,7 +545,7 @@ fn interruptions(rig: &Rig) {
     wait_until(secs(20), "the cutover", || rig.seen.exists() && rig.status() != "active");
     pause(1500);
     let (code, _, error) = rig.run(&["restore", "--state", state.to_str().unwrap()], &[]);
-    assert!(code != 0 && error.contains("another trial"), "{error}");
+    assert!(code != 0 && error.contains("another jellyup"), "{error}");
     rig.logged([STOPPED]);
     trial.signal(libc::SIGINT);
     let (code, error) = finish(trial);
@@ -823,6 +864,225 @@ fn install(rig: &Rig) {
     write(&unit, "edited");
     let (code, error) = install(&media, jelly, &[]);
     assert!(code != 0 && error.contains("exists") && read_text(&unit) == "edited", "{error}");
+}
+
+/// The Jelly that `install` left in the fake root, and a Jellyfin that serves its port whenever it runs.
+struct Installed<'a> {
+    rig: &'a Rig,
+    host: PathBuf,
+    port: String,
+    /// Milliseconds that Jellyfin keeps answering after it was told to stop.
+    linger: Arc<AtomicU64>,
+}
+
+impl Drop for Installed<'_> {
+    fn drop(&mut self) {
+        self.systemctl("stop");
+    }
+}
+
+impl Installed<'_> {
+    fn new(rig: &Rig) -> Installed<'_> {
+        let (port, linger) = (free_port(), Arc::<AtomicU64>::default());
+        let (services, wait) = (rig.services.clone(), linger.clone());
+        // Ends with the test directory.
+        std::thread::spawn(move || {
+            let mut jellyfin = None;
+            while let Ok(state) = std::fs::read(&services) {
+                // A test may be writing the file.
+                let status = Json::parse(&state).map(|state| state["systemctl"][UNIT] == "active");
+                match status {
+                    Ok(true) if jellyfin.is_none() => {
+                        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+                        jellyfin = Some(Fake::serve_on(listener, |_| Reply::new(200, "", "Healthy")));
+                    }
+                    Ok(false) if jellyfin.is_some() => {
+                        pause(wait.load(Ordering::SeqCst));
+                        jellyfin = None;
+                    }
+                    _ => {}
+                }
+                pause(20);
+            }
+        });
+        Installed { rig, host: rig.root.join("host"), port: port.to_string(), linger }
+    }
+
+    fn systemctl(&self, action: &str) {
+        let like = self.rig.jellyup(&[], &[("FAKE_PORT", &self.port)]);
+        let mut command = Command::new(self.rig.root.join("bin/systemctl"));
+        command.envs(like.get_envs().filter_map(|(name, value)| Some((name, value?))));
+        run(command.args([action, "jelly"]));
+    }
+
+    /// Puts the old Jelly and its database back, and starts it unless the test wants it stopped.
+    fn reset(&self, start: bool) {
+        self.systemctl("stop");
+        self.rig.reset();
+        let state = self.host.join("var/lib/jelly");
+        if state.exists() {
+            remove_dir(&state);
+        }
+        private(&state);
+        write(state.join("jelly.db"), "watched");
+        write(state.join("jelly.db-wal"), "recent");
+        write_executable(self.host.join("opt/jelly/jelly"), self.build("old", "ok"));
+        let script = read_text(repository().join("scripts/jellyup")) + "# old\n";
+        write_executable(self.host.join("opt/jelly/jellyup"), script);
+        if start {
+            self.systemctl("start");
+            wait_until(secs(20), "the old Jelly", || self.serving());
+        }
+    }
+
+    /// A Jelly that behaves as `mode` says. Every one but the old one changes the database it opens.
+    fn build(&self, version: &str, mode: &str) -> String {
+        let jelly = self.rig.jelly.display();
+        let migrate =
+            if version == "old" { "" } else { "for end in '' -wal -shm; do echo new >> \"$JFRS_DB$end\"; done" };
+        format!(
+            "#!/bin/sh\n# {version}\n[ \"$1\" = --version ] && exit\n{migrate}\nexport FAKE_JELLY_MODE={mode}\nexec {jelly} \"$@\"\n"
+        )
+    }
+
+    fn new_jelly(&self, mode: &str) -> PathBuf {
+        let path = self.rig.root.join("new-jelly");
+        write_executable(&path, self.build("new", mode));
+        path
+    }
+
+    fn serving(&self) -> bool {
+        let marker = self.host.join("var/lib/jelly/cutover.json");
+        std::fs::read(marker).is_ok_and(|text| Json::parse(&text).unwrap().has("jelly_pid"))
+    }
+
+    fn command(&self, jelly: &Path, env: Env) -> Command {
+        let (host, jelly) = (self.host.to_str().unwrap(), jelly.to_str().unwrap());
+        let env = [&[("FAKE_PORT", self.port.as_str())], env].concat();
+        self.rig.jellyup(&["update", "--root", host, "--jelly", jelly], &env)
+    }
+
+    fn update(&self, jelly: &Path, env: Env) -> (i32, String) {
+        let done = self.command(jelly, env).output().unwrap();
+        let text = [done.stdout, done.stderr].concat();
+        (done.status.code().unwrap_or(-1), String::from_utf8(text).unwrap())
+    }
+
+    /// Every file in the program folder and the version that both belong to.
+    #[track_caller]
+    fn runs(&self, version: &str) {
+        let folder = self.host.join("opt/jelly");
+        let mut names = listdir(&folder);
+        names.sort();
+        assert_eq!(names, ["jelly", "jellyup"]);
+        assert!(read_text(folder.join("jelly")).contains(&format!("# {version}\n")));
+        assert_eq!(read_text(folder.join("jellyup")).ends_with("# old\n"), version == "old");
+    }
+
+    /// The old Jelly serves again, with the database it had.
+    #[track_caller]
+    fn rolled_back(&self) {
+        self.runs("old");
+        assert!(self.serving() && self.rig.status() == "inactive", "{}", read_text(self.host.join("journal")));
+        let state = self.host.join("var/lib/jelly");
+        assert_eq!(read_text(state.join("jelly.db")), "watched");
+        assert_eq!(read_text(state.join("jelly.db-wal")), "recent");
+        assert!(!state.join("jelly.db-shm").exists() && !state.join("before-update").exists());
+    }
+}
+
+/// Updates the Jelly in the fake root. The old one must survive everything that can go wrong.
+fn update(rig: &Rig) {
+    let calls = rig.root.join("calls");
+    let script = format!(
+        "#!/bin/sh\necho runuser \"$@\" >> {}\n[ \"$FAKE_FAILS\" != runuser ] || exit 1\nshift 3\nexec \"$@\"\n",
+        calls.display()
+    );
+    write_executable(rig.root.join("bin/runuser"), script);
+    let installed = Installed::new(rig);
+    let (host, state) = (&installed.host, installed.host.join("var/lib/jelly"));
+    let unit = host.join("etc/systemd/system/jelly.service");
+    let good = installed.new_jelly("ok");
+
+    // Refusals change nothing and leave Jelly running.
+    installed.reset(true);
+    let log = load(&rig.services)["log"].clone();
+    let refused = |message: &str, (code, error): (i32, String)| {
+        assert!(code != 0 && error.contains(message), "{error}");
+        assert_eq!(load(&rig.services)["log"], log);
+        installed.rolled_back();
+    };
+    refused("Build it first", installed.update(&rig.root.join("missing"), &[]));
+    refused("does not run here", installed.update(&good, &[("FAKE_FAILS", "runuser")]));
+    let mut own = Command::new("python3");
+    own.arg(host.join("opt/jelly/jellyup")).args(["update", "--root"]).arg(host);
+    let own = own.output().unwrap();
+    refused("installed copy", (own.status.code().unwrap(), String::from_utf8(own.stderr).unwrap()));
+    write(&unit, "ExecStart=/opt/jelly/jellyup trial --instance docker:jf --in-container");
+    refused("does not run in the image of jf", installed.update(&good, &[("FAKE_FAILS", "ldd")]));
+    remove(&unit);
+    refused("jellyup install", installed.update(&good, &[]));
+
+    // An update that was killed before the switch left these behind.
+    write(&unit, "edited");
+    for name in ["jelly.new", "jelly.previous", "jellyup.previous"] {
+        write(host.join("opt/jelly").join(name), "stale");
+    }
+    write(mkdir(state.join("before-update")).join("jelly.db"), "stale");
+    let (code, text) = installed.update(&good, &[]);
+    assert!(code == 0 && installed.serving(), "{text}");
+    installed.runs("new");
+    assert!(read_text(state.join("jelly.db")).starts_with("watchednew") && !state.join("before-update").exists());
+    assert_eq!(read_text(&unit), "edited");
+    // An update that was killed after the switch left these behind.
+    write(host.join("opt/jelly/jelly.previous"), "stale");
+    mkdir(state.join("before-update"));
+    let log = load(&rig.services)["log"].clone();
+    let (code, text) = installed.update(&good, &[]);
+    assert!(code == 0 && text.contains("already") && load(&rig.services)["log"] == log, "{text}");
+    installed.runs("new");
+    assert!(!state.join("before-update").exists());
+
+    // A stopped service stays stopped, in Docker too.
+    for text in ["edited", "ExecStart=/opt/jelly/jellyup trial --instance docker:jf --in-container"] {
+        installed.reset(false);
+        write(&unit, text);
+        let (code, text) = installed.update(&good, &[]);
+        assert!(code == 0 && text.contains("systemctl start jelly"), "{text}");
+        installed.runs("new");
+        rig.logged([]);
+    }
+    write(&unit, "edited");
+
+    // Jellyfin keeps answering for a while after the marker names its port. That is not the new Jelly.
+    installed.reset(true);
+    installed.linger.store(9000, Ordering::SeqCst);
+    let done = installed.update(&installed.new_jelly("crash"), &[]);
+    installed.linger.store(0, Ordering::SeqCst);
+    assert!(done.0 != 0 && done.1.contains("old Jelly is running again"), "{}", done.1);
+    installed.rolled_back();
+
+    // Without a copy of the database, the new Jelly must not touch it.
+    installed.reset(true);
+    let database = state.join("jelly.db");
+    let allow = |mode| std::fs::set_permissions(&database, PermissionsExt::from_mode(mode)).unwrap();
+    allow(0o000);
+    let (code, text) = installed.update(&good, &[]);
+    allow(0o600);
+    assert!(code != 0 && text.contains("old Jelly is running again"), "{text}");
+    installed.rolled_back();
+
+    // A closed terminal, while the new Jelly is still starting.
+    installed.reset(true);
+    let slow = installed.new_jelly("never-healthy");
+    let mut update = Process::spawn(&mut installed.command(&slow, &[]));
+    wait_until(secs(30), "the new Jelly", || read_text(&database).contains("new") && installed.serving());
+    let (code, text) = installed.update(&good, &[]);
+    assert!(code != 0 && text.contains("another jellyup"), "{text}");
+    drop((update.child.stdout.take(), update.child.stderr.take()));
+    update.signal(libc::SIGHUP);
+    assert!(!update.wait(secs(60)).expect("the update ends").success());
+    installed.rolled_back();
 }
 
 /// Loads jellyup, answers its docker calls and prints what it read and the commands it built.
