@@ -30,3 +30,17 @@ unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5"] }
 walkdir = "2"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+divan = { package = "codspeed-divan-compat", version = "6.2.0" }
+jelly = { path = ".." }
+
+[[bench]]
+name = "requests"
+# With a path, Cargo builds Jelly without this file, as the Dockerfile does.
+path = "benches/requests.rs"
+harness = false
+
+[lints.cargo]
+# `cargo test` does not build the benchmarks, and so takes their dependencies for unused.
+unused_dependencies = "allow"

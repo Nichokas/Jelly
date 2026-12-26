@@ -18,6 +18,8 @@ allow = [
 exceptions = [
     # The localization and ratings data come from Jellyfin. See LICENSE-GPL-2.0.
     { crate = "jelly", allow = ["GPL-2.0-only"] },
+    # Only the benchmarks use it, through CodSpeed. It is not in Jelly's binary.
+    { crate = "colored", allow = ["MPL-2.0"] },
 ]
 
 [bans]
