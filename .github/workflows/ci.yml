@@ -298,7 +298,7 @@ jobs:
 
   image:
     name: Docker image
-    needs: [rust, contract, jellyfin, web, zap]
+    needs: [rust, plugin, contract, jellyfin, web, zap]
     if: github.event_name == 'push'
     permissions:
       contents: read

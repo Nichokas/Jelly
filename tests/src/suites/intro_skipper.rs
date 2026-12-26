@@ -265,6 +265,22 @@ pub fn run(directory: &Path) {
         version != before && count == 2
     });
 
+    // A library that goes away and comes back unchanged, such as a disk that was not mounted, gets
+    // its segments again.
+    let (show, away) = (directory.join("media/Show"), directory.join("away"));
+    std::fs::rename(&show, &away).unwrap();
+    client.refresh();
+    let count = || client.get("/Items?includeItemTypes=Episode")["TotalRecordCount"].int();
+    wait_until(secs(30), "the episodes to go away", || count() == 0);
+    std::fs::rename(&away, &show).unwrap();
+    client.refresh();
+    wait_until(secs(60), "the segments to come back", || {
+        database(directory.join("test.db"))
+            .query_row("SELECT count(*) FROM intro_skipper_segments", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+            == 8
+    });
+
     // Disabling hides the plugin task; uninstalling removes both surfaces. Reinstalling is the
     // catalog path a dashboard user follows.
     let listed = |id: &str| client.get("/ScheduledTasks").iter().any(|task| task["Id"] == id);
@@ -298,11 +314,11 @@ pub fn run(directory: &Path) {
     };
     // A season is decided again only after a change to its files, the settings or the plugin.
     assert_eq!(untouched(""), 8);
-    assert_eq!(untouched("DELETE FROM intro_skipper_groups"), 0);
+    assert_eq!(untouched("DELETE FROM intro_skipper_decided"), 0);
     // This chapter title does not fit in the plugin's memory. The season keeps its earlier segments.
     let title = "json_array(json_object('start', 1, 'end', 2, 'title', printf('%.*c', 70000000, 'a')))";
     let update = format!(
-        "DELETE FROM intro_skipper_groups;
+        "DELETE FROM intro_skipper_decided;
          UPDATE intro_skipper_evidence SET chapters={title} WHERE item_id='{changed}'"
     );
     assert_eq!(untouched(&update), 8);

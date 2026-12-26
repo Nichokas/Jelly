@@ -92,10 +92,10 @@ pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
             updated_at INTEGER NOT NULL DEFAULT(unixepoch()),
             PRIMARY KEY(item_id,kind,start_ticks)
         );
-        CREATE TABLE IF NOT EXISTS intro_skipper_groups(
-            id TEXT PRIMARY KEY,
+        CREATE TABLE IF NOT EXISTS intro_skipper_decided(
+            item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
             signature TEXT NOT NULL
-        ) WITHOUT ROWID;
+        );
         CREATE INDEX IF NOT EXISTS intro_skipper_segments_item
             ON intro_skipper_segments(item_id,kind,start_ticks);",
     )

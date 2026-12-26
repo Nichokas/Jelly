@@ -10,3 +10,10 @@ overflow-checks = true
 opt-level = 3
 debug-assertions = false
 overflow-checks = false
+
+# LTO compiles wasmi at Jelly's level 0, where its tail calls become recursion that overflows the
+# stack. With debug assertions it picks a loop instead.
+[profile.release.package.wasmi]
+opt-level = 3
+debug-assertions = true
+overflow-checks = false

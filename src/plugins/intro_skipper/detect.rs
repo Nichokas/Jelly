@@ -354,31 +354,38 @@ async fn chapter_process(input: &str, limit: Duration) -> Result<Vec<Chapter>, S
         .collect())
 }
 
+/// What `ffmpeg` found out. A part that failed is `None`.
+struct Probe {
+    fingerprint: Option<Vec<u32>>,
+    visual: Option<(Vec<Interval>, Vec<Chapter>)>,
+    error: Option<String>,
+}
+
+impl Probe {
+    fn failed(error: String) -> Self {
+        Self {
+            fingerprint: None,
+            visual: None,
+            error: Some(error),
+        }
+    }
+}
+
 async fn probe_media(
     app: &App,
     media: &Media,
     settings: &AnalysisSettings,
     fingerprint_needed: bool,
-) -> (Vec<u32>, Vec<Interval>, Vec<Chapter>, Option<String>) {
+) -> Probe {
     let path = media.path.clone();
     let root = app.media_dir.clone();
     let input = match spawn_blocking(move || open_media_file(&root, &path)).await {
         Ok(Ok((input, _))) => input,
         Ok(Err(error)) => {
-            return (
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Some(format!("open failed: {error:?}")),
-            );
+            return Probe::failed(format!("open failed: {error:?}"));
         }
         Err(error) => {
-            return (
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Some(format!("open task failed: {error}")),
-            );
+            return Probe::failed(format!("open task failed: {error}"));
         }
     };
     #[cfg(target_os = "linux")]
@@ -390,34 +397,30 @@ async fn probe_media(
     let input_path = app.root.join(&media.path).to_string_lossy().into_owned();
     let limit = Duration::from_secs(settings.scan_timeout_seconds as u64);
     let mut errors = Vec::new();
+    let mut kept = |error| errors.push(error);
     let fingerprint = if fingerprint_needed {
-        match fingerprint_process(&input_path, limit).await {
-            Ok(fingerprint) => fingerprint,
-            Err(error) => {
-                errors.push(error);
-                Vec::new()
-            }
-        }
+        fingerprint_process(&input_path, limit)
+            .await
+            .map_err(&mut kept)
+            .ok()
     } else {
-        Vec::new()
+        None
     };
-    let blackframes = match blackframe_process(&input_path, limit, settings).await {
-        Ok(ranges) => ranges,
-        Err(error) => {
-            errors.push(error);
-            Vec::new()
-        }
-    };
-    let chapters = match chapter_process(&input_path, limit).await {
-        Ok(chapters) => chapters,
-        Err(error) => {
-            errors.push(error);
-            Vec::new()
-        }
-    };
+    let blackframes = blackframe_process(&input_path, limit, settings)
+        .await
+        .map_err(&mut kept)
+        .ok();
+    let chapters = chapter_process(&input_path, limit)
+        .await
+        .map_err(&mut kept)
+        .ok();
     drop(input);
     let error = (!errors.is_empty()).then(|| errors.join("; "));
-    (fingerprint, blackframes, chapters, error)
+    Probe {
+        fingerprint,
+        visual: blackframes.zip(chapters),
+        error,
+    }
 }
 
 async fn evidence(
@@ -453,10 +456,10 @@ async fn evidence(
     let needs_visual = visual.is_none();
     let mut error = None;
     if needs_fingerprint || needs_visual {
-        let (new_fingerprint, blackframes, chapters, probe_error) =
-            probe_media(app, &media, settings, needs_fingerprint).await;
-        error = probe_error;
-        if needs_fingerprint {
+        // A failed probe is not cached, because the disk or FFmpeg may be fine in the next pass.
+        let probe = probe_media(app, &media, settings, needs_fingerprint).await;
+        error = probe.error;
+        if let Some(new_fingerprint) = probe.fingerprint {
             let bytes: Vec<u8> = new_fingerprint
                 .iter()
                 .flat_map(|point| point.to_le_bytes())
@@ -481,7 +484,7 @@ async fn evidence(
             }
             fingerprint = Some(new_fingerprint);
         }
-        if needs_visual {
+        if needs_visual && let Some((blackframes, chapters)) = probe.visual {
             if let (Ok(black_json), Ok(chapter_json)) = (
                 serde_json::to_string(&blackframes),
                 serde_json::to_string(&chapters),
@@ -564,6 +567,11 @@ async fn decide(
             })
         })
         .collect();
+    // Jelly applies the exclusions itself. They name paths and titles, which a plugin must not see.
+    let mut configuration = configuration.clone();
+    if let Some(configuration) = configuration.as_object_mut() {
+        configuration.retain(|key, _| !key.ends_with("Exclusions"));
+    }
     let input = json!({"configuration": configuration, "items": items});
     let fingerprints = group
         .iter_mut()
@@ -621,13 +629,17 @@ async fn persist(
             .await?;
         }
         // A group with an unreadable file is decided again in the next pass.
-        if group.iter().all(|item| item.error.is_none()) {
-            let id = group[0].media.group();
-            sqlx::query("INSERT OR REPLACE INTO intro_skipper_groups(id,signature) VALUES(?,?)")
-                .bind(id)
-                .bind(&signatures[id])
-                .execute(&mut *tx)
-                .await?;
+        if group.iter().any(|item| item.error.is_some()) {
+            continue;
+        }
+        for item in group {
+            sqlx::query(
+                "INSERT OR REPLACE INTO intro_skipper_decided(item_id,signature) VALUES(?,?)",
+            )
+            .bind(&item.media.id)
+            .bind(&signatures[item.media.group()])
+            .execute(&mut *tx)
+            .await?;
         }
     }
     tx.commit().await?;
@@ -641,13 +653,19 @@ async fn analyze(app: &App) -> ApiResult<RunStats> {
     // Reading and comparing every fingerprint after each scan would keep a small server busy for
     // minutes, so groups that are the same as in the last pass are left alone.
     let signatures = signatures(&media, &hash);
-    let known: HashMap<String, String> =
-        sqlx::query_as::<_, (String, String)>("SELECT id,signature FROM intro_skipper_groups")
-            .fetch_all(&app.db)
-            .await?
-            .into_iter()
-            .collect();
-    media.retain(|item| known.get(item.group()) != signatures.get(item.group()));
+    let decided: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
+        "SELECT item_id,signature FROM intro_skipper_decided",
+    )
+    .fetch_all(&app.db)
+    .await?
+    .into_iter()
+    .collect();
+    let changed: HashSet<String> = media
+        .iter()
+        .filter(|item| decided.get(&item.id) != signatures.get(item.group()))
+        .map(|item| item.group().to_owned())
+        .collect();
+    media.retain(|item| changed.contains(item.group()));
     let mut stats = RunStats {
         media: media.len(),
         ..RunStats::default()
@@ -693,10 +711,20 @@ async fn analyze(app: &App) -> ApiResult<RunStats> {
         let group = item.media.group().to_owned();
         groups.entry(group).or_default().push(item);
     }
+    let results: Vec<_> = stream::iter(groups.into_values().map(|mut group| {
+        let (configuration, settings) = (&configuration, &settings);
+        async move {
+            group.sort_by_key(|item| item.media.episode_number.unwrap_or(i64::MAX));
+            let result = decide(configuration, settings, &mut group).await;
+            (group, result)
+        }
+    }))
+    .buffer_unordered(parallelism)
+    .collect()
+    .await;
     let mut decided = Vec::new();
-    for mut group in groups.into_values() {
-        group.sort_by_key(|item| item.media.episode_number.unwrap_or(i64::MAX));
-        match decide(&configuration, &settings, &mut group).await {
+    for (group, result) in results {
+        match result {
             Ok(segments) => {
                 stats.segments += segments.len();
                 decided.push((group, segments));
@@ -724,20 +752,13 @@ pub async fn clean_cache(app: &App) -> ApiResult<()> {
         .execute(&app.db)
         .await?;
     }
-    sqlx::query(
-        "DELETE FROM intro_skipper_groups WHERE NOT EXISTS(
-            SELECT 1 FROM entries WHERE entries.id=intro_skipper_groups.id)",
-    )
-    .execute(&app.db)
-    .await?;
     invalidate_changed_files(app).await
 }
 
-/// Runs one analysis pass. Concurrent scheduled and automatic invocations coalesce.
+/// Runs one analysis pass, after the one that is running, so that a task never reports success
+/// before its results are there. A pass with nothing new to decide is cheap.
 pub async fn run(app: &App) -> ApiResult<()> {
-    let Ok(_running) = RUNNING.try_lock() else {
-        return Ok(());
-    };
+    let _running = RUNNING.lock().await;
     if !super::active(app).await? {
         return Ok(());
     }
