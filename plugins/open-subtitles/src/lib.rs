@@ -140,6 +140,8 @@ fn encoded(text: &str) -> String {
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~,".contains(&byte) {
             encoded.push(byte as char);
+        } else if byte == b' ' {
+            encoded.push('+');
         } else {
             encoded += &format!("%{byte:02x}");
         }
@@ -153,7 +155,7 @@ fn number(id: &Option<String>) -> Option<String> {
     digits.parse::<u64>().ok().filter(|&id| id > 0).map(|id| id.to_string())
 }
 
-/// The query of a search. The API redirects unless the parameters are sorted and in lowercase.
+/// The query of a search. The API redirects unless the parameters are sorted, in lowercase and with `+` for spaces.
 fn query(language: &Language, video: &Video, page: u32) -> String {
     let mut parameters = vec![("languages", languages(language).to_owned())];
     let episode = video.kind == "Episode";
@@ -486,7 +488,7 @@ mod tests {
         assert_eq!(find("fr", film), "imdb_id=133093&languages=fr&moviehash=8e245d9679d31e12");
         assert_eq!(find("pt", json!({"kind": "Movie", "tmdb": "603"})), "languages=pt-br,pt-pt&tmdb_id=603");
         let unknown = json!({"kind": "Movie", "title": "Día & Noche", "year": 1999, "imdb": "none"});
-        assert_eq!(find("", unknown), "languages=xyz&query=d%c3%ada%20%26%20noche&type=movie&year=1999");
+        assert_eq!(find("", unknown), "languages=xyz&query=d%c3%ada+%26+noche&type=movie&year=1999");
         let mut episode = json!({"kind": "Episode", "title": "Pilot", "season": 1, "episode": 2, "series": "Show",
             "imdb": "tt5", "series_imdb": "tt0903747"});
         let place = "episode_number=2&languages=en";
