@@ -203,7 +203,16 @@ pub fn run(directory: &Path) {
     guest.call("GET", &similar, 404);
     guest.call("GET", &collections, 404);
     assert_eq!(owner.get(format!("{CATALOG}&limit=1&startIndex=1"))["Items"][0]["Id"], other);
-    owner.call("DELETE", format!("{other_path}/Items?entryIds={}", first.1), 204);
+    // An item id removes every copy in this playlist. An entry id from another playlist has no effect.
+    owner.call("POST", format!("{other_path}/Items?ids={track},{film}"), 204);
+    let copies = owner.get(format!("{other_path}/Items"));
+    let film_entry = copies["Items"][1]["PlaylistItemId"].str();
+    let ids = format!("{},{},{}", dashed(track).to_uppercase(), dashed(film_entry).to_uppercase(), first.1);
+    owner.call("DELETE", format!("{other_path}/Items?entryIds={ids}"), 204);
+    let remaining = owner.get(format!("{other_path}/Items"));
+    assert_eq!(remaining["Items"].only()["PlaylistItemId"], copies["Items"][3]["PlaylistItemId"]);
+    owner.call("POST", format!("{other_path}/Items?ids={track}"), 204);
+    assert_eq!(owner.get(&other_path)["ItemIds"], [film, track]);
     assert_eq!(entries(&owner), saved);
     owner.post(&other_path, json!({"Ids": []}), 204);
     std::thread::scope(|scope| {
