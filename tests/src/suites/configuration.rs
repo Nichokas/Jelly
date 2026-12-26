@@ -391,13 +391,18 @@ pub fn run(directory: &Path) {
         guest.request("GET", "/Users/Me").header(name, value).expect(401);
     }
     strict("POST").json(json!({"EnableLegacyAuthorization": true})).expect(204);
+    // Every dashboard edit survives the restart.
+    assert_eq!(admin.get(SYSTEM), edited);
     assert_eq!(admin.get(ENCODING), saved_encoding);
     server.stop();
 
     let server = ordinary.set("JFRS_SETUP", "1").start();
     let reader = server.login("viewer", &password);
     assert!(wizard_completed(&server));
-    reader.call("GET", ENCODING, 403);
+    for path in [NETWORK, SYSTEM, ENCODING] {
+        let refused = reader.call("GET", path, 403);
+        assert_eq!(refused.header("X-Content-Type-Options"), Some("nosniff"));
+    }
     reader.post(ENCODING, json!({"H264Crf": 25}), 403);
     let info = reader.get("/System/Info");
     for private in [
@@ -411,8 +416,6 @@ pub fn run(directory: &Path) {
     ] {
         assert!(!info.has(private), "{private}");
     }
-    // Every dashboard edit survives the restart.
-    assert_eq!(reader.get(SYSTEM), edited);
     reader.call("GET", STARTUP, 403);
     reader.post(SYSTEM, initial, 403);
     reader.call("POST", "/Startup/Complete", 403);

@@ -240,7 +240,7 @@ fn valid_trickplay(value: &Value) -> bool {
     })
 }
 
-async fn configuration(state: State<App>) -> ApiResult<Json<Value>> {
+async fn configuration(_: Admin, state: State<App>) -> ApiResult<Json<Value>> {
     let repositories = crate::plugins::stored_repositories(&state.0).await?;
     let Json(mut config) = stored_settings(state).await?;
     config["PluginRepositories"] = json!(repositories);
@@ -681,6 +681,7 @@ fn listener_options(address: SocketAddr) -> Value {
 }
 
 async fn network(
+    _: Admin,
     State(app): State<App>,
     Extension(address): Extension<SocketAddr>,
 ) -> ApiResult<Json<Value>> {

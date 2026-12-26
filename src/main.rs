@@ -303,6 +303,21 @@ async fn json_charset(mut response: Response) -> Response {
     response
 }
 
+/// Browsers must not guess a content type, so no answer is rendered as something it is not.
+/// Routes that name their own policy, such as the web client's files, keep it.
+async fn nosniff(mut response: Response) -> Response {
+    if !response
+        .headers()
+        .contains_key(header::X_CONTENT_TYPE_OPTIONS)
+    {
+        response.headers_mut().insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+    }
+    response
+}
+
 fn router(
     app: App,
     address: SocketAddr,
@@ -363,6 +378,7 @@ fn router(
         .layer(axum::Extension(address))
         .layer(middleware::from_fn(paths::methods))
         .layer(middleware::map_response(json_charset))
+        .layer(middleware::map_response(nosniff))
         .with_state(app)
 }
 

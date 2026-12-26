@@ -1,6 +1,8 @@
 //! Specials that air within a regular season, which episode lists show in their place there.
 use super::Browse;
-use sqlx::SqlitePool;
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+
+type Sql = QueryBuilder<Sqlite>;
 
 /// A special, the season it airs in and its place among the episodes of that season.
 #[derive(Clone, sqlx::FromRow)]
@@ -46,35 +48,38 @@ pub(super) async fn prepare(
 }
 
 /// The condition that adds the specials to the episodes of a season.
-pub(super) fn included(query: &Browse) -> String {
+pub(super) fn included(sql: &mut Sql, query: &Browse) {
     if query.specials.is_empty() {
-        return String::new();
+        return;
     }
-    let ids: Vec<_> = query
-        .specials
-        .iter()
-        .map(|s| format!("'{}'", s.id))
-        .collect();
-    format!(" OR entry.id IN ({})", ids.join(","))
+    sql.push(" OR entry.id IN (");
+    let mut ids = sql.separated(",");
+    for special in &query.specials {
+        ids.push_bind(&special.id);
+    }
+    sql.push(")");
 }
 
 /// The order in which episodes air.
-pub(super) fn order(query: &Browse) -> String {
-    let column = |value: fn(&Special) -> i64, other: &str| {
-        let cases: String = (query.specials.iter())
-            .map(|special| format!(" WHEN '{}' THEN {}", special.id, value(special)))
-            .collect();
-        if cases.is_empty() {
-            other.to_owned()
+pub(super) fn order<'a>(sql: &'a mut Sql, query: &Browse) -> &'a mut Sql {
+    let mut column = |value: fn(&Special) -> i64, other: &str| {
+        if query.specials.is_empty() {
+            sql.push(other);
         } else {
-            format!("CASE entry.id{cases} ELSE {other} END")
+            sql.push("CASE entry.id");
+            for special in &query.specials {
+                sql.push(" WHEN ")
+                    .push_bind(&special.id)
+                    .push(" THEN ")
+                    .push_bind(value(special));
+            }
+            sql.push(" ELSE ").push(other).push(" END");
         }
+        sql.push(", ");
     };
-    format!(
-        "{}, {}, entry.episode_number",
-        column(|s| s.season, "entry.season_number"),
-        column(|s| s.place, "entry.episode_number*2+1"),
-    )
+    column(|s| s.season, "entry.season_number");
+    column(|s| s.place, "entry.episode_number*2+1");
+    sql.push("entry.episode_number")
 }
 
 #[cfg(test)]
@@ -92,12 +97,12 @@ mod tests {
                 ('x','show','Show','','Series',NULL,NULL,NULL),
                 ('x','s0','Specials','','Season','show',0,NULL), ('x','s1','Season 1','','Season','show',1,NULL),
                 ('x','e1','One','','Episode','show',1,1), ('x','e2','Two','','Episode','show',1,2),
-                ('x','last','After','','Episode','show',0,1), ('x','mid','Between','','Episode','show',0,2),
+                ('x','last','After','','Episode','show',0,1), ('x','O''Brien','Between','','Episode','show',0,2),
                 ('x','first','Before','','Episode','show',0,3), ('x','plain','Plain','','Episode','show',0,4),
                 ('x','lost','Other season','','Episode','show',0,5);
             INSERT INTO metadata(owner,fingerprint,fallback,summary,details) VALUES
                 ('last','','','','{"AirsAfterSeasonNumber":1}'),
-                ('mid','','','','{"AirsBeforeSeasonNumber":1,"AirsBeforeEpisodeNumber":2}'),
+                ('O''Brien','','','','{"AirsBeforeSeasonNumber":1,"AirsBeforeEpisodeNumber":2}'),
                 ('first','','','','{"AirsBeforeSeasonNumber":1}'),
                 ('lost','','','','{"AirsBeforeSeasonNumber":7,"AirsBeforeEpisodeNumber":1}')"#,
         )
@@ -106,25 +111,29 @@ mod tests {
         let listed = async |season: Option<i64>| {
             let mut query = Browse::default();
             prepare(&db, &mut query, "show", season).await?;
-            let sql = format!(
-                "SELECT entry.id FROM entries entry WHERE entry.kind='Episode'
-                 AND (?1 IS NULL OR entry.season_number=?1{}) ORDER BY {}",
-                included(&query),
-                order(&query),
-            );
-            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
-                .bind(season)
+            let mut sql = Sql::new("SELECT entry.id FROM entries entry WHERE entry.kind='Episode'");
+            if let Some(season) = season {
+                sql.push(" AND (entry.season_number=").push_bind(season);
+                included(&mut sql, &query);
+                sql.push(")");
+            }
+            sql.push(" ORDER BY ");
+            order(&mut sql, &query)
+                .build_query_scalar::<String>()
                 .fetch_all(&db)
                 .await
         };
-        assert_eq!(listed(Some(1)).await?, ["first", "e1", "mid", "e2", "last"]);
+        assert_eq!(
+            listed(Some(1)).await?,
+            ["first", "e1", "O'Brien", "e2", "last"]
+        );
         assert_eq!(
             listed(Some(0)).await?,
-            ["last", "mid", "first", "plain", "lost"]
+            ["last", "O'Brien", "first", "plain", "lost"]
         );
         assert_eq!(
             listed(None).await?,
-            ["plain", "lost", "first", "e1", "mid", "e2", "last"]
+            ["plain", "lost", "first", "e1", "O'Brien", "e2", "last"]
         );
         Ok(())
     }

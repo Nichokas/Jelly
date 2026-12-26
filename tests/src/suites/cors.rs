@@ -72,7 +72,8 @@ pub fn run(directory: &Path) {
     server.stop();
 
     let hosts = " HTTPS://Web.Example.test/, http://127.0.0.1:8080";
-    let server = launch.set("JFRS_CORS_HOSTS", hosts).start();
+    let launch = launch.set("JFRS_CORS_HOSTS", hosts);
+    let server = launch.start();
     // A preflight from a listed origin is answered before authentication.
     for path in [sign_in, "/Items", "/web/index.html"] {
         let reply = preflight(&server, path, ALLOWED, "POST", &[]);
@@ -129,8 +130,8 @@ pub fn run(directory: &Path) {
     ));
     let session = reply.json();
     let token = ("X-Emby-Token", session["AccessToken"].str());
-    let config = server.client(token.1).request("GET", "/System/Configuration").header("Origin", ALLOWED).expect(200);
-    assert_eq!(config.json()["CorsHosts"], [ALLOWED, LOCAL]);
+    let config = server.client(token.1).request("GET", "/System/Configuration").header("Origin", ALLOWED).expect(403);
+    assert_eq!(config.header(ALLOW_ORIGIN), Some(ALLOWED));
     let get = |path: &str, headers: &[(&str, &str)]| {
         let reply = send(&server, "GET", path, headers);
         (reply.status, reply.header(ALLOW_ORIGIN).map(String::from), names(&reply, "Vary"))
@@ -150,4 +151,9 @@ pub fn run(directory: &Path) {
     // An OPTIONS request that is not a preflight still reaches the routes.
     let reply = send(&server, "OPTIONS", "/Items", &[("Origin", ALLOWED)]);
     assert!(reply.status != 204 && reply.header(ALLOW_ORIGIN) == Some(ALLOWED));
+    server.stop();
+
+    let server = launch.admin().start();
+    let admin = server.login("viewer", &password);
+    assert_eq!(admin.get("/System/Configuration")["CorsHosts"], [ALLOWED, LOCAL]);
 }

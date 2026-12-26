@@ -2321,7 +2321,7 @@ fn filtered(
         }
         _ => {
             sql.push(" AND (entry.parent_id=").push_bind(parent.clone());
-            sql.push(specials::included(query));
+            specials::included(&mut sql, query);
             crate::environment::include_members(&mut sql, &parent, recursive);
             if recursive {
                 sql.push(" OR entry.series_id=").push_bind(parent.clone());
@@ -2343,15 +2343,14 @@ fn filtered(
     }
     if !query.season_id.is_empty() {
         sql.push(" AND (entry.parent_id=")
-            .push_bind(query.season_id.replace('-', ""))
-            .push(specials::included(query))
-            .push(")");
+            .push_bind(query.season_id.replace('-', ""));
+        specials::included(&mut sql, query);
+        sql.push(")");
     }
     if let Some(season) = query.season {
-        sql.push(" AND (entry.season_number=")
-            .push_bind(season)
-            .push(specials::included(query))
-            .push(")");
+        sql.push(" AND (entry.season_number=").push_bind(season);
+        specials::included(&mut sql, query);
+        sql.push(")");
     }
     if let Some(specials) = query.is_special_season {
         sql.push(" AND (entry.season_number=0)=")
@@ -2834,35 +2833,38 @@ async fn select(
                 Projection::Items
             };
             let mut sql = filtered(&query, page, user, projection);
-            let order;
-            let sort = match page {
-                Page::Similar { .. } => "related.score DESC,entry.sort_name",
+            sql.push(" ORDER BY ");
+            if matches!(page, Page::Library | Page::Hints) && !query.search_term.is_empty() {
+                sql.push("CASE WHEN instr(entry.search_name,")
+                    .push_bind(query.search_term.clone())
+                    .push(")=1 OR instr(entry.joined_name,")
+                    .push_bind(query.search_term.clone())
+                    .push(")=1 THEN 0 ELSE 1 END, ");
+            }
+            match page {
+                Page::Similar { .. } => sql.push("related.score DESC,entry.sort_name"),
                 // A first scan indexes every file in the same second; the file time breaks the tie.
-                Page::Latest => latest::ORDER,
+                Page::Latest => sql.push(latest::ORDER),
                 // Folders and never finished titles have no date, and follow by their sort names.
-                Page::Resume => {
+                Page::Resume => sql.push(
                     "last_played DESC,CASE entry.kind
                         WHEN 'Season' THEN printf('%04d',entry.season_number)
                         WHEN 'Episode' THEN printf('%03d - %04d - ',entry.season_number,entry.episode_number)||entry.sort_name
-                        ELSE entry.sort_name END"
-                }
-                Page::Seasons => "entry.season_number, entry.episode_number",
-                Page::Episodes => {
-                    order = specials::order(&query);
-                    &order
-                }
+                        ELSE entry.sort_name END",
+                ),
+                Page::Seasons => sql.push("entry.season_number, entry.episode_number"),
+                Page::Episodes => specials::order(&mut sql, &query),
                 Page::Library if !query.specials.is_empty() && query.sort_by.is_empty() => {
-                    order = specials::order(&query);
-                    &order
+                    specials::order(&mut sql, &query)
                 }
-                Page::Hints => "entry.sort_name",
+                Page::Hints => sql.push("entry.sort_name, entry.name"),
                 Page::Library
                     if query.sort_by.is_empty()
                         && !query.parent_id.is_empty()
                         && query.parent_id.replace('-', "") != MUSIC
                         && query.include_item_types.eq_ignore_ascii_case("Audio") =>
                 {
-                    "(SELECT disc FROM music_tracks WHERE item_id=entry.id),(SELECT track FROM music_tracks WHERE item_id=entry.id),entry.sort_name"
+                    sql.push("(SELECT disc FROM music_tracks WHERE item_id=entry.id),(SELECT track FROM music_tracks WHERE item_id=entry.id),entry.sort_name")
                 }
                 // Like Jellyfin, items requested by id come back in the order of the ids.
                 Page::Library if query.sort_by.is_empty() && !query.ids.is_empty() => {
@@ -2872,26 +2874,10 @@ async fn select(
                         .filter(|c| c.is_ascii_hexdigit() || *c == ',')
                         .collect::<String>()
                         .to_ascii_lowercase();
-                    order = format!("instr(',{ids},', ','||entry.id||','), entry.sort_name");
-                    &order
+                    sql.push(format!("instr(',{ids},', ','||entry.id||','), entry.sort_name"))
                 }
-                Page::Library => {
-                    order = query.ordering();
-                    &order
-                }
+                Page::Library => sql.push(query.ordering()),
             };
-            sql.push(" ORDER BY ");
-            if matches!(page, Page::Library | Page::Hints) && !query.search_term.is_empty() {
-                sql.push("CASE WHEN instr(entry.search_name,")
-                    .push_bind(query.search_term.clone())
-                    .push(")=1 OR instr(entry.joined_name,")
-                    .push_bind(query.search_term.clone())
-                    .push(")=1 THEN 0 ELSE 1 END, ");
-            }
-            sql.push(sort);
-            if sort == "entry.sort_name" {
-                sql.push(", entry.name");
-            }
             sql.push(", entry.id");
             if anchored {
                 // Resolve anchors on the ordered, filtered list before applying StartIndex.

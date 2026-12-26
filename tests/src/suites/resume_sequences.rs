@@ -190,6 +190,7 @@ pub fn run(directory: &Path) {
     let saved = shown.merged(json!({"MinResumePct": 15, "MaxResumePct": 80, "MinResumeDurationSeconds": 0,
         "MinAudiobookResume": 2, "MaxAudiobookResume": 3}));
     player.0.post(SYSTEM, &saved, 204);
+    assert_eq!(player.0.get(SYSTEM), saved);
     player.0.call("DELETE", format!("/UserPlayedItems/{short}"), 200);
     player.start(short, "custom");
     for percent in [14, 15, 80] {
@@ -203,7 +204,7 @@ pub fn run(directory: &Path) {
 
     let server = launch.start();
     let player = Player(server.login("viewer", &password));
-    assert_eq!(player.0.get(SYSTEM), saved);
+    player.0.call("GET", SYSTEM, 403);
     player.0.post(SYSTEM, json!({"MinResumePct": 5}), 403);
     player.start(short, "custom-restarted");
     player.progress(short, "custom-restarted", short_at(80));
