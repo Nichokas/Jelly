@@ -270,6 +270,14 @@ def remove_container(state):
     return found.returncode == 0 and all(removed)
 
 
+def claim_state(state):
+    """Remove a container that `beside` left on this state, so two servers never share its database."""
+    # An account without access to Docker, such as the one of a packaged install, cannot have started one.
+    if shutil.which('docker') and not remove_container(state) and docker('ps').returncode == 0:
+        sys.exit(f'jellyup: Docker could not remove the Jelly container that uses {state}. '
+                 f'Run docker rm --force {CONTAINER} and try again')
+
+
 def name_taken():
     return docker('inspect', '--type', 'container', CONTAINER).returncode == 0
 
@@ -472,9 +480,7 @@ def trial(args):
     def command(*argv):
         return original.command(jelly, state, env, *argv) if original else [str(jelly), *argv]
 
-    # A container that `beside` left on this state would keep writing to the same database.
-    if original or shutil.which('docker'):
-        remove_container(state)
+    claim_state(state)
     if original and name_taken():
         sys.exit(f'jellyup: a container named {CONTAINER} already exists. Rename it first')
     # The first copy reads every title, so it runs while the original still serves.
@@ -628,14 +634,11 @@ def serve_beside(args, original, folders, media):
         sys.exit('jellyup: --bind must be an address and port')
     bind = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
     probe = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host)
+    claim_state(state)
     if original or args.docker:
-        remove_container(state)
         if name_taken():
             sys.exit(f'jellyup: a container named {CONTAINER} already exists. Rename it first')
     else:
-        # A container from an earlier run would keep writing to the same database.
-        if shutil.which('docker'):
-            remove_container(state)
         stop_orphans(str(jelly), state)
     if port_open(probe, port):
         sys.exit(f'jellyup: {bind} is in use. Jellyfin keeps its port, so give Jelly a free one with --bind')

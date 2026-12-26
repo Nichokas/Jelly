@@ -57,6 +57,10 @@ fn fake_control(tool: &str, path: &Path, mut arguments: Vec<String>) -> bool {
     let mut state = load(path);
     if tool == "docker" {
         assert_eq!(arguments.drain(..2).collect::<Vec<_>>(), ["--host", "unix:///var/run/docker.sock"]);
+        if !variable("FAKE_DOCKER_DENIED").is_empty() {
+            eprintln!("permission denied while trying to connect to the docker API");
+            return false;
+        }
     }
     let up = if tool == "docker" { "running" } else { "active" };
     let last = arguments.last().unwrap().clone();
@@ -721,9 +725,21 @@ fn failed_starts(rig: &Rig, env: Env) {
     let state = rig.reset();
     let (code, error) = finish(start(&state, &[], &[]));
     assert!(code == 0 && rig.containers().len() == 1, "{error}");
+    let log = load(&rig.services)["log"].clone();
+    let (stuck, bind) = ([("FAKE_RM_FAILS", "1")], format!("127.0.0.1:{}", free_port()));
+    let import = ["--import-from", "/data", "/config"];
+    for (code, error) in [finish(rig.beside(&state, &bind, &import, &stuck)), rig.trial(&state, &[GO], &stuck)] {
+        assert!(code == 1 && error.contains("could not remove the Jelly container"), "{error}");
+    }
+    assert_eq!(load(&rig.services)["log"], log);
     let (code, error) = rig.trial(&state, &[GO, "--duration", "1"], &[]);
     assert_eq!(code, 0, "{error}");
     assert!(rig.containers().is_empty());
+
+    // A packaged install runs under an account that cannot use Docker.
+    let state = rig.reset();
+    let (code, error) = rig.trial(&state, &[GO, "--duration", "1"], &[("FAKE_DOCKER_DENIED", "1")]);
+    assert_eq!(code, 0, "{error}");
 
     // Outside a container, Jelly takes over the same state instead of sharing its database.
     let state = rig.reset();
