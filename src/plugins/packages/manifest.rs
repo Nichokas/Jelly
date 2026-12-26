@@ -2,6 +2,7 @@
 //! `targetAbi` is `jelly-1`, `sourceUrl` names a WebAssembly module next to or below the manifest,
 //! and `checksum` is its SHA-256. The others are for browsing.
 use super::{Repository, number};
+use crate::plugins::runtime::reach;
 use crate::{ApiError, ApiResult, tmdb::Http};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -9,8 +10,8 @@ use sha2::{Digest, Sha256};
 use std::{net::IpAddr, sync::LazyLock};
 use uuid::Uuid;
 
-/// Jelly's own repository. Administrators can add it without a grant from the operator.
-const OFFICIAL: &str =
+/// Jelly's own repository. It is on the list from the start and needs no grant from the operator.
+pub(super) const OFFICIAL: &str =
     "https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins/manifest.json";
 const INTERFACE: &str = "jelly-1";
 const MODULE_LIMIT: usize = 4 << 20;
@@ -82,7 +83,10 @@ pub(super) async fn read(repo: &Repository) -> Option<Vec<Entry>> {
     }
     let http = HTTP.as_ref()?;
     let bytes = http
-        .fetch(http.client.get(&repo.url), 2 * 1024 * 1024)
+        .fetch(
+            http.client.get(reach(reqwest::Url::parse(&repo.url).ok()?)),
+            2 * 1024 * 1024,
+        )
         .await
         .ok()?;
     let mut entries: Vec<Entry> = serde_json::from_slice(&bytes).ok()?;
@@ -171,7 +175,7 @@ impl Release<'_> {
         let http = HTTP
             .as_ref()
             .ok_or(ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-        let request = http.client.get(self.url.clone());
+        let request = http.client.get(reach(self.url.clone()));
         let module = http.fetch(request, MODULE_LIMIT).await?;
         if !format!("{:x}", Sha256::digest(&module)).eq_ignore_ascii_case(self.checksum) {
             eprintln!("Plugin {} was not installed: wrong checksum", self.id);

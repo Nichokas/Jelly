@@ -17,6 +17,9 @@ pub fn jelly_binary() -> PathBuf {
     std::path::absolute(Path::new(&target).join("release/jelly")).unwrap()
 }
 
+/// A loopback address that refuses connections.
+pub const CLOSED_ADDRESS: &str = "127.0.0.1:1";
+
 /// How to start a server. It uses `media/` and `test.db` in the test's directory.
 #[derive(Clone)]
 pub struct Launch {
@@ -72,6 +75,8 @@ impl Launch {
             }
         }
         command.env("JFRS_MEDIA", self.directory.join("media")).env("JFRS_DB", self.directory.join("test.db"));
+        // Nothing listens there, so opening the plugin catalog does not contact GitHub.
+        command.env("JFRS_PLUGIN_GATEWAY", CLOSED_ADDRESS);
         command.env("JFRS_BIND", "127.0.0.1:0").envs(self.settings.iter().cloned());
         if let Some(log) = &self.log {
             command.stderr(File::create(log).unwrap_or_else(|error| panic!("{}: {error}", log.display())));

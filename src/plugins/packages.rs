@@ -69,7 +69,28 @@ pub(crate) async fn stored_repositories(app: &App) -> ApiResult<Vec<Repository>>
         sqlx::query_scalar("SELECT value FROM settings WHERE key='repositories'")
             .fetch_optional(&app.db)
             .await?;
-    serde_json::from_str(raw.as_deref().unwrap_or("[]")).map_err(|_| UNAVAILABLE)
+    // Reading the list contacts nobody. Only opening the catalog or installing from it does.
+    let Some(raw) = raw else {
+        return Ok(vec![Repository {
+            name: "Jelly".into(),
+            url: manifest::OFFICIAL.into(),
+            enabled: true,
+        }]);
+    };
+    serde_json::from_str(&raw).map_err(|_| UNAVAILABLE)
+}
+
+/// The dashboard's general page saves the list with every other setting. An empty one from before
+/// Jelly had its own repository is therefore no choice of the administrator.
+pub(super) async fn migrate(db: &mut sqlx::SqliteConnection) -> sqlx::Result<()> {
+    sqlx::raw_sql(
+        "DELETE FROM settings WHERE key='repositories' AND value='[]'
+            AND NOT EXISTS(SELECT 1 FROM settings WHERE key='official_repository_v1');
+         INSERT OR IGNORE INTO settings VALUES ('official_repository_v1','1');",
+    )
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 async fn set_repositories(

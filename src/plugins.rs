@@ -153,6 +153,7 @@ fn parse_config(id: &str, raw: Option<&String>) -> ApiResult<Value> {
 
 /// Creates first-run native plugin state and detection tables.
 pub async fn migrate(db: &mut sqlx::SqliteConnection) -> sqlx::Result<()> {
+    packages::migrate(db).await?;
     modules::migrate(db).await?;
     intro_skipper::migrate(db).await
 }

@@ -408,13 +408,15 @@ To browse standard Jellyfin package manifests, set `JFRS_PLUGIN_MANIFEST_URLS` t
 
 ### Install plugins
 
-Jelly has its own plugin repository. Nothing contacts it until you add it in Dashboard → Plugins → Manage Repositories:
+Jelly has its own plugin repository, which is already on the list in Dashboard → Plugins → Manage Repositories. Its plugins appear in the catalog and work as soon as you install them, without a restart.
+
+Jelly asks GitHub for the catalog only when an administrator opens it or installs a plugin from it, and sends nothing about the server or its library. To stop that, remove the repository from the list or disable it. If you stored other repositories before you updated Jelly, add this one yourself:
 
 ```
 https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins/manifest.json
 ```
 
-Its plugins then appear in the catalog and work as soon as you install them, without a restart. To allow another repository, add its manifest to `JFRS_PLUGIN_MANIFEST_URLS`.
+To allow another repository, add its manifest to `JFRS_PLUGIN_MANIFEST_URLS`.
 
 A plugin is one WebAssembly module of up to 4 MiB. Jelly compares its SHA-256 with the manifest, stores it in SQLite and loads it only while it works. A plugin sees neither files nor paths. It can connect only to the servers that its settings page lists. Install a newer version from the catalog to update it, which keeps its settings. Removing a plugin deletes them.
 

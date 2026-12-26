@@ -9,6 +9,12 @@ use crate::json;
 const INSTALL: &str = "/Packages/Installed/Local%20news";
 const UPDATE_TASK: &str = "f9b057c054e9e6daee4a88ffd146a403";
 
+/// The list of a server whose administrator never changed it.
+pub fn official_repository() -> Json {
+    json!([{"Name": "Jelly", "Enabled": true,
+        "Url": "https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins/manifest.json"}])
+}
+
 fn package_names(client: &Client) -> Json {
     client.get("/Packages").col("name").into()
 }
@@ -44,7 +50,7 @@ pub fn run(directory: &Path) {
 
     let server = managed.start();
     let client = server.login("viewer", &password);
-    assert_eq!(client.get("/Repositories"), json!([]));
+    assert_eq!(client.get("/Repositories"), official_repository());
     assert_eq!(
         client.get("/Packages").only().pick(&["name", "guid", "category"]),
         json!({"name": "Intro Skipper", "guid": "c83d86bba1e04c35a113e2101cf4ee6b", "category": "MoviesAndShows"})
@@ -123,6 +129,44 @@ pub fn run(directory: &Path) {
     server.stop();
 
     remote_manifests(&managed, &password, &repository, &key);
+    official(&managed, &password, directory);
+}
+
+/// Jelly's own repository is there from the start, and stays away once an administrator removes it.
+fn official(managed: &Launch, password: &str, directory: &Path) {
+    let fake = Fake::serve(|_| {
+        let version = json!({"version": "1.0", "targetAbi": "jelly-1"});
+        Reply::json([json!({"guid": "f".repeat(32), "name": "Official", "versions": [version]})])
+    });
+    let launch = managed.clone().set("JFRS_PLUGIN_GATEWAY", fake.address());
+    // An older Jelly stored the empty list whenever the dashboard saved its general page.
+    database(directory.join("test.db"))
+        .execute_batch(
+            "DELETE FROM settings WHERE key='official_repository_v1';
+             UPDATE settings SET value='[]' WHERE key='repositories';",
+        )
+        .unwrap();
+
+    let server = launch.start();
+    let client = server.login("viewer", password);
+    assert_eq!(client.get("/Repositories"), official_repository());
+    assert_eq!(client.get("/System/Configuration")["PluginRepositories"], official_repository());
+    client.get("/Plugins");
+    assert!(fake.log().is_empty(), "only the catalog contacts the repository");
+    assert_eq!(package_names(&client), ["Intro Skipper", "Official"]);
+    assert_eq!(
+        fake.log().iter().map(|request| request.path()).collect::<Vec<_>>(),
+        ["/raw.githubusercontent.com/Nichokas/Jelly/main/plugins/manifest.json"]
+    );
+    client.post("/Repositories", json!([]), 204);
+    fake.clear();
+    server.stop();
+
+    let server = launch.start();
+    let client = server.login("viewer", password);
+    assert_eq!(client.get("/Repositories"), json!([]));
+    assert_eq!(package_names(&client), ["Intro Skipper"]);
+    assert!(fake.log().is_empty());
 }
 
 /// Jellyfin manifests can be read from the addresses the operator approved. Its assemblies cannot be installed.

@@ -209,6 +209,7 @@ impl Server {
             .env("JFRS_MEDIA", root.join("media"))
             .env("JFRS_DB", root.join("jelly.db"))
             .env("JFRS_BIND", "127.0.0.1:0")
+            .env("JFRS_PLUGIN_GATEWAY", CLOSED_ADDRESS)
             .env("JFRS_USER", USER)
             .env("JFRS_PASSWORD", PASSWORD)
             .env("JFRS_TRANSCODE", "1")

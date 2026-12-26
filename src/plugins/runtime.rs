@@ -176,7 +176,7 @@ fn exchange(request: &[u8], hosts: &[String], deadline: Instant) -> Result<Value
     static HTTP: LazyLock<Option<tmdb::Http>> = LazyLock::new(|| tmdb::Http::new().ok());
     let request: Request =
         serde_json::from_slice(request).context("the plugin sent a bad request")?;
-    let mut url = permitted(&request.url, hosts)?;
+    let url = permitted(&request.url, hosts)?;
     let method = match request.method.as_deref() {
         None | Some("GET") => Method::GET,
         Some("POST") => Method::POST,
@@ -194,18 +194,8 @@ fn exchange(request: &[u8], hosts: &[String], deadline: Instant) -> Result<Value
             HeaderValue::from_str(value).context("the plugin sent a bad header")?,
         );
     }
-    if let Some(gateway) = gateway() {
-        let target = format!(
-            "http://{gateway}/{}{}",
-            url.host_str().unwrap_or_default(),
-            url.path()
-        );
-        let query = url.query().map(str::to_owned);
-        url = Url::parse(&target)?;
-        url.set_query(query.as_deref());
-    }
     let client = &HTTP.as_ref().context("no HTTP client")?.client;
-    let mut outgoing = client.request(method, url).headers(headers);
+    let mut outgoing = client.request(method, reach(url)).headers(headers);
     if let Some(body) = request.body {
         outgoing = outgoing
             .header(CONTENT_TYPE, "application/json")
@@ -225,13 +215,25 @@ fn exchange(request: &[u8], hosts: &[String], deadline: Instant) -> Result<Value
         .unwrap_or_else(|| json!({"status": 0, "body": ""})))
 }
 
-/// A loopback server that stands in for every host, as `/<host>/<path>`.
+/// A loopback server that stands in for every HTTPS host, as `/<host>/<path>`.
 fn gateway() -> Option<SocketAddr> {
     env::var("JFRS_PLUGIN_GATEWAY")
         .ok()?
         .parse::<SocketAddr>()
         .ok()
         .filter(|address| address.ip().is_loopback())
+}
+
+/// Where to send a request for this address: there, or to the gateway.
+pub fn reach(url: Url) -> Url {
+    let Some(gateway) = gateway().filter(|_| url.scheme() == "https") else {
+        return url;
+    };
+    let host = url.host_str().unwrap_or_default();
+    let mut target = Url::parse(&format!("http://{gateway}/{host}{}", url.path()))
+        .expect("a URL's host and path fit in another URL");
+    target.set_query(url.query());
+    target
 }
 
 fn load(wasm: &[u8]) -> Result<(Engine, Module)> {
