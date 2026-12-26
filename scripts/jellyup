@@ -251,7 +251,7 @@ def record_failure(state, instance, error, restored, reports):
 
 # Both images need Jellyfin's original media paths because its database stores absolute paths.
 
-IMAGE = 'jelly:local'
+IMAGE = 'ghcr.io/nichokas/jelly:alpha'
 CONTAINER = 'jelly'
 LABEL = 'jellyup.state'
 HTTP_PORT = '8096/tcp'
@@ -617,7 +617,7 @@ def beside(args):
                 sys.exit('jellyup: keep Jelly state separate from media and Jellyfin folders')
         image = docker('inspect', '--type', 'image', IMAGE)
         if image.returncode:
-            sys.exit(f'jellyup: {image.stderr.strip()}\nCheck Docker access and build the image with docker build -t {IMAGE} .')
+            sys.exit(f'jellyup: {image.stderr.strip()}\nCheck Docker access and get the image with docker pull {IMAGE}')
     with locked_state(state):
         return serve_beside(args, original, folders, media)
 
@@ -1628,7 +1628,7 @@ def main():
                                          'a container keeps running after this command ends')
     runtime = beside_command.add_mutually_exclusive_group(required=True)
     runtime.add_argument('--jelly', help='path to the Jelly executable')
-    runtime.add_argument('--docker', action='store_true', help=f'use the local image built with docker build -t {IMAGE} .')
+    runtime.add_argument('--docker', action='store_true', help=f'use the local image {IMAGE}')
     beside_command.add_argument('--state', required=True, help='private folder for Jelly state, apart from any trial')
     beside_command.add_argument('--bind', default='127.0.0.1:8097', help='address Jelly listens on (default 127.0.0.1:8097)')
     beside_command.add_argument('--import-from', nargs=2, metavar=('DATA', 'CONFIG'),

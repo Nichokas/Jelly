@@ -30,7 +30,7 @@ Keep Jellyfin running. Jelly copies accounts, history and metadata into its own 
 Run from the repository root on Linux with Python 3.9+ and Docker. Replace `jellyfin` with your container name.
 
 ```bash
-docker build -t jelly:local .
+docker pull ghcr.io/nichokas/jelly:alpha
 scripts/jellyup beside --docker --container jellyfin --state ~/jelly-beside
 ```
 

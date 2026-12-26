@@ -2,6 +2,26 @@
 
 Use a test library and a separate database. Jelly is not ready for public access.
 
+## Run with Docker
+
+The image runs on x86-64 and ARM64 and includes FFmpeg and [Jellyfin Web](#use-jellyfin-web). Its user has the ID 65532 and must be able to read the media.
+
+```bash
+read -rsp 'Password: ' JFRS_PASSWORD; echo
+export JFRS_PASSWORD
+docker run -d --name jelly -p 127.0.0.1:8096:8096 \
+	-v /path/to/media:/media:ro -v jelly-state:/state \
+	-e JFRS_USER=viewer -e JFRS_PASSWORD ghcr.io/nichokas/jelly:alpha
+```
+
+| Tag | What it is |
+| --- | --- |
+| `alpha` | The newest commit on `main` that passed every check |
+| `sha-` and seven characters | One commit. Name it when you report a bug |
+| A version, such as `0.1.0-alpha.2` | A [release](https://github.com/Nichokas/Jelly/releases), which also has the binaries |
+
+Back up the `jelly-state` volume before you change to another tag. An older Jelly may not read a database that a newer one has updated.
+
 ## Run locally on Linux
 
 Install stable Rust, a C compiler, and FFmpeg with `ffprobe`. Use a trusted media directory. Keep the SQLite database outside it.

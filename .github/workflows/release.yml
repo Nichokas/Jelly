@@ -1,0 +1,71 @@
+# A pushed tag such as v0.1.0-alpha.2 becomes a GitHub release. It compiles nothing: the image and the
+# binaries are the ones CI tested and published for that commit, so wait for CI before tagging.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/nichokas/jelly
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Take the binaries out of the tested image
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -qxF "version = \"$version\"" Cargo.toml || { echo "Cargo.toml has another version"; exit 1; }
+          tested=$IMAGE:sha-${GITHUB_SHA::7}
+          docker buildx build --platform linux/amd64,linux/amd64/v2,linux/arm64 --build-arg "TESTED=$tested" --output out - <<'EOF'
+          ARG TESTED
+          FROM $TESTED AS image
+          FROM scratch
+          COPY --from=image /usr/local/bin/jelly /usr/share/doc/jelly/ /
+          EOF
+          mkdir release
+          while read -r platform cpu; do
+            name=jelly-$version-linux-$cpu
+            mv "out/$platform" "$name"
+            tar -czf "release/$name.tar.gz" --owner=0 --group=0 "$name"
+          done <<'EOF'
+          linux_amd64 x86_64
+          linux_amd64_v2 x86_64-v2
+          linux_arm64 aarch64
+          EOF
+          (cd release && sha256sum -- *.tar.gz > SHA256SUMS)
+          docker buildx imagetools create -t "$IMAGE:$version" "$tested"
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          cat > notes.md <<EOF
+          \`\`\`bash
+          docker pull $IMAGE:$version
+          \`\`\`
+
+          The image runs on x86-64 and ARM64 and includes FFmpeg and Jellyfin Web 12.4. Docker picks the x86-64-v2 build by itself on processors that support it.
+
+          The binaries need glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12, and FFmpeg. They serve the API only, unless [\`JFRS_WEB\`](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/guide.md#use-jellyfin-web) points at Jellyfin Web. Use \`x86_64\` if the processor is older than about 2009.
+
+          Back up the database before you update. An older Jelly may not read it afterwards.
+          EOF
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --generate-notes --notes-file notes.md release/*

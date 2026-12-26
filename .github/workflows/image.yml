@@ -1,0 +1,123 @@
+# The Docker image for every platform. CI calls this for a commit on main once its checks pass, and
+# only then does it publish. A pull request that changes the image builds and tries it.
+name: Docker image
+
+on:
+  workflow_call:
+  pull_request:
+    paths: [Dockerfile, .dockerignore, .github/workflows/image.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/nichokas/jelly
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { platform: linux/amd64, name: amd64, runner: ubuntu-24.04 }
+          - { platform: linux/amd64/v2, name: amd64-v2, runner: ubuntu-24.04 }
+          - { platform: linux/arm64, name: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          tags: jelly:test
+          load: true
+      - name: Play a film and open the web client
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -m 777 media
+          docker run --rm --platform "$PLATFORM" -v "$PWD/media:/media" --entrypoint ffmpeg jelly:test \
+            -loglevel error -f lavfi -i testsrc2=size=160x90:rate=12 -t 4 -c:v libx264 -pix_fmt yuv420p "/media/A film.mp4"
+          password=$(openssl rand -hex 16)
+          docker run -d --name jelly --platform "$PLATFORM" --memory 256m -p 127.0.0.1:8096:8096 -v "$PWD/media:/media:ro" \
+            -e JFRS_USER=viewer -e JFRS_PASSWORD="$password" jelly:test
+          url=http://127.0.0.1:8096
+          curl -fsS --retry 30 --retry-all-errors --retry-delay 1 -o /dev/null "$url/health" || { docker logs jelly; exit 1; }
+          curl -fsSL "$url/" | grep -q main.jellyfin.bundle.js
+          token=$(curl -fsS "$url/Users/AuthenticateByName" -H 'Content-Type: application/json' \
+            -d "$(jq -n --arg p "$password" '{Username: "viewer", Pw: $p}')" | jq -er .AccessToken)
+          film=$(curl -fsS "$url/Items?Recursive=true&IncludeItemTypes=Movie" -H "X-Emby-Token: $token" | jq -er '.Items[0].Id')
+          curl -fsS "$url/Videos/$film/stream?static=true" -H "X-Emby-Token: $token" | cmp - "media/A film.mp4"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # The same builder holds every layer, so this uploads what was just tried.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: github.event_name != 'pull_request'
+        id: push
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - name: Keep the digest
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: echo "$IMAGE@$DIGEST" > digest.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: digest-${{ matrix.name }}
+          path: digest.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tag the platforms as one image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -t digests < <(cat digest-*/digest.txt)
+          tags=(-t "$IMAGE:sha-${GITHUB_SHA::7}")
+          # Someone can rerun the CI of an old commit, which must not take alpha back to it.
+          published=$(docker buildx imagetools inspect "$IMAGE:alpha" --format '{{json .Image}}' |
+            jq -r 'first(.. | objects | .["org.opencontainers.image.revision"] // empty)' || true)
+          if [ -z "$published" ] ||
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status)" != behind ]; then
+            tags+=(-t "$IMAGE:alpha")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${digests[@]}"

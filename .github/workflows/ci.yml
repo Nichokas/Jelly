@@ -273,3 +273,12 @@ jobs:
           high=$(jq '[.runs[].results[] | select(.level == "error")] | length' "$RUNNER_TEMP/zap.sarif")
           echo "$high high-risk alerts. Details are in the repository's code scanning alerts."
           test "$high" -eq 0
+
+  image:
+    name: Docker image
+    needs: [rust, contract, jellyfin, web, zap]
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image.yml
