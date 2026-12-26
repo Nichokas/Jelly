@@ -503,7 +503,7 @@ def trial(args):
     for sig in SIGNALS:
         signal.signal(sig, interrupted)
     child, failure = None, None
-    marker = {'kind': kind, 'name': name, 'sudo': args.sudo, 'jelly': str(jelly)}
+    marker = {'kind': kind, 'name': name, 'sudo': args.sudo, 'jelly': str(jelly), 'address': [host, port]}
     if original:
         marker['container'] = CONTAINER
     if args.hold:
@@ -906,15 +906,15 @@ def update(args):
         sources = {folder / 'jelly': jelly, folder / 'jellyup': script}
         stopped = run(['systemctl', 'is-active', 'jelly']).stdout.strip() in ('inactive', 'failed')
         start = ' It is stopped. Start it with: systemctl start jelly' if stopped else ''
+        state = root / 'var/lib/jelly'
+        # A killed update left what may be the only way back. It must not be replaced until this Jelly works.
+        if not stopped and (folder / 'jelly.previous').exists():
+            if not took_over(state):
+                sys.exit(f'jellyup: the installed Jelly did not stay up. Check: journalctl -u jelly\n'
+                         f'The old files are in {folder}/*.previous and the old database in {state}/before-update')
+            discard(state)
+            tidy(sources, 'new', 'previous')
         if all(filecmp.cmp(source, file, shallow=False) for file, source in sources.items()):
-            state = root / 'var/lib/jelly'
-            # An update that was killed after the switch left the only way back. Jelly may still be failing.
-            if not stopped and (folder / 'jelly.previous').exists():
-                if not took_over(state):
-                    sys.exit(f'jellyup: this Jelly is installed but did not stay up. Check: journalctl -u jelly\n'
-                             f'The old files are in {folder}/*.previous and the old database in {state}/before-update')
-                discard(state)
-                tidy(sources, 'new', 'previous')
             print(f'Jelly is already up to date.{start}')
             return 0
         try:
@@ -928,7 +928,7 @@ def update(args):
             tidy(sources, 'new')  # An earlier update that was killed may have left the only way back.
             raise
         if not stopped:
-            return switch(list(sources), root / 'var/lib/jelly')
+            return switch(list(sources), state)
         for file in sources:
             os.replace(f'{file}.new', file)
         print(f'Jelly is updated.{start}')
@@ -1034,7 +1034,9 @@ def took_over(state):
         except (OSError, ValueError):
             marker = {}
         # Jellyfin answers on the same address until it has stopped. Only then does Jelly get a pid.
-        up = 'jelly_pid' in marker and health(*marker.get('health', ('127.0.0.1', 8096)))
+        # An older jellyup, back after a failed update, records only the health address.
+        address = marker.get('address') or marker.get('health') or ('127.0.0.1', 8096)
+        up = 'jelly_pid' in marker and health(*address)
         healthy = healthy + 1 if up else 0
     return True
 

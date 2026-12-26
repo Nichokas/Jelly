@@ -9,7 +9,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::harness::*;
@@ -873,6 +873,8 @@ struct Installed<'a> {
     port: String,
     /// Milliseconds that Jellyfin keeps answering after it was told to stop.
     linger: Arc<AtomicU64>,
+    /// Whether Jellyfin answers that it is not healthy.
+    sick: Arc<AtomicBool>,
 }
 
 impl Drop for Installed<'_> {
@@ -884,7 +886,8 @@ impl Drop for Installed<'_> {
 impl Installed<'_> {
     fn new(rig: &Rig) -> Installed<'_> {
         let (port, linger) = (free_port(), Arc::<AtomicU64>::default());
-        let (services, wait) = (rig.services.clone(), linger.clone());
+        let sick = Arc::<AtomicBool>::default();
+        let (services, wait, ill) = (rig.services.clone(), linger.clone(), sick.clone());
         // Ends with the test directory.
         std::thread::spawn(move || {
             let mut jellyfin = None;
@@ -894,7 +897,11 @@ impl Installed<'_> {
                 match status {
                     Ok(true) if jellyfin.is_none() => {
                         let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-                        jellyfin = Some(Fake::serve_on(listener, |_| Reply::new(200, "", "Healthy")));
+                        jellyfin = {
+                            let ill = ill.clone();
+                            let status = move || if ill.load(Ordering::SeqCst) { 503 } else { 200 };
+                            Some(Fake::serve_on(listener, move |_| Reply::new(status(), "", "Healthy")))
+                        };
                     }
                     Ok(false) if jellyfin.is_some() => {
                         pause(wait.load(Ordering::SeqCst));
@@ -905,7 +912,7 @@ impl Installed<'_> {
                 pause(20);
             }
         });
-        Installed { rig, host: rig.root.join("host"), port: port.to_string(), linger }
+        Installed { rig, host: rig.root.join("host"), port: port.to_string(), linger, sick }
     }
 
     fn systemctl(&self, action: &str) {
@@ -927,7 +934,9 @@ impl Installed<'_> {
         write(state.join("jelly.db"), "watched");
         write(state.join("jelly.db-wal"), "recent");
         write_executable(self.host.join("opt/jelly/jelly"), self.build("old", "ok"));
-        let script = read_text(repository().join("scripts/jellyup")) + "# old\n";
+        // Versions before `update` did not record the address.
+        let script =
+            read_text(repository().join("scripts/jellyup")).replace(", 'address': [host, port]", "") + "# old\n";
         write_executable(self.host.join("opt/jelly/jellyup"), script);
         if start {
             self.systemctl("start");
@@ -1058,10 +1067,19 @@ fn update(rig: &Rig) {
     let (code, text) = installed.update(&installed.new_jelly("ok"), &[("FAKE_FAILS", "runuser")]);
     assert!(code != 0 && text.contains("does not run here"), "{text}");
     assert!(read_text(host.join("opt/jelly/jelly.previous")).contains("# old\n"));
+    let good = installed.new_jelly("ok");
+    let (code, text) = installed.update(&good, &[]);
+    assert!(code == 0 && read_text(host.join("opt/jelly/jelly.previous")).contains("# old\n"), "{text}");
     for name in ["jelly.previous", "jellyup.previous"] {
         remove(host.join("opt/jelly").join(name));
     }
-    let good = installed.new_jelly("ok");
+
+    // A Jellyfin that was not healthy before the cutover does not hide where Jelly serves.
+    installed.sick.store(true, Ordering::SeqCst);
+    installed.reset(true);
+    let (code, text) = installed.update(&good, &[]);
+    installed.sick.store(false, Ordering::SeqCst);
+    assert!(code == 0 && installed.serving(), "{text}");
 
     // A stopped service stays stopped, in Docker too.
     for text in ["edited", "ExecStart=/opt/jelly/jellyup trial --instance docker:jf --in-container"] {
