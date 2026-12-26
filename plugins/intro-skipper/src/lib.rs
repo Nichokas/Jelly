@@ -161,110 +161,158 @@ fn valid_duration(kind: &str, start: f64, end: f64, item: &Item, settings: &Sett
     start >= 0.0 && end <= duration + 0.5 && length >= minimum && length <= maximum + 0.5
 }
 
+/// A passage of the reference that another episode repeats, in seconds.
+struct Support {
+    item: usize,
+    reference: (f64, f64),
+    other: (f64, f64),
+}
+
+/// How many episodes to compare the others with. The first may be a special one, or unreadable.
+const REFERENCES: usize = 3;
+
 fn repeated_segments(
     items: &[Item],
     kind: &'static str,
     settings: &Settings,
     fingerprint: &impl Fn(usize, &mut [u32]),
 ) -> Vec<Segment> {
-    if items.len() < 2 {
+    let mut usable: Vec<usize> = (0..items.len())
+        .filter(|&index| items[index].frames >= 8)
+        .collect();
+    // A pair gives the same answer from either side.
+    if usable.len() < 2 {
         return Vec::new();
     }
+    usable.truncate(REFERENCES.min(usable.len() - 1));
+    usable
+        .into_iter()
+        .map(|reference| shared_with(reference, items, kind, settings, fingerprint))
+        .find(|segments| !segments.is_empty())
+        .unwrap_or_default()
+}
+
+/// The passage that most episodes share with the reference, in each of them.
+fn shared_with(
+    reference: usize,
+    items: &[Item],
+    kind: &'static str,
+    settings: &Settings,
+    fingerprint: &impl Fn(usize, &mut [u32]),
+) -> Vec<Segment> {
     let intro = kind == "Intro";
-    let minimum = if intro {
-        settings.minimum_intro_duration
-    } else {
-        settings.minimum_credits_duration
-    };
-    let reference = &items[0];
-    if reference.frames < 8 {
-        return Vec::new();
-    }
     let points = |index: usize| {
         let mut points = vec![0; items[index].frames];
         fingerprint(index, &mut points);
         points
     };
-    let reference_points = points(0);
+    let reference_points = points(reference);
+    let reference_range = fingerprint_range(&items[reference], intro, settings);
+    let tuning = fingerprints::Tuning {
+        minimum_seconds: if intro {
+            settings.minimum_intro_duration
+        } else {
+            settings.minimum_credits_duration
+        },
+        maximum_skip_seconds: settings.maximum_time_skip,
+        threshold: settings.maximum_fingerprint_point_differences,
+        inverted_index_shift: settings.inverted_index_shift,
+    };
+    let fits = |index: usize, (start, end): (f64, f64)| {
+        valid_duration(kind, start, end, &items[index], settings)
+    };
     let mut supports = Vec::new();
-    for (index, other) in items.iter().enumerate().skip(1) {
-        if other.frames < 8 {
+    for (item, other) in items.iter().enumerate() {
+        if item == reference || other.frames < 8 {
             continue;
         }
-        let reference_range = fingerprint_range(reference, intro, settings);
-        let other_range = fingerprint_range(other, intro, settings);
         let found = fingerprints::alignments(
             &reference_points,
-            &points(index),
-            reference_range,
-            other_range,
-            fingerprints::Tuning {
-                minimum_seconds: minimum,
-                maximum_skip_seconds: settings.maximum_time_skip,
-                threshold: settings.maximum_fingerprint_point_differences,
-                inverted_index_shift: settings.inverted_index_shift,
-            },
+            &points(item),
+            reference_range.clone(),
+            fingerprint_range(other, intro, settings),
+            tuning,
         );
-        let alignment = if intro {
-            found.first()
-        } else {
-            found.iter().find(|alignment| {
-                fingerprints::start_seconds(alignment.start) >= reference.duration * 0.5
-            })
+        let seconds = |alignment: &fingerprints::Alignment, shift: i64| {
+            let frame = |frame: usize| (frame as i64 + shift) as usize;
+            (
+                fingerprints::start_seconds(frame(alignment.start)),
+                fingerprints::end_seconds(frame(alignment.end)),
+            )
         };
-        if let Some(alignment) = alignment {
-            supports.push((index, alignment.clone()));
-        }
+        // A longer passage that cannot be an intro must not hide a shorter one that can. One copy
+        // may end after its episode does, and the other copy still counts.
+        supports.extend(
+            found
+                .iter()
+                .map(|alignment| Support {
+                    item,
+                    reference: seconds(alignment, 0),
+                    other: seconds(alignment, alignment.shift),
+                })
+                .find(|support| {
+                    (intro || support.reference.0 >= items[reference].duration * 0.5)
+                        && (fits(reference, support.reference) || fits(item, support.other))
+                }),
+        );
     }
+    let supports = largest_agreement(supports);
     let needed = if items.len() == 2 {
         2
     } else {
         items.len() / 2 + 1
     };
-    if supports.len() + 1 < needed {
+    if supports.is_empty() || supports.len() + 1 < needed {
         return Vec::new();
     }
-    let mut starts: Vec<_> = supports
-        .iter()
-        .map(|(_, alignment)| alignment.start as f64)
-        .collect();
-    let mut ends: Vec<_> = supports
-        .iter()
-        .map(|(_, alignment)| alignment.end as f64)
-        .collect();
-    if starts.is_empty() {
-        return Vec::new();
-    }
-    let reference_start = median(&mut starts) as usize;
-    let reference_end = median(&mut ends) as usize;
-    let mut segments = vec![Segment {
-        item: 0,
+    let mut starts: Vec<_> = supports.iter().map(|support| support.reference.0).collect();
+    let mut ends: Vec<_> = supports.iter().map(|support| support.reference.1).collect();
+    let segment = |item: usize, (start, end): (f64, f64)| Segment {
+        item,
         kind,
-        start: fingerprints::start_seconds(reference_start),
-        end: fingerprints::end_seconds(reference_end),
+        start,
+        end,
         source: "fingerprint",
-    }];
-    for (index, alignment) in supports {
-        let start = alignment.start as i64 + alignment.shift;
-        let end = alignment.end as i64 + alignment.shift;
-        if start < 0 || end < start || end as usize >= items[index].frames {
-            continue;
-        }
-        segments.push(Segment {
-            item: index,
-            kind,
-            start: fingerprints::start_seconds(start as usize),
-            end: fingerprints::end_seconds(end as usize),
-            source: "fingerprint",
-        });
-    }
-    segments
-        .into_iter()
-        .filter(|segment| {
-            let item = &items[segment.item];
-            valid_duration(kind, segment.start, segment.end, item, settings)
-        })
+    };
+    std::iter::once(segment(reference, (median(&mut starts), median(&mut ends))))
+        .chain(
+            supports
+                .iter()
+                .map(|support| segment(support.item, support.other)),
+        )
+        .filter(|segment| fits(segment.item, (segment.start, segment.end)))
         .collect()
+}
+
+/// Keeps the supports for one passage, the one that most episodes repeat. The median of different
+/// passages would be a time that none of them contains.
+fn largest_agreement(supports: Vec<Support>) -> Vec<Support> {
+    let agree = |a: &Support, b: &Support| {
+        let ((a_start, a_end), (b_start, b_end)) = (a.reference, b.reference);
+        let shorter = (a_end - a_start).min(b_end - b_start);
+        a_end.min(b_end) - a_start.max(b_start) >= shorter * 0.5
+    };
+    let votes = |support: &Support| {
+        supports
+            .iter()
+            .filter(|other| agree(support, other))
+            .count()
+    };
+    // The first of equals, so that the result does not depend on anything else.
+    let Some(best) = (0..supports.len())
+        .rev()
+        .max_by_key(|&index| votes(&supports[index]))
+    else {
+        return supports;
+    };
+    let kept: Vec<bool> = supports
+        .iter()
+        .map(|support| agree(&supports[best], support))
+        .collect();
+    let mut kept = kept.into_iter();
+    let mut supports = supports;
+    supports.retain(|_| kept.next().unwrap_or_default());
+    supports
 }
 
 fn normalized_words(title: &str) -> Vec<String> {
@@ -278,25 +326,25 @@ fn normalized_words(title: &str) -> Vec<String> {
 fn chapter_kind(title: &str) -> Option<&'static str> {
     let words = normalized_words(title);
     let lower = title.to_ascii_lowercase();
-    if words.iter().any(|word| {
-        matches!(
-            word.as_str(),
-            "credit" | "credits" | "outro" | "ending" | "closing"
-        ) || word.starts_with("ed") && word.len() <= 4
-    }) || lower.contains("cast list")
+    let any = |names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
+    // OP, OP1 and OP1v2, but not "open".
+    let short = |prefix: &str| {
+        words.iter().any(|word| {
+            word.strip_prefix(prefix)
+                .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == 'v'))
+        })
+    };
+    // "Opening Credits" is an intro and "Ending Titles" are credits.
+    if any(&["intro", "introduction", "opening"]) || short("op") || lower.contains("main title") {
+        return Some("Intro");
+    }
+    if any(&["credit", "credits", "outro", "ending", "closing"])
+        || short("ed")
+        || lower.contains("cast list")
     {
         return Some("Outro");
     }
-    if words.iter().any(|word| {
-        matches!(
-            word.as_str(),
-            "intro" | "introduction" | "opening" | "titles"
-        ) || word.starts_with("op") && word.len() <= 4
-    }) || lower.contains("main title")
-    {
-        return Some("Intro");
-    }
-    None
+    any(&["titles"]).then_some("Intro")
 }
 
 fn direct_chapters(item: &Item, settings: &Settings) -> Vec<(&'static str, f64, f64)> {
@@ -423,13 +471,135 @@ fn refine_segments(consensus: Vec<Segment>, items: &[Item], settings: &Settings)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
+    const RATE: f64 = fingerprints::FRAMES_PER_SECOND;
+
+    /// Random points for one episode of 1,800 seconds, with `clips` as (seed, start, seconds).
+    fn episode(seed: u32, clips: &[(u32, f64, f64)]) -> Vec<u32> {
+        let points = |seed: u32, count: usize| {
+            let mut state = u64::from(seed) * 2 + 1;
+            (0..count).map(move |_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695);
+                (state >> 32) as u32
+            })
+        };
+        let mut episode: Vec<u32> = points(seed, (1800.0 * RATE) as usize).collect();
+        for (seed, start, seconds) in clips {
+            let clip = points(1000 + seed, (seconds * RATE) as usize);
+            let target = &mut episode[(start * RATE) as usize..];
+            target
+                .iter_mut()
+                .zip(clip)
+                .for_each(|(old, new)| *old = new);
+        }
+        episode
+    }
+
+    /// The episodes with a segment of the given kind, and where each one starts and ends.
+    fn segments(kind: &str, durations: &[f64], episodes: &[Vec<u32>]) -> Vec<(usize, f64, f64)> {
+        let items: Vec<Value> = durations
+            .iter()
+            .zip(episodes)
+            .map(|(duration, points)| {
+                json!({"duration": duration, "movie": false, "frames": points.len(),
+                    "blackframes": [], "chapters": []})
+            })
+            .collect();
+        let configuration = json!({"ScanIntroduction": kind == "Intro", "ScanCredits": kind == "Outro",
+            "AnalysisPercent": 25, "AnalysisLengthLimit": 10,
+            "MinimumIntroDuration": 15, "MaximumIntroDuration": 120,
+            "MinimumCreditsDuration": 15, "MaximumCreditsDuration": 450,
+            "MaximumMovieCreditsDuration": 900, "MaximumFingerprintPointDifferences": 6,
+            "MaximumTimeSkip": 3.5, "InvertedIndexShift": 2});
+        let input = json!({"configuration": configuration, "items": items}).to_string();
+        let load = |item: usize, points: &mut [u32]| points.copy_from_slice(&episodes[item]);
+        let output: Value =
+            serde_json::from_slice(&analyze(input.as_bytes(), load).unwrap()).unwrap();
+        let number = |value: &Value| value.as_f64().unwrap();
+        output
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|segment| {
+                let item = segment["item"].as_u64().unwrap() as usize;
+                (item, number(&segment["start"]), number(&segment["end"]))
+            })
+            .collect()
+    }
+
+    /// Checks the episodes that got an intro and the seconds at which each one starts and ends.
+    fn assert_intros(episodes: &[Vec<u32>], expected: &[(usize, f64, f64)]) {
+        let found = segments("Intro", &vec![1800.0; episodes.len()], episodes);
+        let close = |a: f64, b: f64| (a - b).abs() < 3.0;
+        assert!(
+            found.len() == expected.len()
+                && found.iter().zip(expected).all(|(found, expected)| {
+                    found.0 == expected.0
+                        && close(found.1, expected.1)
+                        && close(found.2, expected.2)
+                }),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_first_episode_without_the_intro_does_not_hide_it() {
+        let shared = |seed, start| episode(seed, &[(1, start, 60.0)]);
+        let others = [shared(2, 30.0), shared(3, 50.0), shared(4, 70.0)];
+        let expected = [(1, 30.0, 90.0), (2, 50.0, 110.0), (3, 70.0, 130.0)];
+        for first in [episode(1, &[]), Vec::new()] {
+            let mut season = vec![first];
+            season.extend(others.clone());
+            assert_intros(&season, &expected);
+        }
+    }
+
+    #[test]
+    fn a_shared_passage_too_long_for_an_intro_does_not_hide_the_intro() {
+        let season = [(1, 20.0, 100.0), (2, 30.0, 150.0)]
+            .map(|(seed, intro, long)| episode(seed, &[(1, intro, 60.0), (2, long, 180.0)]));
+        assert_intros(&season, &[(0, 20.0, 80.0), (1, 30.0, 90.0)]);
+    }
+
+    #[test]
+    fn credits_that_run_past_the_end_of_one_episode_stay_in_the_other() {
+        let season = [1, 2].map(|seed| episode(seed, &[(1, 1700.0, 60.0)]));
+        for (durations, expected) in [([1800.0, 1755.0], 0), ([1755.0, 1800.0], 1)] {
+            let found = segments("Outro", &durations, &season);
+            let items: Vec<_> = found.iter().map(|segment| segment.0).collect();
+            assert_eq!(items, [expected], "{found:?}");
+        }
+    }
+
+    #[test]
+    fn different_passages_are_not_averaged() {
+        let season = [
+            episode(1, &[(1, 20.0, 20.0), (2, 80.0, 20.0)]),
+            episode(2, &[(1, 20.0, 20.0)]),
+            episode(3, &[(2, 80.0, 20.0)]),
+        ];
+        // Each passage is in two of the three episodes, and the first one wins.
+        assert_intros(&season, &[(0, 20.0, 40.0), (1, 20.0, 40.0)]);
+    }
 
     #[test]
     fn recognizes_intro_and_credits_chapter_names() {
-        assert_eq!(chapter_kind("Opening"), Some("Intro"));
-        assert_eq!(chapter_kind("OP1"), Some("Intro"));
-        assert_eq!(chapter_kind("End Credits"), Some("Outro"));
-        assert_eq!(chapter_kind("ED2"), Some("Outro"));
-        assert_eq!(chapter_kind("Previously On"), None);
+        for (title, kind) in [
+            ("Opening", Some("Intro")),
+            ("OP1", Some("Intro")),
+            ("Opening Credits", Some("Intro")),
+            ("Titles", Some("Intro")),
+            ("End Credits", Some("Outro")),
+            ("Ending Titles", Some("Outro")),
+            ("ED2", Some("Outro")),
+            ("Cold Open", None),
+            ("Edna", None),
+            ("Previously On", None),
+        ] {
+            assert_eq!(chapter_kind(title), kind, "{title}");
+        }
     }
 }
