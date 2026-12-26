@@ -233,6 +233,7 @@ pub fn run(directory: &Path) {
     copies(&client, movie, directory, &original, runtime);
     conversions(&client, movie);
     selections(&client, movie);
+    crowd(&client, movie);
     let converted = lifecycle(&client, server.pid(), long, directory);
     rights(&client, movie, &converted, directory);
     let pid = server.pid();
@@ -271,6 +272,28 @@ fn hdr(directory: &Path) {
     assert_eq!(copied, format!("main.m3u8?{query}"));
     assert!(converted.contains("VideoCodec=h264&AllowVideoStreamCopy=false"), "{converted}");
     assert!(converted.contains("Unknown=Kept"), "{converted}");
+}
+
+/// More play sessions than the server keeps jobs for, all asking for their first segment at once.
+/// Each answer is a segment or 429, never an error: one HTTP 500 hands a jellyup trial back.
+fn crowd(client: &Client, movie: &str) {
+    let statuses: Vec<u16> = std::thread::scope(|scope| {
+        let requests: Vec<_> = (0..8)
+            .map(|session| {
+                scope.spawn(move || {
+                    let path = format!(
+                        "/Videos/{movie}/hls1/main/0.ts?MediaSourceId={movie}&VideoCodec=h264&AudioCodec=aac\
+                         &VideoBitrate=2000000&SegmentContainer=ts&PlaySessionId=crowd-{session}\
+                         &runtimeTicks=0&actualSegmentLengthTicks=60000000"
+                    );
+                    client.request("GET", path).send().unwrap().status
+                })
+            })
+            .collect();
+        requests.into_iter().map(|request| request.join().unwrap()).collect()
+    });
+    assert!(statuses.iter().all(|status| matches!(status, 200 | 429)), "{statuses:?}");
+    assert!(statuses.contains(&200), "{statuses:?}");
 }
 
 fn play(client: &Client, item: &str, name: &str) -> Json {

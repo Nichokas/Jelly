@@ -379,6 +379,8 @@ struct State {
     init: Option<PathBuf>,
     requested: usize,
     runs: u32,
+    /// Set once the job was dropped for newer ones; its folder is gone.
+    removed: bool,
 }
 
 impl State {
@@ -510,6 +512,7 @@ impl Job {
         state.halt().await;
         state.done.clear();
         state.init = None;
+        state.removed = true;
         let _ = tokio::fs::remove_dir_all(&self.dir).await;
     }
 
@@ -524,6 +527,10 @@ impl Job {
         loop {
             {
                 let mut state = self.state.lock().await;
+                // Newer play sessions took this job's place, as when every slot is busy.
+                if state.removed {
+                    return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
+                }
                 self.touch();
                 if let Some(index) = index {
                     state.requested = index;
