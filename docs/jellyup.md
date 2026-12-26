@@ -26,7 +26,7 @@ Jelly reads a running Jellyfin 12.4 server and writes a separate database to `<s
 
 ### Choose how to run Jelly
 
-For Docker, build the image once. Rebuild it after updating the source. The image includes FFmpeg and serves the API without a web client. You need access to the local Docker socket. Building on a larger machine and transferring the image with `docker save` and `docker load` saves memory on a small server.
+For Docker, build the image once. Rebuild it after updating the source. The image includes FFmpeg and Jellyfin Web. You need access to the local Docker socket. Building on a larger machine and transferring the image with `docker save` and `docker load` saves memory on a small server.
 
 ```bash
 docker build -t jelly:local .
