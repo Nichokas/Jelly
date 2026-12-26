@@ -1,0 +1,25 @@
+[package]
+name = "open-subtitles"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Finds and downloads subtitles from opensubtitles.com."
+
+# Its own lockfile, so that an update of Jelly's dependencies does not change a published module.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.plugin]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

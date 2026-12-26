@@ -182,7 +182,7 @@ In order of concern (assumed).
   - I42 Jelly's HTTP clients follow no redirect and have timeouts. A response that Jelly keeps in memory has a byte limit. Enforced: `src/tmdb.rs` `Http`, `src/livetv/tuners.rs` `client`.
   - I43 An image URL must name a host of its provider over HTTPS. Jelly downloads it from there, or over plain HTTP from the loopback gateway that the operator set in `JFRS_<NAME>_GATEWAY`. Enforced: `src/providers/remote.rs` `Remote::serves`, `Remote::resolve`.
   - I44 Manifests come only from Jelly's own repository, which is on the list from the start, and from URLs in `JFRS_PLUGIN_MANIFEST_URLS`. Enforced: `src/plugins/packages/manifest.rs` `allowed`, `src/plugins/packages.rs` `stored_repositories`.
-  - I55 Jelly downloads a module only when an administrator installs that version. The module lies next to or below its manifest and must match the SHA-256 there. The checksum comes from the same place, so whoever controls a repository controls its plugins. Jelly never runs Jellyfin assemblies. Enforced: `src/plugins/packages/manifest.rs` `Version::release`, `Release::download`.
+  - I55 Jelly downloads a module only when an administrator installs that version. The module lies next to or below its manifest and must match the SHA-256 there. The checksum comes from the same place, so whoever controls a repository controls its plugins. For Jelly's own, that is whoever can merge to `main`. Jelly never runs Jellyfin assemblies. Enforced: `src/plugins/packages/manifest.rs` `Version::release`, `Release::download`.
   - I56 An installed module connects only over HTTPS to the hosts that it declares, which the settings page shows. If the operator sets `JFRS_PLUGIN_GATEWAY`, as the tests do, that loopback address receives every HTTPS request of the plugins and their repositories instead, with its keys, over plain HTTP. Jelly limits the number of requests, their size and their time, and the module cannot set headers that choose another server. Enforced: `src/plugins/runtime.rs` `permitted`, `exchange`, `gateway`, `reach`, `src/plugins/modules.rs` `About::check`.
   - I57 A subtitle provider gets its settings, the title, year, numbers, IMDb and TMDb ids, and a hash of the video. It never gets a path or a Jelly account. Without metadata, the title comes from the file name. The API reports a stored password only as asterisks, and removing the plugin deletes it. Enforced: `src/subtitles/remote.rs` `describe`, `src/plugins/modules.rs` `About::report`, `remove`.
   - I45 Playlist URLs and HDHomeRun devices need `JFRS_TUNER_URLS=1`. A device must have a private or loopback IP. Enforced: `src/livetv/tuners.rs` `urls_allowed`, `src/livetv/tuners/hdhomerun.rs`.
@@ -201,7 +201,7 @@ In order of concern (assumed).
 - sinks: `systemctl`, `docker`, unit files, the account tables
 
 ### S10 Build, CI, and release
-- paths: `.github/**`, `Dockerfile`, `.dockerignore`, `Cargo.toml`, `Cargo.lock`, `.cargo/**`, `deny.toml`, `renovate.json`
+- paths: `.github/**`, `plugins/**`, `Dockerfile`, `.dockerignore`, `Cargo.toml`, `Cargo.lock`, `.cargo/**`, `deny.toml`, `renovate.json`
 - reached by: P6
 - input: pull request code, titles, branch names, comments, dependency updates
 - invariants:

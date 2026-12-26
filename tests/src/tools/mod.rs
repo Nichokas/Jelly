@@ -62,6 +62,6 @@ pub const TOOLS: &[(&str, &str, ToolMain)] = &[
     ("provider-icons", "draw the metadata provider tiles", provider_icons::main),
     ("extract-ratings", "rebuild src/access/ratings.json from a Jellyfin release", extract_ratings::main),
     ("extract-bodies", "rebuild src/body/types.json from a Jellyfin release", extract_bodies::main),
-    ("plugin-wasm", "rebuild the bundled plugin, or compare it with --check", plugin_wasm::main),
+    ("plugin-wasm", "rebuild the plugins, or compare them with --check", plugin_wasm::main),
     ("route-table", "rebuild docs/routes.tsv from decompiled controllers", route_table::main),
 ];

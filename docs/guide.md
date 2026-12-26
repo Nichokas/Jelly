@@ -408,7 +408,11 @@ To browse standard Jellyfin package manifests, set `JFRS_PLUGIN_MANIFEST_URLS` t
 
 ### Install plugins
 
-Jelly has its own plugin repository, which is already on the list in Dashboard → Plugins → Manage Repositories. Its plugins appear in the catalog and work as soon as you install them, without a restart.
+Jelly has its own [plugin repository](../plugins/manifest.json), which is already on the list in Dashboard → Plugins → Manage Repositories. Its plugins appear in the catalog and work as soon as you install them, without a restart.
+
+| Plugin | What it does |
+| --- | --- |
+| Open Subtitles | Finds and downloads subtitles from opensubtitles.com. It needs an API key, which you create for free at [opensubtitles.com/consumers](https://www.opensubtitles.com/consumers). With the user name and password of an account, downloads count towards that account. The settings page shows how many are left. OpenSubtitles does not make or endorse this plugin. |
 
 Jelly asks GitHub for the catalog only when an administrator opens it or installs a plugin from it. The request carries Jelly's version, but nothing about your library or users. To stop that, remove the repository from the list or disable it. If you stored other repositories before you updated Jelly, add this one yourself:
 

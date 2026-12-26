@@ -1,0 +1,12 @@
+{
+  "id": "4b9ed42f518548b598036ff2989014c4",
+  "name": "Open Subtitles",
+  "version": "1.0.0.0",
+  "description": "Finds and downloads subtitles from opensubtitles.com. It never uploads anything. Searches send the title, the IMDb or TMDb id and a hash of the video.",
+  "hosts": ["api.opensubtitles.com", "vip-api.opensubtitles.com", "www.opensubtitles.com"],
+  "settings": [
+    {"key": "ApiKey", "label": "API key, from opensubtitles.com/consumers", "type": "password"},
+    {"key": "Username", "label": "User name (optional, for the downloads of your account)", "type": "text"},
+    {"key": "Password", "label": "Password (optional)", "type": "password"}
+  ]
+}
