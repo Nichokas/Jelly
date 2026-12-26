@@ -14,7 +14,7 @@ pub fn routes() -> axum::Router<App> {
 
 use crate::{
     ApiError, ApiResult, App,
-    auth::AccessToken,
+    auth::{AccessToken, User},
     stream::open_media,
     transcode::{Output, Params},
 };
@@ -339,13 +339,15 @@ pub async fn stream(
     Path(track): Path<Track>,
     Query(query): Query<Vec<(String, String)>>,
     token: Option<Extension<AccessToken>>,
+    user: Option<Extension<User>>,
 ) -> crate::Reply<Response> {
     let params = Params(query);
+    let user = user.as_deref();
     let id = track.item.replace('-', "").to_ascii_lowercase();
     let same_item = |value: &str| value.replace('-', "").eq_ignore_ascii_case(&id);
     let resource = track.resource.to_ascii_lowercase();
     if resource == "subtitles.m3u8" && track.start.is_none() {
-        let id = crate::versions::resolve(&app, &id, Some(&track.source)).await?;
+        let id = crate::versions::resolve(&app, user, &id, Some(&track.source)).await?;
         let key = token.as_ref().map(|Extension(token)| token.0.as_str());
         return playlist(&app, &id, &params, key).await;
     }
@@ -368,7 +370,7 @@ pub async fn stream(
         return Ok(bad());
     }
     let source = params.get("mediaSourceId").unwrap_or(&track.source);
-    let id = crate::versions::resolve(&app, &id, Some(source)).await?;
+    let id = crate::versions::resolve(&app, user, &id, Some(source)).await?;
     let index = params.number::<i64>("index")?.unwrap_or(track.index);
     let index = match u32::try_from(index) {
         Ok(index) => crate::streams::StreamOrder::load(&app.db, &id)

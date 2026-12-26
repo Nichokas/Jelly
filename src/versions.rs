@@ -98,7 +98,13 @@ async fn split(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiR
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn resolve(app: &App, id: &str, selected: Option<&str>) -> ApiResult<String> {
+/// The session middleware checks the path item. An alternate can have its own rating or tags.
+pub async fn resolve(
+    app: &App,
+    user: Option<&User>,
+    id: &str,
+    selected: Option<&str>,
+) -> ApiResult<String> {
     let id = id.replace('-', "");
     let Some(source) = selected.filter(|s| !s.is_empty()) else {
         return Ok(id);
@@ -107,12 +113,14 @@ pub async fn resolve(app: &App, id: &str, selected: Option<&str>) -> ApiResult<S
     if source == id {
         return Ok(id);
     }
-    sqlx::query_scalar("SELECT alternate FROM video_versions WHERE main=? AND alternate=?")
+    sqlx::query("SELECT 1 FROM video_versions WHERE main=? AND alternate=?")
         .bind(id)
-        .bind(source)
+        .bind(&source)
         .fetch_optional(&app.db)
         .await?
-        .ok_or(MISSING)
+        .ok_or(MISSING)?;
+    crate::access::check(&app.db, user.and_then(User::hidden), &source).await?;
+    Ok(source)
 }
 
 /// The version a client played: it names the shown item and the played version separately.

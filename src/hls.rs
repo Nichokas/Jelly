@@ -55,7 +55,8 @@ async fn prepare(
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     let params = Params(query);
-    let media = Media::load(app, id, params.get("MediaSourceId")).await?;
+    let id = crate::versions::resolve(app, Some(user), id, params.get("MediaSourceId")).await?;
+    let media = Media::load(app, id).await?;
     let denied = Err(ApiError(StatusCode::FORBIDDEN));
     let music = media.video().is_none();
     if !music && !(user.video_transcoding || user.can_remux()) {

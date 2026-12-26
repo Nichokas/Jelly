@@ -1,6 +1,6 @@
-use crate::{ApiError, ApiResult, App, stream::open_media};
+use crate::{ApiError, ApiResult, App, auth::User, stream::open_media};
 use axum::{
-    Router,
+    Extension, Router,
     extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -63,10 +63,11 @@ pub fn take(item_id: &str, streams: &mut Vec<Value>) -> Vec<Value> {
 async fn download(
     State(app): State<App>,
     Path((video, source, index)): Path<(String, String, i32)>,
+    user: Option<Extension<User>>,
 ) -> crate::Reply<Response> {
-    let id = video.replace('-', "").to_ascii_lowercase();
-    match attachment(app.clone(), video, source.clone(), index).await {
+    match attachment(app.clone(), user.as_deref(), &video, &source, index).await {
         Err(ApiError(StatusCode::NOT_FOUND)) => {
+            let id = video.replace('-', "").to_ascii_lowercase();
             let media: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM items WHERE id=?)")
                 .bind(&id)
                 .fetch_one(&app.db)
@@ -87,13 +88,19 @@ async fn download(
     }
 }
 
-async fn attachment(app: App, video: String, source: String, index: i32) -> ApiResult<Response> {
+async fn attachment(
+    app: App,
+    user: Option<&User>,
+    video: &str,
+    source: &str,
+    index: i32,
+) -> ApiResult<Response> {
     let missing = || ApiError(StatusCode::NOT_FOUND);
-    let id = Uuid::parse_str(&video).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+    let id = Uuid::parse_str(video).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
     if !(0..128).contains(&index) {
         return Err(missing());
     }
-    let id = crate::versions::resolve(&app, &id.simple().to_string(), Some(&source)).await?;
+    let id = crate::versions::resolve(&app, user, &id.simple().to_string(), Some(source)).await?;
     let (path, size, modified, bytes): (String, i64, i64, i64) = sqlx::query_as(
         "SELECT items.path, size, mtime_ns, value->>'Size'
          FROM items, json_each(items.streams)

@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use super::library_access::open;
 use crate::harness::media::{ffmpeg, fixture, make};
 use crate::harness::*;
 use crate::json;
@@ -43,6 +44,7 @@ pub fn run(directory: &Path) {
     let (original, _) = fixture(&media);
     let alternate = media.join("Short cut.mp4");
     output(ffmpeg().arg("-i").arg(&original).args(["-t", "2", "-c", "copy"]).arg(&alternate), b"");
+    write(alternate.with_extension("nfo"), "<movie><title>Short cut</title><mpaa>R</mpaa></movie>");
     write(media.join("Short cut.en.srt"), "1\n00:00:00,500 --> 00:00:01,500\nHello\n");
     let password = secret();
     let launch = Launch::new(directory, &password);
@@ -107,11 +109,30 @@ pub fn run(directory: &Path) {
     let text = info["MediaSources"].only()["MediaStreams"].sole("Type", "Subtitle")["DeliveryUrl"].str().to_string();
     assert!(text.replace('-', "").contains(&format!("/{cut}/Subtitles/")), "{text}");
     assert!(client.fetch(&text).text().contains("Hello"));
-    let lines = client.fetch(format!("/Videos/{main}/{cut}/Subtitles/0/subtitles.m3u8?segmentLength=10"));
+    let subtitles = format!("/Videos/{main}/{cut}/Subtitles/0");
+    let srt = format!("{subtitles}/Stream.srt");
+    assert!(client.fetch(&srt).text().contains("Hello"));
+    let playlist = format!("{subtitles}/subtitles.m3u8?segmentLength=10");
+    let lines = client.fetch(&playlist);
     assert!(lines.text().contains("stream.vtt?"), "{}", lines.text());
+    let selected = format!("{stream}?mediaSourceId={cut}");
     assert_eq!(client.fetch(&stream).body, read(&original));
-    assert_eq!(client.fetch(format!("{stream}?mediaSourceId={cut}")).body, read(&alternate));
+    assert_eq!(client.fetch(&selected).body, read(&alternate));
+    assert_eq!(server.anonymous().fetch(&selected).body, read(&alternate));
     client.call("GET", format!("{stream}?mediaSourceId={}", random_id()), 400);
+
+    let account = client.post("/Users/New", json!({"Name": "kid", "Password": password}), 200).json();
+    let policy = account["Policy"].merged(open()).merged(json!({"MaxParentalRating": 10}));
+    client.post(format!("/Users/{}/Policy", account["Id"].str()), policy, 204);
+    let kid = server.login("kid", &password);
+    assert_eq!(kid.fetch(&stream).body, read(&original));
+    assert_eq!(kid.fetch(format!("{stream}?mediaSourceId=")).body, read(&original));
+    assert_eq!(kid.fetch(format!("{stream}?mediaSourceId={main}")).body, read(&original));
+    kid.call("GET", format!("/Videos/{cut}/stream.mp4"), 404);
+    kid.call("GET", &selected, 400);
+    kid.call("GET", &srt, 404);
+    kid.call("GET", &playlist, 404);
+
     client.refresh();
     server.stop();
 

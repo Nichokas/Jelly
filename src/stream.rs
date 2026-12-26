@@ -207,7 +207,8 @@ async fn stream(
     let original = params
         .get("static")
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-    let id = match crate::versions::resolve(&app, &id, params.get("MediaSourceId")).await {
+    let source = params.get("MediaSourceId");
+    let id = match crate::versions::resolve(&app, Some(&user), &id, source).await {
         // Jellyfin finds the item but not the source, and refuses the empty argument.
         Err(ApiError(StatusCode::NOT_FOUND)) => {
             return Err(crate::exception(StatusCode::BAD_REQUEST));
@@ -330,7 +331,7 @@ async fn stream(
         if !user.video_transcoding {
             return Err(ApiError(StatusCode::FORBIDDEN).into());
         }
-        let media = Media::load(&app, &id, None).await?;
+        let media = Media::load(&app, id).await?;
         let owner = params.owner(
             &user,
             crate::auth::parameter(&headers, "DeviceId").as_deref(),

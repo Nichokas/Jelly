@@ -84,8 +84,7 @@ pub struct Media {
 }
 
 impl Media {
-    pub async fn load(app: &App, id: &str, source: Option<&str>) -> ApiResult<Self> {
-        let id = crate::versions::resolve(app, id, source).await?;
+    pub async fn load(app: &App, id: String) -> ApiResult<Self> {
         let row: (String, i64, Option<i64>, String, String) = sqlx::query_as(
             "SELECT path,size,duration_ticks,streams,(SELECT json_group_array(json(stream)
                 ORDER BY stream_index) FROM subtitles WHERE owner=items.id)
