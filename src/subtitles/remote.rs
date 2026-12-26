@@ -168,7 +168,8 @@ struct Facts {
     series_ids: Option<sqlx::types::Json<Value>>,
 }
 
-/// What a plugin learns about a video. Neither its path nor its file name is part of it.
+/// What a plugin learns about a video. Its path is no part of it, but without metadata the title
+/// comes from the file name.
 async fn describe(app: &App, item: &str) -> ApiResult<Value> {
     let facts: Facts = sqlx::query_as(
         "SELECT i.path,e.kind,e.name,e.year,e.season_number,e.episode_number,series.name series,

@@ -148,7 +148,7 @@ In order of concern (assumed).
   - I30 The scan reads sidecars and FFprobe's output up to a byte limit, and gives each probe 15 seconds. Enforced: `src/scan.rs` `probe_output`, `src/metadata.rs` `MAX_NFO_BYTES`, `src/livetv/xmltv.rs` `MAX_BYTES`.
   - I31 XML never expands custom entities or fetches a DTD, and its node count is limited. Enforced: `src/nfo.rs` and `src/livetv/xmltv.rs` `ParsingOptions`.
   - I32 The work per file grows about linearly with its size. Enforced: review only.
-  - I54 A plugin module is part of the Jelly binary and never comes from disk or the network. It gets only its settings without the exclusion lists, durations, chapters, black frames, and fingerprints. Its memory, instructions, and output are limited, and every address it returns is checked. Enforced: `src/plugins/runtime.rs` `MEMORY_LIMIT`, `FUEL_PER_ITEM`, `OUTPUT_LIMIT`, `call`.
+  - I54 The Intro Skipper module is part of the Jelly binary. It gets only its settings without the exclusion lists, durations, chapters, black frames, and fingerprints, and it has no network. Installed modules follow I55 to I57. For every module, its memory, instructions, and output are limited, and every address it returns is checked. Enforced: `src/plugins/runtime.rs` `MEMORY_LIMIT`, `FUEL_PER_ITEM`, `FUEL_PER_REQUEST`, `OUTPUT_LIMIT`, `call`.
 - sinks: FFprobe, FFmpeg, regular expressions on file names, SQLite writes
 
 ### S6 Sessions, sockets, and SyncPlay
@@ -174,14 +174,17 @@ In order of concern (assumed).
 - sinks: the database, `<database>.backups`, sidecars, recordings, process restart
 
 ### S8 Outbound requests
-- paths: `src/tmdb.rs`, `src/tmdb/**`, `src/providers.rs`, `src/providers/**`, `src/lyrics/**`, `src/subtitles/remote.rs`, `src/plugins/packages.rs`, `src/plugins/packages/**`, `src/livetv.rs`, `src/livetv/**`
+- paths: `src/tmdb.rs`, `src/tmdb/**`, `src/providers.rs`, `src/providers/**`, `src/lyrics/**`, `src/subtitles/remote.rs`, `src/plugins/packages.rs`, `src/plugins/packages/**`, `src/plugins/modules.rs`, `src/plugins/subtitles.rs`, `src/plugins/runtime.rs`, `src/livetv.rs`, `src/livetv/**`
 - reached by: P2, P3, P4, P5, P7
 - input: provider responses, image URLs, manifests, tuner addresses, stream URLs in playlists
 - invariants:
-  - I41 Jelly sends nothing out unless the operator turned that service on. The nightly update of `jellyup` is separate, see I54. Enforced: `src/providers/remote.rs` `Remote::configured`, `src/tmdb.rs` `Provider::configured`.
+  - I41 Jelly sends nothing out unless the operator turned that service on, or an administrator added a repository or installed a plugin. The nightly update of `jellyup` is separate, see I54. Enforced: `src/providers/remote.rs` `Remote::configured`, `src/tmdb.rs` `Provider::configured`.
   - I42 Jelly's HTTP clients follow no redirect and have timeouts. A response that Jelly keeps in memory has a byte limit. Enforced: `src/tmdb.rs` `Http`, `src/livetv/tuners.rs` `client`.
   - I43 An image URL must name a host of its provider over HTTPS. Jelly downloads it from there, or over plain HTTP from the loopback gateway that the operator set in `JFRS_<NAME>_GATEWAY`. Enforced: `src/providers/remote.rs` `Remote::serves`, `Remote::resolve`.
-  - I44 Manifests come only from URLs in `JFRS_PLUGIN_MANIFEST_URLS`, and Jelly never downloads or runs a remote package. Enforced: `src/plugins/packages/manifest.rs` `allowed`.
+  - I44 Manifests come only from Jelly's own repository, once an administrator adds it, and from URLs in `JFRS_PLUGIN_MANIFEST_URLS`. Enforced: `src/plugins/packages/manifest.rs` `allowed`.
+  - I55 Jelly downloads a module only when an administrator installs that version. The module lies next to or below its manifest and must match the SHA-256 there. The checksum comes from the same place, so whoever controls a repository controls its plugins. Jelly never runs Jellyfin assemblies. Enforced: `src/plugins/packages/manifest.rs` `Version::release`, `Release::download`.
+  - I56 An installed module connects only over HTTPS to the hosts that it declares, which the settings page shows. Jelly limits the number of requests and their size, and the module cannot set headers that choose another server. Enforced: `src/plugins/runtime.rs` `permitted`, `exchange`, `src/plugins/modules.rs` `About::check`.
+  - I57 A subtitle provider gets its settings, the title, year, numbers, IMDb and TMDb ids, and a hash of the video. It never gets a path or a Jelly account. Without metadata, the title comes from the file name. The API reports a stored password only as asterisks, and removing the plugin deletes it. Enforced: `src/subtitles/remote.rs` `describe`, `src/plugins/modules.rs` `About::report`, `remove`.
   - I45 Playlist URLs and HDHomeRun devices need `JFRS_TUNER_URLS=1`. A device must have a private or loopback IP. Enforced: `src/livetv/tuners.rs` `urls_allowed`, `src/livetv/tuners/hdhomerun.rs`.
 - sinks: HTTP requests from inside the home network, FFmpeg with a URL input, which follows redirects
 
