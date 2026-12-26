@@ -270,12 +270,23 @@ def remove_container(state):
     return found.returncode == 0 and all(removed)
 
 
-def claim_state(state):
+def detached_path(state):
+    return state / 'detached'
+
+
+def claim_state(state, in_docker):
     """Remove a container that `beside` left on this state, so two servers never share its database."""
-    # An account without access to Docker, such as the one of a packaged install, cannot have started one.
-    if shutil.which('docker') and not remove_container(state) and docker('ps').returncode == 0:
-        sys.exit(f'jellyup: Docker could not remove the Jelly container that uses {state}. '
+    # A packaged install must not depend on Docker, so only a state that had a container asks it.
+    if not in_docker and not detached_path(state).exists():
+        return
+    try:
+        removed = remove_container(state)
+    except (OSError, subprocess.TimeoutExpired):
+        removed = False
+    if not removed:
+        sys.exit(f'jellyup: could not confirm that no Jelly container uses {state}. '
                  f'Run docker rm --force {CONTAINER} and try again')
+    detached_path(state).unlink(missing_ok=True)
 
 
 def name_taken():
@@ -480,7 +491,7 @@ def trial(args):
     def command(*argv):
         return original.command(jelly, state, env, *argv) if original else [str(jelly), *argv]
 
-    claim_state(state)
+    claim_state(state, bool(original))
     if original and name_taken():
         sys.exit(f'jellyup: a container named {CONTAINER} already exists. Rename it first')
     # The first copy reads every title, so it runs while the original still serves.
@@ -634,7 +645,7 @@ def serve_beside(args, original, folders, media):
         sys.exit('jellyup: --bind must be an address and port')
     bind = f'[{host}]:{port}' if ':' in host else f'{host}:{port}'
     probe = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(host, host)
-    claim_state(state)
+    claim_state(state, bool(original or args.docker))
     if original or args.docker:
         if name_taken():
             sys.exit(f'jellyup: a container named {CONTAINER} already exists. Rename it first')
@@ -717,6 +728,7 @@ def serve_detached(command, args, env, probe, port, bind):
     stopped, healthy, failure = [], False, None
     for sig in SIGNALS:
         signal.signal(sig, lambda signum, _: stopped.append(signum))
+    detached_path(args.state).touch()
     try:
         started = subprocess.run(command, env=env, capture_output=True, text=True, timeout=150, start_new_session=True)
         if started.returncode:

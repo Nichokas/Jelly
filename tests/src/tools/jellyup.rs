@@ -726,10 +726,12 @@ fn failed_starts(rig: &Rig, env: Env) {
     let (code, error) = finish(start(&state, &[], &[]));
     assert!(code == 0 && rig.containers().len() == 1, "{error}");
     let log = load(&rig.services)["log"].clone();
-    let (stuck, bind) = ([("FAKE_RM_FAILS", "1")], format!("127.0.0.1:{}", free_port()));
+    let bind = format!("127.0.0.1:{}", free_port());
     let import = ["--import-from", "/data", "/config"];
-    for (code, error) in [finish(rig.beside(&state, &bind, &import, &stuck)), rig.trial(&state, &[GO], &stuck)] {
-        assert!(code == 1 && error.contains("could not remove the Jelly container"), "{error}");
+    for unsure in [[("FAKE_RM_FAILS", "1")], [("FAKE_DOCKER_DENIED", "1")]] {
+        for (code, error) in [finish(rig.beside(&state, &bind, &import, &unsure)), rig.trial(&state, &[GO], &unsure)] {
+            assert!(code == 1 && error.contains("could not confirm that no Jelly container"), "{error}");
+        }
     }
     assert_eq!(load(&rig.services)["log"], log);
     let (code, error) = rig.trial(&state, &[GO, "--duration", "1"], &[]);
