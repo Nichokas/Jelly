@@ -253,13 +253,15 @@ pub fn run(directory: &Path) {
     call("POST", format!("/UserPlayedItems/{film}"));
     let changed =
         wait_for(secs(5), "UserDataChanged", || socket.of_type("UserDataChanged").into_iter().next())["Data"].clone();
-    socket.close();
     let parent = get(&format!("/Items?ids={film}&fields=ParentId"))["Items"][0]["ParentId"].clone();
     let list = &changed["UserDataList"];
     assert!(changed["UserId"] == user && list[0]["ItemId"] == film, "{changed}");
     assert!(list[0]["Played"].truthy());
     assert!(list[1]["ItemId"] == parent && list[1]["UnplayedItemCount"] == 1, "{changed}");
     call("DELETE", format!("/UserPlayedItems/{film}"));
+    // The coalescing check below would count this message if it came late.
+    wait_for(secs(5), "the second UserDataChanged", || (socket.of_type("UserDataChanged").len() == 2).then_some(()));
+    socket.close();
 
     // D2: in the default subtitle mode a track that is neither default nor forced stays off,
     // and a device that reads SRT from the container gets it embedded.
