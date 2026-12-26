@@ -181,7 +181,7 @@ const PAGE: &str = r##"<div data-role="page" class="page type-interior pluginCon
 <p>This plugin can only connect to: {hosts}</p>
 <p id="modulePluginStatus" role="status"></p>
 <form id="modulePluginForm">
-{fields}<p><button type="submit" class="raised button-submit">Save</button> <span id="modulePluginSaved" role="status"></span></p>
+{fields}<p><button type="submit" class="raised button-submit" disabled>Save</button> <span id="modulePluginSaved" role="status"></span></p>
 </form>
 </div>
 </div>
@@ -191,12 +191,14 @@ const PAGE: &str = r##"<div data-role="page" class="page type-interior pluginCon
   const form = document.getElementById('modulePluginForm');
   const saved = document.getElementById('modulePluginSaved');
   const api = window.ApiClient;
+  // fetch does not fail when the server refuses.
+  const checked = r => r.ok ? r : Promise.reject(r);
   const read = () => api && api.getPluginConfiguration
     ? api.getPluginConfiguration(pluginId)
-    : fetch('/Plugins/' + pluginId + '/Configuration').then(r => r.json());
+    : fetch('/Plugins/' + pluginId + '/Configuration').then(checked).then(r => r.json());
   const write = value => api && api.updatePluginConfiguration
     ? api.updatePluginConfiguration(pluginId, value)
-    : fetch('/Plugins/' + pluginId + '/Configuration', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
+    : fetch('/Plugins/' + pluginId + '/Configuration', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)}).then(checked);
   const inputs = () => Array.from(form.querySelectorAll('[data-key]'));
   Promise.resolve().then(read).then(config => {
     inputs().forEach(input => {
@@ -204,6 +206,8 @@ const PAGE: &str = r##"<div data-role="page" class="page type-interior pluginCon
       else input.value = config[input.dataset.key];
     });
     document.getElementById('modulePluginStatus').textContent = config.Status;
+    // Saving before this would replace the stored settings with empty ones.
+    form.querySelector('button').disabled = false;
   }).catch(() => { saved.textContent = 'Unable to load the configuration.'; });
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -244,6 +248,13 @@ pub(super) async fn installed(app: &App) -> ApiResult<Vec<About>> {
         .collect()
 }
 
+pub(super) async fn exists(db: &mut sqlx::SqliteConnection, id: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plugin_modules WHERE id=?)")
+        .bind(id)
+        .fetch_one(db)
+        .await
+}
+
 /// Installs a release over any earlier one, whose settings stay.
 pub(super) async fn install(app: &App, release: &Release<'_>) -> ApiResult<()> {
     if release.id == intro_skipper::ID || metadata::by_id(release.id).is_some() {
@@ -266,12 +277,24 @@ pub(super) async fn install(app: &App, release: &Release<'_>) -> ApiResult<()> {
         eprintln!("Plugin {} was not installed: {error:#}", release.id);
         ApiError(StatusCode::BAD_GATEWAY)
     })?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    // A local package may have been installed during the download, or wait for a restart.
+    let taken: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key IN (?,?))")
+            .bind(format!("dashboard:installed:{}", about.id))
+            .bind(format!("dashboard:pending:{}", about.id))
+            .fetch_one(&mut *tx)
+            .await?;
+    if taken {
+        return Err(ApiError(StatusCode::CONFLICT));
+    }
     sqlx::query("INSERT OR REPLACE INTO plugin_modules(id,about,module) VALUES(?,?,?)")
         .bind(&about.id)
         .bind(json!(about).to_string())
         .bind(module)
-        .execute(&app.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 

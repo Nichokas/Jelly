@@ -150,11 +150,12 @@ impl Version {
     fn release<'a>(&'a self, id: &'a str) -> Option<Release<'a>> {
         let checksum = self.checksum.as_deref()?;
         // A module from elsewhere would tell a server that nobody approved about this one.
-        let directory = &self.repository_url[..=self.repository_url.rfind('/')?];
+        let repository = reqwest::Url::parse(&self.repository_url).ok()?;
+        let directory = repository.join(".").ok()?;
         let url = reqwest::Url::parse(self.source_url.as_deref()?).ok()?;
         (self.target_abi.as_deref() == Some(INTERFACE)
             && checksum.len() == 64
-            && url.as_str().starts_with(directory))
+            && url.as_str().starts_with(directory.as_str()))
         .then_some(Release {
             id,
             version: &self.version,
@@ -215,6 +216,25 @@ mod tests {
         ] {
             entry.versions = vec![version("1.0", abi, url, checksum)];
             assert!(entry.release(None, None).is_none(), "{abi} {url}");
+        }
+        for (repository, url, allowed) in [
+            ("https://example.org", "https://example.org/a.wasm", true),
+            ("https://example.org", "https://evil.example/a.wasm", false),
+            (
+                "https://example.org/p/m.json?at=/x",
+                "https://example.org/p/a.wasm",
+                true,
+            ),
+            (
+                "https://example.org/p/m.json?at=/x",
+                "https://example.org/a.wasm",
+                false,
+            ),
+        ] {
+            entry.versions = vec![version("1.0", INTERFACE, url, &sha256)];
+            entry.versions[0].repository_url = repository.into();
+            let found = entry.release(None, None).is_some();
+            assert_eq!(found, allowed, "{repository} {url}");
         }
         entry.versions = ["1.9", "1.10", "1.2"]
             .map(|number| version(number, INTERFACE, good, &sha256))

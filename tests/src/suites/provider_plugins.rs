@@ -67,6 +67,8 @@ fn module(version: &str, host: &str) -> Vec<u8> {
 
 pub fn run(directory: &Path) {
     fixture(directory.join("media"));
+    let same = json!([{"Id": ID, "Name": "Same", "Version": "1.0"}]);
+    write(mkdir(directory.join("media/.jelly/Repositories")).join("same.json"), same.to_string());
     let password = secret();
     let modules = [("1.0", "api.example.org"), ("1.1", "elsewhere.example.org"), ("1.2", "api.example.org")]
         .map(|(version, host)| module(version, host));
@@ -113,7 +115,17 @@ pub fn run(directory: &Path) {
     client.call("POST", install("9.0"), 404);
     client.call("POST", install("1.2"), 502);
     assert_eq!(client.get("/Plugins"), json!([]));
+    // A local package with the same id that waits for the restart.
+    let local = json!({"Name": "Local", "Url": "local://same.json", "Enabled": true});
+    client.post("/Repositories", [&local], 204);
+    client.call("POST", format!("/Packages/Installed/Same?assemblyGuid={ID}&installOnRestart=true"), 204);
+    client.post("/Repositories", [&repository], 204);
+    client.call("POST", install("1.0"), 409);
+    client.call("DELETE", format!("/Packages/Installing/{ID}"), 204);
     client.call("POST", install("1.0"), 204);
+    client.post("/Repositories", [&local, &repository], 204);
+    client.call("POST", format!("/Packages/Installed/Same?assemblyGuid={ID}"), 409);
+    client.post("/Repositories", [&repository], 204);
     let plugins = client.get("/Plugins");
     let expected = json!({"Id": ID, "Name": "Sample subtitles", "Version": "1.0", "CanUninstall": true,
         "Status": "Active", "Description": "Finds <samples>"});
@@ -139,6 +151,8 @@ pub fn run(directory: &Path) {
         let calls = log.iter().filter(|request| request.path().starts_with("/api.example.org/"));
         calls.map(|request| Json::parse(&request.body).unwrap()).collect()
     };
+    let edited = json!({"Name": "Night film", "ProductionYear": 1968, "ProviderIds": {"Imdb": "tt0063350"}});
+    client.post(format!("/Items/{item}"), edited, 204);
     fake.clear();
     let rows = client.get(remote("spa"));
     let first = format!("{ID}_spa_5_42");
@@ -153,7 +167,8 @@ pub fn run(directory: &Path) {
     let input = sent().remove(0);
     assert_eq!(input["configuration"], settings);
     assert_eq!(input["language"], json!({"code": "spa", "short": "es"}));
-    assert_eq!((&input["video"]["title"], &input["video"]["kind"]), (&film["Name"], &json!("Movie")));
+    let expected = json!({"title": "Night film", "kind": "Movie", "year": 1968, "imdb": "tt0063350"});
+    assert_eq!(input["video"].pick(&["title", "kind", "year", "imdb"]), expected);
     assert!(!input.to_string().contains(".mp4") && !input.to_string().contains("/media"), "{input}");
     assert_eq!(client.get(remote("spa?isPerfectMatch=true")), [&rows[0]]);
     assert_eq!(sent().last().unwrap()["state"], "session");

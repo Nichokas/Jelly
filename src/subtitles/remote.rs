@@ -172,10 +172,11 @@ struct Facts {
 /// comes from the file name.
 async fn describe(app: &App, item: &str) -> ApiResult<Value> {
     let facts: Facts = sqlx::query_as(
-        "SELECT i.path,e.kind,e.name,e.year,e.season_number,e.episode_number,series.name series,
-         (SELECT details->'$.ProviderIds' FROM metadata WHERE owner=e.id) ids,
+        "SELECT i.path,e.kind,e.name,coalesce(m.summary->>'ProductionYear',e.year) year,e.season_number,e.episode_number,series.name series,
+         m.details->'$.ProviderIds' ids,
          (SELECT details->'$.ProviderIds' FROM metadata WHERE owner=e.series_id) series_ids
          FROM items i JOIN entries e ON e.id=i.id LEFT JOIN entries series ON series.id=e.series_id
+         LEFT JOIN metadata m ON m.owner=e.id
          WHERE i.id=?",
     )
     .bind(item)

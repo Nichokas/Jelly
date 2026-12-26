@@ -322,11 +322,14 @@ async fn install(
     if registry(&app)
         .await?
         .iter()
-        .any(|item| (!item.installed || item.is_module()) && item.id == p.id)
+        .any(|item| !item.installed && item.id == p.id)
     {
         return Err(CONFLICT);
     }
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if modules::exists(&mut tx, &p.id).await? {
+        return Err(CONFLICT);
+    }
     let pending = format!("dashboard:pending:{}", p.id);
     let key = if query.install_on_restart {
         pending
