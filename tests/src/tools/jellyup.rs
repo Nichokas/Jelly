@@ -853,7 +853,7 @@ fn install(rig: &Rig) {
     let nightly = "enable --now jelly-update.timer";
     rig.logged(["daemon-reload", "enable --now --no-block jelly", "daemon-reload", nightly]);
     let service = read_text(root.join("etc/systemd/system/jelly-update.service"));
-    assert!(service.contains("\nExecStart=/opt/jelly/jellyup update --from releases --unless-watching\n"), "{service}");
+    assert!(service.contains("\nExecStart=/opt/jelly/jellyup update --from releases --unless-in-use\n"), "{service}");
     let unit = root.join("etc/systemd/system/jelly.service");
     let text = read_text(&unit);
     assert!(text.contains(&format!("JFRS_MEDIA={media}\n")) && text.contains(&format!("RequiresMountsFor={media}\n")));
@@ -1258,19 +1258,22 @@ fn channels(installed: &Installed) {
     let database = installed.host.join("var/lib/jelly/jelly.db");
     remove(&database);
     remove(database.with_extension("db-wal"));
-    let played = |minutes: i64| {
-        let time =
-            (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes)).strftime("%Y-%m-%dT%H:%M:%S.%6f+00:00");
+    let used = |minutes: i64| {
         let db = rusqlite::Connection::open(&database).unwrap();
-        db.execute_batch("CREATE TABLE IF NOT EXISTS progress(last_played TEXT); DELETE FROM progress").unwrap();
-        db.execute("INSERT INTO progress VALUES (?1)", [time.to_string()]).unwrap();
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sessions(id TEXT, last_activity INTEGER); DELETE FROM sessions;
+            CREATE TABLE IF NOT EXISTS app_keys(session_id TEXT); INSERT INTO app_keys VALUES ('key');
+            INSERT INTO sessions VALUES ('new', NULL), ('key', unixepoch())",
+        )
+        .unwrap();
+        db.execute("INSERT INTO sessions VALUES ('app', unixepoch() - 60 * ?1)", [minutes]).unwrap();
     };
-    played(3);
-    let (code, text) = update("releases", &["--unless-watching"]);
-    assert!(code == 0 && text.contains("watching"), "{text}");
+    used(3);
+    let (code, text) = update("releases", &["--unless-in-use"]);
+    assert!(code == 0 && text.contains("is using"), "{text}");
     installed.runs("old");
-    played(30);
-    let (code, text) = update("releases", &["--unless-watching"]);
+    used(30);
+    let (code, text) = update("releases", &["--unless-in-use"]);
     assert!(code == 0 && installed.serving() && !published.sent("v0.1.0-alpha.9"), "{text}");
     installed.runs("new");
 
@@ -1298,7 +1301,7 @@ fn channels(installed: &Installed) {
     let (service, timer) = (units.join("jelly-update.service"), units.join("jelly-update.timer"));
     for channel in ["nightly", "nightly", "releases"] {
         auto(channel);
-        assert!(read_text(&service).contains(&format!("update --from {channel} --unless-watching\n")));
+        assert!(read_text(&service).contains(&format!("update --from {channel} --unless-in-use\n")));
         assert!(timer.exists());
         rig.logged(["daemon-reload", "enable --now jelly-update.timer"]);
     }

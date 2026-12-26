@@ -255,9 +255,9 @@ sudo /opt/jelly/jellyup auto off        # no more nightly updates
 
 `nightly` gets fixes sooner and new bugs too. After a change from `nightly` to `releases`, Jelly stays on its build until a release with a higher version appears. It never installs an older one.
 
-The nightly run does nothing if someone played something in the last ten minutes. It cannot see live TV, or the first minutes of a film that the account had already watched. If the machine is off at that hour, it waits for the next night. Read what it did with `journalctl -u jelly-update`.
+The nightly run does nothing if a signed-in app used Jelly in the last five minutes, which includes anything that is playing. A program that signs in with an account and asks Jelly all the time, such as a home automation system, therefore blocks every nightly update. Give it an API key instead, which does not count, or update by hand. If the machine is off at that hour, it waits for the next night. Read what it did with `journalctl -u jelly-update`.
 
-To update now, run `sudo /opt/jelly/jellyup update --from releases`, or `--from nightly`. This restarts Jelly even if someone is watching.
+To update now, run `sudo /opt/jelly/jellyup update --from releases`, or `--from nightly`. This restarts Jelly even if someone is using it.
 
 If the new Jelly does not stay up, the old one comes back with its database, as described below. `jellyup` then skips that build, so it does not interrupt your server every night. To try it again, remove `/opt/jelly/rejected`.
 

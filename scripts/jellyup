@@ -947,8 +947,8 @@ def replace(args, original, jelly, script, digest=None):
     if all(filecmp.cmp(source, file, shallow=False) for file, source in sources.items()):
         print(f'Jelly is already up to date.{start}')
         return 0
-    if args.unless_watching and not stopped and someone_watching(state):
-        print('Someone is watching, so Jelly was not updated.')
+    if args.unless_in_use and not stopped and in_use(state):
+        print('Someone is using Jelly, so it was not updated.')
         return 0
     try:
         for file, source in sources.items():
@@ -968,19 +968,23 @@ def replace(args, original, jelly, script, digest=None):
     return 0
 
 
-# A film reports its position every few seconds, which moves last_played. In the first 5% only the start does.
-WATCHING = '''
+# Every request of a signed-in app counts, at most a minute late. A player reports its position every few seconds.
+# API keys do not count, because the programs that hold them may ask all day.
+# The SQLite of Ubuntu 22.04 has no unixepoch() and cannot parse an index of Jelly's. The pragma makes it skip that
+# index, and the database stays read-only.
+ACTIVE = '''
 import sqlite3, sys
 database = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True, timeout=30)
-print(database.execute("""SELECT EXISTS(SELECT 1 FROM progress WHERE julianday(last_played)
-    BETWEEN julianday('now', '-10 minutes') AND julianday('now', '+1 minute'))""").fetchone()[0])
+database.execute('PRAGMA writable_schema=ON')
+print(database.execute("""SELECT EXISTS(SELECT 1 FROM sessions WHERE last_activity > strftime('%s', 'now') - 300
+    AND id NOT IN (SELECT session_id FROM app_keys))""").fetchone()[0])
 '''
 
 
-def someone_watching(state):
-    asked = run(['runuser', '-u', 'jelly', '--', 'python3', '-I', '-c', WATCHING, str(state / 'jelly.db')])
+def in_use(state):
+    asked = run(['runuser', '-u', 'jelly', '--', 'python3', '-I', '-c', ACTIVE, str(state / 'jelly.db')])
     if asked.returncode:
-        sys.exit(f'jellyup: could not tell whether someone is watching: {asked.stderr.strip()}')
+        sys.exit(f'jellyup: could not tell whether someone is using Jelly: {asked.stderr.strip()}')
     return asked.stdout.strip() != '0'
 
 
@@ -1092,7 +1096,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/jelly/jellyup update --from {channel} --unless-watching
+ExecStart=/opt/jelly/jellyup update --from {channel} --unless-in-use
 # Copying the database and going back to the old version can take long on a slow disk.
 TimeoutStartSec=infinity
 TimeoutStopSec=15min
@@ -1141,7 +1145,7 @@ def schedule(root, channel):
         unit.chmod(0o644)
     step('systemctl', 'daemon-reload')
     step('systemctl', 'enable', '--now', timer.name)
-    print(f'Jelly asks GitHub for updates from {channel} every night and installs them unless someone is watching.\n'
+    print(f'Jelly asks GitHub for updates from {channel} every night and installs them unless someone is using Jelly.\n'
           'Stop that with: sudo /opt/jelly/jellyup auto off')
     return 0
 
@@ -2058,8 +2062,8 @@ def main():
     update_source = update_command.add_mutually_exclusive_group()
     update_source.add_argument('--from', dest='channel', choices=('releases', 'nightly'),
                                help='download the newest release, or the newest commit that passed every check')
-    update_command.add_argument('--unless-watching', action='store_true',
-                                help='do nothing if someone played something in the last ten minutes')
+    update_command.add_argument('--unless-in-use', action='store_true',
+                                help='do nothing if an app used Jelly in the last five minutes')
     update_command.add_argument('--github', default=RELEASES, help=argparse.SUPPRESS)
     auto_command = commands.add_parser('auto', help='update an installed Jelly every night, or stop doing it')
     auto_command.add_argument('channel', choices=('releases', 'nightly', 'off'))
