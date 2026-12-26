@@ -4,7 +4,7 @@ use std::path::Path;
 
 use uuid::Uuid;
 
-use super::playback::subtitle_url;
+use super::playback::{requires_session, subtitle_url};
 use crate::harness::media::ffmpeg;
 use crate::harness::*;
 use crate::json;
@@ -37,10 +37,10 @@ pub fn run(directory: &Path) {
     write(movie.with_extension("srt"), "1\n00:00:00,000 --> 00:00:01,000\nHello\n");
     let password = secret();
 
-    let server = Launch::new(directory, &password).start();
+    let launch = Launch::new(directory, &password);
+    let server = launch.start();
     let guest = server.anonymous();
     let client = server.login("viewer", &password);
-    let refused = |path: &str, status| client.call("GET", path, status);
     let items = client.get("/Items?includeItemTypes=Movie&fields=MediaSources");
     let item = items["Items"].only();
     let video = item["Id"].str();
@@ -74,6 +74,13 @@ pub fn run(directory: &Path) {
     let dashed = Uuid::parse_str(video).unwrap().hyphenated();
     let reply = client.fetch(format!("/Videos/{dashed}/{video}/Attachments/1"));
     assert!(reply.body == expected[0]);
+    server.stop();
+
+    let server = launch.set("JFRS_PUBLIC_MEDIA", "0").start();
+    let client = server.client(client.token());
+    requires_session(&client, "GET", &url("1"));
+    requires_session(&client, "GET", &subtitle_url(video, &tracks[0]));
+    let refused = |path: &str, status| client.call("GET", path, status);
     for index in ["0", "-1", "3", "128"] {
         refused(&url(index), 404);
     }

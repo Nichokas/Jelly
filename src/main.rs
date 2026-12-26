@@ -93,6 +93,7 @@ pub struct App {
     pub syncplay: syncplay::Hub,
     pub tasks: tasks::Scheduler,
     pub auth_cache: auth::SessionCache,
+    pub public_media: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -442,6 +443,11 @@ async fn run() -> anyhow::Result<()> {
     let reports = diagnostics::reports::install()?;
     let usage = diagnostics::usage::install()?;
     cors::init()?;
+    let public_media = match env::var("JFRS_PUBLIC_MEDIA").as_deref() {
+        Ok("1") | Err(env::VarError::NotPresent) => true,
+        Ok("0") => false,
+        _ => anyhow::bail!("Set JFRS_PUBLIC_MEDIA to 0 or 1"),
+    };
     let root =
         PathBuf::from(env::var("JFRS_MEDIA").context("Set JFRS_MEDIA to a media directory")?)
             .canonicalize()?;
@@ -707,6 +713,7 @@ async fn run() -> anyhow::Result<()> {
         syncplay: syncplay::Hub::default(),
         tasks: tasks::Scheduler::default(),
         auth_cache: auth::SessionCache::default(),
+        public_media,
         login_slots: Arc::new(tokio::sync::Semaphore::new(2)),
         encoder: transcode_settings(&file)?,
         images,

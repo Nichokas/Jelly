@@ -248,8 +248,12 @@ pub fn run(directory: &Path) {
     .unwrap();
     drop(db);
 
-    let server = Launch::new(directory, &password).start();
+    let server = Launch::new(directory, &password).set("JFRS_PUBLIC_MEDIA", "0").start();
     let client = server.client(client.token());
+    let thumb = format!("/Items/{pilot}/Images/Thumb");
+    assert_eq!(server.anonymous().fetch(&thumb).body, image);
+    assert_eq!(server.client("wrong").fetch(&thumb).body, image);
+    server.anonymous().call("GET", format!("/Videos/{pilot}/stream?static=true"), 401);
     let get = |path: &str| client.get(path);
     let moved = get(&format!("/Items/{pilot}"));
     assert!(moved["Type"] == "Episode" && moved["SeasonId"] == season_id && moved["IndexNumber"] == 1, "{moved}");

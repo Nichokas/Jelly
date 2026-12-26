@@ -1,4 +1,4 @@
-//! Serves the web client's files and nothing outside its folder.
+//! The web client and profile pictures stay public when playback requires a session.
 
 use std::path::Path;
 
@@ -13,7 +13,8 @@ pub fn run(directory: &Path) {
     let outside = directory.join("outside.txt");
     write(&outside, "outside");
     symlink(&outside, web.join("leak"));
-    let server = Launch::new(directory, &secret()).set("JFRS_WEB", &web).start();
+    let password = secret();
+    let server = Launch::new(directory, &password).set("JFRS_WEB", &web).set("JFRS_PUBLIC_MEDIA", "0").start();
     let guest = server.anonymous();
     for path in ["/", "/web"] {
         assert_eq!(guest.call("GET", path, 307).header("Location"), Some("/web/"));
@@ -26,4 +27,10 @@ pub fn run(directory: &Path) {
         guest.call("GET", format!("/web/{path}"), 404);
     }
     guest.call("GET", "/Items", 401);
+
+    let client = server.login("viewer", &password);
+    let user = client.get("/Users/Me");
+    let avatar = media::poster(directory.join("avatar.png"));
+    client.request("POST", "/UserImage").header("Content-Type", "image/png").body(&*avatar).expect(204);
+    assert_eq!(guest.fetch(format!("/UserImage?userId={}", user["Id"].str())).body, avatar);
 }

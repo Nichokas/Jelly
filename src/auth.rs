@@ -983,9 +983,10 @@ fn local_wizard(request: &Request, peer: SocketAddr) -> bool {
         .is_none_or(|origin| origin.as_bytes() == format!("http://{host}").as_bytes())
 }
 
-/// Media routes Jellyfin 12.4 serves without credentials. Native clients give these URLs to
-/// image loaders and players that send no token. Listings, downloads and conversion stay closed.
-fn public_media(request: &Request) -> bool {
+/// Jellyfin 12.4 serves these routes without credentials because native clients pass the URLs
+/// to image loaders and players that send no token. With `JFRS_PUBLIC_MEDIA=0`, only artwork
+/// and profile pictures stay public.
+fn public_media(app: &App, request: &Request) -> bool {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return false;
     }
@@ -998,6 +999,7 @@ fn public_media(request: &Request) -> bool {
             "Images",
             rest @ ..,
         ] => matches!(rest.len(), 1 | 2 | 8),
+        _ if !app.public_media => false,
         ["Videos" | "Audio", _, resource] => {
             *resource == "stream" || resource.starts_with("stream.")
         }
@@ -1118,7 +1120,7 @@ pub async fn require(
             request.extensions_mut().insert(Setup);
             return Ok(next.run(request).await);
         }
-        if public_media(&request) {
+        if public_media(&app, &request) {
             return as_guest(request, next).await;
         }
         return Ok(StatusCode::UNAUTHORIZED.into_response());
@@ -1153,7 +1155,7 @@ pub async fn require(
         }) = row
         else {
             // Jellyfin ignores a bad token on these routes, such as one from an ended session.
-            if public_media(&request) {
+            if public_media(&app, &request) {
                 return as_guest(request, next).await;
             }
             return Ok(StatusCode::UNAUTHORIZED.into_response());

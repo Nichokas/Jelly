@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::playback::subtitle_url;
+use super::playback::{requires_session, subtitle_url};
 use crate::harness::media::ffmpeg;
 use crate::harness::*;
 use crate::json;
@@ -202,10 +202,12 @@ pub fn run(directory: &Path) {
     }
     db.execute("UPDATE items SET streams=? WHERE id=?", [tracks.to_string().as_str(), old]).unwrap();
     drop(db);
-    let server = Launch::new(directory, &password).start();
+    let server = Launch::new(directory, &password).set("JFRS_PUBLIC_MEDIA", "0").start();
     let client = server.login("viewer", &password);
     let tracks = client.get(format!("/Items/{old}"))["MediaStreams"].clone();
     assert!(tracks.len() == 2 && tracks[0]["Level"].float() > 0.0, "{tracks}");
     assert_eq!(tracks[1]["SupportsExternalStream"], true);
-    assert_eq!(client.fetch(subtitle_url(old, &tracks[1])).text(), body);
+    let url = subtitle_url(old, &tracks[1]);
+    requires_session(&client, "GET", &url.replace("/Stream", "/0/Stream"));
+    assert_eq!(client.fetch(url).text(), body);
 }

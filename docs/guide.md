@@ -204,7 +204,11 @@ The TV Shows view appears when the scanner finds an episode. File IDs depend on 
 
 Next Up uses each account’s watch history. If you skip episode 2 and finish episode 3, the next suggestion is episode 4. Use `enableResumable=false` to hide partly watched suggestions or `enableRewatching=true` to include episodes you have seen. The Latest row groups new episodes from the same series by default. Set `groupItems=false` to list them separately.
 
-For movies, use `Movie Name-poster.jpg` next to `Movie Name.mp4`. A folder can supply `poster`, `backdrop`, `banner`, `logo`, and `thumb` images. Refresh the library after replacing images. Like Jellyfin 12.4, Jelly serves artwork, profile pictures, original video and audio streams, attachments and subtitles without credentials, because native clients pass these URLs to players that send no token. Anyone who knows an item ID can read them, including titles that parental controls hide. Listings, downloads and conversion still need a session.
+For movies, use `Movie Name-poster.jpg` next to `Movie Name.mp4`. A folder can supply `poster`, `backdrop`, `banner`, `logo`, and `thumb` images. Refresh the library after replacing images.
+
+By default, Jelly serves original video and audio streams, attachments and subtitles without credentials, like Jellyfin 12.4. Some native players send no token. Anyone who knows an item ID can play the file, even if parental controls hide it.
+
+Set `JFRS_PUBLIC_MEDIA=0` and restart Jelly to require a valid session for those files. Players that send no token will get HTTP 401. Leave the variable unset or set it to `1` to allow public playback. Artwork and profile pictures stay public in both modes. Listings, downloads and conversion always require a session.
 
 The Movies, Music and TV Shows libraries show a card like the ones Jellyfin 12.4 generates. It is the backdrop of one title, darkened, with the library's name on it. Jelly uses a thumbnail or a poster when no title has a backdrop.
 

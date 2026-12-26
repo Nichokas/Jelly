@@ -17,6 +17,13 @@ pub fn subtitle_url(item: &str, track: &Json) -> String {
     format!("/Videos/{item}/{item}/Subtitles/{}/Stream.vtt", track["Index"])
 }
 
+pub fn requires_session(client: &Client, method: &str, path: &str) {
+    let guest = client.anonymous();
+    guest.call(method, path, 401);
+    guest.call(method, format!("{path}?api_key=wrong"), 401);
+    client.call(method, path, 200);
+}
+
 fn contains(body: &[u8], text: &str) -> bool {
     String::from_utf8_lossy(body).contains(text)
 }
@@ -89,7 +96,14 @@ pub fn run(directory: &Path) {
     symlink(&movie, media.join("ignore.mp4"));
     let password = secret();
 
-    let server = Launch::new(directory, &password).set("JFRS_MIN_RESUME_SECONDS", "0").start();
+    let launch = Launch::new(directory, &password);
+    for value in ["", "false", "2"] {
+        let log = directory.join("invalid.log");
+        let mut invalid = launch.clone().set("JFRS_PUBLIC_MEDIA", value).log(&log).spawn();
+        let status = invalid.process.wait(secs(10)).expect("Jelly rejects an invalid setting");
+        assert!(!status.success() && contains(&read(log), "JFRS_PUBLIC_MEDIA"));
+    }
+    let server = launch.clone().set("JFRS_MIN_RESUME_SECONDS", "0").start();
     let guest = server.anonymous();
     let before = Timestamp::now();
     let times = guest.get("/GetUtcTime");
@@ -188,6 +202,7 @@ pub fn run(directory: &Path) {
     let songs = get("/Items?includeItemTypes=Audio");
     let track = songs["Items"][0]["Id"].str();
     for path in [format!("/Audio/{track}/stream"), format!("/Audio/{track}/stream.flac")] {
+        assert_eq!(guest.fetch(&path).body, read(&audio));
         assert_eq!(client.fetch(&path).body, read(&audio));
         assert!(client.call("HEAD", &path, 200).body.is_empty());
     }
@@ -236,8 +251,17 @@ pub fn run(directory: &Path) {
     sdk(&server.address, &password, "movies");
     server.stop();
 
-    let server = Launch::new(directory, &password).user("other").transcode().start();
+    let server = launch.user("other").transcode().set("JFRS_PUBLIC_MEDIA", "0").start();
     let client = server.client(token);
+    for path in [
+        format!("/Videos/{item}/stream"),
+        url.clone(),
+        format!("/Audio/{track}/stream"),
+        format!("/Audio/{track}/stream.flac"),
+    ] {
+        requires_session(&client, "GET", &path);
+        requires_session(&client, "HEAD", &path);
+    }
     let get = |path: &str| client.get(path);
     assert_eq!(server.anonymous().get("/System/Info/Public")["Id"], info["Id"]);
     let other = server.login("other", &password);
@@ -276,9 +300,12 @@ pub fn run(directory: &Path) {
     rename(&saved, &movie);
     client.call("POST", "/Sessions/Logout", 204);
     client.call("GET", "/Items", 401);
+    client.call("GET", &url, 401);
     server.stop();
 
     // A new password ends the sessions that the old one opened.
-    let server = Launch::new(directory, &secret()).user("other").start();
+    let server = Launch::new(directory, &secret()).user("other").set("JFRS_PUBLIC_MEDIA", "1").start();
     server.client(other.token()).call("GET", "/Items", 401);
+    assert_eq!(server.client(other.token()).fetch(&url).body, raw);
+    assert_eq!(server.anonymous().fetch(&url).body, raw);
 }
