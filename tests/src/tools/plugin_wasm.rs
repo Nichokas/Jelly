@@ -17,8 +17,9 @@ use crate::harness::{output, read, read_text, repository, write};
 const RUST: &str = "1.100.1";
 const TARGET: &str = "wasm32-unknown-unknown";
 const BUNDLED: &str = "src/plugins/intro_skipper/intro_skipper.wasm";
-/// Each has a directory and a workspace of its own in `plugins/`.
-const PUBLISHED: [&str; 1] = ["open-subtitles"];
+/// Each has a directory and a workspace of its own in `plugins/`. The second value is its category
+/// in the catalog.
+const PUBLISHED: [(&str, &str); 1] = [("open-subtitles", "Subtitles")];
 const SOURCE: &str = "https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins";
 
 fn rustc(argument: &[&str]) -> String {
@@ -36,7 +37,7 @@ fn build(package: &str, workspace: &Path, flags: &[String]) -> Vec<u8> {
 }
 
 /// Puts the plugin's current version in the manifest. Returns the module's path in `plugins/`.
-fn list(manifest: &mut Vec<Value>, plugin: &str, module: &[u8]) -> String {
+fn list(manifest: &mut Vec<Value>, plugin: &str, category: &str, module: &[u8]) -> String {
     let directory = repository().join("plugins").join(plugin);
     let about: Value = serde_json::from_slice(&read(directory.join("plugin.json"))).expect("plugin.json is valid");
     let file = format!("modules/{plugin}-{}.wasm", about["version"].as_str().expect("the plugin has a version"));
@@ -62,7 +63,7 @@ fn list(manifest: &mut Vec<Value>, plugin: &str, module: &[u8]) -> String {
         "description": about["description"],
         "overview": about["description"],
         "owner": "Jelly",
-        "category": "Subtitles",
+        "category": category,
         "versions": versions,
     });
     file
@@ -87,9 +88,9 @@ pub fn main(arguments: Vec<String>) -> ExitCode {
     flags.push("-Clink-arg=--keep-section=jelly".into());
     let path = repository().join("plugins/manifest.json");
     let mut manifest = serde_json::from_slice(&read(path)).expect("the manifest is a list");
-    for plugin in PUBLISHED {
+    for (plugin, category) in PUBLISHED {
         let module = build(plugin, &repository().join("plugins").join(plugin), &flags);
-        files.push((format!("plugins/{}", list(&mut manifest, plugin, &module)), module));
+        files.push((format!("plugins/{}", list(&mut manifest, plugin, category, &module)), module));
     }
     let manifest = serde_json::to_string_pretty(&manifest).expect("JSON can be written") + "\n";
     files.push(("plugins/manifest.json".into(), manifest.into_bytes()));

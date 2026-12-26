@@ -98,9 +98,9 @@ impl Response {
             .map_err(|_| "OpenSubtitles sent an answer that this plugin does not know.".to_owned())
     }
 
-    /// An expired token can also give 406, which otherwise means that the quota is used up.
+    /// An expired token can also give 406, which otherwise means that the quota is used up, or 500.
     fn rejects_session(&self) -> bool {
-        self.status == 401 || (self.status == 406 && self.body.to_lowercase().contains("invalid token"))
+        self.status == 401 || (self.status != 200 && self.body.to_lowercase().contains("invalid token"))
     }
 
     /// Why a request failed, in words for the administrator.
@@ -286,20 +286,30 @@ impl Client<'_> {
         self.state.host.as_deref().unwrap_or(API)
     }
 
-    fn find(&self, request: &Search) -> Result<Vec<Row>, String> {
-        let page = |number| {
+    fn find(&mut self, request: &Search) -> Result<Vec<Row>, String> {
+        let ask = |client: &Self, number| {
             let query = query(&request.language, &request.video, number);
-            let response = self.send(format!("https://{}/api/v1/subtitles?{query}", self.host()), None);
+            client.send(format!("https://{}/api/v1/subtitles?{query}", client.host()), None)
+        };
+        let read = |response: Response| {
             if response.status == 200 { response.json::<Page>() } else { Err(response.problem()) }
         };
-        let mut rows = page(1)?.data;
-        for number in 2..=MAX_PAGES {
+        let mut first = ask(self, 1);
+        let mut pages = MAX_PAGES;
+        if first.rejects_session() && self.state.token.is_some() {
+            // Searches work without an account, and the next download logs in again.
+            (self.state.token, self.state.host) = (None, None);
+            first = ask(self, 1);
+            pages -= 1;
+        }
+        let mut rows = read(first)?.data;
+        for number in 2..=pages {
             // With a hash, `total_pages` is 1 even if there are more, but every page except the last is full.
             if rows.len() < PAGE * (number as usize - 1) {
                 break;
             }
             // The first page is worth showing even if another one fails.
-            let Ok(next) = page(number) else { break };
+            let Ok(next) = read(ask(self, number)) else { break };
             rows.extend(next.data);
         }
         Ok(rows)
@@ -551,8 +561,15 @@ mod tests {
         assert_eq!(log[3]["headers"]["Authorization"], "Bearer abc");
         let (output, _) = talk(search, request.clone(), &[(200, page(1, 50)), (429, json!({}))]);
         assert_eq!(ids(&output).len(), 50);
-        let (output, _) = talk(search, request, &[(200, page(1, 50)), (200, page(51, 3))]);
+        let (output, _) = talk(search, request.clone(), &[(200, page(1, 50)), (200, page(51, 3))]);
         assert_eq!(ids(&output).len(), 53);
+        // An expired session costs one of the four requests that Jelly allows.
+        let pages = [(401, json!({})), (200, page(1, 50)), (200, page(51, 50)), (200, page(101, 50))];
+        let (output, log) = talk(search, request, &pages);
+        assert_eq!(ids(&output).len(), 150);
+        assert!(log[1]["url"].as_str().unwrap().starts_with("https://api.opensubtitles.com/"));
+        assert!(log[1]["headers"].get("Authorization").is_none());
+        assert!(!output["state"].as_str().unwrap().contains("abc"));
     }
 
     #[test]
@@ -577,7 +594,8 @@ mod tests {
         assert_eq!(log[1]["url"], "https://vip-api.opensubtitles.com/api/v1/download");
         assert_eq!(log[1]["headers"]["Authorization"], "Bearer new");
         let state = output["state"].as_str().unwrap().replace("new", "old");
-        for expired in [(401, json!({})), (406, json!({"message": "Invalid token"}))] {
+        let invalid = json!({"message": "Invalid token"});
+        for expired in [(401, json!({})), (406, invalid.clone()), (500, invalid)] {
             let answers = [expired, (200, session.clone()), (200, link.clone()), (200, text.clone())];
             let (output, log) = talk(fetch, input("me", &state, id.clone()), &answers);
             assert_eq!(log[0]["headers"]["Authorization"], "Bearer old");
