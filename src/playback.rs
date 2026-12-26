@@ -586,6 +586,7 @@ fn present(
     }
 }
 
+#[cfg(test)]
 #[test]
 fn remote_bitrate_preserves_stricter_client_limits() {
     assert_eq!(capped_bitrate(None, 0), None);

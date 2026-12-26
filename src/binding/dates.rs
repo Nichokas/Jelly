@@ -180,6 +180,7 @@ fn instant(text: &str) -> Option<Timestamp> {
     dates::timestamp(&parse(text)?)
 }
 
+#[cfg(test)]
 #[test]
 fn reads_the_forms_dotnet_reads() {
     let day = dates::timestamp("2026-01-08T00:00:00Z").unwrap();
