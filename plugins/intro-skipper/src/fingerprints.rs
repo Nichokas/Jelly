@@ -5,7 +5,7 @@
 //! of six bits, so candidates are selected by run density and mean distance rather than by the
 //! histogram height alone.
 
-use std::{collections::HashMap, ops::Range};
+use std::ops::Range;
 
 // ffmpeg's chromaprint muxer emits one 32-bit point roughly every 1365 input samples at 11025 Hz.
 pub const FRAMES_PER_SECOND: f64 = 11025.0 / 1365.0;
@@ -58,64 +58,73 @@ fn candidates_at(
     tuning: Tuning,
 ) -> Vec<Candidate> {
     let threshold = tuning.threshold;
-    // Index exact right-hand points once, then look up each left-hand point with the configured
+    // Sort the right-hand points once, then look up each left-hand point with the configured
     // numeric fuzz. This is the documented inverted-index optimization: nearby chromaprint values
     // discover the same alignment shift without an all-pairs histogram scan.
-    let fuzz = tuning.inverted_index_shift.min(8) as i32;
-    let mut index = HashMap::<u32, Vec<usize>>::new();
-    for j in b_range.clone() {
-        index.entry(b[j]).or_default().push(j);
-    }
-    let mut histogram = HashMap::<i64, usize>::new();
+    let fuzz = tuning.inverted_index_shift.min(8);
+    let mut index: Vec<_> = b_range.clone().map(|j| (b[j], j)).collect();
+    index.sort_unstable();
+    // One counter for each shift, because hashing them takes most of the time in an interpreter.
+    let mut histogram = vec![0usize; a_range.len() + b_range.len()];
+    let slot = |i: usize, j: usize| (j - b_range.start) + (a_range.end - 1 - i);
+    let mut positions = Vec::new();
     for i in a_range.clone() {
-        let mut positions = Vec::new();
-        for delta in -fuzz..=fuzz {
-            let Some(point) = a[i].checked_add_signed(delta) else {
-                continue;
-            };
-            if let Some(found) = index.get(&point) {
-                positions.extend_from_slice(found);
-            }
-        }
+        let first = index.partition_point(|(point, _)| *point < a[i].saturating_sub(fuzz));
+        let last = a[i].saturating_add(fuzz);
+        positions.clear();
+        positions.extend(
+            index[first..]
+                .iter()
+                .take_while(|(point, _)| *point <= last)
+                .map(|(_, j)| *j),
+        );
         positions.sort_unstable();
-        positions.dedup();
         // Cap pathological buckets such as silence without letting one point dominate the anchor
         // pass. The stride keeps positions spread across the passage.
         let stride = positions.len().div_ceil(256).max(1);
-        for j in positions.into_iter().step_by(stride) {
-            *histogram.entry(j as i64 - i as i64).or_default() += 1;
+        for &j in positions.iter().step_by(stride) {
+            histogram[slot(i, j)] += 1;
         }
     }
     // Numeric fuzzy anchors are deliberately cheap but cannot represent a flip in a high bit as
     // a small chromaprint distance. If they are sparse, fall back to an exact bit-distance
     // histogram; correctness matters more than saving a bounded scan inside the analysis window.
-    if histogram.values().copied().max().unwrap_or(0) < minimum_frames / 2 {
-        histogram.clear();
+    if histogram
+        .iter()
+        .max()
+        .is_none_or(|most| *most < minimum_frames / 2)
+    {
+        histogram.fill(0);
         for i in a_range.clone() {
-            for j in b_range.clone() {
-                if distance(a[i], b[j]) <= threshold {
-                    *histogram.entry(j as i64 - i as i64).or_default() += 1;
+            // The counters of one left-hand point are consecutive.
+            let counters = &mut histogram[slot(i, b_range.start)..];
+            for (counter, point) in counters.iter_mut().zip(&b[b_range.clone()]) {
+                if distance(a[i], *point) <= threshold {
+                    *counter += 1;
                 }
             }
         }
     }
-    let mut shifts: Vec<_> = histogram.into_iter().collect();
+    let mut shifts: Vec<_> = histogram
+        .into_iter()
+        .enumerate()
+        .filter(|(_, count)| *count >= minimum_frames / 4)
+        .map(|(slot, count)| {
+            let shift = (slot + b_range.start) as i64 - (a_range.end - 1) as i64;
+            (shift, count)
+        })
+        .collect();
     shifts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     let mut candidates = Vec::new();
-    for (shift, count) in shifts.into_iter().take(24) {
-        if count < minimum_frames / 4 {
-            continue;
-        }
+    for (shift, _) in shifts.into_iter().take(24) {
+        let distance_at = |i: usize| distance(a[i], b[(i as i64 + shift) as usize]);
         let mut hits = Vec::new();
-        let mut distances = HashMap::<usize, u32>::new();
         for i in a_range.clone() {
             let j = i as i64 + shift;
             if j < b_range.start as i64 || j >= b_range.end as i64 {
                 continue;
             }
-            let distance = distance(a[i], b[j as usize]);
-            distances.insert(i, distance);
-            if distance <= threshold {
+            if distance_at(i) <= threshold {
                 hits.push(i);
             }
         }
@@ -138,12 +147,7 @@ fn candidates_at(
             if frames < minimum_frames {
                 continue;
             }
-            let distances: Vec<u32> = (start..=end)
-                .filter_map(|frame| distances.get(&frame).copied())
-                .collect();
-            if distances.is_empty() {
-                continue;
-            }
+            let distances: Vec<u32> = (start..=end).map(distance_at).collect();
             let matches = distances.iter().filter(|&&d| d <= threshold).count();
             let density = matches as f64 / frames as f64;
             let mean_distance = distances.iter().sum::<u32>() as f64 / distances.len() as f64;

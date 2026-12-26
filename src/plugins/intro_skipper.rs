@@ -1,11 +1,11 @@
-//! Native implementation of the public Intro Skipper plugin surface.
+//! The public Intro Skipper plugin surface. The bundled plugin in `plugins/intro-skipper` finds the
+//! segments.
 //!
 //! The GPL-licensed upstream implementation is not used here. The constants in this module are
 //! observable API data: its plugin identity, configuration schema and defaults, package metadata,
 //! scheduled-task identity, and documented detection behavior.
 
 pub(crate) mod detect;
-pub(crate) mod fingerprints;
 
 use crate::{ApiError, ApiResult, App};
 use axum::http::StatusCode;
@@ -92,6 +92,10 @@ pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
             updated_at INTEGER NOT NULL DEFAULT(unixepoch()),
             PRIMARY KEY(item_id,kind,start_ticks)
         );
+        CREATE TABLE IF NOT EXISTS intro_skipper_groups(
+            id TEXT PRIMARY KEY,
+            signature TEXT NOT NULL
+        ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS intro_skipper_segments_item
             ON intro_skipper_segments(item_id,kind,start_ticks);",
     )
@@ -265,7 +269,7 @@ fn strings(object: &Map<String, Value>, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// The detection-relevant projection of the public configuration object.
+/// The part of the public configuration that Jelly itself follows. The plugin reads the rest.
 #[derive(Clone, Debug)]
 pub struct AnalysisSettings {
     pub scan_introduction: bool,
@@ -273,16 +277,7 @@ pub struct AnalysisSettings {
     pub auto_detect: bool,
     pub update_media_segments: bool,
     pub analyze_season_zero: bool,
-    pub analysis_percent: i64,
-    pub analysis_length_limit: i64,
-    pub minimum_intro_duration: f64,
-    pub maximum_intro_duration: f64,
     pub minimum_credits_duration: f64,
-    pub maximum_credits_duration: f64,
-    pub maximum_movie_credits_duration: f64,
-    pub maximum_fingerprint_point_differences: u32,
-    pub maximum_time_skip: f64,
-    pub inverted_index_shift: u32,
     pub black_frame_minimum_percentage: i64,
     pub black_frame_threshold: i64,
     pub scan_timeout_seconds: i64,
@@ -302,25 +297,7 @@ impl AnalysisSettings {
             auto_detect: boolean(&object, "AutoDetectIntros"),
             update_media_segments: boolean(&object, "UpdateMediaSegments"),
             analyze_season_zero: boolean(&object, "AnalyzeSeasonZero"),
-            analysis_percent: integer_or(&object, "AnalysisPercent", 25),
-            analysis_length_limit: integer_or(&object, "AnalysisLengthLimit", 10),
-            minimum_intro_duration: number_or(&object, "MinimumIntroDuration", 15.0),
-            maximum_intro_duration: number_or(&object, "MaximumIntroDuration", 120.0),
             minimum_credits_duration: number_or(&object, "MinimumCreditsDuration", 15.0),
-            maximum_credits_duration: number_or(&object, "MaximumCreditsDuration", 450.0),
-            maximum_movie_credits_duration: number_or(
-                &object,
-                "MaximumMovieCreditsDuration",
-                900.0,
-            ),
-            maximum_fingerprint_point_differences: integer_or(
-                &object,
-                "MaximumFingerprintPointDifferences",
-                6,
-            )
-            .clamp(0, 32) as u32,
-            maximum_time_skip: number_or(&object, "MaximumTimeSkip", 3.5),
-            inverted_index_shift: integer_or(&object, "InvertedIndexShift", 2).clamp(0, 8) as u32,
             black_frame_minimum_percentage: integer_or(&object, "BlackFrameMinimumPercentage", 85),
             black_frame_threshold: integer_or(&object, "BlackFrameThreshold", 28),
             scan_timeout_seconds: integer_or(&object, "ScanTimeoutSeconds", 300).clamp(1, 3600),

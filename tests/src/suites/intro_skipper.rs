@@ -283,4 +283,27 @@ pub fn run(directory: &Path) {
     let client = server.login("viewer", &password);
     assert_eq!(installed(&client), None);
     assert_eq!(client.get(&hidden)["TotalRecordCount"], 2);
+    client.call("POST", format!("/Packages/Installed/Intro%20Skipper?assemblyGuid={ID}"), 204);
+    server.stop();
+
+    // Marks the stored rows, runs one pass and counts the rows that it left alone.
+    let untouched = |change: &str| {
+        let mark = format!("UPDATE intro_skipper_segments SET source='earlier'; {change}");
+        database(directory.join("test.db")).execute_batch(&mark).unwrap();
+        let server = launch.start();
+        server.login("viewer", &password).run_task(TASK, secs(90));
+        server.stop();
+        let query = "SELECT count(*) FROM intro_skipper_segments WHERE source='earlier'";
+        database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    // A season is decided again only after a change to its files, the settings or the plugin.
+    assert_eq!(untouched(""), 8);
+    assert_eq!(untouched("DELETE FROM intro_skipper_groups"), 0);
+    // This chapter title does not fit in the plugin's memory. The season keeps its earlier segments.
+    let title = "json_array(json_object('start', 1, 'end', 2, 'title', printf('%.*c', 70000000, 'a')))";
+    let update = format!(
+        "DELETE FROM intro_skipper_groups;
+         UPDATE intro_skipper_evidence SET chapters={title} WHERE item_id='{changed}'"
+    );
+    assert_eq!(untouched(&update), 8);
 }

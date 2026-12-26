@@ -140,7 +140,7 @@ In order of concern (assumed).
 - sinks: child processes, file reads, the segment directory, `<database>.images`
 
 ### S5 Scanner and parsers of media files
-- paths: `src/scan.rs`, `src/scan/**`, `src/nfo.rs`, `src/naming.rs`, `src/metadata.rs`, `src/normalization.rs`, `src/livetv/xmltv.rs`, `src/plugins/intro_skipper/**`
+- paths: `src/scan.rs`, `src/scan/**`, `src/nfo.rs`, `src/naming.rs`, `src/metadata.rs`, `src/normalization.rs`, `src/livetv/xmltv.rs`, `src/plugins/intro_skipper/**`, `src/plugins/runtime.rs`, `plugins/**`
 - reached by: P2
 - input: names, timestamps, containers, tags, NFO and XMLTV documents, ignore files
 - invariants:
@@ -148,6 +148,7 @@ In order of concern (assumed).
   - I30 The scan reads sidecars and FFprobe's output up to a byte limit, and gives each probe 15 seconds. Enforced: `src/scan.rs` `probe_output`, `src/metadata.rs` `MAX_NFO_BYTES`, `src/livetv/xmltv.rs` `MAX_BYTES`.
   - I31 XML never expands custom entities or fetches a DTD, and its node count is limited. Enforced: `src/nfo.rs` and `src/livetv/xmltv.rs` `ParsingOptions`.
   - I32 The work per file grows about linearly with its size. Enforced: review only.
+  - I54 A plugin module is part of the Jelly binary and never comes from disk or the network. It gets only durations, chapters, black frames, and fingerprints. Its memory, instructions, and output are limited, and every address it returns is checked. Enforced: `src/plugins/runtime.rs` `MEMORY_LIMIT`, `FUEL_PER_ITEM`, `OUTPUT_LIMIT`, `call`.
 - sinks: FFprobe, FFmpeg, regular expressions on file names, SQLite writes
 
 ### S6 Sessions, sockets, and SyncPlay

@@ -8,7 +8,7 @@ publish = false
 autotests = false
 
 [workspace]
-members = ["tests"]
+members = ["plugins/intro-skipper", "tests"]
 
 [dependencies]
 any_ascii = "0.3.3"
@@ -39,6 +39,8 @@ tokio-util = { version = "0.7", features = ["io"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5"] }
 walkdir = "2"
+# auto-dispatch keeps builds without tail calls, such as cargo test, from overflowing the stack.
+wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "auto-dispatch"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio", "server", "service", "http1"] }
 tower-service = "0.3"
@@ -50,6 +52,16 @@ jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-sys
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[dev-dependencies]
+wat = "1"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The bundled plugin, built by cargo e2e plugin-wasm.
+[profile.plugin]
+inherits = "release"
+lto = true
+panic = "abort"
+strip = true
