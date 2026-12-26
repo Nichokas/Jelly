@@ -947,13 +947,6 @@ def replace(args, original, jelly, script, digest=None):
     if all(filecmp.cmp(source, file, shallow=False) for file, source in sources.items()):
         print(f'Jelly is already up to date.{start}')
         return 0
-    if args.unless_in_use and not stopped:
-        # After a boot, Jelly may still be taking over.
-        if not took_over(state):
-            sys.exit('jellyup: Jelly is not serving, so it was not updated. Check: journalctl -u jelly')
-        if in_use(state):
-            print('Someone is using Jelly, so it was not updated.')
-            return 0
     try:
         for file, source in sources.items():
             step('install', '-m', '755', source, f'{file}.new')
@@ -961,6 +954,15 @@ def replace(args, original, jelly, script, digest=None):
             tried = ask_version(folder / 'jelly.new', None)
             if tried.returncode:
                 sys.exit(f'jellyup: {jelly} does not run here: {tried.stderr.strip()}\nNothing has changed')
+        # Last, because the steps above can take a while on a slow disk.
+        if args.unless_in_use and not stopped:
+            # After a boot, Jelly may still be taking over.
+            if not took_over(state):
+                sys.exit('jellyup: Jelly is not serving, so it was not updated. Check: journalctl -u jelly')
+            if in_use(state):
+                tidy(sources, 'new')
+                print('Someone is using Jelly, so it was not updated.')
+                return 0
     except BaseException:
         tidy(sources, 'new')  # An earlier update that was killed may have left the only way back.
         raise
