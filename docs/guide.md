@@ -410,7 +410,7 @@ To browse standard Jellyfin package manifests, set `JFRS_PLUGIN_MANIFEST_URLS` t
 
 Jelly has its own plugin repository, which is already on the list in Dashboard → Plugins → Manage Repositories. Its plugins appear in the catalog and work as soon as you install them, without a restart.
 
-Jelly asks GitHub for the catalog only when an administrator opens it or installs a plugin from it, and sends nothing about the server or its library. To stop that, remove the repository from the list or disable it. If you stored other repositories before you updated Jelly, add this one yourself:
+Jelly asks GitHub for the catalog only when an administrator opens it or installs a plugin from it. The request carries Jelly's version, but nothing about your library or users. To stop that, remove the repository from the list or disable it. If you stored other repositories before you updated Jelly, add this one yourself:
 
 ```
 https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins/manifest.json
