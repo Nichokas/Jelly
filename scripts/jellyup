@@ -262,10 +262,12 @@ def docker(*argv):
 
 
 def remove_container(state):
-    """Remove the container this state directory started. Never touches another one with its name."""
+    """Remove the container this state directory started. Never touches another one with its name.
+
+    Returns whether Docker confirmed that none is left."""
     found = docker('ps', '--all', '--quiet', '--no-trunc', '--filter', f'label={LABEL}={state}')
-    for container in found.stdout.split():
-        docker('rm', '--force', container)
+    removed = [docker('rm', '--force', container).returncode == 0 for container in found.stdout.split()]
+    return found.returncode == 0 and all(removed)
 
 
 def name_taken():
@@ -470,10 +472,11 @@ def trial(args):
     def command(*argv):
         return original.command(jelly, state, env, *argv) if original else [str(jelly), *argv]
 
-    if original:
+    # A container that `beside` left on this state would keep writing to the same database.
+    if original or shutil.which('docker'):
         remove_container(state)
-        if name_taken():
-            sys.exit(f'jellyup: a container named {CONTAINER} already exists. Rename it first')
+    if original and name_taken():
+        sys.exit(f'jellyup: a container named {CONTAINER} already exists. Rename it first')
     # The first copy reads every title, so it runs while the original still serves.
     if args.import_from and not import_original(command, args.import_from, state, env):
         sys.exit('jellyup: the import failed. The original keeps running.')
@@ -738,11 +741,19 @@ def serve_detached(command, args, env, probe, port, bind):
         if text := (logs.stdout + logs.stderr).strip():
             print(f'jellyup: the last log lines of Jelly:\n{text}', file=sys.stderr)
         sys.exit(f'jellyup: {failure}')
+    except subprocess.TimeoutExpired as error:
+        sys.exit(f'jellyup: Docker did not answer in {error.timeout}s')
     finally:
         for sig in SIGNALS:
             signal.signal(sig, signal.SIG_IGN)
         if not healthy:
-            remove_container(args.state)
+            try:
+                removed = remove_container(args.state)
+            except (OSError, subprocess.TimeoutExpired):
+                removed = False
+            if not removed:
+                print('jellyup: could not confirm that the Jelly container is gone. Docker may start it again. '
+                      f'Run docker rm --force {CONTAINER}', file=sys.stderr)
 
 
 def install(args):

@@ -117,6 +117,9 @@ fn fake_control(tool: &str, path: &Path, mut arguments: Vec<String>) -> bool {
         "logs" => print!("{}", read_text(path.with_file_name("container.log"))),
         "rm" => {
             let Some((id, container)) = find_container(&state, &last) else { return false };
+            if !variable("FAKE_RM_FAILS").is_empty() {
+                return false;
+            }
             kill_container(&container);
             let left = state["containers"].without(&id);
             state.set("containers", left);
@@ -707,6 +710,20 @@ fn failed_starts(rig: &Rig, env: Env) {
     assert!(code == 1 && error.contains("already exists"), "{error}");
     assert_eq!(rig.containers(), ["foreign"]);
     rig.logged([]);
+
+    // A container that Docker did not remove is reported, because its restart policy still applies.
+    let state = rig.reset();
+    let (code, error) = finish(start(&state, &[], &[("FAKE_JELLY_MODE", "crash"), ("FAKE_RM_FAILS", "1")]));
+    assert!(code == 1 && error.contains("could not confirm"), "{error}");
+    assert_eq!(rig.containers().len(), 1);
+
+    // A trial outside a container does not share the database either.
+    let state = rig.reset();
+    let (code, error) = finish(start(&state, &[], &[]));
+    assert!(code == 0 && rig.containers().len() == 1, "{error}");
+    let (code, error) = rig.trial(&state, &[GO, "--duration", "1"], &[]);
+    assert_eq!(code, 0, "{error}");
+    assert!(rig.containers().is_empty());
 
     // Outside a container, Jelly takes over the same state instead of sharing its database.
     let state = rig.reset();
