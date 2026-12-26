@@ -1,6 +1,7 @@
 //! Subtitle providers that are installed from a repository and run as WebAssembly modules.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
@@ -65,6 +66,24 @@ fn module(version: &str, host: &str) -> Vec<u8> {
     .expect("the module is valid")
 }
 
+/// How many requests the provider's server gets at once.
+#[derive(Default)]
+struct Load {
+    slow: AtomicBool,
+    now: AtomicUsize,
+    most: AtomicUsize,
+}
+
+impl Load {
+    fn answer(&self) {
+        self.most.fetch_max(self.now.fetch_add(1, SeqCst) + 1, SeqCst);
+        if self.slow.load(SeqCst) {
+            std::thread::sleep(millis(700));
+        }
+        self.now.fetch_sub(1, SeqCst);
+    }
+}
+
 pub fn run(directory: &Path) {
     fixture(directory.join("media"));
     let same = json!([{"Id": ID, "Name": "Same", "Version": "1.0"}]);
@@ -76,6 +95,8 @@ pub fn run(directory: &Path) {
     let sums = [&modules[0], &modules[1], &modules[0]].map(|module| format!("{:x}", Sha256::digest(module)));
     let address = Arc::<Mutex<String>>::default();
     let origin = address.clone();
+    let load = Arc::<Load>::default();
+    let provider = load.clone();
     let fake = Fake::serve(move |request| {
         let origin = origin.lock().unwrap().clone();
         let version = |number: &str, abi: &str, checksum: &str| {
@@ -93,7 +114,10 @@ pub fn run(directory: &Path) {
             "/1.0.wasm" => Reply::new(200, "", modules[0].clone()),
             "/1.1.wasm" => Reply::new(200, "", modules[1].clone()),
             "/1.2.wasm" => Reply::new(200, "", modules[2].clone()),
-            path if path.starts_with("/api.example.org/") => Reply::json(json!({})),
+            path if path.starts_with("/api.example.org/") => {
+                provider.answer();
+                Reply::json(json!({}))
+            }
             _ => Reply::status(404),
         }
     });
@@ -183,6 +207,14 @@ pub fn run(directory: &Path) {
     let info = client.get(format!("/Items/{item}/PlaybackInfo"));
     let mut tracks = info["MediaSources"].only()["MediaStreams"].iter().filter(|track| track["Type"] == "Subtitle");
     assert!(tracks.any(|track| track["Language"] == "spa" && track["IsForced"] == true), "{info}");
+
+    // A client that leaves does not make room for another module while its own still runs.
+    load.slow.store(true, SeqCst);
+    let impatient = client.request("GET", remote("spa")).timeout(millis(250)).send();
+    assert!(impatient.is_err());
+    assert_eq!(client.get(remote("spa")).len(), 2);
+    load.slow.store(false, SeqCst);
+    assert_eq!(load.most.load(SeqCst), 1);
 
     // Another account's session does not outlive its settings.
     client.post(&configuration, json!({"User": "you"}), 204);

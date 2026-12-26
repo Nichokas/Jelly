@@ -130,7 +130,7 @@ impl About {
             let Some(value) = saved.get(&setting.key) else {
                 continue;
             };
-            if setting.kind == Kind::Password && value == HIDDEN {
+            if setting.kind == Kind::Password && value == HIDDEN && config[&setting.key] != "" {
                 continue;
             }
             let valid = match setting.kind {
@@ -381,6 +381,8 @@ mod tests {
         let shown = about.report(&config);
         assert_eq!(shown["Password"], HIDDEN);
         assert_eq!(about.update(&config, &shown).unwrap(), config);
+        let literal = about.update(&empty, &json!({"Password": HIDDEN})).unwrap();
+        assert_eq!(literal["Password"], HIDDEN);
         let cleared = about.update(&config, &json!({"Password": ""})).unwrap();
         assert_eq!(cleared["Password"], "");
         assert!(about.update(&config, &json!({"Strict": "yes"})).is_err());

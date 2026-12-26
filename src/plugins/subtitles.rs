@@ -60,14 +60,14 @@ struct Output<T> {
     result: T,
 }
 
-async fn call<T: DeserializeOwned>(
+async fn call<T: DeserializeOwned + Send + 'static>(
     app: &App,
     plugin: &Plugin,
     about: &About,
     function: &'static str,
     mut input: Value,
 ) -> ApiResult<T> {
-    let _turn = CALL.lock().await;
+    let turn = CALL.lock().await;
     let module: Vec<u8> = sqlx::query_scalar("SELECT module FROM plugin_modules WHERE id=?")
         .bind(&about.id)
         .fetch_optional(&app.db)
@@ -76,6 +76,23 @@ async fn call<T: DeserializeOwned>(
     input["configuration"] = plugin.config.clone();
     input["state"] =
         json!(kept(about, &plugin.config, |kept| kept.state.clone()).unwrap_or_default());
+    let (about, config) = (about.clone(), plugin.config.clone());
+    // The module runs on when the client leaves, so its turn must not end before it does.
+    let task = async move {
+        let result = run(&about, &config, module, function, input).await;
+        drop(turn);
+        result
+    };
+    tokio::spawn(task).await.map_err(|_| UNAVAILABLE)?
+}
+
+async fn run<T: DeserializeOwned>(
+    about: &About,
+    config: &Value,
+    module: Vec<u8>,
+    function: &'static str,
+    input: Value,
+) -> ApiResult<T> {
     let output = runtime::request::<Output<T>>(module, function, input, about.hosts.clone()).await;
     let (state, mut message, result) = match output {
         Ok(output) => (output.state, output.message, Ok(output.result)),
@@ -87,7 +104,7 @@ async fn call<T: DeserializeOwned>(
     };
     message.truncate(message.floor_char_boundary(MAX_NAME));
     let kept = Kept {
-        stamp: stamp(about, &plugin.config),
+        stamp: stamp(about, config),
         state: if state.len() > MAX_STATE {
             String::new()
         } else {

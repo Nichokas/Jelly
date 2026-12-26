@@ -25,7 +25,13 @@ use reqwest::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::HashMap, env, net::SocketAddr, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    env,
+    net::SocketAddr,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 use wasmi::{
     Caller, Config, Engine, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
 };
@@ -38,6 +44,8 @@ const FUEL_PER_ITEM: u64 = 1_000_000_000_000;
 /// Half a second on a desktop CPU. Providers only read and write JSON.
 const FUEL_PER_REQUEST: u64 = 20_000_000_000;
 const HTTP_REQUESTS: usize = 4;
+/// For all requests of a call together. Other searches wait for it.
+const HTTP_TIME: Duration = Duration::from_secs(20);
 const HTTP_INPUT_LIMIT: usize = 64 << 10;
 const HTTP_OUTPUT_LIMIT: usize = 2 << 20;
 
@@ -49,7 +57,11 @@ struct Host {
 /// What the plugin can reach beyond its input.
 enum Access {
     Fingerprints(Vec<Vec<u32>>),
-    Http { hosts: Vec<String>, left: usize },
+    Http {
+        hosts: Vec<String>,
+        left: usize,
+        deadline: Instant,
+    },
 }
 
 fn exported_memory(caller: &Caller<'_, Host>) -> Result<Memory, wasmi::Error> {
@@ -94,13 +106,18 @@ fn http(mut caller: Caller<'_, Host>, address: u32, length: u32) -> Result<u64, 
         .filter(|request| request.len() <= HTTP_INPUT_LIMIT)
         .ok_or_else(|| wasmi::Error::new("the plugin sent a bad request"))?
         .to_vec();
-    let Access::Http { hosts, left } = &mut caller.data_mut().access else {
+    let Access::Http {
+        hosts,
+        left,
+        deadline,
+    } = &mut caller.data_mut().access
+    else {
         return Err(wasmi::Error::new("the plugin has no network"));
     };
     *left = left
         .checked_sub(1)
         .ok_or_else(|| wasmi::Error::new("the plugin made too many requests"))?;
-    let response = exchange(&request, hosts)
+    let response = exchange(&request, hosts, *deadline)
         .map_err(|error| wasmi::Error::new(format!("{error:#}")))?
         .to_string();
     charge(&mut caller, response.len())?;
@@ -155,7 +172,7 @@ fn permitted(url: &str, hosts: &[String]) -> Result<Url> {
 }
 
 /// Sends a request to one of the plugin's `hosts`, and fails only if the plugin broke a rule.
-fn exchange(request: &[u8], hosts: &[String]) -> Result<Value> {
+fn exchange(request: &[u8], hosts: &[String], deadline: Instant) -> Result<Value> {
     static HTTP: LazyLock<Option<tmdb::Http>> = LazyLock::new(|| tmdb::Http::new().ok());
     let request: Request =
         serde_json::from_slice(request).context("the plugin sent a bad request")?;
@@ -194,13 +211,18 @@ fn exchange(request: &[u8], hosts: &[String]) -> Result<Value> {
             .header(CONTENT_TYPE, "application/json")
             .body(body.to_string());
     }
-    let response = tokio::runtime::Handle::current().block_on(async {
+    let answer = async {
         let response = outgoing.send().await.ok()?;
         let status = response.status().as_u16();
         let body = tmdb::body(response, HTTP_OUTPUT_LIMIT).await.ok()?;
         Some(json!({"status": status, "body": String::from_utf8_lossy(&body)}))
-    });
-    Ok(response.unwrap_or_else(|| json!({"status": 0, "body": ""})))
+    };
+    let response = tokio::runtime::Handle::current()
+        .block_on(async { tokio::time::timeout_at(deadline.into(), answer).await });
+    Ok(response
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({"status": 0, "body": ""})))
 }
 
 /// A loopback server that stands in for every host, as `/<host>/<path>`.
@@ -309,6 +331,7 @@ pub async fn request<T: DeserializeOwned>(
         let access = Access::Http {
             hosts,
             left: HTTP_REQUESTS,
+            deadline: Instant::now() + HTTP_TIME,
         };
         let input = input.to_string();
         call(&wasm, function, input.as_bytes(), access, FUEL_PER_REQUEST)
@@ -444,7 +467,10 @@ mod tests {
                 "bad request",
             ),
         ] {
-            let error = format!("{:#}", exchange(request.as_bytes(), &hosts).unwrap_err());
+            let error = format!(
+                "{:#}",
+                exchange(request.as_bytes(), &hosts, Instant::now()).unwrap_err()
+            );
             assert!(
                 error.contains(expected) && !error.contains("secret"),
                 "{error}"
@@ -469,6 +495,7 @@ mod tests {
             let access = Access::Http {
                 hosts: vec![],
                 left,
+                deadline: Instant::now(),
             };
             let input = br#"{"url":"https://example.org/"}"#;
             let wasm = module("(call $http (local.get 0) (local.get 1))");
