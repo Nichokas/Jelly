@@ -305,6 +305,11 @@ pub(super) async fn install(app: &App, release: &Release<'_>) -> ApiResult<()> {
 
 /// Removes the module and its settings, which can hold passwords.
 pub(super) async fn remove(app: &App, id: &str, version: Option<&str>) -> ApiResult<bool> {
+    let known = exists(&mut *app.db.acquire().await?, id).await?;
+    if !known {
+        return Ok(false);
+    }
+    let _turn = super::subtitles::forget(id).await;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let removed = sqlx::query(
         "DELETE FROM plugin_modules WHERE id=?1 AND (?2 IS NULL OR about->>'version'=?2)",

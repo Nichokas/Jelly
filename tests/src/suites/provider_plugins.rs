@@ -213,6 +213,16 @@ pub fn run(directory: &Path) {
     let impatient = client.request("GET", remote("spa")).timeout(millis(250)).send();
     assert!(impatient.is_err());
     assert_eq!(client.get(remote("spa")).len(), 2);
+    // One that waits for its turn uses the settings of that moment.
+    let impatient = client.request("GET", remote("spa")).timeout(millis(250)).send();
+    assert!(impatient.is_err());
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| client.request("GET", remote("spa")).send());
+        std::thread::sleep(millis(150));
+        client.post(&configuration, json!({"User": "late"}), 204);
+        assert_eq!(waiting.join().unwrap().unwrap().status, 200);
+    });
+    assert_eq!(sent().last().unwrap()["configuration"]["User"], "late");
     load.slow.store(false, SeqCst);
     assert_eq!(load.most.load(SeqCst), 1);
 
@@ -254,6 +264,12 @@ pub fn run(directory: &Path) {
     client.call("GET", &configuration, 404);
     client.call("POST", install("1.0"), 204);
     let defaults = json!({"User": "", "Secret": "", "Strict": false, "Status": ""});
+    assert_eq!(client.get(&configuration), defaults);
+    // Installing it again starts over.
+    client.get(remote("spa"));
+    assert_eq!(client.get(&configuration)["Status"], "7 downloads left");
+    client.call("DELETE", &plugin, 204);
+    client.call("POST", install("1.0"), 204);
     assert_eq!(client.get(&configuration), defaults);
     client.post(&configuration, &settings, 204);
     server.stop();

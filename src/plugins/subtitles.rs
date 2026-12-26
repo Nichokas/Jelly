@@ -8,7 +8,9 @@
 //!
 //! `state` is any text the plugin wants to see again, such as a session. Jelly keeps it in memory
 //! until the settings change. The settings page shows the last `message`.
-use super::{ApiError, ApiResult, App, Plugin, UNAVAILABLE, modules::About, registry, runtime};
+use super::{
+    ApiError, ApiResult, App, MISSING, UNAVAILABLE, find, modules::About, registry, runtime,
+};
 use axum::http::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -62,21 +64,26 @@ struct Output<T> {
 
 async fn call<T: DeserializeOwned + Send + 'static>(
     app: &App,
-    plugin: &Plugin,
-    about: &About,
+    id: &str,
     function: &'static str,
     mut input: Value,
 ) -> ApiResult<T> {
     let turn = CALL.lock().await;
-    let module: Vec<u8> = sqlx::query_scalar("SELECT module FROM plugin_modules WHERE id=?")
-        .bind(&about.id)
-        .fetch_optional(&app.db)
-        .await?
-        .ok_or(UNAVAILABLE)?;
-    input["configuration"] = plugin.config.clone();
-    input["state"] =
-        json!(kept(about, &plugin.config, |kept| kept.state.clone()).unwrap_or_default());
-    let (about, config) = (about.clone(), plugin.config.clone());
+    // Another version or other settings may have come during the wait.
+    let plugin = find(app, id, None).await?;
+    let (Some(about), config, false) = (plugin.about, plugin.config, plugin.disabled) else {
+        return Err(MISSING);
+    };
+    // A module only ever runs with the permissions that it declares itself.
+    let module: Vec<u8> =
+        sqlx::query_scalar("SELECT module FROM plugin_modules WHERE id=? AND about=?")
+            .bind(&about.id)
+            .bind(json!(about).to_string())
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(UNAVAILABLE)?;
+    input["state"] = json!(kept(&about, &config, |kept| kept.state.clone()).unwrap_or_default());
+    input["configuration"] = config.clone();
     // The module runs on when the client leaves, so its turn must not end before it does.
     let task = async move {
         let result = run(&about, &config, module, function, input).await;
@@ -118,19 +125,28 @@ async fn run<T: DeserializeOwned>(
     result
 }
 
+/// Forgets what a plugin wanted to see again. Nothing calls it until the guard is gone.
+pub(super) async fn forget(id: &str) -> tokio::sync::MutexGuard<'static, ()> {
+    let turn = CALL.lock().await;
+    KEPT.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(id);
+    turn
+}
+
 pub(crate) struct Provider {
-    plugin: Plugin,
-    about: About,
+    id: String,
+    name: String,
 }
 
 /// The installed providers that are enabled.
 pub(crate) async fn providers(app: &App) -> ApiResult<Vec<Provider>> {
     let plugins = registry(app).await?.into_iter();
     Ok(plugins
-        .filter(|plugin| !plugin.disabled)
-        .filter_map(|mut plugin| {
-            let about = plugin.about.take()?;
-            Some(Provider { plugin, about })
+        .filter(|plugin| plugin.is_module() && !plugin.disabled)
+        .map(|plugin| Provider {
+            id: plugin.id,
+            name: plugin.name,
         })
         .collect())
 }
@@ -180,7 +196,7 @@ fn valid(id: &str) -> bool {
 
 impl Provider {
     pub fn name(&self) -> &str {
-        &self.about.name
+        &self.name
     }
 
     /// `language` has three letters, and `short` two or none.
@@ -192,7 +208,7 @@ impl Provider {
         video: &Value,
     ) -> ApiResult<Vec<Offer>> {
         let input = json!({"language": {"code": language, "short": short}, "video": video});
-        let found: Found = call(app, &self.plugin, &self.about, "search", input).await?;
+        let found: Found = call(app, &self.id, "search", input).await?;
         let rows = found.subtitles.into_iter().filter(|row| valid(&row.id));
         Ok(rows
             .take(MAX_ROWS)
@@ -202,7 +218,7 @@ impl Provider {
                     | u8::from(row.hearing_impaired) << 1
                     | u8::from(row.hash_match) << 2;
                 Offer {
-                    id: format!("{}_{language}_{flags}_{}", self.about.id, row.id),
+                    id: format!("{}_{language}_{flags}_{}", self.id, row.id),
                     name: row.name,
                     language: language.to_owned(),
                     forced: row.forced,
@@ -219,12 +235,12 @@ impl Provider {
             return Ok(None);
         };
         let input = json!({"id": id});
-        let fetched: Fetched = call(app, &self.plugin, &self.about, "fetch", input).await?;
+        let fetched: Fetched = call(app, &self.id, "fetch", input).await?;
         Ok(Some((offer, fetched.data.ok_or(UPSTREAM)?)))
     }
 
     fn offer<'a>(&self, id: &'a str) -> Option<(Offer, &'a str)> {
-        let mut parts = id.strip_prefix(&self.about.id)?.splitn(4, '_');
+        let mut parts = id.strip_prefix(&self.id)?.splitn(4, '_');
         let ("", language, flags, inner) =
             (parts.next()?, parts.next()?, parts.next()?, parts.next()?)
         else {
