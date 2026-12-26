@@ -2,8 +2,8 @@
 //!
 //! The Jellyfin files are opened read-only. A run adds what Jelly lacks and never undoes work
 //! done in Jelly, so it can run beside a live Jellyfin and again at the moment of the switch:
-//! an account that already exists keeps its password and policy, and only sign-ins made since the
-//! last run are added. A watch state that changed in Jelly gives way only to a later play date. Item ids differ between the servers, so titles match by path.
+//! an account that already exists keeps its password and policy, one that was deleted stays deleted,
+//! and only sign-ins made since the last run are added. A watch state that changed in Jelly gives way only to a later play date. Item ids differ between the servers, so titles match by path.
 
 use crate::{
     App, artwork, auth, dates,
@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{
     FromRow, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    types::Json,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -293,9 +294,27 @@ impl Source {
                     .await?;
             }
         }
+        let copied: Option<Json<HashSet<String>>> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key='jellyfin_accounts'")
+                .fetch_optional(&mut *tx)
+                .await?;
+        let mut seen: HashSet<String> = accounts.iter().map(|a| simple(&a.id)).collect();
         let mut administrator = None;
         for account in accounts {
             let source = simple(&account.id);
+            // Without a list, from an older version, an account made since cannot be told from one
+            // that was deleted. Leaving out a new account does less harm than opening an old one.
+            let earlier = match &copied {
+                Some(copied) => copied.contains(&source),
+                None => self.last.is_some(),
+            };
+            if earlier && !auth::account_exists(&mut tx, &source, &account.username).await? {
+                self.report.warn(format!(
+                    "{} is not copied again, because Jelly no longer has this account.",
+                    account.username
+                ));
+                continue;
+            }
             let earlier = self.report.warnings.len();
             let (policy, configuration) = self.policy(&account).await?;
             let imported = auth::import_account(
@@ -342,6 +361,11 @@ impl Source {
             }
             self.accounts.insert(source, imported.id);
         }
+        seen.extend(copied.into_iter().flat_map(|Json(copied)| copied));
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('jellyfin_accounts',?)")
+            .bind(Json(&seen))
+            .execute(&mut *tx)
+            .await?;
         if fresh {
             let owner = administrator.context("This Jellyfin has no enabled administrator")?;
             let keys: Vec<(String, String, String)> =
@@ -1418,6 +1442,90 @@ mod tests {
         assert_eq!(folders.granted(&ids(&["a", "c", "d"])), [TV]);
         assert_eq!(folders.granted(&ids(&["b", "a"])), [MOVIES]);
         assert_eq!(folders.display(&ids(&["c", "a", "b"])), [TV, MOVIES]);
+    }
+
+    #[tokio::test]
+    async fn a_deleted_account_stays_deleted() -> Result<()> {
+        let folder = std::env::temp_dir().join(format!("jelly-import-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("data"))?;
+        std::fs::write(folder.join("data/device.txt"), Uuid::new_v4().to_string())?;
+        let options = SqliteConnectOptions::new()
+            .filename(folder.join("data/jellyfin.db"))
+            .create_if_missing(true);
+        let jellyfin = SqlitePool::connect_with(options).await?;
+        sqlx::raw_sql(
+            "CREATE TABLE Users(InternalId INTEGER PRIMARY KEY,Id,Username,Password,
+                AuthenticationProviderId DEFAULT 'DefaultAuthenticationProvider',
+                AudioLanguagePreference,SubtitleLanguagePreference,DisplayCollectionsView DEFAULT 0,
+                DisplayMissingEpisodes DEFAULT 0,EnableNextEpisodeAutoPlay DEFAULT 0,
+                HidePlayedInLatest DEFAULT 0,PlayDefaultAudioTrack DEFAULT 0,
+                RememberAudioSelections DEFAULT 0,RememberSubtitleSelections DEFAULT 0,
+                SubtitleMode DEFAULT 0,SyncPlayAccess DEFAULT 0,LoginAttemptsBeforeLockout,
+                MaxActiveSessions DEFAULT 0,MaxParentalRatingScore,MaxParentalRatingSubScore,
+                RemoteClientBitrateLimit,LastLoginDate);
+             CREATE TABLE Permissions(UserId,Kind,Value);
+             CREATE TABLE Preferences(UserId,Kind,Value);
+             CREATE TABLE AccessSchedules(UserId);
+             CREATE TABLE BaseItems(Id,Name,Type,Data);
+             CREATE TABLE Devices(UserId,AccessToken,AppName,AppVersion,DeviceName,DeviceId,
+                DateLastActivity,DateCreated);
+             CREATE TABLE DeviceOptions(DeviceId,CustomName);
+             CREATE TABLE ApiKeys(Id,Name,AccessToken,DateCreated);
+             CREATE TABLE DisplayPreferences(Id,UserId);
+             CREATE TABLE CustomItemDisplayPreferences(UserId,Client,ItemId,Key,Value);
+             CREATE TABLE ImageInfos(UserId,Path);
+             INSERT INTO Users(Id,Username) VALUES ('A1','owner'),('B2','former');
+             INSERT INTO Permissions VALUES ('A1',0,1),('A1',14,1),('B2',14,1);
+             INSERT INTO Devices VALUES ('B2','stolen','App','1','Phone','phone',
+                '2026-12-01 00:00:00','2026-12-01 00:00:00');",
+        )
+        .execute(&jellyfin)
+        .await?;
+        let jelly = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&jelly)
+            .await?;
+        let mut schema = jelly.acquire().await?;
+        providers::migrate(&mut schema).await?;
+        artwork::migrate(&mut schema).await?;
+        drop(schema);
+        auth::migrate(&jelly).await?;
+        let images = ImageStore::beside(&folder.join("jelly.db"));
+        let import = async || -> Result<Vec<String>> {
+            let mut source = Source::open(folder.clone(), folder.clone()).await?;
+            source.accounts(&jelly, &images).await?;
+            Ok(sqlx::query_scalar("SELECT name FROM users ORDER BY name")
+                .fetch_all(&jelly)
+                .await?)
+        };
+        assert_eq!(import().await?, ["former", "owner"]);
+        sqlx::raw_sql(
+            "INSERT INTO settings VALUES ('jellyfin_import','2026-12-02 00:00:00');
+             DELETE FROM users WHERE name='former';",
+        )
+        .execute(&jelly)
+        .await?;
+        sqlx::raw_sql(
+            "INSERT INTO Users(Id,Username) VALUES ('C3','new');
+             INSERT INTO Permissions VALUES ('C3',14,1);",
+        )
+        .execute(&jellyfin)
+        .await?;
+        assert_eq!(import().await?, ["new", "owner"]);
+        let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+            .fetch_one(&jelly)
+            .await?;
+        assert_eq!(sessions, 0);
+        // A database from before the list was kept.
+        sqlx::raw_sql("DELETE FROM settings WHERE key='jellyfin_accounts'")
+            .execute(&jelly)
+            .await?;
+        assert_eq!(import().await?, ["new", "owner"]);
+        std::fs::remove_dir_all(folder)?;
+        Ok(())
     }
 
     #[test]

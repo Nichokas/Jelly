@@ -424,6 +424,15 @@ pub async fn import_account(
     })
 }
 
+/// Whether `import_account` would find this account instead of creating it.
+pub async fn account_exists(db: &mut SqliteConnection, id: &str, name: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=? OR name=?)")
+        .bind(id)
+        .bind(name)
+        .fetch_one(db)
+        .await
+}
+
 /// Keeps a client signed in with the token Jellyfin gave it. Jellyfin sign-ins do not expire.
 /// `None` when Jelly already knows the token.
 pub async fn import_session(
