@@ -1,5 +1,5 @@
 //! Independently scheduled library and maintenance jobs.
-use crate::{ApiError, ApiResult, App, dates, diagnostics::Admin, refresh};
+use crate::{ApiError, ApiResult, App, dates, diagnostics::Admin};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
@@ -433,7 +433,7 @@ impl Job {
             Self::RefreshTrickplayImages => crate::trickplay::refresh_images(app).await?,
             Self::RefreshChapterImages => crate::artwork::chapters::refresh(app).await?,
             Self::Scan => {
-                refresh(State(app.clone())).await?;
+                crate::scheduled_scan(app).await?;
             }
             Self::CleanActivityLog => {
                 // Acquire the writer before queuing a deletion. A cancellation

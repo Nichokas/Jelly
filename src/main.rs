@@ -237,7 +237,20 @@ async fn refresh_library(
 }
 
 async fn refresh(State(app): State<App>) -> ApiResult<StatusCode> {
-    let stats = scan::scan(&app).await.map_err(|error| {
+    let scan = scan::scan(&app).await;
+    scanned(app, scan).await
+}
+
+/// The scan of the library task. Another task may hold the lock when both are due, and the next
+/// interval can be hours away, so this one waits. The task never queues more than one scan.
+async fn scheduled_scan(app: &App) -> ApiResult<()> {
+    let scan = scan::scan_in_turn(app).await;
+    scanned(app.clone(), scan).await?;
+    Ok(())
+}
+
+async fn scanned(app: App, scan: anyhow::Result<scan::Stats>) -> ApiResult<StatusCode> {
+    let stats = scan.map_err(|error| {
         eprintln!("Scan failed: {error:#}");
         ApiError(StatusCode::SERVICE_UNAVAILABLE)
     })?;
