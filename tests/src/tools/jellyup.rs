@@ -1176,7 +1176,8 @@ impl Published {
         served.clear();
         let mut releases = Vec::new();
         for tag in tags {
-            let version = tag.strip_prefix('v').unwrap_or(tag);
+            // The nightly release names the commit in its archives.
+            let version = tag.strip_prefix('v').unwrap_or("nightly-abc1234");
             let mut sums = String::new();
             let mut assets = vec![format!("/{tag}/SHA256SUMS")];
             for cpu in ["x86_64", "x86_64-v2", "aarch64"] {

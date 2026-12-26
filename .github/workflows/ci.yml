@@ -303,11 +303,13 @@ jobs:
           password: ${{ github.token }}
       - name: Name the tested image
         id: build
-        run: echo "tested=ghcr.io/nichokas/jelly:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "tested=ghcr.io/nichokas/jelly:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "version=nightly-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/pack
         with:
           image: ${{ steps.build.outputs.tested }}
-          version: nightly
+          version: ${{ steps.build.outputs.version }}
       - name: Replace the nightly release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -323,6 +325,11 @@ jobs:
             ahead | identical) ;;
             *) echo "nightly is not an ancestor of this commit, so it stays"; exit ;;
           esac
-          gh release upload nightly --clobber release/*
+          # The sums name the archives to install, so they change only once those are complete.
+          gh release upload nightly --clobber release/*.tar.gz
+          gh release upload nightly --clobber release/SHA256SUMS
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
           gh release edit nightly --notes "$notes"
+          gh release view nightly --json assets --jq '.assets[].name' | while read -r name; do
+            [ -e "release/$name" ] || gh release delete-asset nightly "$name" --yes
+          done

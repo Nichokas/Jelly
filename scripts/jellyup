@@ -1050,7 +1050,7 @@ def download(args, original, folder):
     try:
         if args.channel == 'nightly':
             fetch(args, f'{args.github}/tags/nightly', listing, 4 * MIB)
-            release, version = json.loads(listing.read_text()), 'nightly'
+            release = json.loads(listing.read_text())
         else:
             fetch(args, f'{args.github}?per_page=30', listing, 4 * MIB)
             found = [r for r in json.loads(listing.read_text()) if not r['draft'] and version_key(r['tag_name'])]
@@ -1063,17 +1063,18 @@ def download(args, original, folder):
             if version_key(installed) and version_key(installed) >= version_key(version):
                 print(f'Jelly {installed} is installed and the newest release is {version}. Nothing to do.')
                 return None
-        name = f'jelly-{version}-linux-{architecture()}.tar.gz'
         assets = {asset['name']: asset['browser_download_url'] for asset in release['assets']}
         fetch(args, assets['SHA256SUMS'], folder / 'SHA256SUMS', MIB)
         sums = dict(reversed(line.split()) for line in (folder / 'SHA256SUMS').read_text().splitlines())
+        # Nightly archives carry their commit in the name, so the sums say which ones belong together.
+        [name] = [name for name in sums if name.endswith(f'-linux-{architecture()}.tar.gz')]
         rejected = args.root / 'opt/jelly/rejected'
         if rejected.exists() and rejected.read_text().strip() == sums[name]:
             print(f'{name} did not stay up before, so it is skipped. To try it again, remove {rejected}')
             return None
-        if fetch(args, assets[name], folder / name, 200 * MIB) != sums[name]:
+        if fetch(args, assets[name], folder / 'archive', 200 * MIB) != sums[name]:
             sys.exit(f'jellyup: {name} does not match its checksum. Nothing has changed')
-        unpack(folder / name, folder)
+        unpack(folder / 'archive', folder)
     except (ValueError, KeyError, TypeError, tarfile.TarError) as error:
         sys.exit(f'jellyup: the download is not usable ({type(error).__name__}: {error}). Nothing has changed')
     if not (folder / 'jellyup').is_file():
