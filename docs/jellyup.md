@@ -34,7 +34,7 @@ docker pull ghcr.io/nichokas/jelly:alpha
 
 To run your own changes, build them under the same name with `docker build -t ghcr.io/nichokas/jelly:alpha .`. Use a larger machine for that. The compiler needs about 2 GB of memory.
 
-For the native binary, install stable Rust, a C compiler, and FFmpeg with `ffprobe`. Run `cargo build --release --locked`. In the commands below, replace `--docker` with `--jelly "${CARGO_TARGET_DIR:-target}/release/jelly"`. With a container source, this runs the binary in Jellyfin's image and uses its web client.
+For the native binary, install stable Rust, a C compiler, and FFmpeg with `ffprobe`. Run `cargo build --release --locked`. In the commands below, replace `--docker` with `--jelly "${CARGO_TARGET_DIR:-target}/release/jelly"`. With a container source, this runs the binary in Jellyfin's image and uses its web client. Keep the binary at that path, because the container reads it at every start.
 
 ### Copy from a Jellyfin container
 
@@ -60,7 +60,19 @@ Docker mounts those folders read-only at their original paths. After the import,
 
 ### Connect and stop
 
-Check `curl http://127.0.0.1:8097/health` for `Healthy`. Sign in with a Jellyfin client using the same address and your existing account. Press Ctrl-C to stop Jelly. Jellyfin stays on its own port throughout.
+Check `curl http://127.0.0.1:8097/health` for `Healthy`. Sign in with a Jellyfin client using the same address and your existing account. Jellyfin stays on its own port throughout.
+
+With `--docker` or `--container`, `beside` returns once Jelly is healthy. The container `jelly` keeps running after you close the terminal and starts again after a reboot, if Docker starts at boot. Read its log with `docker logs jelly`. To stop Jelly, remove the container. The state directory stays.
+
+```bash
+docker rm --force jelly
+```
+
+Run the same `beside` command again to copy from Jellyfin again and replace the container. Jelly is offline during the copy. If the copy fails, Jelly stays stopped until a later run succeeds.
+
+If Jelly crashes, is not healthy in time, or you press Ctrl-C before it is healthy, `jellyup` removes the container and exits with an error. After a crash or a timeout it prints the last log lines first.
+
+A native `--jelly` without `--container` runs in the foreground. Press Ctrl-C to stop it.
 
 Use `--bind 127.0.0.1:8098` if port 8097 is busy. The default startup timeout is 120 seconds. Use `--start-timeout` to allow more time. Docker runs the import without a network, then starts container `jelly` on the default bridge and publishes only the requested address and port.
 
