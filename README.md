@@ -34,7 +34,7 @@ docker build -t jelly:local .
 scripts/jellyup beside --docker --container jellyfin --state ~/jelly-beside
 ```
 
-Add `http://127.0.0.1:8097` to your Jellyfin client and sign in. The image has no web UI. Press Ctrl-C to stop Jelly.
+Open `http://127.0.0.1:8097` in a browser, or add it to your Jellyfin client, and sign in. Press Ctrl-C to stop Jelly.
 
 [Native setup and import limits](docs/jellyup.md#run-jelly-beside-jellyfin) · [Fresh install](docs/guide.md) · [Compatibility](PORTING.md) · [Test results](findings/params.md) · [Contributing](CONTRIBUTING.md) · [Testing](docs/testing.md)
 

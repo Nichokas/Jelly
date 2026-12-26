@@ -95,13 +95,13 @@ After a scan, Jelly prepares new pictures and draws a frame for each episode wit
 
 ## Use Jellyfin Web
 
-Point `JFRS_WEB` at a trusted, extracted [Jellyfin Web 12.4](https://github.com/jellyfin/jellyfin-web/tree/v12.4) directory. It must contain `index.html` and the matching scripts, styles, fonts, and other assets. The official Linux server archive includes a `jellyfin/jellyfin-web` directory. Do not use the server directory, a media directory, or a directory with secrets. **Every regular file under the web root is public.** Jelly rejects symlinks.
+The Docker image already includes Jellyfin Web 12.4. For the binary, point `JFRS_WEB` at a trusted, extracted [Jellyfin Web 12.4](https://github.com/jellyfin/jellyfin-web/tree/v12.4) directory. It must contain `index.html` and the matching scripts, styles, fonts, and other assets. The official Linux server archive includes a `jellyfin/jellyfin-web` directory. Do not use the server directory, a media directory, or a directory with secrets. **Every regular file under the web root is public.** Jelly rejects symlinks.
 
 ```bash
 JFRS_WEB=/path/to/jellyfin-web ./target/release/jelly
 ```
 
-Open [localhost:8096](http://127.0.0.1:8096/) and sign in. Jelly redirects to `/web/`. No proxy or separate web server is required. The original client retains its own branding. Jelly does not bundle or modify it. Jellyfin Web is [GPL-2.0-or-later](https://github.com/jellyfin/jellyfin-web/blob/v12.4/package.json). If you redistribute it, preserve the license and notices, provide the corresponding source under the applicable terms, and check third-party asset licenses.
+Open [localhost:8096](http://127.0.0.1:8096/) and sign in. Jelly redirects to `/web/`. No proxy or separate web server is required. The original client retains its own branding. Jelly's code and binary do not include it. The [Dockerfile](../Dockerfile) builds the image's copy from the unmodified source at the commit it names, without the bundled Noto fonts, so browsers show the system's own. Jellyfin Web is [GPL-2.0-or-later](https://github.com/jellyfin/jellyfin-web/blob/v12.4/package.json). If you redistribute it, preserve the license and notices, provide the corresponding source under the applicable terms, and check third-party asset licenses.
 
 ## Sessions and SyncPlay
 
