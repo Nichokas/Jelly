@@ -2,6 +2,7 @@
 """Run Jelly beside Jellyfin or try it in place of Jellyfin.
 
 beside   copies Jellyfin into Jelly on another port while Jellyfin keeps serving.
+         In a container, Jelly keeps running until you remove it.
 detect   lists local Jellyfin instances without changing anything.
 trial    stops one systemd or Docker instance, runs Jelly with its own state,
          and restarts the original when the trial ends for any reason.
@@ -271,8 +272,10 @@ def name_taken():
     return docker('inspect', '--type', 'container', CONTAINER).returncode == 0
 
 
-def docker_run(state, env, media, argv, network, **inside):
-    options = ['run', '--rm', '--init', '--name', CONTAINER, '--label', f'{LABEL}={state}',
+def docker_run(state, env, media, argv, network, detach=False, **inside):
+    # An import ends by itself, so only a serving container outlives jellyup.
+    lifetime = ['--detach', '--restart', 'unless-stopped'] if detach and not argv else ['--rm']
+    options = ['run', *lifetime, '--init', '--name', CONTAINER, '--label', f'{LABEL}={state}',
                '--volume', f'{state}:{state}', '--workdir', str(state),
                '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges']
     options += ['--network', 'none'] if argv else network
@@ -342,7 +345,7 @@ class Original:
                      'Mount the libraries under one folder, or name it with --media')
         return root
 
-    def command(self, jelly, state, env, *argv, network=None):
+    def command(self, jelly, state, env, *argv, network=None, detach=False):
         """The docker command that runs Jelly, or `jelly import` without a network."""
         # Root without its powers, except to read files that belong to other accounts.
         options = ['--volumes-from', f'{self.name}:ro', '--user', '0:0', '--cap-add', 'DAC_OVERRIDE', '--no-healthcheck']
@@ -352,7 +355,8 @@ class Original:
         else:
             inside.update(JFRS_WEB=self.web, LD_PRELOAD='', PATH='/usr/lib/jellyfin-ffmpeg:/usr/local/bin:/usr/bin:/bin')
             options += ['--volume', f'{jelly}:/usr/local/bin/jelly:ro', '--entrypoint', '/usr/local/bin/jelly', self.image]
-        command = docker_run(state, env, self.media, argv, self.network if network is None else network, **inside)
+        command = docker_run(state, env, self.media, argv, self.network if network is None else network,
+                             detach, **inside)
         return [*command, *options, *argv]
 
 
@@ -626,6 +630,9 @@ def serve_beside(args, original, folders, media):
         if name_taken():
             sys.exit(f'jellyup: a container named {CONTAINER} already exists. Rename it first')
     else:
+        # A container from an earlier run would keep writing to the same database.
+        if shutil.which('docker'):
+            remove_container(state)
         stop_orphans(str(jelly), state)
     if port_open(probe, port):
         sys.exit(f'jellyup: {bind} is in use. Jellyfin keeps its port, so give Jelly a free one with --bind')
@@ -647,9 +654,9 @@ def serve_beside(args, original, folders, media):
     def command(*argv):
         if original:
             # Not on the original's networks: its name and aliases must keep reaching Jellyfin.
-            return original.command(jelly, state, env, *argv, network=network)
+            return original.command(jelly, state, env, *argv, network=network, detach=True)
         if args.docker:
-            options = docker_run(state, env, media, argv, network)
+            options = docker_run(state, env, media, argv, network, detach=True)
             # Jellyfin paths in the database must resolve unchanged inside Jelly.
             mounts = [media, *map(Path, folders)] if argv else [media]
             for folder in dict.fromkeys(mounts):
@@ -661,7 +668,9 @@ def serve_beside(args, original, folders, media):
         return [str(jelly), *argv]
 
     if not import_original(command, folders, state, env):
-        sys.exit('jellyup: the import failed. Jellyfin was not touched.')
+        sys.exit('jellyup: the import failed, so Jelly is not running. Jellyfin was not touched.')
+    if original or args.docker:
+        return serve_detached(command(), args, env, probe, port, bind)
 
     for sig in SIGNALS:
         signal.signal(sig, interrupted)
@@ -685,8 +694,55 @@ def serve_beside(args, original, folders, media):
         for sig in SIGNALS:
             signal.signal(sig, signal.SIG_IGN)
         stop_jelly(child)
-        if original or args.docker:
-            remove_container(state)
+
+
+def crashed(container):
+    """Whether Jelly stopped at least once. The restart policy may already have started it again."""
+    found = docker('inspect', '--type', 'container', container)
+    if found.returncode:
+        return True
+    [info] = json.loads(found.stdout)
+    return info['State']['Status'] != 'running' or info['RestartCount'] > 0
+
+
+def serve_detached(command, args, env, probe, port, bind):
+    """Leave the container running once Jelly is healthy. Any other outcome removes it."""
+    # Signals are only noted: docker could still create the container after a `docker run` that was cut short.
+    stopped, healthy, failure = [], False, None
+    for sig in SIGNALS:
+        signal.signal(sig, lambda signum, _: stopped.append(signum))
+    try:
+        started = subprocess.run(command, env=env, capture_output=True, text=True, timeout=150, start_new_session=True)
+        if started.returncode:
+            sys.exit(f'jellyup: docker could not start Jelly: {started.stderr.strip()}')
+        container = started.stdout.strip()
+        deadline = time.monotonic() + args.start_timeout
+        while not (stopped or healthy or failure):
+            if crashed(container):
+                failure = 'Jelly stopped before it was healthy'
+            elif health(probe, port):
+                healthy = not stopped
+            elif time.monotonic() > deadline:
+                failure = f'Jelly was not healthy after {args.start_timeout}s'
+            else:
+                time.sleep(.5)
+        if healthy:
+            print(f'jellyup: Jelly serves on {bind} beside Jellyfin and keeps running in the background.\n'
+                  f'jellyup: To stop it, run docker rm --force {CONTAINER}. Its data stays in {args.state}.',
+                  file=sys.stderr)
+            return 0
+        if stopped:
+            print(f'jellyup: {signal.Signals(stopped[0]).name}, stopping Jelly.', file=sys.stderr)
+            return 128 + stopped[0]
+        logs = docker('logs', '--tail', '20', container)
+        if text := (logs.stdout + logs.stderr).strip():
+            print(f'jellyup: the last log lines of Jelly:\n{text}', file=sys.stderr)
+        sys.exit(f'jellyup: {failure}')
+    finally:
+        for sig in SIGNALS:
+            signal.signal(sig, signal.SIG_IGN)
+        if not healthy:
+            remove_container(args.state)
 
 
 def install(args):
@@ -1542,7 +1598,8 @@ def bench(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
-    beside_command = commands.add_parser('beside', help='run Jelly on another port while Jellyfin keeps serving')
+    beside_command = commands.add_parser('beside', help='run Jelly on another port while Jellyfin keeps serving; '
+                                         'a container keeps running after this command ends')
     runtime = beside_command.add_mutually_exclusive_group(required=True)
     runtime.add_argument('--jelly', help='path to the Jelly executable')
     runtime.add_argument('--docker', action='store_true', help=f'use the local image built with docker build -t {IMAGE} .')
@@ -1550,7 +1607,7 @@ def main():
     beside_command.add_argument('--bind', default='127.0.0.1:8097', help='address Jelly listens on (default 127.0.0.1:8097)')
     beside_command.add_argument('--import-from', nargs=2, metavar=('DATA', 'CONFIG'),
                                 help="Jellyfin's data and config folders, to copy accounts, history and metadata")
-    beside_command.add_argument('--container', help='copy from this Docker Jellyfin with its volumes read-only')
+    beside_command.add_argument('--container', help='copy from this Docker Jellyfin with its volumes read-only, and run Jelly in a container')
     beside_command.add_argument('--media', help='with --container, the media folder inside the container')
     beside_command.add_argument('--start-timeout', type=float, default=120)
     detect_command = commands.add_parser('detect', help='list local Jellyfin instances (read-only)')
