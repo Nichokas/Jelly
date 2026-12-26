@@ -1,9 +1,12 @@
-//! Data-only dashboard extensions, the native providers Jellyfin bundles as plugins, and the plugin
-//! that Jelly bundles. No assembly, module or HTML is loaded from the media mount.
+//! Data-only dashboard extensions, the native providers Jellyfin bundles as plugins, the plugin that
+//! Jelly bundles, and subtitle providers installed from a repository. No assembly, module or HTML is
+//! loaded from the media mount.
 pub(crate) mod intro_skipper;
 mod metadata;
+mod modules;
 mod packages;
 mod runtime;
+pub(crate) mod subtitles;
 pub(crate) use packages::{
     check_repositories, save_repositories, stored_repositories, update_installed,
 };
@@ -64,6 +67,15 @@ pub(crate) struct Plugin {
     installed: bool,
     #[serde(skip)]
     config: Value,
+    /// Set for a module installed from a repository.
+    #[serde(skip)]
+    about: Option<modules::About>,
+}
+
+impl Plugin {
+    fn is_module(&self) -> bool {
+        self.about.is_some()
+    }
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -141,6 +153,7 @@ fn parse_config(id: &str, raw: Option<&String>) -> ApiResult<Value> {
 
 /// Creates first-run native plugin state and detection tables.
 pub async fn migrate(db: &mut sqlx::SqliteConnection) -> sqlx::Result<()> {
+    modules::migrate(db).await?;
     intro_skipper::migrate(db).await
 }
 
@@ -167,15 +180,31 @@ async fn registry(app: &App) -> ApiResult<Vec<Plugin>> {
             installed.push(plugin);
         }
     }
+    for about in modules::installed(app).await? {
+        if !ids.contains(&about.id) {
+            installed.push(Plugin {
+                id: about.id.clone(),
+                name: about.name.clone(),
+                version: about.version.clone(),
+                description: about.description.clone(),
+                configuration_file_name: None,
+                disabled: false,
+                installed: true,
+                config: Value::Null,
+                about: Some(about),
+            });
+        }
+    }
     installed.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     plugins.extend(installed);
     plugins.retain(|plugin| metadata::by_id(&plugin.id).is_none());
     for plugin in &mut plugins {
         plugin.disabled = settings.contains_key(&format!("dashboard:{}:disabled", plugin.id));
-        plugin.config = parse_config(
-            &plugin.id,
-            settings.get(&format!("dashboard:{}:config", plugin.id)),
-        )?;
+        let raw = settings.get(&format!("dashboard:{}:config", plugin.id));
+        plugin.config = match &plugin.about {
+            Some(about) => about.configuration(raw)?,
+            None => parse_config(&plugin.id, raw)?,
+        };
     }
     let natives = metadata::NATIVE.iter().filter(|native| native.active(app));
     let mut all: Vec<Plugin> = natives
@@ -188,6 +217,7 @@ async fn registry(app: &App) -> ApiResult<Vec<Plugin>> {
             disabled: false,
             installed: false,
             config: native.configuration(),
+            about: None,
         })
         .collect();
     all.extend(plugins);
@@ -271,7 +301,11 @@ async fn configuration(
     State(app): State<App>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(find(&app, &id, None).await?.config))
+    let plugin = find(&app, &id, None).await?;
+    Ok(Json(match &plugin.about {
+        Some(about) => about.report(&plugin.config),
+        None => plugin.config,
+    }))
 }
 
 async fn update(
@@ -285,7 +319,9 @@ async fn update(
         native.update(&value)?;
         return Ok(StatusCode::NO_CONTENT);
     }
-    let config = if plugin.id == intro_skipper::ID {
+    let config = if let Some(about) = &plugin.about {
+        about.update(&plugin.config, &value)?
+    } else if plugin.id == intro_skipper::ID {
         intro_skipper::update(value)?
     } else {
         let config: Config =
@@ -336,6 +372,12 @@ async fn disable(
         .execute(&app.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn page_parameter<'a>(query: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -416,6 +458,8 @@ async fn page(
         Some("<div data-role=\"page\" class=\"page type-interior pluginConfigurationPage\"> <h1>ListenBrainz Similarity Provider</h1><p>Jelly sends artist MusicBrainz IDs to ListenBrainz Labs to request similar artists. It caches results in memory for up to 14 days.</p></div>".to_owned())
     } else if plugin.id == intro_skipper::ID {
         Some(intro_skipper::configuration_page().to_owned())
+    } else if let Some(about) = &plugin.about {
+        Some(about.page())
     } else {
         native.map(metadata::Native::page)
     };
@@ -432,11 +476,6 @@ async fn page(
         )
             .into_response());
     }
-    let escape = |s: &str| {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-    };
     let name = escape(&plugin.name);
     let message = escape(
         plugin.config["Message"]

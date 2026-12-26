@@ -14,6 +14,7 @@ pub struct Request {
     /// The request target as sent, with its query.
     pub target: String,
     pub headers: Headers,
+    pub body: Vec<u8>,
 }
 
 impl Request {
@@ -177,7 +178,7 @@ where
         let mut body = vec![0; headers.get("content-length").and_then(|size| size.parse().ok()).unwrap_or(0)];
         stream.read_exact(&mut body)?;
         let close = headers.get("connection").is_some_and(|value| value.eq_ignore_ascii_case("close"));
-        let request = Request { method, target, headers };
+        let request = Request { method, target, headers, body };
         let reply = answer(&request);
         let mut head = format!("HTTP/1.1 {} Fake\r\n", reply.status);
         for (name, value) in &reply.headers {

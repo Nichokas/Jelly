@@ -1,10 +1,11 @@
 //! A local repository is an array of dashboard descriptors under .jelly/Repositories.
 //! Installation copies one descriptor into SQLite. Removing a repository leaves it installed.
-mod manifest;
+//! Repositories elsewhere have Jellyfin's format, see `manifest.rs`.
+pub(super) mod manifest;
 
 use super::{
     Admin, ApiError, ApiResult, App, MISSING, Plugin, UNAVAILABLE, descriptors, intro_skipper,
-    registry,
+    modules, registry,
 };
 use axum::{
     Json, Router,
@@ -14,7 +15,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, btree_map::Entry};
 use tokio::time::{Duration, Instant, timeout_at};
 use uuid::Uuid;
 
@@ -107,6 +108,16 @@ pub(crate) async fn save_repositories(
     Ok(())
 }
 
+/// The parts of a version, or `None` unless it has two to four numbers.
+pub(super) fn number(version: &str) -> Option<Vec<u32>> {
+    let parts: Vec<u32> = version
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    (2..=4).contains(&parts.len()).then_some(parts)
+}
+
 struct Release {
     descriptor: Plugin,
     repository: String,
@@ -158,15 +169,7 @@ async fn catalog(admin: Admin, app: &App, browse: bool) -> ApiResult<Vec<Package
         .filter(|r| r.enabled && r.url.starts_with("local://"))
     {
         for descriptor in descriptors(app, repo.path()?).await? {
-            let number: Vec<u32> = descriptor
-                .version
-                .split('.')
-                .map(str::parse)
-                .collect::<Result<_, _>>()
-                .map_err(|_| UNAVAILABLE)?;
-            if !(2..=4).contains(&number.len()) {
-                return Err(UNAVAILABLE);
-            }
+            let number = number(&descriptor.version).ok_or(UNAVAILABLE)?;
             let group = packages.entry(descriptor.id.clone()).or_default();
             group.push(Release {
                 descriptor,
@@ -195,9 +198,17 @@ async fn catalog(admin: Admin, app: &App, browse: bool) -> ApiResult<Vec<Package
                 Err(_) => break,
             };
             for entry in entries {
-                packages
-                    .entry(entry.guid.clone())
-                    .or_insert(Package::Remote(entry));
+                // Several repositories can carry versions of one plugin, as in Jellyfin.
+                match packages.entry(entry.guid.clone()) {
+                    Entry::Vacant(place) => {
+                        place.insert(Package::Remote(entry));
+                    }
+                    Entry::Occupied(mut place) => {
+                        if let Package::Remote(known) = place.get_mut() {
+                            known.merge(entry);
+                        }
+                    }
+                }
             }
         }
     }
@@ -271,8 +282,28 @@ async fn install(
     Path(name): Path<String>,
     Query(query): Query<Selection>,
 ) -> ApiResult<StatusCode> {
-    let Package::Local(selected) = select(admin, &app, &name, &query, false).await? else {
-        return Err(MISSING);
+    // Installing a local package makes no request to the other repositories.
+    let found = match select(Admin, &app, &name, &query, false).await {
+        Err(ApiError(StatusCode::NOT_FOUND)) => select(admin, &app, &name, &query, true).await?,
+        found => found?,
+    };
+    let selected = match found {
+        Package::Local(releases) => releases,
+        Package::Remote(entry) => {
+            let release = entry
+                .release(query.version.as_deref(), query.repository_url.as_deref())
+                .ok_or(MISSING)?;
+            let plugins = registry(&app).await?;
+            if plugins
+                .iter()
+                .any(|plugin| plugin.id == release.id && !plugin.is_module())
+            {
+                return Err(CONFLICT);
+            }
+            // A module needs no restart, so it is not put off.
+            modules::install(&app, &release).await?;
+            return Ok(StatusCode::NO_CONTENT);
+        }
     };
     let release = selected
         .into_iter()
@@ -291,7 +322,7 @@ async fn install(
     if registry(&app)
         .await?
         .iter()
-        .any(|item| !item.installed && item.id == p.id)
+        .any(|item| (!item.installed || item.is_module()) && item.id == p.id)
     {
         return Err(CONFLICT);
     }
@@ -333,6 +364,9 @@ async fn uninstall_version(
 
 async fn remove(app: &App, id: &str, version: Option<String>) -> ApiResult<StatusCode> {
     let id = Uuid::parse_str(id).map_err(|_| MISSING)?.simple();
+    if modules::remove(app, &id.to_string(), version.as_deref()).await? {
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let result =
         sqlx::query("DELETE FROM settings WHERE key=?1 AND (?2 IS NULL OR value->>'Version'=?2)")
             .bind(format!("dashboard:installed:{id}"))
@@ -358,7 +392,7 @@ async fn cancel(_: Admin, State(app): State<App>, Path(id): Path<String>) -> Api
 }
 
 /// Only installed, explicitly selected data descriptors can update automatically.
-/// Remote manifests are browse-only and no assemblies are downloaded or executed.
+/// Modules from other repositories change only when an administrator installs a version.
 pub(crate) async fn update_installed(app: &App) -> ApiResult<()> {
     let selected: HashSet<_> = std::env::var("JFRS_PLUGIN_AUTO_UPDATE")
         .unwrap_or_default()

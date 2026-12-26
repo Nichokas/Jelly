@@ -67,6 +67,7 @@ mod playlists;
 mod plugins;
 mod poster_changes;
 mod profiles;
+mod provider_plugins;
 mod quickconnect;
 mod recordings;
 mod refresh_people;
@@ -171,6 +172,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("plugins", plugins::run),
     ("poster_changes", poster_changes::run),
     ("profiles", profiles::run),
+    ("provider_plugins", provider_plugins::run),
     ("quickconnect", quickconnect::run),
     ("recordings", recordings::run),
     ("refresh_people", refresh_people::run),

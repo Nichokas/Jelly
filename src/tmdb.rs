@@ -78,7 +78,7 @@ impl Http {
             .slots
             .try_acquire()
             .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?;
-        let mut response = request.send().await.map_err(|_| UPSTREAM)?;
+        let response = request.send().await.map_err(|_| UPSTREAM)?;
         match response.status() {
             StatusCode::OK => (),
             StatusCode::NOT_FOUND | StatusCode::TOO_MANY_REQUESTS => {
@@ -86,15 +86,20 @@ impl Http {
             }
             _ => return Err(UPSTREAM),
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| UPSTREAM)? {
-            if bytes.len() + chunk.len() > limit {
-                return Err(UPSTREAM);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        body(response, limit).await
     }
+}
+
+/// Reads a response of up to `limit` bytes.
+pub(crate) async fn body(mut response: reqwest::Response, limit: usize) -> ApiResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| UPSTREAM)? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(UPSTREAM);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 impl Provider {
