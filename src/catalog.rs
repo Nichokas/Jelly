@@ -29,6 +29,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use dto::contains;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
@@ -1437,12 +1438,6 @@ fn complete_stream(stream: &mut Value) {
     if let Some(fields) = stream.as_object_mut() {
         fields.retain(|_, v| !v.is_null());
     }
-}
-
-fn contains(values: &str, value: &str) -> bool {
-    values
-        .split(',')
-        .any(|part| part.trim().eq_ignore_ascii_case(value))
 }
 
 #[derive(Deserialize, Default, Clone)]

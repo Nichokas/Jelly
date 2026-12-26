@@ -1,0 +1,38 @@
+# CPU and memory of the benchmarks in tests/benches. CodSpeed compares each pull request with main.
+name: CodSpeed
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # CodSpeed starts it to measure older commits.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codspeed-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Signs in to CodSpeed without a stored token.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo install --locked cargo-codspeed@6.2.0
+      - run: cargo codspeed build --locked --package jelly-tests -m simulation -m memory
+      - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+        with:
+          mode: simulation,memory
+          run: cargo codspeed run --package jelly-tests

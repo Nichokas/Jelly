@@ -442,18 +442,6 @@ const LOCKABLE: [(&str, &[&str]); 9] = [
     ("OfficialRating", &["OfficialRating", "CustomRating"]),
 ];
 
-pub const LOCKABLE_FIELDS: [&str; 9] = [
-    "Cast",
-    "Genres",
-    "ProductionLocations",
-    "Studios",
-    "Tags",
-    "Name",
-    "Overview",
-    "Runtime",
-    "OfficialRating",
-];
-
 /// Whether the `LockedFields` of `details` protect the detail `key` from providers.
 pub fn locked(details: &Value, key: &str) -> bool {
     details["LockedFields"]

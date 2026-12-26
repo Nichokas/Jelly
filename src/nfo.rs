@@ -55,6 +55,18 @@ const PROVIDERS: [&str; 17] = [
     "MusicBrainzRecording",
 ];
 
+pub const LOCKABLE_FIELDS: [&str; 9] = [
+    "Cast",
+    "Genres",
+    "ProductionLocations",
+    "Studios",
+    "Tags",
+    "Name",
+    "Overview",
+    "Runtime",
+    "OfficialRating",
+];
+
 /// Where `parse` leaves the names a show gives its seasons, by number.
 pub const NAMED_SEASONS: &str = "NamedSeasons";
 
@@ -405,7 +417,7 @@ impl Item {
                 let known: Vec<_> = fields
                     .split('|')
                     .filter_map(|field| {
-                        crate::metadata::LOCKABLE_FIELDS
+                        LOCKABLE_FIELDS
                             .into_iter()
                             .find(|known| known.eq_ignore_ascii_case(field.trim()))
                     })
