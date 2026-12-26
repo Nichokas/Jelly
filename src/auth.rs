@@ -918,6 +918,33 @@ static ASSET_QUERY: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+static LIVE_QUERY: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT users.id, users.name, sessions.id AS session_id, 0 AS stale,
+            sessions.expires_at, COALESCE(sessions.last_activity, 0) AS last_activity,
+            users.is_admin AS admin, users.environment AS operator, users.allow_downloads AS downloads,
+            users.audio_transcoding, users.video_transcoding, {}
+         FROM sessions JOIN users ON users.id = sessions.user_id
+         WHERE sessions.id = ? AND expires_at > unixepoch() AND NOT users.is_disabled",
+        *USER_COLUMNS
+    )
+});
+
+/// The account behind a live session, with its current privileges and library limits. `None`
+/// once the session is gone, expired or disabled. A long-lived connection reloads this so a
+/// change to the account takes effect without reconnecting.
+pub(crate) async fn session_user(app: &App, session_id: &str) -> ApiResult<Option<User>> {
+    let Some(mut user) = sqlx::query_as::<_, User>(sqlx::AssertSqlSafe(LIVE_QUERY.as_str()))
+        .bind(session_id)
+        .fetch_optional(&app.db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    user.hidden = user.limits.document(&app.db).await?;
+    Ok(Some(user))
+}
+
 #[derive(sqlx::FromRow)]
 struct SessionRow {
     #[sqlx(flatten)]

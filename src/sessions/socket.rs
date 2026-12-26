@@ -122,7 +122,16 @@ async fn run(app: App, user: User, peer: SocketAddr, mut socket: WebSocket) {
                 }
             },
             _ = tick(&mut subscription) => {
-                let Ok(sessions) = visible(&app, &user, &Filter::default()).await else { continue };
+                // Reload the account, so a demoted administrator stops receiving other sessions.
+                let current = match crate::auth::session_user(&app, &session).await {
+                    Ok(Some(current)) => current,
+                    Ok(None) => {
+                        close(&mut socket, 1008, "Session ended").await;
+                        break;
+                    }
+                    Err(_) => continue,
+                };
+                let Ok(sessions) = visible(&app, &current, &Filter::default()).await else { continue };
                 if !send(&mut socket, hub::envelope("Sessions", Some(Value::Array(sessions)))).await {
                     break;
                 }

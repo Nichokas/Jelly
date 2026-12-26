@@ -294,4 +294,20 @@ pub fn run(directory: &Path) {
     assert_eq!(envelope(&mut guest_socket, "Playstate"), unpause);
     admin.call("POST", format!("/Sessions/{guest_session}/User/{viewer_id}"), 204);
     assert_eq!(sessions(&guest).only()["Id"], guest_session);
+
+    // A socket reflects a policy change without reconnecting: a demoted administrator stops
+    // receiving the sessions of accounts it no longer administers.
+    let set_admin = |flag: bool| {
+        let policy = admin.get(format!("/Users/{guest_id}"))["Policy"].with("IsAdministrator", flag);
+        admin.post(format!("/Users/{guest_id}/Policy"), policy, 204);
+    };
+    set_admin(true);
+    let mut watcher = Socket::connect(&server.address, &guest_token, &[]);
+    watcher.set_timeout(secs(10));
+    watcher.send(json!({"MessageType": "SessionsStart", "Data": "0,500"}));
+    assert!(ids(&envelope(&mut watcher, "Sessions")).contains(&admin_session), "an administrator sees every session");
+    set_admin(false);
+    let restricted = (0..8).any(|_| ids(&envelope(&mut watcher, "Sessions")) == set([&guest_session]));
+    assert!(restricted, "the demoted account kept receiving other sessions");
+    watcher.close();
 }
