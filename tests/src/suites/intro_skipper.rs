@@ -2,6 +2,7 @@
 //! persistence, access and lifecycle.
 
 use std::f64::consts::TAU;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -315,6 +316,24 @@ pub fn run(directory: &Path) {
     // A season is decided again only after a change to its files, the settings or the plugin.
     assert_eq!(untouched(""), 8);
     assert_eq!(untouched("DELETE FROM intro_skipper_decided"), 0);
+    // A file that cannot be read now is read again in the next pass, not remembered as empty.
+    let forget = format!(
+        "DELETE FROM intro_skipper_decided;
+         DELETE FROM intro_skipper_fingerprints WHERE item_id='{changed}';
+         DELETE FROM intro_skipper_evidence WHERE item_id='{changed}'"
+    );
+    let cached = || {
+        let query = "SELECT (SELECT count(*) FROM intro_skipper_fingerprints WHERE item_id=?1)
+            + (SELECT count(*) FROM intro_skipper_evidence WHERE item_id=?1)";
+        database(directory.join("test.db")).query_row(query, [changed], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    let permissions = std::fs::metadata(&expected[1].file).unwrap().permissions();
+    std::fs::set_permissions(&expected[1].file, PermissionsExt::from_mode(0o000)).unwrap();
+    untouched(&forget);
+    assert_eq!(cached(), 0);
+    std::fs::set_permissions(&expected[1].file, permissions).unwrap();
+    assert_eq!(untouched(""), 0);
+    assert_eq!(cached(), 2);
     // This chapter title does not fit in the plugin's memory. The season keeps its earlier segments.
     let title = "json_array(json_object('start', 1, 'end', 2, 'title', printf('%.*c', 70000000, 'a')))";
     let update = format!(
