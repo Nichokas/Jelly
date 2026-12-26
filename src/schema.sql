@@ -166,6 +166,7 @@ CREATE TABLE IF NOT EXISTS track_selections(
     subtitle INTEGER,
     PRIMARY KEY(user_id, item_id)
 );
+CREATE INDEX IF NOT EXISTS track_selections_item ON track_selections(item_id);
 
 CREATE TABLE IF NOT EXISTS entries(
     rowid INTEGER PRIMARY KEY,
