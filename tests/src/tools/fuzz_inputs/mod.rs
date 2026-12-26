@@ -394,7 +394,7 @@ pub fn main(arguments: Vec<String>) -> ExitCode {
     let (anomalies, stats) = run_cases(&target, &cases, options.workers);
     peak = peak.max(target.rss());
 
-    let (category, location) = ("slowloris connections", "src/main.rs HTTP connection timeouts");
+    let (category, location) = ("slowloris connections", "src/lib.rs HTTP connection timeouts");
     let reproduction = format!("open {} connections, send incomplete headers and wait", Slowloris::COUNT);
     match slowloris.map(Slowloris::finish) {
         Err(error) => {
