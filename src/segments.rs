@@ -1,4 +1,4 @@
-use crate::{ApiError, ApiResult, App, auth::User, stream::open_media};
+use crate::{ApiError, ApiResult, App, auth::User, plugins::intro_skipper, stream::open_media};
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -97,13 +97,19 @@ async fn segments(
         })
         .collect::<crate::Reply<_>>()?;
     let mut segments = load(app.clone(), path).await?;
-    let detected: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT kind,start_ticks,end_ticks FROM intro_skipper_segments WHERE item_id=?",
-    )
-    .bind(&id)
-    .fetch_all(&app.db)
-    .await
-    .map_err(ApiError::from)?;
+    // Rows outlive the plugin, so enabling it again needs no new analysis.
+    let detected: Vec<(String, i64, i64)> =
+        if intro_skipper::active(&app).await.map_err(ApiError::from)? {
+            sqlx::query_as(
+                "SELECT kind,start_ticks,end_ticks FROM intro_skipper_segments WHERE item_id=?",
+            )
+            .bind(&id)
+            .fetch_all(&app.db)
+            .await
+            .map_err(ApiError::from)?
+        } else {
+            Vec::new()
+        };
     segments.extend(
         detected
             .into_iter()
