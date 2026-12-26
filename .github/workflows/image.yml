@@ -96,6 +96,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read
       packages: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -107,6 +108,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Tag the platforms as one image
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mapfile -t digests < <(cat digest-*/digest.txt)
-          docker buildx imagetools create -t "$IMAGE:sha-${GITHUB_SHA::7}" -t "$IMAGE:alpha" "${digests[@]}"
+          tags=(-t "$IMAGE:sha-${GITHUB_SHA::7}")
+          # Someone can rerun the CI of an old commit, which must not take alpha back to it.
+          published=$(docker buildx imagetools inspect "$IMAGE:alpha" --format '{{json .Image}}' |
+            jq -r 'first(.. | objects | .["org.opencontainers.image.revision"] // empty)' || true)
+          if [ -z "$published" ] ||
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" --jq .status)" != behind ]; then
+            tags+=(-t "$IMAGE:alpha")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${digests[@]}"
