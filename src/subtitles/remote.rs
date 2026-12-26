@@ -127,13 +127,16 @@ async fn search(
         Some(gateway) => lookup(&gateway, &item, &title, &language, filter.perfect).await,
         None => Ok(vec![]),
     };
-    let offers = offers(&app, &item, &language, filter.perfect).await?;
-    let mut rows = match found {
-        // What the plugins found is worth showing without the gateway.
-        Err(_) if !offers.is_empty() => vec![],
-        found => found?,
+    let offers = offers(&app, &item, &language, filter.perfect).await;
+    // What one source found is worth showing without the other.
+    let rows = match (found, offers) {
+        (Ok(mut rows), Ok(offers)) => {
+            rows.extend(offers);
+            rows
+        }
+        (Ok(rows), Err(_)) | (Err(_), Ok(rows)) if !rows.is_empty() => rows,
+        (Err(error), _) | (_, Err(error)) => return Err(error),
     };
-    rows.extend(offers);
     Ok(Json(rows))
 }
 

@@ -267,6 +267,7 @@ pub fn run(directory: &Path) {
     assert_eq!(client.get(&configuration), defaults);
     // Installing it again starts over.
     client.get(remote("spa"));
+    client.call("DELETE", format!("{plugin}/9.9"), 404);
     assert_eq!(client.get(&configuration)["Status"], "7 downloads left");
     client.call("DELETE", &plugin, 204);
     client.call("POST", install("1.0"), 204);

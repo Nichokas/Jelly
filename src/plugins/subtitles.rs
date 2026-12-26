@@ -125,13 +125,16 @@ async fn run<T: DeserializeOwned>(
     result
 }
 
-/// Forgets what a plugin wanted to see again. Nothing calls it until the guard is gone.
-pub(super) async fn forget(id: &str) -> tokio::sync::MutexGuard<'static, ()> {
-    let turn = CALL.lock().await;
+/// Waits until no provider runs. None starts until the guard is gone.
+pub(super) async fn pause() -> tokio::sync::MutexGuard<'static, ()> {
+    CALL.lock().await
+}
+
+/// Forgets what a plugin wanted to see again.
+pub(super) fn forget(id: &str) {
     KEPT.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(id);
-    turn
 }
 
 pub(crate) struct Provider {

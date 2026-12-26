@@ -309,7 +309,7 @@ pub(super) async fn remove(app: &App, id: &str, version: Option<&str>) -> ApiRes
     if !known {
         return Ok(false);
     }
-    let _turn = super::subtitles::forget(id).await;
+    let _pause = super::subtitles::pause().await;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let removed = sqlx::query(
         "DELETE FROM plugin_modules WHERE id=?1 AND (?2 IS NULL OR about->>'version'=?2)",
@@ -321,6 +321,7 @@ pub(super) async fn remove(app: &App, id: &str, version: Option<&str>) -> ApiRes
     .rows_affected()
         > 0;
     if removed {
+        super::subtitles::forget(id);
         sqlx::query("DELETE FROM settings WHERE key IN (?,?)")
             .bind(format!("dashboard:{id}:config"))
             .bind(format!("dashboard:{id}:disabled"))
