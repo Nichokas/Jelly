@@ -155,10 +155,13 @@ impl Variant {
         }
         let (w, h) = (image.width(), image.height());
         let (width, height) = self.dimensions((w, h));
-        if (width, height) != (w, h) {
-            image = image.resize_exact(width, height, FilterType::Triangle);
-        } else if self.format == source && self.name.is_none() {
+        let resize = (width, height) != (w, h);
+        if !resize && self.format == source && self.name.is_none() {
             return Ok(input.into());
+        }
+        drop(input);
+        if resize {
+            image = image.resize_exact(width, height, FilterType::Triangle);
         }
         let mut output = Vec::new();
         if self.format == ImageFormat::Jpeg {
