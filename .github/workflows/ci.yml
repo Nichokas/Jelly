@@ -1,4 +1,4 @@
-# Every pull request and every push to main. The nightly upstream comparison is in spec-drift.yml.
+# Every push to main, and the jobs that a pull request can affect. The nightly upstream comparison is in spec-drift.yml.
 name: CI
 
 on:
@@ -19,8 +19,63 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # Decides which jobs a pull request needs. GitHub counts a skipped job as passed, so every job asks
+  # for "not false": it also runs when this one fails. A file that no pattern knows runs everything.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.jobs.outputs.rust }}
+      build: ${{ steps.jobs.outputs.build }}
+      plugins: ${{ steps.jobs.outputs.plugins }}
+      jellyup: ${{ steps.jobs.outputs.jellyup }}
+      contract: ${{ steps.jobs.outputs.contract }}
+      jellyfin: ${{ steps.jobs.outputs.jellyfin }}
+      server: ${{ steps.jobs.outputs.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request is checked out merged into its base, which is then the first parent.
+          fetch-depth: 2
+      - name: Choose the jobs
+        id: jobs
+        if: github.event_name == 'pull_request'
+        run: |
+          declare -A run
+          need() { for job in "$@"; do run[$job]=true; done; }
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          while read -r file; do
+            case $file in
+              plugins/intro-skipper/* | tests/src/tools/plugin_wasm.rs) need rust plugins ;;
+              plugins/*) need plugins ;;
+              # Two suites run it too.
+              scripts/jellyup) need jellyup contract jellyfin ;;
+              tests/src/tools/jellyup*) need rust jellyup jellyfin ;;
+              tests/src/suites/*) need rust contract ;;
+              tests/benches/*) need rust ;;
+              src/plugins/*) need rust plugins contract jellyfin server ;;
+              src/*) need rust contract jellyfin server ;;
+              .github/workflows/ci.yml | .github/zap/* | docs/*.tsv)
+                need rust plugins jellyup contract jellyfin server ;;
+              # The Docker image and the security scans have workflows of their own.
+              .github/* | docs/* | assets/* | benchmarks/* | findings/* | *.md | LICENSE* | \
+                Dockerfile | .dockerignore | .gitignore | deny.toml | renovate.json) ;;
+              *) need rust plugins jellyup contract jellyfin server ;;
+            esac
+          done <<< "$files"
+          for job in plugins jellyup contract jellyfin server; do
+            if [ "${run[$job]:-}" ]; then need build; fi
+          done
+          for job in rust build plugins jellyup contract jellyfin server; do
+            echo "$job=${run[$job]:-false}" | tee -a "$GITHUB_OUTPUT"
+          done
+
   rust:
     name: Format, lint and unit tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -40,11 +95,11 @@ jobs:
         env:
           # Cargo runs the tests of a package inside it.
           JFRS_CONTRACT: ${{ github.workspace }}/target/openapi.json
-      - name: Check jellyup against fake services
-        run: cargo e2e jellyup
 
   build:
     name: Build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -67,7 +122,8 @@ jobs:
 
   plugins:
     name: Plugins
-    needs: build
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.plugins != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -100,9 +156,29 @@ jobs:
           chmod +x target/release/jelly-tests
           target/release/jelly-tests plugin-wasm --check
 
+  jellyup:
+    name: jellyup
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.jellyup != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jelly
+          path: target/release
+      - name: Check jellyup against fake services
+        run: |
+          chmod +x target/release/jelly-tests
+          target/release/jelly-tests jellyup
+
   contract:
     name: API contract
-    needs: build
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.contract != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -133,7 +209,8 @@ jobs:
 
   jellyfin:
     name: Import and comparison with Jellyfin
-    needs: build
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.jellyfin != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -182,7 +259,8 @@ jobs:
 
   web:
     name: Jellyfin Web in Chromium
-    needs: build
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.server != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -233,7 +311,8 @@ jobs:
 
   zap:
     name: ZAP API scan as a non-administrator
-    needs: build
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.server != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     permissions:
@@ -311,7 +390,7 @@ jobs:
 
   image:
     name: Docker image
-    needs: [rust, plugins, contract, jellyfin, web, zap]
+    needs: [rust, plugins, jellyup, contract, jellyfin, web, zap]
     if: github.event_name == 'push'
     permissions:
       contents: read
