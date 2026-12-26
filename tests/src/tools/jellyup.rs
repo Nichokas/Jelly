@@ -1055,6 +1055,9 @@ fn update(rig: &Rig) {
     assert!(code != 0 && text.contains("before-update") && !installed.serving(), "{text}");
     assert!(read_text(host.join("opt/jelly/jelly.previous")).contains("# old\n"));
     assert_eq!(read_text(state.join("before-update/jelly.db")), "watched");
+    let (code, text) = installed.update(&installed.new_jelly("ok"), &[("FAKE_FAILS", "runuser")]);
+    assert!(code != 0 && text.contains("does not run here"), "{text}");
+    assert!(read_text(host.join("opt/jelly/jelly.previous")).contains("# old\n"));
     for name in ["jelly.previous", "jellyup.previous"] {
         remove(host.join("opt/jelly").join(name));
     }

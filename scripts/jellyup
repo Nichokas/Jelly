@@ -914,7 +914,7 @@ def update(args):
                     sys.exit(f'jellyup: this Jelly is installed but did not stay up. Check: journalctl -u jelly\n'
                              f'The old files are in {folder}/*.previous and the old database in {state}/before-update')
                 discard(state)
-                tidy(sources)
+                tidy(sources, 'new', 'previous')
             print(f'Jelly is already up to date.{start}')
             return 0
         try:
@@ -925,7 +925,7 @@ def update(args):
                 if tried.returncode:
                     sys.exit(f'jellyup: {jelly} does not run here: {tried.stderr.strip()}\nNothing has changed')
         except BaseException:
-            tidy(sources)
+            tidy(sources, 'new')  # An earlier update that was killed may have left the only way back.
             raise
         if not stopped:
             return switch(list(sources), root / 'var/lib/jelly')
@@ -1001,17 +1001,17 @@ def switch(files, state):
         sys.exit(f'jellyup: the update failed ({failure}), and so did the return to the old Jelly ({back}). '
                  'Check: journalctl -u jelly')
     if failure:
-        tidy(files)
+        tidy(files, 'new', 'previous')
         sys.exit(f'jellyup: the update failed ({failure}). The old Jelly is running again. Check: journalctl -u jelly')
     discard(state)
-    tidy(files)
+    tidy(files, 'new', 'previous')
     print('Jelly is updated and running.')
     return 0
 
 
-def tidy(files):
+def tidy(files, *leftovers):
     for file in files:
-        for leftover in ('new', 'previous'):
+        for leftover in leftovers:
             Path(f'{file}.{leftover}').unlink(missing_ok=True)
 
 
