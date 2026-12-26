@@ -1,0 +1,19 @@
+[
+  {
+    "category": "Subtitles",
+    "description": "Finds and downloads subtitles from opensubtitles.com. It never uploads anything. Searches send the title, the IMDb or TMDb id and a hash of the video.",
+    "guid": "4b9ed42f518548b598036ff2989014c4",
+    "name": "Open Subtitles",
+    "overview": "Finds and downloads subtitles from opensubtitles.com. It never uploads anything. Searches send the title, the IMDb or TMDb id and a hash of the video.",
+    "owner": "Jelly",
+    "versions": [
+      {
+        "changelog": "First version.",
+        "checksum": "6b6b1d8ffd405bd7a6477d4a18b29f16f6ea5abd1e34798a8802f200f2c38763",
+        "sourceUrl": "https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins/modules/open-subtitles-1.0.0.0.wasm",
+        "targetAbi": "jelly-1",
+        "version": "1.0.0.0"
+      }
+    ]
+  }
+]

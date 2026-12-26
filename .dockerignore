@@ -3,7 +3,7 @@
 !Cargo.lock
 !.cargo/config.toml
 !src/
-!plugins/
+!plugins/intro-skipper/
 !tests/Cargo.toml
 !tests/src/main.rs
 !docs/routes.tsv

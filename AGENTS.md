@@ -10,6 +10,28 @@ These rules are for everyone who changes Jelly, people and coding agents alike. 
 4. **Simple.** Implement what is needed now. Every option, layer or dependency added "just in case" costs memory, review time and maintenance.
 5. **Private by default.** People self-host to keep control of their data. Nothing leaves the server unless the user explicitly runs it. The one exception is the update check that `jellyup install` turns on: every night it asks GitHub for a new release, sends nothing about the server or its library, and stops with `jellyup auto off`.
 
+## Plugins
+
+Jelly cannot run Jellyfin's plugins, which are .NET assemblies. It has two kinds of its own, and clients see both through Jellyfin's normal plugin routes and dashboard pages.
+
+- **Built in:** Jelly's own version of a popular Jellyfin plugin, written in Rust in this repository, such as the metadata providers in `src/plugins/metadata.rs`. Use this only when the work needs Jelly's internals.
+- **Portable:** one WebAssembly module that Jelly interprets with `wasmi`, chosen because it needs little memory. A module sees no files or paths and reaches only the servers it declares. Prefer this for anything that talks to an outside service.
+
+Portable plugins live in `plugins/`, one folder each:
+
+- `plugins/intro-skipper` is bundled in Jelly's binary.
+- The others, such as `plugins/open-subtitles`, are published. `plugins/manifest.json` and `plugins/modules/` are the official repository, which every server lists by default and reads from `main` on GitHub.
+
+After a change, run `cargo e2e plugin-wasm` and commit what it writes. For a new plugin, copy `plugins/open-subtitles` and add its folder to `PUBLISHED` in `tests/src/tools/plugin_wasm.rs`, to `renovate.json` and to `.github/workflows/security.yml`.
+
+- **Version 1 of the interface is a promise.** `src/plugins/runtime.rs` and `src/plugins/subtitles.rs` describe it. Installed modules depend on it, so add to it without changing what exists. An incompatible change needs a new version.
+- **A published module never changes.** Servers compare its SHA-256 with the manifest, so every change needs a new version in `plugin.json` and a line such as `- 1.0.1.0: What changed.` in `CHANGELOG.md`. That is also why these plugins have their own lockfiles: an update of Jelly's dependencies must not change them.
+- **Merging to `main` publishes.** Released servers see the new manifest at once, before they get a new Jelly. A plugin that needs a change in Jelly has to wait for the release that has it.
+- **Don't widen the sandbox for one plugin.** Its limits on memory, time, requests and hosts protect small servers and people's data. `THREAT-MODEL.md` lists them in I54 to I57.
+- **Tests never contact GitHub or a real provider.** The harness points `JFRS_PLUGIN_GATEWAY` at a closed port. A suite that needs answers points it at a fake server, as `tests/src/suites/provider_plugins.rs` does.
+
+[docs/guide.md](docs/guide.md#install-plugins) explains plugins to users. It also covers dashboard extensions, which are JSON descriptors in the media folder that only add a page.
+
 ## Security issues
 
 If you find a vulnerability or anything that could disrupt active instances of Jelly by a third party, do not open a public issue, PR, discussion or commit message about it. Report it through GitHub's private vulnerability reporting (Security > Report a vulnerability). A fix for a reported vulnerability must go in a private fork of the advisory, never in a public branch.

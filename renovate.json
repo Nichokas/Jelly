@@ -8,6 +8,11 @@
   "vulnerabilityAlerts": { "enabled": false },
   "packageRules": [
     {
+      "description": "A new dependency changes the module, which needs a new plugin version by hand",
+      "matchFileNames": ["plugins/open-subtitles/**"],
+      "enabled": false
+    },
+    {
       "description": "Cargo treats a 0.x minor as breaking, so those get a pull request each and wait for a person",
       "matchManagers": ["cargo"],
       "matchUpdateTypes": ["minor"],

@@ -59,7 +59,7 @@ wat = "1"
 lto = "thin"
 codegen-units = 1
 
-# The bundled plugin, built by cargo e2e plugin-wasm.
+# The bundled plugin, built by cargo e2e plugin-wasm. The published ones have their own workspaces.
 [profile.plugin]
 inherits = "release"
 lto = true

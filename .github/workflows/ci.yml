@@ -65,8 +65,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  plugin:
-    name: Bundled plugin
+  plugins:
+    name: Plugins
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -77,12 +77,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Published modules did not change
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: git diff --exit-code --stat --no-renames --diff-filter=a "origin/$BASE...HEAD" -- plugins/modules
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: jelly
           path: target/release
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-      - name: Compare the module with its source
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown
+      - name: Check the published plugins
+        run: |
+          for manifest in plugins/*/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" --check
+            cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
+            cargo test --locked --manifest-path "$manifest"
+          done
+      - name: Compare the modules with their source
         run: |
           chmod +x target/release/jelly-tests
           target/release/jelly-tests plugin-wasm --check
@@ -298,7 +311,7 @@ jobs:
 
   image:
     name: Docker image
-    needs: [rust, plugin, contract, jellyfin, web, zap]
+    needs: [rust, plugins, contract, jellyfin, web, zap]
     if: github.event_name == 'push'
     permissions:
       contents: read
