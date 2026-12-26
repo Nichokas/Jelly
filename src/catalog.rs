@@ -2257,7 +2257,11 @@ fn filtered(
         }
     }
     if resume {
-        if matches!(page, Page::Library | Page::Resume) {
+        // Keep position>0 outside the CASE so SQLite can use by_resume when no
+        // season or series can match. Those folders inherit their episodes' state.
+        let folders = (query.media_types.is_empty() || contains(&query.media_types, "Unknown"))
+            && (query.allows_type("Series") || query.allows_type("Season"));
+        if folders && matches!(page, Page::Library | Page::Resume) {
             episode_state(
                 &mut sql,
                 user,
@@ -2265,7 +2269,7 @@ fn filtered(
                 "progress.position>0",
             );
         } else {
-            sql.push(" AND position>0");
+            sql.push(" AND progress.position>0");
         }
     }
     for (name, liked) in [("Likes", true), ("Dislikes", false)] {

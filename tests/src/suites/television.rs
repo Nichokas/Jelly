@@ -256,6 +256,10 @@ pub fn run(directory: &Path) {
     assert!(moved["Name"] == pilot_name && get("/Items/Counts")["MovieCount"] == 2);
     assert_eq!(get(preferences)["CustomPrefs"]["theme"], "dark");
     assert_eq!(get("/UserItems/Resume")["Items"][0]["Id"], second);
+    for filter in ["mediaTypes=Video", "includeItemTypes=Movie,Episode"] {
+        let resumed = get(&format!("/UserItems/Resume?{filter}"));
+        assert_eq!(resumed["Items"].only()["Id"], second, "{filter}");
+    }
     // A show with one episode seen and one left can be resumed as a whole.
     for (kind, owner) in [("Season", season_id), ("Series", show_id)] {
         let resumed = get(&format!("/UserItems/Resume?includeItemTypes={kind}"));
