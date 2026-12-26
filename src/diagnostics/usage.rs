@@ -77,6 +77,13 @@ pub(crate) fn scan_finished(elapsed: Duration, failed: bool) {
     }
 }
 
+/// `jellyup bench` measures the server from outside and needs to know when each part of a start begins.
+pub(crate) fn phase(name: &str) {
+    if env::var_os("JELLY_PHASES").is_some() {
+        eprintln!("Phase: {name}");
+    }
+}
+
 impl Usage {
     pub(crate) fn observe(self: Arc<Self>, routes: Router) -> Router {
         routes.layer(middleware::from_fn(move |request: Request, next: Next| {

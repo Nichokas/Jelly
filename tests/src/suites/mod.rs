@@ -10,6 +10,7 @@ mod attachments;
 mod audio_normalization;
 mod audio_progressive;
 mod backup;
+mod bench;
 mod branding;
 mod catalog_pages;
 mod channels;
@@ -120,6 +121,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("audio_normalization", audio_normalization::run),
     ("audio_progressive", audio_progressive::run),
     ("backup", backup::run),
+    ("bench", bench::run),
     ("branding", branding::run),
     ("catalog_pages", catalog_pages::run),
     ("channels", channels::run),
