@@ -179,6 +179,9 @@ fn query(language: &Language, video: &Video, page: u32) -> String {
     } else {
         let title = video.series.as_ref().filter(|_| episode).unwrap_or(&video.title);
         parameters.push(("query", title.to_lowercase()));
+        if episode || video.kind == "Movie" {
+            parameters.push(("type", video.kind.to_lowercase()));
+        }
         if let (true, Some((season, episode))) = (episode, numbered) {
             parameters.push(("season_number", season.to_string()));
             parameters.push(("episode_number", episode.to_string()));
@@ -483,7 +486,7 @@ mod tests {
         assert_eq!(find("fr", film), "imdb_id=133093&languages=fr&moviehash=8e245d9679d31e12");
         assert_eq!(find("pt", json!({"kind": "Movie", "tmdb": "603"})), "languages=pt-br,pt-pt&tmdb_id=603");
         let unknown = json!({"kind": "Movie", "title": "Día & Noche", "year": 1999, "imdb": "none"});
-        assert_eq!(find("", unknown), "languages=xyz&query=d%c3%ada%20%26%20noche&year=1999");
+        assert_eq!(find("", unknown), "languages=xyz&query=d%c3%ada%20%26%20noche&type=movie&year=1999");
         let mut episode = json!({"kind": "Episode", "title": "Pilot", "season": 1, "episode": 2, "series": "Show",
             "imdb": "tt5", "series_imdb": "tt0903747"});
         let place = "episode_number=2&languages=en";
@@ -491,7 +494,7 @@ mod tests {
         episode["series_imdb"] = Value::Null;
         assert_eq!(find("en", episode.clone()), "imdb_id=5&languages=en");
         episode["imdb"] = Value::Null;
-        assert_eq!(find("en", episode), format!("{place}&query=show&season_number=1"));
+        assert_eq!(find("en", episode), format!("{place}&query=show&season_number=1&type=episode"));
     }
 
     /// Calls a function with scripted responses. Returns its output and the requests it made.

@@ -9,7 +9,7 @@
     "versions": [
       {
         "changelog": "First version.",
-        "checksum": "b7c9b0c0ac42c67df6162ed5356d628d4927196b681e65c02d0ef072cb4430e1",
+        "checksum": "348bb85f4a3a4c528ed2d35e70ae439f5164d3fd8c50b43120af543d9cdf61d9",
         "sourceUrl": "https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins/modules/open-subtitles-1.0.0.0.wasm",
         "targetAbi": "jelly-1",
         "version": "1.0.0.0"
