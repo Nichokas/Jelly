@@ -3,6 +3,15 @@ name: CodSpeed
 
 on:
   pull_request:
+    paths:
+      - src/**
+      - docs/*.tsv
+      - tests/benches/**
+      - tests/Cargo.toml
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
+      - .github/workflows/codspeed.yml
   push:
     branches: [main]
   # CodSpeed starts it to measure older commits.

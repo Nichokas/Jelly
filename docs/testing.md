@@ -26,11 +26,12 @@ npm install --no-save --no-package-lock --ignore-scripts @jellyfin/sdk@1.0.2
 JFRS_SDK_CHECK=1 cargo e2e suites
 ```
 
-On every pull request and push to `main`, [the CI workflow](../.github/workflows/ci.yml) runs these jobs:
+On every push to `main`, [the CI workflow](../.github/workflows/ci.yml) runs all of these jobs. On a pull request, `changes` looks at the changed files and skips the jobs that they cannot affect. For example, a change in the documentation runs none, and one in a suite runs `rust`, `build` and `contract`. A file that `changes` does not know runs everything.
 
-- `rust` runs the format, lint and unit test commands above, then `cargo e2e jellyup`. It sets `JFRS_CONTRACT` to the pinned schema, because the tests of the coverage accounting skip themselves without it.
+- `rust` runs the format, lint and unit test commands above. It sets `JFRS_CONTRACT` to the pinned schema, because the tests of the coverage accounting skip themselves without it.
 - `build` builds Jelly and the tests with `--config .cargo/ci.toml` and uploads both binaries for the downstream jobs. That profile leaves Jelly unoptimized with debug assertions while keeping dependencies optimized.
 - `plugins` runs the format, lint and unit tests of each plugin and `cargo e2e plugin-wasm --check` with a pinned Rust version. On a pull request it also fails if a published module changed.
+- `jellyup` runs `cargo e2e jellyup`.
 - `contract` downloads the pinned Jellyfin 12.4.0 OpenAPI schema and installs FFmpeg, fonts, and `@jellyfin/sdk@1.0.2`. It runs `suites` with `JFRS_CONTRACT`, `JFRS_COVERAGE`, and `JFRS_SDK_CHECK=1`, then checks `diff -u docs/operations.tsv target/operations.tsv`.
 - `jellyfin` downloads the Jellyfin 12.4.0 archive and runs `import`, `jellyup-live`, and `diff-params --skip-build`.
 - `web` runs in parallel beside `jellyfin` using the same archive for `jellyfin-web`. It uses the Chrome of the runner, enables unprivileged user namespaces, and runs `web-smoke` and `web-e2e --targets jelly`.
@@ -40,7 +41,7 @@ On every pull request and push to `main`, [the CI workflow](../.github/workflows
 
 To release, set the version in `Cargo.toml`, wait until CI has published the image of that commit, then push the tag `v<version>` on it. [The release workflow](../.github/workflows/release.yml) gives that image the version tag and attaches its binaries and `jellyup` to a GitHub release. Servers that update themselves install it the next night.
 
-[The CodSpeed workflow](../.github/workflows/codspeed.yml) measures the [requests that clients send most](../tests/benches/requests.rs) on every pull request and push to `main`: the home screen, a library page, a season, film details, search, playback, subtitles and posters, plus a changed TV guide and a scan without changes. Each one goes over HTTP to a whole Jelly with 501 films and 500 episodes. CodSpeed counts simulated CPU cycles and heap allocations instead of time, so a busy runner barely changes the result, and it comments on the pull request when one differs from `main`. It cannot see disk reads or other time in the kernel. Measure those with `cargo e2e benchmark`. To time the same requests on your machine, install FFmpeg and run `cargo bench --package jelly-tests`.
+[The CodSpeed workflow](../.github/workflows/codspeed.yml) measures the [requests that clients send most](../tests/benches/requests.rs) on every push to `main` and every pull request that changes the server or the benchmarks: the home screen, a library page, a season, film details, search, playback, subtitles and posters, plus a changed TV guide and a scan without changes. Each one goes over HTTP to a whole Jelly with 501 films and 500 episodes. CodSpeed counts simulated CPU cycles and heap allocations instead of time, so a busy runner barely changes the result, and it comments on the pull request when one differs from `main`. It cannot see disk reads or other time in the kernel. Measure those with `cargo e2e benchmark`. To time the same requests on your machine, install FFmpeg and run `cargo bench --package jelly-tests`.
 
 [The security workflow](../.github/workflows/security.yml) runs CodeQL for Rust, except on `tests/`, `cargo deny check` with [`deny.toml`](../deny.toml), and OSV-Scanner on `Cargo.lock`, on every pull request, every push to `main` and every Monday. `deny.toml` also fails on unmaintained, unsound and yanked crates anywhere in the tree. Neither ignores any advisory, so both fail until each one is fixed.
 
