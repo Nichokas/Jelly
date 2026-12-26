@@ -241,7 +241,11 @@ pub fn path_item(path: &str) -> Option<String> {
         }
         _ => return None,
     };
-    uuid::Uuid::parse_str(id)
+    // Handlers receive this segment decoded, so an escaped id must name the same item here.
+    let id = percent_encoding::percent_decode_str(id)
+        .decode_utf8()
+        .ok()?;
+    uuid::Uuid::parse_str(&id)
         .ok()
         .map(|id| id.simple().to_string())
 }
@@ -260,6 +264,8 @@ mod tests {
             "/UserPlayedItems/7a0c5a42c34541b1b27f3dc265cad5f5",
             "/Audio/7a0c5a42c34541b1b27f3dc265cad5f5/universal",
             "/Shows/7a0c5a42c34541b1b27f3dc265cad5f5/Episodes",
+            "/Videos/%37a0c5a42c34541b1b27f3dc265cad5f5/master.m3u8",
+            "/Users/ab/Items/7a0c5a42%2Dc345%2d41b1-b27f-3dc265cad5f5/Intros",
         ] {
             assert_eq!(path_item(path).as_deref(), Some(id), "{path}");
         }

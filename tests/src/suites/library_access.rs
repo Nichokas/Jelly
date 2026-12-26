@@ -472,6 +472,17 @@ pub fn run(directory: &Path) {
     ] {
         assert_eq!(api.get(&kid, &path).0, 404, "{path}");
     }
+    // An escaped ID names the same item.
+    let escaped = format!("%{:02x}{}", thriller.as_bytes()[0], &thriller[1..]);
+    for path in [
+        format!("/Videos/{escaped}/master.m3u8?mediaSourceId={thriller}"),
+        format!("/Videos/{escaped}/main.m3u8"),
+        format!("/Videos/{escaped}/hls1/main/0.ts"),
+        format!("/Users/{}/Items/{escaped}/SpecialFeatures", user["Id"].str()),
+    ] {
+        let status = api.get(&kid, &path).0;
+        assert!(matches!(status, 400 | 404), "{path}: {status}");
+    }
     let stream = format!("/Videos/{cartoon}/stream?static=true");
     assert_eq!(api.get(&kid, &stream).0, 200);
     policy(json!({"EnableMediaPlayback": false}));
