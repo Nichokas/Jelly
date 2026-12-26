@@ -1760,7 +1760,7 @@ impl Browse {
                     FROM music_tracks t JOIN items i ON i.id=t.item_id WHERE t.album_id=entry.id) END)"
             }
             "productionyear" => {
-                "coalesce(metadata.summary->>'ProductionYear',entry.year,
+                "coalesce(CASE WHEN json_valid(metadata.summary) THEN metadata.summary->>'ProductionYear' END,entry.year,
                     CASE entry.kind
                         WHEN 'Audio' THEN (SELECT year FROM music_tracks WHERE item_id=entry.id)
                         WHEN 'MusicAlbum' THEN (SELECT min(year) FROM music_tracks WHERE album_id=entry.id)
@@ -2159,7 +2159,16 @@ fn filtered(
                 sql.push(" LEFT JOIN items ON items.id=entry.id");
             }
             if needs_metadata {
-                sql.push(" LEFT JOIN metadata ON metadata.owner=entry.id");
+                // SQLite prefers the primary key, which reads and parses every matching summary.
+                if query.search_term.is_empty()
+                    && query.sort_by.trim().eq_ignore_ascii_case("ProductionYear")
+                    && query.parent_id.eq_ignore_ascii_case(MOVIES)
+                {
+                    sql.push(" LEFT JOIN metadata INDEXED BY metadata_year ON metadata.owner=entry.id
+                        AND CASE WHEN json_valid(metadata.summary) THEN metadata.summary->>'ProductionYear' END IS NOT NULL");
+                } else {
+                    sql.push(" LEFT JOIN metadata ON metadata.owner=entry.id");
+                }
             }
             &mut sql
         }

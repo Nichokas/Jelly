@@ -219,6 +219,9 @@ CREATE TABLE IF NOT EXISTS metadata(
     summary TEXT NOT NULL,
     details TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS metadata_year ON metadata(owner,
+    CASE WHEN json_valid(summary) THEN summary->>'ProductionYear' END)
+    WHERE CASE WHEN json_valid(summary) THEN summary->>'ProductionYear' END IS NOT NULL;
 -- What the files beside albums and artists say about them. Tags name these, so they have no entry.
 CREATE TABLE IF NOT EXISTS music_files(
     owner TEXT PRIMARY KEY,

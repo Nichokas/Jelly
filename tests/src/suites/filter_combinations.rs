@@ -795,6 +795,7 @@ pub fn run(directory: &Path) {
             model.matrix(&client, "pairwise", &format!("{left}&{right}"), &sorts, &PAGES);
         }
     }
+    model.matrix(&client, "movie years", &format!("parentId={MOVIES}"), &["ProductionYear"], &PAGES);
     let short = &PAGES[..2];
     for (label, query) in targeted(&model) {
         let pages = if label == "movie-search" { &PAGES } else { short };
