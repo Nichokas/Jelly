@@ -1,20 +1,22 @@
-//! Media-segment analysis and persistence for the native Intro Skipper implementation.
+//! Gathers what the Intro Skipper plugin decides from, and keeps what it decides.
 
-use super::{AnalysisSettings, fingerprints};
-use crate::{ApiResult, App, stream::open_media_file};
+use super::AnalysisSettings;
+use crate::{ApiResult, App, plugins::runtime, stream::open_media_file};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    ops::Range,
+    collections::{HashMap, HashSet},
     process::Stdio,
     time::Duration,
 };
 use tokio::{process::Command, sync::Mutex, task::spawn_blocking, time::timeout};
 
 static RUNNING: Mutex<()> = Mutex::const_new(());
+
+/// `plugins/intro-skipper`, compiled by `cargo e2e plugin-wasm`.
+const PLUGIN: &[u8] = include_bytes!("intro_skipper.wasm");
 
 const TICKS_PER_SECOND: f64 = 10_000_000.0;
 
@@ -49,6 +51,14 @@ impl Media {
     fn movie(&self) -> bool {
         self.entry_kind == "Movie"
     }
+
+    /// The season, or the item itself, that the plugin decides as a whole.
+    fn group(&self) -> &str {
+        self.season_id
+            .as_deref()
+            .filter(|_| !self.movie())
+            .unwrap_or(&self.id)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,16 +80,23 @@ struct Evidence {
     fingerprint: Vec<u32>,
     blackframes: Vec<Interval>,
     chapters: Vec<Chapter>,
-    error: Option<String>,
+    error: Option<Failure>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Deserialize, sqlx::Type)]
+enum Kind {
+    Intro,
+    Outro,
+}
+
+#[derive(Deserialize)]
 struct Segment {
-    item_id: String,
-    kind: &'static str,
+    /// The position of its media in the group that the plugin received.
+    item: usize,
+    kind: Kind,
     start: f64,
     end: f64,
-    source: &'static str,
+    source: String,
 }
 
 async fn configuration(app: &App) -> ApiResult<(Value, AnalysisSettings, String)> {
@@ -188,19 +205,39 @@ fn decode_fingerprint(bytes: &[u8], frames: i64) -> Option<Vec<u32>> {
     )
 }
 
+#[derive(Clone, Debug)]
+struct Failure {
+    message: String,
+    /// The disk or `ffmpeg` was missing. Other failures come from the file, and reading all of it
+    /// again after every scan would keep a disk busy for nothing.
+    retry: bool,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retry: false,
+        }
+    }
+}
+
 async fn output(
     mut command: Command,
     limit: Duration,
     what: &str,
-) -> Result<std::process::Output, String> {
+) -> Result<std::process::Output, Failure> {
     let output = timeout(limit, command.output())
         .await
         .map_err(|_| format!("{what} timed out"))?
-        .map_err(|error| format!("failed to start {what}: {error}"))?;
+        .map_err(|error| Failure {
+            message: format!("failed to start {what}: {error}"),
+            retry: true,
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.lines().take(4).collect::<Vec<_>>().join(" ");
-        return Err(format!("{what} failed: {stderr}"));
+        return Err(format!("{what} failed: {stderr}").into());
     }
     Ok(output)
 }
@@ -222,7 +259,7 @@ fn command(program: &str) -> Command {
     command
 }
 
-async fn fingerprint_process(input: &str, limit: Duration) -> Result<Vec<u32>, String> {
+async fn fingerprint_process(input: &str, limit: Duration) -> Result<Vec<u32>, Failure> {
     let mut command = command("ffmpeg");
     command.args([
         "-v",
@@ -246,7 +283,9 @@ async fn fingerprint_process(input: &str, limit: Duration) -> Result<Vec<u32>, S
     ]);
     let output = output(command, limit, "chromaprint analysis").await?;
     if !output.stdout.len().is_multiple_of(4) {
-        return Err("chromaprint output is not a sequence of 32-bit points".into());
+        return Err("chromaprint output is not a sequence of 32-bit points"
+            .to_owned()
+            .into());
     }
     Ok(output
         .stdout
@@ -283,7 +322,7 @@ async fn blackframe_process(
     input: &str,
     limit: Duration,
     settings: &AnalysisSettings,
-) -> Result<Vec<Interval>, String> {
+) -> Result<Vec<Interval>, Failure> {
     let mut command = command("ffmpeg");
     let picture = (settings.black_frame_minimum_percentage as f64 / 100.0).clamp(0.01, 1.0);
     let pixel = (settings.black_frame_threshold as f64 / 255.0).clamp(0.0, 1.0);
@@ -307,7 +346,7 @@ async fn blackframe_process(
     Ok(blackframe_ranges(&output.stderr))
 }
 
-async fn chapter_process(input: &str, limit: Duration) -> Result<Vec<Chapter>, String> {
+async fn chapter_process(input: &str, limit: Duration) -> Result<Vec<Chapter>, Failure> {
     let mut command = command("ffprobe");
     command.args([
         "-v",
@@ -337,31 +376,43 @@ async fn chapter_process(input: &str, limit: Duration) -> Result<Vec<Chapter>, S
         .collect())
 }
 
+/// What `ffmpeg` found out. A part that failed is `None`.
+struct Probe {
+    fingerprint: Option<Vec<u32>>,
+    blackframes: Option<Vec<Interval>>,
+    chapters: Option<Vec<Chapter>>,
+    error: Option<Failure>,
+}
+
+impl Probe {
+    fn unreadable(message: String) -> Self {
+        Self {
+            fingerprint: None,
+            blackframes: None,
+            chapters: None,
+            error: Some(Failure {
+                message,
+                retry: true,
+            }),
+        }
+    }
+}
+
 async fn probe_media(
     app: &App,
     media: &Media,
     settings: &AnalysisSettings,
     fingerprint_needed: bool,
-) -> (Vec<u32>, Vec<Interval>, Vec<Chapter>, Option<String>) {
+) -> Probe {
     let path = media.path.clone();
     let root = app.media_dir.clone();
     let input = match spawn_blocking(move || open_media_file(&root, &path)).await {
         Ok(Ok((input, _))) => input,
         Ok(Err(error)) => {
-            return (
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Some(format!("open failed: {error:?}")),
-            );
+            return Probe::unreadable(format!("open failed: {error:?}"));
         }
         Err(error) => {
-            return (
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Some(format!("open task failed: {error}")),
-            );
+            return Probe::unreadable(format!("open task failed: {error}"));
         }
     };
     #[cfg(target_os = "linux")]
@@ -373,34 +424,34 @@ async fn probe_media(
     let input_path = app.root.join(&media.path).to_string_lossy().into_owned();
     let limit = Duration::from_secs(settings.scan_timeout_seconds as u64);
     let mut errors = Vec::new();
+    let mut kept = |error: Failure| errors.push(error);
     let fingerprint = if fingerprint_needed {
-        match fingerprint_process(&input_path, limit).await {
-            Ok(fingerprint) => fingerprint,
-            Err(error) => {
-                errors.push(error);
-                Vec::new()
-            }
-        }
+        fingerprint_process(&input_path, limit)
+            .await
+            .map_err(&mut kept)
+            .ok()
     } else {
-        Vec::new()
+        None
     };
-    let blackframes = match blackframe_process(&input_path, limit, settings).await {
-        Ok(ranges) => ranges,
-        Err(error) => {
-            errors.push(error);
-            Vec::new()
-        }
-    };
-    let chapters = match chapter_process(&input_path, limit).await {
-        Ok(chapters) => chapters,
-        Err(error) => {
-            errors.push(error);
-            Vec::new()
-        }
-    };
+    let blackframes = blackframe_process(&input_path, limit, settings)
+        .await
+        .map_err(&mut kept)
+        .ok();
+    let chapters = chapter_process(&input_path, limit)
+        .await
+        .map_err(&mut kept)
+        .ok();
     drop(input);
-    let error = (!errors.is_empty()).then(|| errors.join("; "));
-    (fingerprint, blackframes, chapters, error)
+    let error = errors.into_iter().reduce(|all, error| Failure {
+        message: format!("{}; {}", all.message, error.message),
+        retry: all.retry || error.retry,
+    });
+    Probe {
+        fingerprint,
+        blackframes,
+        chapters,
+        error,
+    }
 }
 
 async fn evidence(
@@ -436,10 +487,10 @@ async fn evidence(
     let needs_visual = visual.is_none();
     let mut error = None;
     if needs_fingerprint || needs_visual {
-        let (new_fingerprint, blackframes, chapters, probe_error) =
-            probe_media(app, &media, settings, needs_fingerprint).await;
-        error = probe_error;
-        if needs_fingerprint {
+        // A failed probe is not cached, so it runs again whenever the group is decided again.
+        let probe = probe_media(app, &media, settings, needs_fingerprint).await;
+        error = probe.error;
+        if let Some(new_fingerprint) = probe.fingerprint {
             let bytes: Vec<u8> = new_fingerprint
                 .iter()
                 .flat_map(|point| point.to_le_bytes())
@@ -465,30 +516,36 @@ async fn evidence(
             fingerprint = Some(new_fingerprint);
         }
         if needs_visual {
-            if let (Ok(black_json), Ok(chapter_json)) = (
-                serde_json::to_string(&blackframes),
-                serde_json::to_string(&chapters),
-            ) && let Err(database) = sqlx::query(
-                "INSERT OR REPLACE INTO intro_skipper_evidence
+            if let (Some(blackframes), Some(chapters)) = (&probe.blackframes, &probe.chapters)
+                && let (Ok(black_json), Ok(chapter_json)) = (
+                    serde_json::to_string(blackframes),
+                    serde_json::to_string(chapters),
+                )
+                && let Err(database) = sqlx::query(
+                    "INSERT OR REPLACE INTO intro_skipper_evidence
                  (item_id,size,mtime_ns,duration_ticks,settings_hash,blackframes,chapters)
                  VALUES(?,?,?,?,?,?,?)",
-            )
-            .bind(&media.id)
-            .bind(media.size)
-            .bind(media.mtime_ns)
-            .bind(media.duration_ticks)
-            .bind(hash)
-            .bind(black_json)
-            .bind(chapter_json)
-            .execute(&app.db)
-            .await
+                )
+                .bind(&media.id)
+                .bind(media.size)
+                .bind(media.mtime_ns)
+                .bind(media.duration_ticks)
+                .bind(hash)
+                .bind(black_json)
+                .bind(chapter_json)
+                .execute(&app.db)
+                .await
             {
                 eprintln!(
                     "Intro Skipper evidence cache write failed for {}: {database}",
                     media.path
                 );
             }
-            visual = Some((blackframes, chapters));
+            // What one probe found still counts when the other failed.
+            visual = Some((
+                probe.blackframes.unwrap_or_default(),
+                probe.chapters.unwrap_or_default(),
+            ));
         }
     }
     let (blackframes, chapters) = visual.unwrap_or_default();
@@ -501,402 +558,176 @@ async fn evidence(
     }
 }
 
-fn fingerprint_range(
-    media: &Media,
-    length: usize,
-    intro: bool,
-    settings: &AnalysisSettings,
-) -> Range<usize> {
-    let seconds = if intro {
-        (media.duration() * settings.analysis_percent as f64 / 100.0)
-            .min(settings.analysis_length_limit as f64 * 60.0)
-    } else {
-        let maximum = if media.movie() {
-            settings.maximum_movie_credits_duration
-        } else {
-            settings.maximum_credits_duration
-        };
-        media.duration().min(maximum)
-    };
-    let frames = (seconds * fingerprints::FRAMES_PER_SECOND).ceil() as usize;
-    if intro {
-        0..length.min(frames.max(1))
-    } else {
-        length.saturating_sub(frames.max(1))..length
+/// What the decisions about each group depend on: the plugin, its settings and the files.
+fn signatures(media: &[Media], hash: &str) -> HashMap<String, String> {
+    let shared = Sha256::new()
+        .chain_update(Sha256::digest(PLUGIN))
+        .chain_update(hash);
+    let mut groups = HashMap::<String, Sha256>::new();
+    for item in media {
+        let group = groups
+            .entry(item.group().to_owned())
+            .or_insert_with(|| shared.clone());
+        group.update(format!(
+            "{} {} {} {} {:?};",
+            item.id, item.size, item.mtime_ns, item.duration_ticks, item.episode_number
+        ));
     }
-}
-
-fn median(values: &mut [f64]) -> f64 {
-    values.sort_by(f64::total_cmp);
-    if values.len() % 2 == 1 {
-        values[values.len() / 2]
-    } else {
-        (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0
-    }
-}
-
-fn valid_duration(
-    kind: &str,
-    start: f64,
-    end: f64,
-    media: &Media,
-    settings: &AnalysisSettings,
-) -> bool {
-    let duration = media.duration();
-    let length = end - start;
-    let (minimum, maximum) = if kind == "Intro" {
-        (
-            settings.minimum_intro_duration,
-            settings.maximum_intro_duration,
-        )
-    } else {
-        (
-            settings.minimum_credits_duration,
-            if media.movie() {
-                settings.maximum_movie_credits_duration
-            } else {
-                settings.maximum_credits_duration
-            },
-        )
-    };
-    start >= 0.0 && end <= duration + 0.5 && length >= minimum && length <= maximum + 0.5
-}
-
-fn repeated_segments(
-    group: &[&Evidence],
-    kind: &'static str,
-    settings: &AnalysisSettings,
-) -> Vec<Segment> {
-    if group.len() < 2 {
-        return Vec::new();
-    }
-    let intro = kind == "Intro";
-    let minimum = if intro {
-        settings.minimum_intro_duration
-    } else {
-        settings.minimum_credits_duration
-    };
-    let reference = group[0];
-    if reference.fingerprint.len() < 8 {
-        return Vec::new();
-    }
-    let mut supports = Vec::new();
-    for other in &group[1..] {
-        if other.fingerprint.len() < 8 {
-            continue;
-        }
-        let reference_range = fingerprint_range(
-            &reference.media,
-            reference.fingerprint.len(),
-            intro,
-            settings,
-        );
-        let other_range = fingerprint_range(&other.media, other.fingerprint.len(), intro, settings);
-        let found = fingerprints::alignments(
-            &reference.fingerprint,
-            &other.fingerprint,
-            reference_range,
-            other_range,
-            fingerprints::Tuning {
-                minimum_seconds: minimum,
-                maximum_skip_seconds: settings.maximum_time_skip,
-                threshold: settings.maximum_fingerprint_point_differences,
-                inverted_index_shift: settings.inverted_index_shift,
-            },
-        );
-        let alignment = if intro {
-            found.first()
-        } else {
-            found.iter().find(|alignment| {
-                fingerprints::start_seconds(alignment.start) >= reference.media.duration() * 0.5
-            })
-        };
-        if let Some(alignment) = alignment {
-            supports.push((*other, alignment.clone()));
-        }
-    }
-    let needed = if group.len() == 2 {
-        2
-    } else {
-        group.len() / 2 + 1
-    };
-    if supports.len() + 1 < needed {
-        return Vec::new();
-    }
-    let mut starts: Vec<_> = supports
-        .iter()
-        .map(|(_, alignment)| alignment.start as f64)
-        .collect();
-    let mut ends: Vec<_> = supports
-        .iter()
-        .map(|(_, alignment)| alignment.end as f64)
-        .collect();
-    if starts.is_empty() {
-        return Vec::new();
-    }
-    let reference_start = median(&mut starts) as usize;
-    let reference_end = median(&mut ends) as usize;
-    let mut segments = vec![Segment {
-        item_id: reference.media.id.clone(),
-        kind,
-        start: fingerprints::start_seconds(reference_start),
-        end: fingerprints::end_seconds(reference_end),
-        source: "fingerprint",
-    }];
-    for (other, alignment) in supports {
-        let start = alignment.start as i64 + alignment.shift;
-        let end = alignment.end as i64 + alignment.shift;
-        if start < 0 || end < start || end as usize >= other.fingerprint.len() {
-            continue;
-        }
-        segments.push(Segment {
-            item_id: other.media.id.clone(),
-            kind,
-            start: fingerprints::start_seconds(start as usize),
-            end: fingerprints::end_seconds(end as usize),
-            source: "fingerprint",
-        });
-    }
-    segments
+    groups
         .into_iter()
-        .filter(|segment| {
-            let media = if segment.item_id == reference.media.id {
-                &reference.media
-            } else {
-                group
-                    .iter()
-                    .find(|other| other.media.id == segment.item_id)
-                    .map(|other| &other.media)
-                    .unwrap_or(&reference.media)
-            };
-            valid_duration(kind, segment.start, segment.end, media, settings)
-        })
+        .map(|(group, digest)| (group, format!("{:x}", digest.finalize())))
         .collect()
 }
 
-fn normalized_words(title: &str) -> Vec<String> {
-    title
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect()
-}
-
-fn chapter_kind(title: &str) -> Option<&'static str> {
-    let words = normalized_words(title);
-    let lower = title.to_ascii_lowercase();
-    if words.iter().any(|word| {
-        matches!(
-            word.as_str(),
-            "credit" | "credits" | "outro" | "ending" | "closing"
-        ) || word.starts_with("ed") && word.len() <= 4
-    }) || lower.contains("cast list")
-    {
-        return Some("Outro");
-    }
-    if words.iter().any(|word| {
-        matches!(
-            word.as_str(),
-            "intro" | "introduction" | "opening" | "titles"
-        ) || word.starts_with("op") && word.len() <= 4
-    }) || lower.contains("main title")
-    {
-        return Some("Intro");
-    }
-    None
-}
-
-fn direct_chapters(
-    evidence: &Evidence,
+/// Asks the plugin about one season or one item.
+async fn decide(
+    configuration: &Value,
     settings: &AnalysisSettings,
-) -> Vec<(&'static str, f64, f64)> {
-    evidence
-        .chapters
+    group: &mut [Evidence],
+) -> anyhow::Result<Vec<Segment>> {
+    let fingerprints = group.iter().filter(|item| !item.fingerprint.is_empty());
+    let seen = |item: &Evidence| !item.blackframes.is_empty() || !item.chapters.is_empty();
+    if !(settings.scan_introduction || settings.scan_credits)
+        || fingerprints.count() < 2 && !group.iter().any(seen)
+    {
+        return Ok(Vec::new());
+    }
+    let items: Vec<_> = group
         .iter()
-        .filter_map(|chapter| {
-            let kind = chapter_kind(&chapter.title)?;
-            let enabled = if kind == "Intro" {
-                settings.scan_introduction
-            } else {
-                settings.scan_credits
-            };
-            if enabled
-                && valid_duration(kind, chapter.start, chapter.end, &evidence.media, settings)
-            {
-                Some((kind, chapter.start, chapter.end))
-            } else {
-                None
-            }
+        .map(|item| {
+            json!({
+                "duration": item.media.duration(),
+                "movie": item.media.movie(),
+                "frames": item.fingerprint.len(),
+                "blackframes": item.blackframes,
+                "chapters": item.chapters,
+            })
         })
-        .collect()
-}
-
-fn overlapping_blackframe(evidence: &Evidence, start: f64, end: f64) -> Option<&Interval> {
-    evidence
-        .blackframes
-        .iter()
-        .filter(|black| black.end >= start - 2.0 && black.start <= end + 2.0)
-        .max_by(|a, b| a.end.total_cmp(&b.end))
-}
-
-fn blackframe_candidate(evidence: &Evidence, settings: &AnalysisSettings) -> Option<(f64, f64)> {
-    let duration = evidence.media.duration();
-    let maximum = if evidence.media.movie() {
-        settings.maximum_movie_credits_duration
-    } else {
-        settings.maximum_credits_duration
-    };
-    evidence
-        .blackframes
-        .iter()
-        .filter(|black| {
-            let length = black.end - black.start;
-            length >= settings.minimum_credits_duration
-                && length <= maximum + 0.5
-                && black.end >= duration - 10.0
-                && black.start >= duration * 0.4
-        })
-        .max_by(|a, b| a.end.total_cmp(&b.end))
-        .map(|black| (black.start, black.end.min(duration)))
-}
-
-fn refine_segments(
-    consensus: Vec<Segment>,
-    evidence: &[Evidence],
-    settings: &AnalysisSettings,
-) -> Vec<Segment> {
-    let mut by_item = BTreeMap::<(String, &'static str), Segment>::new();
-    for mut segment in consensus {
-        let Some(item) = evidence
-            .iter()
-            .find(|item| item.media.id == segment.item_id)
-        else {
-            continue;
-        };
-        let mut chapter_match = false;
-        for (kind, start, end) in direct_chapters(item, settings) {
-            if kind != segment.kind {
-                continue;
-            }
-            if (start - segment.start).abs() <= 8.0 {
-                segment.start = start;
-                chapter_match = true;
-            }
-            if (end - segment.end).abs() <= 8.0 {
-                segment.end = end;
-                chapter_match = true;
-            }
-        }
-        if chapter_match {
-            segment.source = "fingerprint+chapter";
-        }
-        if segment.kind == "Outro"
-            && let Some(black) = overlapping_blackframe(item, segment.start, segment.end)
-        {
-            if (black.start - segment.start).abs() <= 5.0 {
-                segment.start = black.start;
-                segment.source = if chapter_match {
-                    "fingerprint+chapter+blackframe"
-                } else {
-                    "fingerprint+blackframe"
-                };
-            }
-            if black.end >= segment.end - 5.0 {
-                segment.end = black.end.min(item.media.duration());
-                segment.source = if chapter_match {
-                    "fingerprint+chapter+blackframe"
-                } else {
-                    "fingerprint+blackframe"
-                };
-            }
-        }
-        if valid_duration(
-            segment.kind,
+        .collect();
+    // Jelly applies the exclusions itself. They name paths and titles, which a plugin must not see.
+    let mut configuration = configuration.clone();
+    if let Some(configuration) = configuration.as_object_mut() {
+        configuration.retain(|key, _| !key.ends_with("Exclusions"));
+    }
+    let input = json!({"configuration": configuration, "items": items});
+    let fingerprints = group
+        .iter_mut()
+        .map(|item| std::mem::take(&mut item.fingerprint))
+        .collect();
+    let segments: Vec<Segment> = runtime::analyze(PLUGIN, input, fingerprints).await?;
+    for segment in &segments {
+        // Chapters and fingerprints may end slightly after the container says the media does.
+        let valid = group.get(segment.item).is_some_and(|item| {
+            segment.start >= 0.0
+                && segment.start < segment.end
+                && segment.end <= item.media.duration() + 0.5
+        });
+        anyhow::ensure!(
+            valid,
+            "the plugin returned an impossible segment, {} to {}",
             segment.start,
-            segment.end,
-            &item.media,
-            settings,
-        ) {
-            by_item.insert((segment.item_id.clone(), segment.kind), segment);
-        }
+            segment.end
+        );
     }
-    for item in evidence {
-        for (kind, start, end) in direct_chapters(item, settings) {
-            by_item
-                .entry((item.media.id.clone(), kind))
-                .or_insert_with(|| Segment {
-                    item_id: item.media.id.clone(),
-                    kind,
-                    start,
-                    end,
-                    source: "chapter",
-                });
-        }
-        if settings.scan_credits
-            && !by_item.contains_key(&(item.media.id.clone(), "Outro"))
-            && let Some((start, end)) = blackframe_candidate(item, settings)
-            && valid_duration("Outro", start, end, &item.media, settings)
-        {
-            by_item.insert(
-                (item.media.id.clone(), "Outro"),
-                Segment {
-                    item_id: item.media.id.clone(),
-                    kind: "Outro",
-                    start,
-                    end,
-                    source: "blackframe",
-                },
-            );
-        }
-    }
-    by_item.into_values().collect()
+    Ok(segments)
 }
 
 async fn persist(
     app: &App,
-    segments: &[Segment],
-    evidence: &[Evidence],
+    decided: &[(Vec<Evidence>, Vec<Segment>)],
+    signatures: &HashMap<String, String>,
+    settings: &AnalysisSettings,
     hash: &str,
 ) -> ApiResult<()> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    for item in evidence {
-        sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=?")
-            .bind(&item.media.id)
+    for (group, segments) in decided {
+        let retry = group
+            .iter()
+            .flat_map(|item| &item.error)
+            .any(|error| error.retry);
+        // Without a signature the group is decided again in the next pass. Until then, segments that
+        // are missing only because a file could not be read stay.
+        for item in group {
+            sqlx::query("DELETE FROM intro_skipper_decided WHERE item_id=?")
+                .bind(&item.media.id)
+                .execute(&mut *tx)
+                .await?;
+            for (kind, wanted) in [
+                (Kind::Intro, settings.scan_introduction),
+                (Kind::Outro, settings.scan_credits),
+            ] {
+                if !(retry && wanted) {
+                    sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=?")
+                        .bind(&item.media.id)
+                        .bind(kind)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+        }
+        if retry {
+            for segment in segments {
+                sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=?")
+                    .bind(&group[segment.item].media.id)
+                    .bind(&segment.kind)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        for segment in segments {
+            let media = &group[segment.item].media;
+            sqlx::query(
+                "INSERT OR REPLACE INTO intro_skipper_segments
+                 (item_id,kind,start_ticks,end_ticks,source,size,mtime_ns,duration_ticks,settings_hash)
+                 VALUES(?,?,?,?,?,?,?,?,?)",
+            )
+            .bind(&media.id)
+            .bind(&segment.kind)
+            .bind((segment.start * TICKS_PER_SECOND).round() as i64)
+            .bind((segment.end * TICKS_PER_SECOND).round() as i64)
+            .bind(&segment.source)
+            .bind(media.size)
+            .bind(media.mtime_ns)
+            .bind(media.duration_ticks)
+            .bind(hash)
             .execute(&mut *tx)
             .await?;
-    }
-    for segment in segments {
-        let Some(item) = evidence
-            .iter()
-            .find(|item| item.media.id == segment.item_id)
-        else {
+        }
+        if retry {
             continue;
-        };
-        sqlx::query(
-            "INSERT OR REPLACE INTO intro_skipper_segments
-             (item_id,kind,start_ticks,end_ticks,source,size,mtime_ns,duration_ticks,settings_hash)
-             VALUES(?,?,?,?,?,?,?,?,?)",
-        )
-        .bind(&segment.item_id)
-        .bind(segment.kind)
-        .bind((segment.start * TICKS_PER_SECOND).round() as i64)
-        .bind((segment.end * TICKS_PER_SECOND).round() as i64)
-        .bind(segment.source)
-        .bind(item.media.size)
-        .bind(item.media.mtime_ns)
-        .bind(item.media.duration_ticks)
-        .bind(hash)
-        .execute(&mut *tx)
-        .await?;
+        }
+        for item in group {
+            sqlx::query("INSERT INTO intro_skipper_decided(item_id,signature) VALUES(?,?)")
+                .bind(&item.media.id)
+                .bind(&signatures[item.media.group()])
+                .execute(&mut *tx)
+                .await?;
+        }
     }
     tx.commit().await?;
     Ok(())
 }
 
 async fn analyze(app: &App) -> ApiResult<RunStats> {
-    let (_, settings, hash) = configuration(app).await?;
+    let (configuration, settings, hash) = configuration(app).await?;
     invalidate_changed_files(app).await?;
-    let media = media(app, &settings).await?;
+    let mut media = media(app, &settings).await?;
+    // Reading and comparing every fingerprint after each scan would keep a small server busy for
+    // minutes, so groups that are the same as in the last pass are left alone.
+    let signatures = signatures(&media, &hash);
+    let decided: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
+        "SELECT item_id,signature FROM intro_skipper_decided",
+    )
+    .fetch_all(&app.db)
+    .await?
+    .into_iter()
+    .collect();
+    let changed: HashSet<String> = media
+        .iter()
+        .filter(|item| decided.get(&item.id) != signatures.get(item.group()))
+        .map(|item| item.group().to_owned())
+        .collect();
+    media.retain(|item| changed.contains(item.group()));
     let mut stats = RunStats {
         media: media.len(),
         ..RunStats::default()
@@ -933,34 +764,43 @@ async fn analyze(app: &App) -> ApiResult<RunStats> {
         .count();
     for item in &evidence {
         if let Some(error) = &item.error {
-            eprintln!("Intro Skipper: {}: {error}", item.media.path);
+            eprintln!("Intro Skipper: {}: {}", item.media.path, error.message);
         }
     }
 
-    let mut season_groups = HashMap::<String, Vec<usize>>::new();
-    for (index, item) in evidence.iter().enumerate() {
-        if item.media.entry_kind == "Episode"
-            && fingerprinted.contains(&item.media.id)
-            && let Some(season) = &item.media.season_id
-        {
-            season_groups.entry(season.clone()).or_default().push(index);
+    let mut groups = HashMap::<String, Vec<Evidence>>::new();
+    for item in evidence {
+        let group = item.media.group().to_owned();
+        groups.entry(group).or_default().push(item);
+    }
+    let results: Vec<_> = stream::iter(groups.into_values().map(|mut group| {
+        let (configuration, settings) = (&configuration, &settings);
+        async move {
+            group.sort_by_key(|item| item.media.episode_number.unwrap_or(i64::MAX));
+            let result = decide(configuration, settings, &mut group).await;
+            (group, result)
+        }
+    }))
+    .buffer_unordered(parallelism)
+    .collect()
+    .await;
+    let mut decided = Vec::new();
+    for (group, result) in results {
+        match result {
+            Ok(segments) => {
+                stats.segments += segments.len();
+                decided.push((group, segments));
+            }
+            // The segments of an earlier pass stay.
+            Err(error) => {
+                stats.errors += 1;
+                let path = &group[0].media.path;
+                eprintln!("Intro Skipper: the plugin failed on the group of {path}: {error:#}");
+            }
         }
     }
-    let mut consensus = Vec::new();
-    for indexes in season_groups.into_values() {
-        let mut group: Vec<_> = indexes.into_iter().map(|index| &evidence[index]).collect();
-        group.sort_by_key(|item| item.media.episode_number.unwrap_or(i64::MAX));
-        if settings.scan_introduction {
-            consensus.extend(repeated_segments(&group, "Intro", &settings));
-        }
-        if settings.scan_credits {
-            consensus.extend(repeated_segments(&group, "Outro", &settings));
-        }
-    }
-    let segments = refine_segments(consensus, &evidence, &settings);
-    stats.segments = segments.len();
     if settings.update_media_segments {
-        persist(app, &segments, &evidence, &hash).await?;
+        persist(app, &decided, &signatures, &settings, &hash).await?;
     }
     Ok(stats)
 }
@@ -977,11 +817,10 @@ pub async fn clean_cache(app: &App) -> ApiResult<()> {
     invalidate_changed_files(app).await
 }
 
-/// Runs one analysis pass. Concurrent scheduled and automatic invocations coalesce.
+/// Runs one analysis pass, after the one that is running, so that a task never reports success
+/// before its results are there. A pass with nothing new to decide is cheap.
 pub async fn run(app: &App) -> ApiResult<()> {
-    let Ok(_running) = RUNNING.try_lock() else {
-        return Ok(());
-    };
+    let _running = RUNNING.lock().await;
     if !super::active(app).await? {
         return Ok(());
     }
@@ -1021,14 +860,5 @@ mod tests {
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0].start, 127.0);
         assert_eq!(ranges[0].end, 154.917);
-    }
-
-    #[test]
-    fn recognizes_intro_and_credits_chapter_names() {
-        assert_eq!(chapter_kind("Opening"), Some("Intro"));
-        assert_eq!(chapter_kind("OP1"), Some("Intro"));
-        assert_eq!(chapter_kind("End Credits"), Some("Outro"));
-        assert_eq!(chapter_kind("ED2"), Some("Outro"));
-        assert_eq!(chapter_kind("Previously On"), None);
     }
 }

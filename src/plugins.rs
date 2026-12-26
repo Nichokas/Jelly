@@ -1,8 +1,9 @@
-//! Data-only dashboard extensions and the native providers Jellyfin bundles as plugins. No
-//! assembly or HTML is loaded from the media mount.
+//! Data-only dashboard extensions, the native providers Jellyfin bundles as plugins, and the plugin
+//! that Jelly bundles. No assembly, module or HTML is loaded from the media mount.
 pub(crate) mod intro_skipper;
 mod metadata;
 mod packages;
+mod runtime;
 pub(crate) use packages::{
     check_repositories, save_repositories, stored_repositories, update_installed,
 };

@@ -15,6 +15,8 @@ cargo e2e suites
 
 `cargo e2e suites` runs every suite in its own process against `target/release/jelly`. Name suites to run only those, as in `cargo e2e suites editor hls`, or pass `--list` to print the names. Set how many run at once with `--jobs` or `JFRS_JOBS`, which defaults to the CPU count. `cargo e2e help` lists the comparisons, fuzzers, stress tests and benchmarks. List a new suite in [`tests/src/suites/mod.rs`](../tests/src/suites/mod.rs).
 
+Jelly bundles the Intro Skipper plugin as a compiled module, so a normal build needs no WebAssembly target. After a change in [`plugins/intro-skipper`](../plugins/intro-skipper/src/lib.rs) or to its dependencies, run `rustup target add wasm32-unknown-unknown`, then `cargo e2e plugin-wasm`, and commit the module. `cargo e2e plugin-wasm --check` fails if the committed module does not match its source.
+
 For the official TypeScript SDK check, install Node.js and run:
 
 ```bash
@@ -26,6 +28,7 @@ On every pull request and push to `main`, [the CI workflow](../.github/workflows
 
 - `rust` runs the format, lint and unit test commands above, then `cargo e2e jellyup`. It sets `JFRS_CONTRACT` to the pinned schema, because the tests of the coverage accounting skip themselves without it.
 - `build` builds Jelly and the tests with `--config .cargo/ci.toml` and uploads both binaries for the downstream jobs. That profile leaves Jelly unoptimized with debug assertions while keeping dependencies optimized.
+- `plugin` runs `cargo e2e plugin-wasm --check` with a pinned Rust version.
 - `contract` downloads the pinned Jellyfin 12.4.0 OpenAPI schema and installs FFmpeg, fonts, and `@jellyfin/sdk@1.0.2`. It runs `suites` with `JFRS_CONTRACT`, `JFRS_COVERAGE`, and `JFRS_SDK_CHECK=1`, then checks `diff -u docs/operations.tsv target/operations.tsv`.
 - `jellyfin` downloads the Jellyfin 12.4.0 archive and runs `import`, `jellyup-live`, and `diff-params --skip-build`.
 - `web` runs in parallel beside `jellyfin` using the same archive for `jellyfin-web`. It uses the Chrome of the runner, enables unprivileged user namespaces, and runs `web-smoke` and `web-e2e --targets jelly`.

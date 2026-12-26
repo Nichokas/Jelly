@@ -13,6 +13,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY .cargo/config.toml .cargo/
 COPY tests/Cargo.toml tests/Cargo.toml
 COPY tests/src/main.rs tests/src/main.rs
+COPY plugins/ plugins/
 COPY docs/routes.tsv docs/enums.tsv docs/
 COPY src/ src/
 ARG TARGETARCH TARGETVARIANT

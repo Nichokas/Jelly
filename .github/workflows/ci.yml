@@ -65,6 +65,28 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  plugin:
+    name: Bundled plugin
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # The version in tests/src/tools/plugin_wasm.rs.
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jelly
+          path: target/release
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - name: Compare the module with its source
+        run: |
+          chmod +x target/release/jelly-tests
+          target/release/jelly-tests plugin-wasm --check
+
   contract:
     name: API contract
     needs: build
@@ -276,7 +298,7 @@ jobs:
 
   image:
     name: Docker image
-    needs: [rust, contract, jellyfin, web, zap]
+    needs: [rust, plugin, contract, jellyfin, web, zap]
     if: github.event_name == 'push'
     permissions:
       contents: read

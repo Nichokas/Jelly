@@ -2,6 +2,7 @@
 //! persistence, access and lifecycle.
 
 use std::f64::consts::TAU;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -265,6 +266,22 @@ pub fn run(directory: &Path) {
         version != before && count == 2
     });
 
+    // A library that goes away and comes back unchanged, such as a disk that was not mounted, gets
+    // its segments again.
+    let (show, away) = (directory.join("media/Show"), directory.join("away"));
+    std::fs::rename(&show, &away).unwrap();
+    client.refresh();
+    let count = || client.get("/Items?includeItemTypes=Episode")["TotalRecordCount"].int();
+    wait_until(secs(30), "the episodes to go away", || count() == 0);
+    std::fs::rename(&away, &show).unwrap();
+    client.refresh();
+    wait_until(secs(60), "the segments to come back", || {
+        database(directory.join("test.db"))
+            .query_row("SELECT count(*) FROM intro_skipper_segments", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+            == 8
+    });
+
     // Disabling or uninstalling hides the plugin's tasks and its segments. Reinstalling is the
     // catalog path a dashboard user follows.
     let listed = |id: &str| client.get("/ScheduledTasks").iter().any(|task| task["Id"] == id);
@@ -288,4 +305,79 @@ pub fn run(directory: &Path) {
     assert_eq!(client.get(&hidden)["TotalRecordCount"], 0);
     client.call("POST", format!("/Packages/Installed/Intro%20Skipper?assemblyGuid={ID}"), 204);
     assert_eq!(client.get(&hidden)["TotalRecordCount"], 2);
+    server.stop();
+
+    // Marks the stored rows, runs one pass and counts the rows that it left alone.
+    let untouched = |change: &str| {
+        let mark = format!("UPDATE intro_skipper_segments SET source='earlier'; {change}");
+        database(directory.join("test.db")).execute_batch(&mark).unwrap();
+        let server = launch.start();
+        server.login("viewer", &password).run_task(TASK, secs(90));
+        server.stop();
+        let query = "SELECT count(*) FROM intro_skipper_segments WHERE source='earlier'";
+        database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    // A season is decided again only after a change to its files, the settings or the plugin.
+    assert_eq!(untouched(""), 8);
+    assert_eq!(untouched("DELETE FROM intro_skipper_decided"), 0);
+    // A file that cannot be read now is read again in the next pass, not remembered as empty.
+    let forget = format!(
+        "UPDATE intro_skipper_decided SET signature='of other settings';
+         UPDATE intro_skipper_segments SET start_ticks=start_ticks+1;
+         DELETE FROM intro_skipper_fingerprints WHERE item_id='{changed}';
+         DELETE FROM intro_skipper_evidence WHERE item_id='{changed}'"
+    );
+    let cached = || {
+        let query = "SELECT (SELECT count(*) FROM intro_skipper_fingerprints WHERE item_id=?1)
+            + (SELECT count(*) FROM intro_skipper_evidence WHERE item_id=?1)";
+        database(directory.join("test.db")).query_row(query, [changed], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    let permissions = std::fs::metadata(&expected[1].file).unwrap().permissions();
+    std::fs::set_permissions(&expected[1].file, PermissionsExt::from_mode(0o000)).unwrap();
+    // Its segments stay, and the other episodes get new ones.
+    assert_eq!(untouched(&forget), 2);
+    let stored = || {
+        let query = "SELECT count(*) FROM intro_skipper_segments";
+        database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(stored(), 8);
+    assert_eq!(cached(), 0);
+    // The signature goes with the segments that it was for, or those settings would skip the season.
+    let query = "SELECT count(*) FROM intro_skipper_decided";
+    let signed = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(signed, 0);
+    // Turning intros off removes all of them at once, and that file keeps its credits.
+    let scan_intros = |on: bool| {
+        format!(
+            "UPDATE settings SET value=json_set(value, '$.ScanIntroduction', json('{on}'))
+             WHERE key='dashboard:{ID}:config'"
+        )
+    };
+    assert_eq!(untouched(&scan_intros(false)), 1);
+    assert_eq!(stored(), 4);
+    std::fs::set_permissions(&expected[1].file, permissions).unwrap();
+    assert_eq!(untouched(&scan_intros(true)), 0);
+    assert_eq!(cached(), 2);
+    // This chapter title does not fit in the plugin's memory. The season keeps its earlier segments.
+    let title = "json_array(json_object('start', 1, 'end', 2, 'title', printf('%.*c', 70000000, 'a')))";
+    let update = format!(
+        "DELETE FROM intro_skipper_decided;
+         UPDATE intro_skipper_evidence SET chapters={title} WHERE item_id='{changed}'"
+    );
+    assert_eq!(untouched(&update), 8);
+
+    // Without a picture there are no black frames to look for, and the chapters still count.
+    let metadata = directory.join("chapters.txt");
+    write(&metadata, chapters(100.0, 5.0, 80.0));
+    let mut command = ffmpeg();
+    command.args(["-f", "lavfi", "-i", "sine=duration=100", "-f", "ffmetadata", "-i"]).arg(&metadata);
+    command.args("-map 0:a -map_chapters 1 -c:a aac".split(' '));
+    crate::harness::run(command.arg(directory.join("media/Silent Screen (2020).mkv")));
+    untouched("");
+    let query = "SELECT count(*) FROM intro_skipper_segments
+        WHERE source='chapter' AND item_id IN (SELECT id FROM items WHERE path LIKE '%Silent Screen%')";
+    let found = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(found, 2);
+    // Reading that file again would fail again, so it waits for a change like the other files.
+    assert_eq!(untouched(""), 10);
 }
