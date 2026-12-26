@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 /// Jelly's own repository. Administrators can add it without a grant from the operator.
 const OFFICIAL: &str =
-    "https://raw.githubusercontent.com/Nichokas/jelly-plugins/main/manifest.json";
+    "https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins/manifest.json";
 const INTERFACE: &str = "jelly-1";
 const MODULE_LIMIT: usize = 4 << 20;
 

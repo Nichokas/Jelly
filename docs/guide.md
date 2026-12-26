@@ -411,7 +411,7 @@ To browse standard Jellyfin package manifests, set `JFRS_PLUGIN_MANIFEST_URLS` t
 Jelly has its own plugin repository. Nothing contacts it until you add it in Dashboard → Plugins → Manage Repositories:
 
 ```
-https://raw.githubusercontent.com/Nichokas/jelly-plugins/main/manifest.json
+https://raw.githubusercontent.com/Nichokas/Jelly/main/plugins/manifest.json
 ```
 
 Its plugins then appear in the catalog and work as soon as you install them, without a restart. To allow another repository, add its manifest to `JFRS_PLUGIN_MANIFEST_URLS`.
