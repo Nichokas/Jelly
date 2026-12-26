@@ -42,6 +42,9 @@ pub fn run(directory: &Path) {
 
     // A search counts only the window it looked at.
     let ordered = reference("Ascending");
+    let repeated = ["SortName"; 2000].join(",");
+    let page = client.get(format!("/Items?includeItemTypes=Movie&sortBy={repeated}"));
+    assert_eq!(ids(&page), ordered);
     for limit in [1, 2, 3] {
         let window = &ordered[..(3 * limit).min(MOVIES)];
         for start in 0..=MOVIES {

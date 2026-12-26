@@ -1829,7 +1829,13 @@ impl Browse {
         if is(first, "SortName") {
             order.push(term("entry.name", *descending));
         }
-        order.extend((keys[1..].iter()).map(|(key, down)| term(&self.sort_column(key), *down)));
+        for (key, down) in &keys[1..] {
+            let column = self.sort_column(key);
+            // A repeated column cannot change the order, and SQLite rejects long ORDER BY lists.
+            if !(order.iter()).any(|done| done.strip_suffix(" DESC").unwrap_or(done) == column) {
+                order.push(term(&column, *down));
+            }
+        }
         if !keys
             .iter()
             .any(|(key, _)| is(key, "SortName") || is(key, "Name"))
