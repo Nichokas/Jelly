@@ -282,3 +282,58 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/image.yml
+
+  # What `jellyup auto nightly` installs.
+  nightly:
+    name: Nightly build
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Name the tested image
+        id: build
+        run: |
+          echo "tested=ghcr.io/nichokas/jelly:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "version=nightly-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/pack
+        with:
+          image: ${{ steps.build.outputs.tested }}
+          version: ${{ steps.build.outputs.version }}
+      - name: Replace the nightly release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes="The newest commit on \`main\` that passed every check, now $GITHUB_SHA. \`jellyup auto nightly\` installs it every night. Most people want a [release](https://github.com/$GITHUB_REPOSITORY/releases)."
+          if ! gh release view nightly > /dev/null; then
+            gh release create nightly --target "$GITHUB_SHA" --prerelease --title Nightly --notes "$notes" release/*.tar.gz
+            exit
+          fi
+          # Someone can rerun the CI of an old commit, which must not take servers back to it.
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/nightly...$GITHUB_SHA" --jq .status)" != ahead ]; then
+            echo "This commit is not newer than nightly, so nightly stays"
+            exit
+          fi
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha)
+          # Replaces only what a failed run of this same commit left.
+          gh release upload nightly --clobber release/*.tar.gz
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
+          gh release edit nightly --notes "$notes"
+          # A server may be downloading the build before this one, so only older ones go.
+          gh release view nightly --json assets --jq '.assets[].name' | while read -r name; do
+            case $name in
+              *"-${GITHUB_SHA::7}-"* | *"-${previous::7}-"*) ;;
+              *) gh release delete-asset nightly "$name" --yes ;;
+            esac
+          done

@@ -177,7 +177,7 @@ In order of concern (assumed).
 - reached by: P2, P3, P4, P5, P7
 - input: provider responses, image URLs, manifests, tuner addresses, stream URLs in playlists
 - invariants:
-  - I41 Nothing leaves the server unless the operator turned that service on. Enforced: `src/providers/remote.rs` `Remote::configured`, `src/tmdb.rs` `Provider::configured`.
+  - I41 Jelly sends nothing out unless the operator turned that service on. The nightly update of `jellyup` is separate, see I54. Enforced: `src/providers/remote.rs` `Remote::configured`, `src/tmdb.rs` `Provider::configured`.
   - I42 Jelly's HTTP clients follow no redirect and have timeouts. A response that Jelly keeps in memory has a byte limit. Enforced: `src/tmdb.rs` `Http`, `src/livetv/tuners.rs` `client`.
   - I43 An image URL must name a host of its provider over HTTPS. Jelly downloads it from there, or over plain HTTP from the loopback gateway that the operator set in `JFRS_<NAME>_GATEWAY`. Enforced: `src/providers/remote.rs` `Remote::serves`, `Remote::resolve`.
   - I44 Manifests come only from URLs in `JFRS_PLUGIN_MANIFEST_URLS`, and Jelly never downloads or runs a remote package. Enforced: `src/plugins/packages/manifest.rs` `allowed`.
@@ -187,12 +187,13 @@ In order of concern (assumed).
 ### S9 Import and jellyup
 - paths: `src/import.rs`, `scripts/**`
 - reached by: P5 through the Jellyfin database, P8
-- input: Jellyfin's database and settings, container and unit names, media paths
+- input: Jellyfin's database and settings, container and unit names, media paths, release lists and archives from GitHub
 - invariants:
   - I46 Import opens Jellyfin's database read-only. The file paths in that database are not confined to Jellyfin's folders. Enforced: `src/import.rs` `Source::open`.
   - I47 An account deleted in Jelly stays deleted after the next import. Enforced: `src/import.rs` `accounts`.
   - I48 The `jelly` account can start and stop only `jellyfin.service`. The Docker install also gives it the Docker socket, which is root on the host. Enforced: `scripts/systemd/49-jelly.rules`.
   - I49 `jellyup` passes argument lists, never shell text, and checks instance names first. Enforced: `scripts/jellyup` `run`, `SAFE_ID`.
+  - I54 `jellyup update --from` runs as root and installs what GitHub serves, so whoever can publish a release or the `nightly` build controls every server that updates itself. It uses HTTPS only, limits size and time, checks the SHA-256 that GitHub reports for the archive, and takes only `jelly` and `jellyup` from the archive. The checksum comes from the same place, so it proves an intact download and not its author. `jellyup install` turns this on for releases, and `jellyup auto off` stops it. Enforced: `scripts/jellyup` `fetch`, `download`, `unpack`, `schedule`.
 - sinks: `systemctl`, `docker`, unit files, the account tables
 
 ### S10 Build, CI, and release
@@ -203,7 +204,7 @@ In order of concern (assumed).
   - I50 A `pull_request_target` workflow never checks out or runs code from the pull request, and event text reaches shell scripts only through `env`. Enforced: `.github/workflows/pr-limit.yml`, `.github/workflows/pr-size.yml`.
   - I51 Workflows start from read-only or empty permissions, and third-party actions are pinned to a commit. The exception is the review bot of the same owner. It runs from `Nichokas/SDAT` at `@main` with the repository secrets and `pull-requests: write`, so whoever can push there controls both. Enforced: `permissions` and `uses` in `.github/workflows/*.yml`.
   - I52 Crates come only from crates.io, without known advisories. Enforced: `deny.toml`, `.github/workflows/security.yml`.
-  - I53 CI publishes an image only for a push to `main` whose checks passed. A release takes its binaries from that image and builds nothing. Enforced: `.github/workflows/ci.yml` `image`, `.github/workflows/image.yml`, `.github/workflows/release.yml`.
+  - I53 CI publishes an image only for a push to `main` whose checks passed. A release and the `nightly` build take their binaries from that image and compile nothing. Enforced: `.github/workflows/ci.yml` `image` and `nightly`, `.github/workflows/image.yml`, `.github/workflows/release.yml`, `.github/actions/pack/action.yml`.
 - sinks: `GITHUB_TOKEN`, repository secrets, `ghcr.io/nichokas/jelly`, GitHub releases
 
 ## Global invariants

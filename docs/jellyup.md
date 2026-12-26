@@ -210,7 +210,7 @@ The next `jellyup trial` with the same `--state` also restores the original befo
 
 `scripts/jellyup install` configures [`scripts/systemd`](../scripts/systemd) as `jelly.service` so Jelly keeps running across reboots while returning Jellyfin if Jelly fails. Run `install` as root with `--yes-replace-jellyfin`.
 
-`install` checks every requirement first, changes nothing in Jellyfin if it refuses, and never overwrites an existing `/etc/systemd/system/jelly.service`. To update Jelly later, see [Update Jelly](#update-jelly). To go back to Jellyfin, run `sudo systemctl disable --now jelly`.
+`install` checks every requirement first, changes nothing in Jellyfin if it refuses, and never overwrites an existing `/etc/systemd/system/jelly.service`. To update Jelly later, see [Update Jelly](#update-jelly). To go back to Jellyfin, run `sudo systemctl disable --now jelly` and `sudo /opt/jelly/jellyup auto off`.
 
 Both unit files set `JFRS_TRANSCODE=1` and store state in `/var/lib/jelly` with mode `0700`. They read optional variables such as `JFRS_TMDB_TOKEN` from `/etc/jelly/env`. Keep that file readable only by root. Both units wait for the original in `ExecStartPre` and restore Jellyfin in `ExecStopPost` with `jellyup restore --state /var/lib/jelly`. Check `journalctl -u jelly` for import summaries and exit reasons.
 
@@ -245,7 +245,27 @@ On start, `ExecStartPre` runs `docker start` on the original container and calls
 
 ### Update Jelly
 
-`jellyup update` replaces the installed `jelly` and `jellyup` with the ones from your source tree. It downloads nothing and never runs by itself. Update when nobody is watching, because it restarts Jelly.
+`install` turns on a nightly update. Between 02:00 and 05:00, `jelly-update.timer` asks GitHub for a newer release and installs it. It sends nothing about your server or library, but GitHub sees its address. If you installed Jelly before this existed, [update it from source](#update-from-source) once and then run `auto`.
+
+```bash
+sudo /opt/jelly/jellyup auto releases   # every new release, the default
+sudo /opt/jelly/jellyup auto nightly    # every commit on main that passed the checks
+sudo /opt/jelly/jellyup auto off        # no more nightly updates
+```
+
+`nightly` gets fixes sooner and new bugs too. After a change from `nightly` to `releases`, Jelly stays on its build until a release with a higher version appears. It never installs an older one.
+
+The nightly run does nothing if a signed-in app used Jelly in the last five minutes, which includes anything that is playing. A program that signs in with an account and asks Jelly all the time, such as a home automation system, therefore blocks every nightly update. Give it an API key instead, which does not count, or update by hand. If the machine is off at that hour, it waits for the next night. Read what it did with `journalctl -u jelly-update`.
+
+To update now, run `sudo /opt/jelly/jellyup update --from releases`, or `--from nightly`. This restarts Jelly even if someone is using it.
+
+If the new Jelly does not stay up, the old one comes back with its database, as described below. `jellyup` then skips that build, so it does not interrupt your server every night. To try it again, remove `/opt/jelly/rejected`.
+
+`jellyup` checks each download against the SHA-256 that GitHub reports for it. That proves the download is intact, not who made it. You trust the Jelly repository and GitHub, because the update runs as root.
+
+#### Update from source
+
+Without `--from`, `update` installs the `jelly` and `jellyup` of your source tree and downloads nothing.
 
 ```bash
 git pull
@@ -255,12 +275,14 @@ sudo scripts/jellyup update
 
 Pass `--jelly PATH` if the binary is not at `target/release/jelly`, for example because you set `CARGO_TARGET_DIR`. For a Docker install, skip `cargo build`. If `target/release/jelly` is missing, `update` compiles Jelly in a container as `install` does.
 
+#### What an update does
+
 1. `update` checks that the new binary runs on this machine, or in the Jellyfin container's image, while the old Jelly still serves.
 2. It stops Jelly, so Jellyfin comes back for a while. Then it copies the database to `/var/lib/jelly/before-update`, which needs free space for a second `jelly.db`.
 3. It replaces both files, starts Jelly, and waits until Jelly has taken over from Jellyfin and answered for five seconds.
 4. If any step fails, or you press Ctrl-C or lose the connection, it puts back the old files and the database copy and starts the old Jelly. Watch history that the new Jelly saved in the meantime is lost.
 
-If Jelly was stopped, `update` only replaces the files. It copies no database then, and it removes the copy after a successful update. [Create a backup](guide.md#back-up-the-database) first if you may want to go back later.
+If Jelly was stopped, `update` only replaces the files and leaves it stopped. It copies no database then, and it removes the copy after a successful update. [Create a backup](guide.md#back-up-the-database) first if you may want to go back later.
 
 `update` does not change `jelly.service`, `49-jelly.rules` or `jellyfin-hold.conf`, because you may have edited them. Compare them with [`scripts/systemd`](../scripts/systemd) when a new version changes that folder.
 
