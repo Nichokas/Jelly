@@ -339,6 +339,15 @@ pub(super) fn catalog(sql: &mut Sql, q: &Browse, page: &Page, user: &User) {
                 .push(")>0");
         }
     }
+    if q.plain_search
+        && user.hidden().is_none()
+        && pushed_search(q)
+        && matches!(page, Page::Library | Page::Hints)
+    {
+        // SQLite otherwise repeats the outer exclusions inside each UNION ALL branch.
+        // Keep pushdown for filtered searches so SQLite can use parent and facet indexes.
+        sql.push(" LIMIT -1");
+    }
     sql.push(") ");
 }
 

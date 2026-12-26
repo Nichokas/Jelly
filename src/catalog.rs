@@ -1594,6 +1594,8 @@ struct Browse {
     limit: Option<u32>,
     #[serde(alias = "SearchTerm")]
     search_term: String,
+    #[serde(skip)]
+    plain_search: bool,
     #[serde(alias = "ParentId")]
     parent_id: String,
     #[serde(alias = "IncludeItemTypes", alias = "type", alias = "Type")]
@@ -1893,9 +1895,26 @@ impl FromRequestParts<App> for Browse {
         parts: &mut axum::http::request::Parts,
         _: &App,
     ) -> ApiResult<Self> {
-        Query::try_from_uri(&parts.uri)
-            .map(|Query(query)| query)
-            .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
+        let Query(mut query) = Query::<Self>::try_from_uri(&parts.uri)
+            .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+        // Unknown filters may need an index inside the catalog. Binding already canonicalized the keys.
+        const SEARCH: &[&str] = &[
+            "searchTerm",
+            "recursive",
+            "userId",
+            "startIndex",
+            "limit",
+            "enableTotalRecordCount",
+        ];
+        query.plain_search = !query.search_term.is_empty()
+            && matches!(parts.uri.path(), "/Items" | "/Search/Hints")
+            && parts.uri.query().is_some_and(|params| {
+                params.split('&').all(|pair| {
+                    pair.split_once('=')
+                        .is_some_and(|(key, _)| SEARCH.contains(&key))
+                })
+            });
+        Ok(query)
     }
 }
 
