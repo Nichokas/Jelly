@@ -640,15 +640,32 @@ async fn persist(
 ) -> ApiResult<()> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     for (group, segments) in decided {
+        let retry = group
+            .iter()
+            .flat_map(|item| &item.error)
+            .any(|error| error.retry);
+        // Without a signature the group is decided again in the next pass. Until then, segments that
+        // are missing only because a file could not be read stay.
         for item in group {
-            sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=?")
-                .bind(&item.media.id)
-                .execute(&mut *tx)
-                .await?;
             sqlx::query("DELETE FROM intro_skipper_decided WHERE item_id=?")
                 .bind(&item.media.id)
                 .execute(&mut *tx)
                 .await?;
+            if !retry {
+                sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=?")
+                    .bind(&item.media.id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        if retry {
+            for segment in segments {
+                sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=?")
+                    .bind(&group[segment.item].media.id)
+                    .bind(&segment.kind)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         }
         for segment in segments {
             let media = &group[segment.item].media;
@@ -669,12 +686,7 @@ async fn persist(
             .execute(&mut *tx)
             .await?;
         }
-        // Without a signature the group is decided again in the next pass.
-        if group
-            .iter()
-            .flat_map(|item| &item.error)
-            .any(|error| error.retry)
-        {
+        if retry {
             continue;
         }
         for item in group {

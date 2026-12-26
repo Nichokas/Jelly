@@ -319,6 +319,7 @@ pub fn run(directory: &Path) {
     // A file that cannot be read now is read again in the next pass, not remembered as empty.
     let forget = format!(
         "UPDATE intro_skipper_decided SET signature='of other settings';
+         UPDATE intro_skipper_segments SET start_ticks=start_ticks+1;
          DELETE FROM intro_skipper_fingerprints WHERE item_id='{changed}';
          DELETE FROM intro_skipper_evidence WHERE item_id='{changed}'"
     );
@@ -329,7 +330,11 @@ pub fn run(directory: &Path) {
     };
     let permissions = std::fs::metadata(&expected[1].file).unwrap().permissions();
     std::fs::set_permissions(&expected[1].file, PermissionsExt::from_mode(0o000)).unwrap();
-    untouched(&forget);
+    // Its segments stay, and the other episodes get new ones.
+    assert_eq!(untouched(&forget), 2);
+    let query = "SELECT count(*) FROM intro_skipper_segments";
+    let stored = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(stored, 8);
     assert_eq!(cached(), 0);
     // The signature goes with the segments that it was for, or those settings would skip the season.
     let query = "SELECT count(*) FROM intro_skipper_decided";
