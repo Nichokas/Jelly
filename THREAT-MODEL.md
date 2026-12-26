@@ -144,7 +144,7 @@ In order of concern (assumed).
 - reached by: P2
 - input: names, timestamps, containers, tags, NFO and XMLTV documents, ignore files
 - invariants:
-  - I29 One bad file never stops a scan. Enforced: `src/scan.rs`.
+  - I29 A file that Jelly cannot parse or probe, or a folder without read permission, never stops a scan. Any other I/O error while Jelly lists the media root ends the scan. Enforced: `src/scan.rs` `inventory`.
   - I30 The scan reads sidecars and FFprobe's output up to a byte limit, and gives each probe 15 seconds. Enforced: `src/scan.rs` `probe_output`, `src/metadata.rs` `MAX_NFO_BYTES`, `src/livetv/xmltv.rs` `MAX_BYTES`.
   - I31 XML never expands custom entities or fetches a DTD, and its node count is limited. Enforced: `src/nfo.rs` and `src/livetv/xmltv.rs` `ParsingOptions`.
   - I32 The work per file grows about linearly with its size. Enforced: review only.
@@ -157,7 +157,7 @@ In order of concern (assumed).
 - invariants:
   - I33 An account sees and controls only its own sessions and those it was added to. Administrators see all. Enforced: `src/sessions.rs` `visible`, `target`.
   - I34 An open socket reloads its account before each session list and closes when the session ends. Enforced: `src/sessions/socket.rs` `run`, `src/auth.rs` `session_user`.
-  - I35 Sockets, queued messages, message sizes, groups, members, and queues are bounded. Enforced: `src/sessions/hub.rs`, `src/sessions/socket.rs` `MESSAGE_LIMIT`, `src/syncplay/group.rs` `MAX_GROUPS`, `MAX_MEMBERS`, `MAX_QUEUE`.
+  - I35 Sockets, queued messages, message sizes, groups, members, and queues are bounded. Enforced: `src/sessions/hub.rs`, `src/sessions/socket.rs` `MESSAGE_LIMIT`, `src/syncplay/group.rs` `MAX_GROUPS`, `MAX_MEMBERS`, `MAX_QUEUE`. The 500 ms batch of user-data changes holds each changed item once, so only the size of the catalog limits it: `src/sessions/hub.rs` `queue_user_data`.
 - sinks: messages to other people's clients
 
 ### S7 Administration and writes to disk
@@ -179,7 +179,7 @@ In order of concern (assumed).
 - invariants:
   - I41 Nothing leaves the server unless the operator turned that service on. Enforced: `src/providers/remote.rs` `Remote::configured`, `src/tmdb.rs` `Provider::configured`.
   - I42 Jelly's HTTP clients follow no redirect and have timeouts. A response that Jelly keeps in memory has a byte limit. Enforced: `src/tmdb.rs` `Http`, `src/livetv/tuners.rs` `client`.
-  - I43 Image downloads go only to the hosts of their provider, over HTTPS. Enforced: `src/providers/remote.rs` `Remote::serves`.
+  - I43 An image URL must name a host of its provider over HTTPS. Jelly downloads it from there, or over plain HTTP from the loopback gateway that the operator set in `JFRS_<NAME>_GATEWAY`. Enforced: `src/providers/remote.rs` `Remote::serves`, `Remote::resolve`.
   - I44 Manifests come only from URLs in `JFRS_PLUGIN_MANIFEST_URLS`, and Jelly never downloads or runs a remote package. Enforced: `src/plugins/packages/manifest.rs` `allowed`.
   - I45 Playlist URLs and HDHomeRun devices need `JFRS_TUNER_URLS=1`. A device must have a private or loopback IP. Enforced: `src/livetv/tuners.rs` `urls_allowed`, `src/livetv/tuners/hdhomerun.rs`.
 - sinks: HTTP requests from inside the home network, FFmpeg with a URL input, which follows redirects
@@ -189,7 +189,7 @@ In order of concern (assumed).
 - reached by: P5 through the Jellyfin database, P8
 - input: Jellyfin's database and settings, container and unit names, media paths
 - invariants:
-  - I46 Import only reads Jellyfin's data. Enforced: `src/import.rs` `Source::open`.
+  - I46 Import opens Jellyfin's database read-only. The file paths in that database are not confined to Jellyfin's folders. Enforced: `src/import.rs` `Source::open`.
   - I47 An account deleted in Jelly stays deleted after the next import. Enforced: `src/import.rs` `accounts`.
   - I48 The `jelly` account can start and stop only `jellyfin.service`. The Docker install also gives it the Docker socket, which is root on the host. Enforced: `scripts/systemd/49-jelly.rules`.
   - I49 `jellyup` passes argument lists, never shell text, and checks instance names first. Enforced: `scripts/jellyup` `run`, `SAFE_ID`.
@@ -201,7 +201,7 @@ In order of concern (assumed).
 - input: pull request code, titles, branch names, comments, dependency updates
 - invariants:
   - I50 A `pull_request_target` workflow never checks out or runs code from the pull request, and event text reaches shell scripts only through `env`. Enforced: `.github/workflows/pr-limit.yml`, `.github/workflows/pr-size.yml`.
-  - I51 Workflows start from read-only or empty permissions, and third-party actions are pinned to a commit. Enforced: `permissions` and `uses` in `.github/workflows/*.yml`.
+  - I51 Workflows start from read-only or empty permissions, and third-party actions are pinned to a commit. The exception is the review bot of the same owner. It runs from `Nichokas/SDAT` at `@main` with the repository secrets and `pull-requests: write`, so whoever can push there controls both. Enforced: `permissions` and `uses` in `.github/workflows/*.yml`.
   - I52 Crates come only from crates.io, without known advisories. Enforced: `deny.toml`, `.github/workflows/security.yml`.
   - I53 CI publishes an image only for a push to `main` whose checks passed. A release takes its binaries from that image and builds nothing. Enforced: `.github/workflows/ci.yml` `image`, `.github/workflows/image.yml`, `.github/workflows/release.yml`.
 - sinks: `GITHUB_TOKEN`, repository secrets, `ghcr.io/nichokas/jelly`, GitHub releases
