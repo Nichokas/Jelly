@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::harness::*;
 use crate::json;
+use crate::suites::packages::official_repository;
 
 const SYSTEM: &str = "/System/Configuration";
 const ENCODING: &str = "/System/Configuration/encoding";
@@ -47,7 +48,7 @@ fn defaults() -> Json {
     let fixed = json!({"EnableNormalizedItemByNameIds": true, "EnableCaseSensitiveItemIds": true,
         "IsPortAuthorized": true, "DisableLiveTvChannelUserDataName": true, "SkipDeserializationForBasicTypes": true,
         "SaveMetadataHidden": false, "LibraryMonitorDelay": 60, "ImageSavingConvention": "Legacy",
-        "ImageExtractionTimeoutMs": 0, "PluginRepositories": [], "SortReplaceCharacters": [".", "+", "%"],
+        "ImageExtractionTimeoutMs": 0, "PluginRepositories": official_repository(), "SortReplaceCharacters": [".", "+", "%"],
         "SortRemoveCharacters": [",", "&", "-", "{", "}", "'"], "MetadataOptions": metadata});
     settings.merged(dashboard).merged(fixed)
 }
@@ -114,7 +115,7 @@ fn general(server: &Server, admin: &Client, directory: &Path, defaults: &Json) {
     assert_eq!(admin.get("/Repositories"), repositories);
     save(form.with("PluginRepositories", json!([{"Url": 1}])), 400);
     save(form, 204);
-    assert_eq!(admin.get("/Repositories"), json!([]));
+    assert_eq!(admin.get("/Repositories"), official_repository());
     save(json!({"ServerName": "Sala"}), 204);
     let info = admin.get("/System/Info");
     assert_eq!(info["CastReceiverApplications"], defaults["CastReceiverApplications"]);

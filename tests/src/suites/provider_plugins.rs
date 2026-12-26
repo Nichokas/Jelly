@@ -12,6 +12,7 @@ use crate::json;
 
 const ID: &str = "0f0e0d0c0b0a09080706050403020100";
 const TEXT: &str = "1\n00:00:01,000 --> 00:00:03,000\nHola\n";
+const OFFICIAL: &str = "raw.githubusercontent.com/Nichokas/Jelly/main/plugins";
 const FAILED: &str = "The last request failed. The server log has the reason.";
 
 /// A provider that posts its whole input to `host` and gives fixed answers.
@@ -98,7 +99,8 @@ pub fn run(directory: &Path) {
     let load = Arc::<Load>::default();
     let provider = load.clone();
     let fake = Fake::serve(move |request| {
-        let origin = origin.lock().unwrap().clone();
+        let official = request.path().strip_prefix(&format!("/{OFFICIAL}"));
+        let origin = official.map_or_else(|| origin.lock().unwrap().clone(), |_| format!("https://{OFFICIAL}"));
         let version = |number: &str, abi: &str, checksum: &str| {
             json!({"version": number, "targetAbi": abi, "checksum": checksum,
                 "sourceUrl": format!("{origin}/{number}.wasm")})
@@ -109,7 +111,7 @@ pub fn run(directory: &Path) {
             version("1.1", "jelly-1", &sums[1]),
             version("1.0", "jelly-1", &sums[0]),
         ];
-        match request.path() {
+        match official.unwrap_or(request.path()) {
             "/manifest.json" => Reply::json([json!({"guid": ID, "name": "Sample subtitles", "versions": versions})]),
             "/1.0.wasm" => Reply::new(200, "", modules[0].clone()),
             "/1.1.wasm" => Reply::new(200, "", modules[1].clone()),
@@ -132,6 +134,11 @@ pub fn run(directory: &Path) {
 
     let server = launch.clone().admin().start();
     let client = server.login("viewer", &password);
+    // Jelly's own repository needs no setup.
+    client.call("POST", install("1.0"), 204);
+    assert_eq!(client.get("/Plugins").only()["Id"], ID);
+    client.call("DELETE", &plugin, 204);
+    fake.clear();
     let repository = json!({"Name": "Test", "Url": fake.url("/manifest.json"), "Enabled": true});
     client.post("/Repositories", [&repository], 204);
     assert!(fake.log().is_empty(), "adding a repository contacts nobody");

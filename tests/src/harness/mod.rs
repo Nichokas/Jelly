@@ -22,6 +22,6 @@ pub use http::{Connection, Headers, Response, fetch};
 pub use json::{Json, Map};
 pub use process::Process;
 pub use schema::Validator;
-pub use server::{Client, Launch, Server, jelly_binary, login, sign_in};
+pub use server::{CLOSED_ADDRESS, Client, Launch, Server, jelly_binary, login, sign_in};
 pub use socket::{Event, Listener, Socket};
 pub use util::*;
