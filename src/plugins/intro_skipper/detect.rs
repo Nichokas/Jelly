@@ -645,6 +645,10 @@ async fn persist(
                 .bind(&item.media.id)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query("DELETE FROM intro_skipper_decided WHERE item_id=?")
+                .bind(&item.media.id)
+                .execute(&mut *tx)
+                .await?;
         }
         for segment in segments {
             let media = &group[segment.item].media;
@@ -674,13 +678,11 @@ async fn persist(
             continue;
         }
         for item in group {
-            sqlx::query(
-                "INSERT OR REPLACE INTO intro_skipper_decided(item_id,signature) VALUES(?,?)",
-            )
-            .bind(&item.media.id)
-            .bind(&signatures[item.media.group()])
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query("INSERT INTO intro_skipper_decided(item_id,signature) VALUES(?,?)")
+                .bind(&item.media.id)
+                .bind(&signatures[item.media.group()])
+                .execute(&mut *tx)
+                .await?;
         }
     }
     tx.commit().await?;

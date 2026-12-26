@@ -318,7 +318,7 @@ pub fn run(directory: &Path) {
     assert_eq!(untouched("DELETE FROM intro_skipper_decided"), 0);
     // A file that cannot be read now is read again in the next pass, not remembered as empty.
     let forget = format!(
-        "DELETE FROM intro_skipper_decided;
+        "UPDATE intro_skipper_decided SET signature='of other settings';
          DELETE FROM intro_skipper_fingerprints WHERE item_id='{changed}';
          DELETE FROM intro_skipper_evidence WHERE item_id='{changed}'"
     );
@@ -331,6 +331,10 @@ pub fn run(directory: &Path) {
     std::fs::set_permissions(&expected[1].file, PermissionsExt::from_mode(0o000)).unwrap();
     untouched(&forget);
     assert_eq!(cached(), 0);
+    // The signature goes with the segments that it was for, or those settings would skip the season.
+    let query = "SELECT count(*) FROM intro_skipper_decided";
+    let signed = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(signed, 0);
     std::fs::set_permissions(&expected[1].file, permissions).unwrap();
     assert_eq!(untouched(""), 0);
     assert_eq!(cached(), 2);
