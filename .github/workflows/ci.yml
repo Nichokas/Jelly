@@ -50,7 +50,8 @@ jobs:
             case $file in
               plugins/intro-skipper/* | tests/src/tools/plugin_wasm.rs) need rust plugins ;;
               plugins/*) need plugins ;;
-              scripts/jellyup) need jellyup jellyfin ;;
+              # Two suites run it too.
+              scripts/jellyup) need jellyup contract jellyfin ;;
               tests/src/tools/jellyup*) need rust jellyup jellyfin ;;
               tests/src/suites/*) need rust contract ;;
               tests/benches/*) need rust ;;
