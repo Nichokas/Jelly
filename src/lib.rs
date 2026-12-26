@@ -441,7 +441,7 @@ fn limit_allocator() {
     }
 }
 
-fn main() -> anyhow::Result<()> {
+pub fn main() -> anyhow::Result<()> {
     if env::args_os()
         .nth(1)
         .is_some_and(|argument| argument == "--version")
@@ -449,12 +449,17 @@ fn main() -> anyhow::Result<()> {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    start(env::args_os().skip(1).collect())
+}
+
+/// Runs the server, or an import, until it ends. The settings come from the environment.
+pub fn start(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     limit_allocator();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(run());
+    let result = runtime.block_on(run(arguments));
     // A scan that is still walking a slow disk must not hold up the exit.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     result
@@ -468,7 +473,7 @@ async fn startup_scan(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn run() -> anyhow::Result<()> {
+async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
     let reports = diagnostics::reports::install()?;
     let usage = diagnostics::usage::install()?;
     cors::init()?;
@@ -481,7 +486,6 @@ async fn run() -> anyhow::Result<()> {
         PathBuf::from(env::var("JFRS_MEDIA").context("Set JFRS_MEDIA to a media directory")?)
             .canonicalize()?;
     let media_dir = cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
-    let arguments: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
     let mut source = match arguments.as_slice() {
         [] => None,
         [command, data, config] if command == "import" => {

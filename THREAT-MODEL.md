@@ -100,16 +100,16 @@ In order of concern (assumed).
 - sinks: `grant`, `UPDATE users`, password hashing
 
 ### S2 Routing, binding, and policies
-- paths: `src/main.rs`, `src/routes.rs`, `src/paths.rs`, `src/binding.rs`, `src/binding/**`, `src/body.rs`, `src/body/**`, `src/cors.rs`, `src/compress.rs`, `src/web.rs`, `src/json.rs`, `src/dates.rs`, `docs/routes.tsv`, `docs/enums.tsv`
+- paths: `src/lib.rs`, `src/routes.rs`, `src/paths.rs`, `src/binding.rs`, `src/binding/**`, `src/body.rs`, `src/body/**`, `src/cors.rs`, `src/compress.rs`, `src/web.rs`, `src/json.rs`, `src/dates.rs`, `docs/routes.tsv`, `docs/enums.tsv`
 - reached by: P1, P4, P5, P7
 - input: method, path in any case and encoding, repeated and unknown query keys, JSON bodies
 - invariants:
-  - I10 Every route outside the `public_routes` functions, the four public routes that `router` names, and the web client passes `auth::require`. Enforced: `src/main.rs` `router`.
+  - I10 Every route outside the `public_routes` functions, the four public routes that `router` names, and the web client passes `auth::require`. Enforced: `src/lib.rs` `router`.
   - I11 `auth::require` checks the policies of `docs/routes.tsv` before the handler. A route without a row there gets no policy check, so its handler must check. Enforced: `src/auth.rs` `User::passes`.
   - I12 `User::passes` accepts any policy name it does not know. A new name needs an arm there or a check in the handler. Enforced: review only.
   - I13 The middleware and the handler read the same item ID from the path, whatever its encoding. Enforced: `src/paths.rs` `canonical`, `src/access.rs` `path_item`.
   - I14 Only an administrator can name another account in `userId`. Enforced: `src/auth.rs` `User::acting_for`.
-  - I15 A bound JSON body stops at 4 MiB, an uploaded subtitle at 30 MB, and request headers at 30 seconds. Enforced: `src/body.rs` `bind`, `src/main.rs` `serve`.
+  - I15 A bound JSON body stops at 4 MiB, an uploaded subtitle at 30 MB, and request headers at 30 seconds. Enforced: `src/body.rs` `bind`, `src/lib.rs` `serve`.
   - I16 No origin gets CORS access unless `JFRS_CORS_HOSTS` names it exactly. Enforced: `src/cors.rs` `normalize`, `allowed_origin`.
 - sinks: every handler
 
