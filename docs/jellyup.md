@@ -237,7 +237,7 @@ sudo scripts/jellyup install --container jellyfin --yes-replace-jellyfin
 
 Inside the container, media libraries must share one parent folder above `/`, such as `/data` for `/data/movies` and `/data/shows`. Otherwise, pass `--media` with that container path. Use only `[A-Za-z0-9_./-]` in that path. The container must publish `8096/tcp` on a fixed host port or use `host` network mode. Its image must define `JELLYFIN_DATA_DIR`, `JELLYFIN_CONFIG_DIR`, and `JELLYFIN_WEB_DIR`.
 
-If `target/release/jelly` is missing, `install` compiles Jelly in a `rust:1-bookworm` container into `target/docker/release/jelly`, so the host needs no Rust toolchain. Before touching systemd, `install` runs `ldd` inside the original container's image with `--network none` to check shared libraries. If a prebuilt binary fails `ldd`, remove it and rerun `install`.
+If `target/release/jelly` is missing, `install` compiles Jelly in a `rust:1-bookworm` container into `target/docker/release/jelly`, so the host needs no Rust toolchain. Before touching systemd, `install` runs `jelly --version` inside the original container's image with `--network none`. If a prebuilt binary does not run there, remove it and rerun `install`.
 
 `install` creates the system account `jelly`, copies `jelly` and `jellyup` into `/opt/jelly/`, and enables [jelly-docker.service](../scripts/systemd/jelly-docker.service). That unit puts `jelly` in the `docker` group to access `/var/run/docker.sock`. **The `docker` group grants effective control of the machine.**
 
@@ -264,7 +264,7 @@ If Jelly was stopped, `update` only replaces the files. It copies no database th
 
 `update` does not change `jelly.service`, `49-jelly.rules` or `jellyfin-hold.conf`, because you may have edited them. Compare them with [`scripts/systemd`](../scripts/systemd) when a new version changes that folder.
 
-If `update` itself is killed or the machine loses power, run it again. It removes the leftover copies and never restores them, because they may be older than your watch history.
+If `update` itself is killed or the machine loses power, run it again. It removes the leftover copies once the new Jelly serves, and never restores them, because they may be older than your watch history. If the new Jelly fails instead, the old files are in `/opt/jelly/*.previous` and the old database is in `/var/lib/jelly/before-update`.
 
 ### Rehearsals
 

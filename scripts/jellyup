@@ -826,7 +826,7 @@ def install_docker(args, root, source, unit):
     jelly = args.jelly.resolve()
     if not jelly.is_file():
         jelly = build(source.parent)
-    need_libraries(jelly, original)
+    need_to_run(jelly, original)
     add_account()
     step('install', '-D', '-m', '755', jelly, root / 'opt/jelly/jelly')
     step('install', '-D', '-m', '755', source / 'jellyup', root / 'opt/jelly/jellyup')
@@ -839,11 +839,11 @@ def need_binary(jelly):
         sys.exit(f'jellyup: {jelly} is missing. Build it first: cargo build --release --locked')
 
 
-def need_libraries(jelly, original):
+def need_to_run(jelly, original):
     """A binary built on a newer system than the image would only fail after the switch."""
-    probe = docker('run', '--rm', '--network', 'none', '--volume', f'{jelly}:/jelly:ro', '--entrypoint', 'ldd',
-                   original.image, '/jelly')
-    if probe.returncode or 'not found' in probe.stdout + probe.stderr:
+    probe = docker('run', '--rm', '--network', 'none', '--volume', f'{jelly}:/jelly:ro', '--entrypoint', '/jelly',
+                   original.image, '--version')
+    if probe.returncode:
         sys.exit(f'jellyup: {jelly} does not run in the image of {original.name}. Remove it and run this again')
 
 
@@ -899,7 +899,7 @@ def update(args):
             sys.exit(f'jellyup: {unit} does not name the Jellyfin container')
         if not jelly.is_file():
             jelly = build(script.parent.parent)
-        need_libraries(jelly, Original(name[1], '/'))
+        need_to_run(jelly, Original(name[1], '/'))
     else:
         need_binary(jelly)
     with locked_state(folder):
@@ -907,10 +907,14 @@ def update(args):
         stopped = run(['systemctl', 'is-active', 'jelly']).stdout.strip() in ('inactive', 'failed')
         start = ' It is stopped. Start it with: systemctl start jelly' if stopped else ''
         if all(filecmp.cmp(source, file, shallow=False) for file, source in sources.items()):
-            if not stopped:
-                # An update that was killed after the switch left its copies.
+            state = root / 'var/lib/jelly'
+            # An update that was killed after the switch left the only way back. Jelly may still be failing.
+            if not stopped and (folder / 'jelly.previous').exists():
+                if not took_over(state):
+                    sys.exit(f'jellyup: this Jelly is installed but did not stay up. Check: journalctl -u jelly\n'
+                             f'The old files are in {folder}/*.previous and the old database in {state}/before-update')
+                discard(state)
                 tidy(sources)
-                discard(root / 'var/lib/jelly')
             print(f'Jelly is already up to date.{start}')
             return 0
         try:
@@ -996,10 +1000,11 @@ def switch(files, state):
         # Whatever is left in .previous and before-update is the only way back, so it stays.
         sys.exit(f'jellyup: the update failed ({failure}), and so did the return to the old Jelly ({back}). '
                  'Check: journalctl -u jelly')
-    tidy(files)
     if failure:
+        tidy(files)
         sys.exit(f'jellyup: the update failed ({failure}). The old Jelly is running again. Check: journalctl -u jelly')
     discard(state)
+    tidy(files)
     print('Jelly is updated and running.')
     return 0
 

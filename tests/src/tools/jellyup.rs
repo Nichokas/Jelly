@@ -114,7 +114,7 @@ fn fake_control(tool: &str, path: &Path, mut arguments: Vec<String>) -> bool {
             println!("{info}");
         }
         "inspect" => println!("{is_up}"),
-        "run" if arguments.iter().any(|arg| arg == "ldd") => return variable("FAKE_FAILS") != "ldd",
+        "run" if last == "--version" => return variable("FAKE_FAILS") != "version",
         "run" => {
             assert!(std::env::var_os("JFRS_PASSWORD").is_none());
             if arguments.iter().any(|arg| arg == "import") {
@@ -1019,7 +1019,7 @@ fn update(rig: &Rig) {
     let own = own.output().unwrap();
     refused("installed copy", (own.status.code().unwrap(), String::from_utf8(own.stderr).unwrap()));
     write(&unit, "ExecStart=/opt/jelly/jellyup trial --instance docker:jf --in-container");
-    refused("does not run in the image of jf", installed.update(&good, &[("FAKE_FAILS", "ldd")]));
+    refused("does not run in the image of jf", installed.update(&good, &[("FAKE_FAILS", "version")]));
     remove(&unit);
     refused("jellyup install", installed.update(&good, &[]));
 
@@ -1042,6 +1042,23 @@ fn update(rig: &Rig) {
     assert!(code == 0 && text.contains("already") && load(&rig.services)["log"] == log, "{text}");
     installed.runs("new");
     assert!(!state.join("before-update").exists());
+
+    // While the new Jelly may still fail, the copies of a killed update are the only way back.
+    installed.reset(true);
+    let failing = installed.new_jelly("unhealthy");
+    let mut update = Process::spawn(&mut installed.command(&failing, &[]));
+    let program = host.join("opt/jelly/jelly");
+    wait_until(secs(30), "the new Jelly", || read_text(&program).contains("# new\n") && installed.serving());
+    update.signal(libc::SIGKILL);
+    update.wait(secs(10)).expect("the update ends");
+    let (code, text) = installed.update(&failing, &[]);
+    assert!(code != 0 && text.contains("before-update") && !installed.serving(), "{text}");
+    assert!(read_text(host.join("opt/jelly/jelly.previous")).contains("# old\n"));
+    assert_eq!(read_text(state.join("before-update/jelly.db")), "watched");
+    for name in ["jelly.previous", "jellyup.previous"] {
+        remove(host.join("opt/jelly").join(name));
+    }
+    let good = installed.new_jelly("ok");
 
     // A stopped service stays stopped, in Docker too.
     for text in ["edited", "ExecStart=/opt/jelly/jellyup trial --instance docker:jf --in-container"] {
