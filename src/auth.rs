@@ -801,12 +801,13 @@ async fn sign_in(
     .await
     .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?
     .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-    let account: Option<(String, String, bool)> =
-        sqlx::query_as("SELECT id, password_hash, remote_access FROM users WHERE name = ?")
-            .bind(username)
-            .fetch_optional(&app.db)
-            .await?;
-    let stored = account.as_ref().map(|(_, hash, _)| hash.clone());
+    let account: Option<(String, String, bool, bool)> = sqlx::query_as(
+        "SELECT id, password_hash, remote_access, is_disabled FROM users WHERE name = ?",
+    )
+    .bind(username)
+    .fetch_optional(&app.db)
+    .await?;
+    let stored = account.as_ref().map(|(_, hash, ..)| hash.clone());
     let matched = spawn_blocking(move || {
         let _permit = permit;
         match stored {
@@ -818,10 +819,11 @@ async fn sign_in(
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     // Jellyfin's `AuthenticationException` reaches its exception middleware.
-    let Some((id, hash, remote_access)) = account else {
+    let Some((id, hash, remote_access, disabled)) = account else {
         return Ok(crate::exception(StatusCode::UNAUTHORIZED));
     };
-    if !matched {
+    // A locked account must not tell a guesser which password is right.
+    if !matched || disabled {
         users::failed_login(&app.db, &id).await?;
         app.auth_cache.invalidate();
         return Ok(crate::exception(StatusCode::UNAUTHORIZED));

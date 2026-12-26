@@ -282,7 +282,10 @@ pub fn run(directory: &Path) {
     set_policy(json!({"IsDisabled": true}), 204);
     assert_eq!(admin.get(&alice_path)["LastLoginDate"], last_login);
     signed_out(&alice);
-    sign_in(&server, "phone", "alicia", &alice_password, 401);
+    let right = sign_in(&server, "phone", "alicia", &alice_password, 401);
+    let wrong = sign_in(&server, "phone", "alicia", "wrong", 401);
+    assert_eq!(right.body, wrong.body);
+    assert_eq!(right.header("Content-Type"), wrong.header("Content-Type"));
     redeem(&server, approved, 401);
     assert_eq!(names(admin.get("/Users?isDisabled=true")), ["Alicia"]);
     assert_eq!(guest.get("/Users/Public"), json!([]));
