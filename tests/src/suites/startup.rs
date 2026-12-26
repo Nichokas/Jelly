@@ -53,4 +53,19 @@ pub fn run(directory: &Path) {
     let ran = || task(&client, "OptimizeDatabaseTask").has("LastExecutionResult");
     wait_until(secs(15), "the task that runs at startup", ran);
     assert_eq!(count(&client), known + 1);
+
+    // A task that is due while something else holds the scan lock waits for it instead of failing.
+    copy(&film, media.join("Arrived last.mp4"));
+    let scan = format!("/ScheduledTasks/Running/{}", task(&client, "RefreshLibrary")["Id"].str());
+    std::thread::scope(|scope| {
+        let holder = scope.spawn(|| client.post("/Library/Refresh", json!({}), 204));
+        std::thread::sleep(secs(1));
+        client.post(&scan, json!({}), 204);
+        std::thread::sleep(secs(1));
+        assert!(!holder.is_finished());
+        assert_eq!(task(&client, "RefreshLibrary")["State"], "Running");
+    });
+    wait_until(secs(15), "the scan that waited", || task(&client, "RefreshLibrary")["State"] == "Idle");
+    assert_eq!(task(&client, "RefreshLibrary")["LastExecutionResult"]["Status"], "Completed");
+    assert_eq!(count(&client), known + 2);
 }
