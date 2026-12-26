@@ -317,19 +317,23 @@ jobs:
         run: |
           notes="The newest commit on \`main\` that passed every check, now $GITHUB_SHA. \`jellyup auto nightly\` installs it every night. Most people want a [release](https://github.com/$GITHUB_REPOSITORY/releases)."
           if ! gh release view nightly > /dev/null; then
-            gh release create nightly --target "$GITHUB_SHA" --prerelease --title Nightly --notes "$notes" release/*
+            gh release create nightly --target "$GITHUB_SHA" --prerelease --title Nightly --notes "$notes" release/*.tar.gz
             exit
           fi
           # Someone can rerun the CI of an old commit, which must not take servers back to it.
-          case $(gh api "repos/$GITHUB_REPOSITORY/compare/nightly...$GITHUB_SHA" --jq .status) in
-            ahead | identical) ;;
-            *) echo "nightly is not an ancestor of this commit, so it stays"; exit ;;
-          esac
-          # The sums name the archives to install, so they change only once those are complete.
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/compare/nightly...$GITHUB_SHA" --jq .status)" != ahead ]; then
+            echo "This commit is not newer than nightly, so nightly stays"
+            exit
+          fi
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha)
+          # Replaces only what a failed run of this same commit left.
           gh release upload nightly --clobber release/*.tar.gz
-          gh release upload nightly --clobber release/SHA256SUMS
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true > /dev/null
           gh release edit nightly --notes "$notes"
+          # A server may be downloading the build before this one, so only older ones go.
           gh release view nightly --json assets --jq '.assets[].name' | while read -r name; do
-            [ -e "release/$name" ] || gh release delete-asset nightly "$name" --yes
+            case $name in
+              *"-${GITHUB_SHA::7}-"* | *"-${previous::7}-"*) ;;
+              *) gh release delete-asset nightly "$name" --yes ;;
+            esac
           done

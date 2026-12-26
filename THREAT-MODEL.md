@@ -193,7 +193,7 @@ In order of concern (assumed).
   - I47 An account deleted in Jelly stays deleted after the next import. Enforced: `src/import.rs` `accounts`.
   - I48 The `jelly` account can start and stop only `jellyfin.service`. The Docker install also gives it the Docker socket, which is root on the host. Enforced: `scripts/systemd/49-jelly.rules`.
   - I49 `jellyup` passes argument lists, never shell text, and checks instance names first. Enforced: `scripts/jellyup` `run`, `SAFE_ID`.
-  - I54 `jellyup update --from` runs as root and installs what GitHub serves, so whoever can publish a release or the `nightly` build controls every server that updates itself. It uses HTTPS only, limits size and time, checks `SHA256SUMS`, and takes only `jelly` and `jellyup` from the archive. The checksum comes from the same release, so it proves an intact download and not its author. `jellyup install` turns this on for releases, and `jellyup auto off` stops it. Enforced: `scripts/jellyup` `fetch`, `download`, `unpack`, `schedule`.
+  - I54 `jellyup update --from` runs as root and installs what GitHub serves, so whoever can publish a release or the `nightly` build controls every server that updates itself. It uses HTTPS only, limits size and time, checks the SHA-256 that GitHub reports for the archive, and takes only `jelly` and `jellyup` from the archive. The checksum comes from the same place, so it proves an intact download and not its author. `jellyup install` turns this on for releases, and `jellyup auto off` stops it. Enforced: `scripts/jellyup` `fetch`, `download`, `unpack`, `schedule`.
 - sinks: `systemctl`, `docker`, unit files, the account tables
 
 ### S10 Build, CI, and release

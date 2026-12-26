@@ -1063,23 +1063,23 @@ def download(args, original, folder):
             if version_key(installed) and version_key(installed) >= version_key(version):
                 print(f'Jelly {installed} is installed and the newest release is {version}. Nothing to do.')
                 return None
-        assets = {asset['name']: asset['browser_download_url'] for asset in release['assets']}
-        fetch(args, assets['SHA256SUMS'], folder / 'SHA256SUMS', MIB)
-        sums = dict(reversed(line.split()) for line in (folder / 'SHA256SUMS').read_text().splitlines())
-        # Nightly archives carry their commit in the name, so the sums say which ones belong together.
-        [name] = [name for name in sums if name.endswith(f'-linux-{architecture()}.tar.gz')]
+        # Name, address and checksum come in one answer, so they always belong together. Nightly keeps the build before.
+        ending = f'-linux-{architecture()}.tar.gz'
+        asset = max((a for a in release['assets'] if a['name'].endswith(ending) and a['state'] == 'uploaded'),
+                    key=lambda a: a['created_at'])
+        name, digest = asset['name'], asset['digest'].removeprefix('sha256:')
         rejected = args.root / 'opt/jelly/rejected'
-        if rejected.exists() and rejected.read_text().strip() == sums[name]:
+        if rejected.exists() and rejected.read_text().strip() == digest:
             print(f'{name} did not stay up before, so it is skipped. To try it again, remove {rejected}')
             return None
-        if fetch(args, assets[name], folder / 'archive', 200 * MIB) != sums[name]:
+        if fetch(args, asset['browser_download_url'], folder / 'archive', 200 * MIB) != digest:
             sys.exit(f'jellyup: {name} does not match its checksum. Nothing has changed')
         unpack(folder / 'archive', folder)
-    except (ValueError, KeyError, TypeError, tarfile.TarError) as error:
+    except (ValueError, KeyError, TypeError, AttributeError, tarfile.TarError) as error:
         sys.exit(f'jellyup: the download is not usable ({type(error).__name__}: {error}). Nothing has changed')
     if not (folder / 'jellyup').is_file():
         sys.exit(f'jellyup: {name} has no jellyup, so it cannot replace an installed Jelly. Nothing has changed')
-    return sums[name]
+    return digest
 
 
 def unpack(archive, folder):

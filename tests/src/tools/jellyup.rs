@@ -1178,22 +1178,30 @@ impl Published {
         for tag in tags {
             // The nightly release names the commit in its archives.
             let version = tag.strip_prefix('v').unwrap_or("nightly-abc1234");
-            let mut sums = String::new();
-            let mut assets = vec![format!("/{tag}/SHA256SUMS")];
+            let mut assets = Vec::new();
             for cpu in ["x86_64", "x86_64-v2", "aarch64"] {
                 let name = format!("jelly-{version}-linux-{cpu}.tar.gz");
-                sums += &format!("{digest}  {name}\n");
                 assets.push(format!("/{tag}/{name}"));
                 served.insert(format!("/{tag}/{name}"), archive.clone());
             }
-            served.insert(format!("/{tag}/SHA256SUMS"), sums.into());
-            let assets: Vec<_> = assets
+            let mut assets: Vec<_> = assets
                 .iter()
                 .map(|path| {
                     let url = format!("http://127.0.0.1:{}{path}", self.server.port);
-                    json!({"name": path.rsplit('/').next().unwrap(), "browser_download_url": url})
+                    json!({"name": path.rsplit('/').next().unwrap(), "browser_download_url": url, "state": "uploaded",
+                        "digest": format!("sha256:{digest}"), "created_at": "2026-12-26T00:00:00Z"})
                 })
                 .collect();
+            if *tag == "nightly" {
+                // The build before this one is still there.
+                for cpu in ["x86_64", "x86_64-v2", "aarch64"] {
+                    assets.push(
+                        json!({"name": format!("jelly-nightly-0ld0ld0-linux-{cpu}.tar.gz"), "digest": "sha256:0",
+                        "browser_download_url": "http://127.0.0.1:1/", "state": "uploaded",
+                        "created_at": "2026-12-25T00:00:00Z"}),
+                    );
+                }
+            }
             releases.push(json!({"tag_name": *tag, "draft": false, "prerelease": true, "assets": assets}));
         }
         if let Some(nightly) = releases.iter().find(|release| release["tag_name"] == "nightly") {

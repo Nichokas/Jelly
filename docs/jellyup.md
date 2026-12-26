@@ -261,7 +261,7 @@ To update now, run `sudo /opt/jelly/jellyup update --from releases`, or `--from 
 
 If the new Jelly does not stay up, the old one comes back with its database, as described below. `jellyup` then skips that build, so it does not interrupt your server every night. To try it again, remove `/opt/jelly/rejected`.
 
-`jellyup` checks each download against the `SHA256SUMS` of the same release. That proves the download is intact, not who made it. You trust the Jelly repository and GitHub, because the update runs as root.
+`jellyup` checks each download against the SHA-256 that GitHub reports for it. That proves the download is intact, not who made it. You trust the Jelly repository and GitHub, because the update runs as root.
 
 #### Update from source
 
