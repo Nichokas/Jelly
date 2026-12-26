@@ -2159,7 +2159,16 @@ fn filtered(
                 sql.push(" LEFT JOIN items ON items.id=entry.id");
             }
             if needs_metadata {
-                sql.push(" LEFT JOIN metadata ON metadata.owner=entry.id");
+                // SQLite prefers the primary key, which reads and parses every matching summary.
+                if query.search_term.is_empty()
+                    && query.sort_by.trim().eq_ignore_ascii_case("ProductionYear")
+                    && query.parent_id.eq_ignore_ascii_case(MOVIES)
+                {
+                    sql.push(" LEFT JOIN metadata INDEXED BY metadata_year ON metadata.owner=entry.id
+                        AND metadata.summary->>'ProductionYear' IS NOT NULL");
+                } else {
+                    sql.push(" LEFT JOIN metadata ON metadata.owner=entry.id");
+                }
             }
             &mut sql
         }
