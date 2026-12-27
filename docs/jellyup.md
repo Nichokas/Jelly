@@ -254,6 +254,8 @@ sudo /opt/jelly/jellyup auto off        # no more nightly updates
 
 The update never installs an older version. To run `main` before a release, use the Docker image `alpha`, which follows every commit that passed the checks, or [update from source](#update-from-source).
 
+The `nightly` channel no longer exists. If you chose it, run `sudo /opt/jelly/jellyup auto releases` once. Until then, Jelly stays on its build and every nightly update fails.
+
 The nightly run does nothing if a signed-in app used Jelly in the last five minutes, which includes anything that is playing. A program that signs in with an account and asks Jelly all the time, such as a home automation system, therefore blocks every nightly update. Give it an API key instead, which does not count, or update by hand. If the machine is off at that hour, it waits for the next night. Read what it did with `journalctl -u jelly-update`.
 
 To update now, run `sudo /opt/jelly/jellyup update --from releases`. This restarts Jelly even if someone is using it.
