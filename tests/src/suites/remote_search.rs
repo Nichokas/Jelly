@@ -459,6 +459,46 @@ fn settle(expected: &Json, read: impl Fn() -> Json) {
     }
 }
 
+fn apply_metadata(call: Call, movie: &str) {
+    let path = format!("/Items/{movie}");
+    assert_eq!(call(&path, None, 200)["ProviderIds"], json!({}));
+    apply(call, movie, json!({"Name": "The Meadow", "Overview": "A field in spring.", "ProviderIds": {}}));
+    let film = call(&path, None, 200);
+    assert_eq!(film["Name"], "The Meadow");
+    assert_eq!(film["Overview"], "A field in spring.");
+    call(&path, Some(json!({"LockedFields": ["Name"]})), 204);
+    apply(call, movie, json!({"Name": "A different title", "Overview": "A field in winter."}));
+    let film = call(&path, None, 200);
+    assert_eq!(film["Name"], "The Meadow");
+    assert_eq!(film["Overview"], "A field in winter.");
+    call(&path, Some(json!({"LockedFields": []})), 204);
+}
+
+fn apply_facets(call: Call) {
+    for (list, name, overview) in [
+        ("/Studios", "Garden Works", "Independent film studio."),
+        ("/Genres", "Drama", "Stories about human conflict."),
+    ] {
+        let items = call(list, None, 200);
+        let id = items["Items"].find("Name", name)["Id"].str();
+        let path = format!("/Items/{id}");
+        let result = choice("Film catalog", name, json!({"Catalog": "42"})).with("Overview", overview);
+        apply(call, id, result.clone());
+        let item = call(&path, None, 200);
+        assert_eq!(item["Overview"], overview);
+        assert_eq!(item["ProviderIds"]["Catalog"], "42");
+        call(&path, Some(json!({"LockedFields": ["Overview"]})), 204);
+        apply(call, id, json!({"Overview": "Revised description", "ProductionYear": 1998}));
+        let item = call(&path, None, 200);
+        assert_eq!(item["Overview"], overview);
+        assert_eq!(item["ProductionYear"], 1998);
+        assert_eq!(item["ProviderIds"]["Catalog"], "42");
+        call(&path, Some(json!({"LockData": true})), 204);
+        apply(call, id, result.with("ProductionYear", 2001));
+        assert_eq!(call(&path, None, 200)["ProductionYear"], 1998);
+    }
+}
+
 pub fn run(directory: &Path) {
     fixture(&directory.join("media"));
     let png = poster(directory.join("art.png"));
@@ -469,7 +509,9 @@ pub fn run(directory: &Path) {
     let get = |path: &str| client.get(path);
     let call: Call = &|path, body, status| call_jelly(&client, path, body, status);
     let ids = find_items(call).expect("the scan found the fixture");
+    apply_metadata(call, &ids.meadow);
     apply_films(call, &ids);
+    apply_facets(call);
     check_answers(&observe(call, &ids));
     let route = format!("/Items/{}", ids.movie);
     // An optional enum reads an unknown name as no filter in Jellyfin 12.4.
