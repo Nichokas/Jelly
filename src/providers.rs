@@ -238,43 +238,34 @@ pub fn start(app: &App) {
 async fn video(app: &App) -> ApiResult<()> {
     let mut automatic = tmdb::automatic(app);
     let mut omdb = app.providers.omdb.as_ref();
-    for kind in ["Movie", "Series"] {
+    for kind in ["Movie", "Series", "Season", "Episode"] {
         let library = options::for_kind(app, kind).await?;
         let enabled = options::fetchers(library.as_ref(), kind, &[tmdb::PROVIDER, omdb::NAME]);
-        let options = tmdb::MatchOptions {
-            images: options::image_fetcher(library.as_ref(), tmdb::PROVIDER),
-            omdb_first: omdb.is_some() && enabled.first() == Some(&omdb::NAME),
-        };
-        // TMDb can supply missing IMDb ids. Checked ids skip the second OMDb pass.
-        let retry = (options.omdb_first && automatic && enabled.contains(&tmdb::PROVIDER))
-            .then_some(omdb::NAME);
-        for name in enabled.into_iter().chain(retry) {
-            if name == tmdb::PROVIDER
-                && automatic
-                && let Err(error) = tmdb::fill_gaps(app, kind, options).await
-            {
+        // TMDb runs first in any order, because it finds the IMDb ids that OMDb needs. The order
+        // only decides which of the two wins.
+        if automatic && enabled.contains(&tmdb::PROVIDER) {
+            let images = options::image_fetcher(library.as_ref(), tmdb::PROVIDER);
+            if let Err(error) = tmdb::fill_gaps(app, kind, images).await {
                 eprintln!("TMDb scan paused: {}", error.0);
                 automatic = false;
             }
-            if name == omdb::NAME
-                && let Some(remote) = omdb
-                && let Err(error) = omdb::fill_gaps(app, remote, kind, options.omdb_first).await
-            {
+        }
+        if kind == "Movie"
+            && tmdb::automatic(app)
+            && let Err(error) = tmdb::add_movie_sets(app).await
+        {
+            eprintln!("Movie sets were not added: {error}");
+        }
+        if let Some(remote) = omdb
+            && kind != "Season"
+            && enabled.contains(&omdb::NAME)
+        {
+            let first = enabled.first() == Some(&omdb::NAME);
+            if let Err(error) = omdb::fill_gaps(app, remote, kind, first).await {
                 eprintln!("OMDb scan paused: {}", error.0);
                 omdb = None;
             }
         }
-    }
-    if tmdb::automatic(app)
-        && let Err(error) = tmdb::add_movie_sets(app).await
-    {
-        eprintln!("Movie sets were not added: {error}");
-    }
-    if automatic && let Err(error) = tmdb::fill_children(app).await {
-        eprintln!("TMDb scan paused: {}", error.0);
-    }
-    if let Some(remote) = omdb {
-        omdb::fill_gaps(app, remote, "Episode", false).await?;
     }
     Ok(())
 }

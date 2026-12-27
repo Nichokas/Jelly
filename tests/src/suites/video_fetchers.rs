@@ -44,8 +44,11 @@ pub fn run(directory: &Path) {
         for (collection, kind, first, last) in [("movies", "Movie", OMDB, TMDB), ("tvshows", "Series", TMDB, OMDB)] {
             let folder = folders.find("CollectionType", collection);
             let enabled = if both { vec![TMDB, OMDB] } else { vec![first] };
-            let types = json!([{"Type": kind, "MetadataFetchers": enabled, "MetadataFetcherOrder": [first, last],
-                "ImageFetchers": []}]);
+            let mut types = vec![json!({"Type": kind, "MetadataFetchers": enabled,
+                "MetadataFetcherOrder": [first, last], "ImageFetchers": []})];
+            if !both {
+                types.extend(["Season", "Episode"].map(|kind| json!({"Type": kind, "MetadataFetchers": []})));
+            }
             let body =
                 json!({"Id": folder["ItemId"], "LibraryOptions": folder["LibraryOptions"].with("TypeOptions", types)});
             client.post("/Library/VirtualFolders/LibraryOptions", body, 204);
@@ -61,10 +64,14 @@ pub fn run(directory: &Path) {
             .set("JFRS_OMDB_GATEWAY", gateway.address())
             .start();
         let client = server.client(client.token());
-        let log = wait_for(secs(10), "the season lookup after both library passes", || {
-            let log = gateway.log();
-            log.iter().any(|r| r.path() == "/3/tv/21/season/1").then_some(log)
+        // Seasons come after movies and series. Without a fetcher of their own, nothing asks for them.
+        let last = if both { "/3/tv/21/season/1" } else { "/3/tv/21" };
+        wait_for(secs(10), "the lookups of both libraries", || {
+            gateway.log().iter().any(|r| r.path() == last).then_some(())
         });
+        pause(1000);
+        let log = gateway.log();
+        assert_eq!(log.iter().any(|r| r.path().starts_with("/3/tv/21/season/")), both, "{log:?}");
         let requests = |path: &str, imdb: &str| {
             log.iter()
                 .filter_map(|r| {
@@ -92,9 +99,19 @@ pub fn run(directory: &Path) {
             assert_eq!(series["CriticRating"], 88);
         }
         assert!(!film["ImageTags"].has("Primary"));
-        assert_eq!(requests("/3/movie/123", "tt12345"), movie_order, "{log:?}");
-        assert_eq!(requests("/3/tv/21", "tt21000"), series_order, "{log:?}");
+        // TMDb is asked first in any order, because it finds the ids that OMDb needs.
+        let asked = |order: &[&'static str]| [TMDB, OMDB].into_iter().filter(|name| order.contains(name)).collect();
+        let (movie, series): (Vec<_>, Vec<_>) = (asked(movie_order), asked(series_order));
+        assert_eq!(requests("/3/movie/123", "tt12345"), movie, "{log:?}");
+        assert_eq!(requests("/3/tv/21", "tt21000"), series, "{log:?}");
         assert!(!log.iter().any(|r| r.path().starts_with("/t/p/")), "{log:?}");
+
+        gateway.clear();
+        let refresh = format!("/Items/{}/Refresh?replaceAllMetadata=true", film["Id"].str());
+        client.call("POST", refresh, 204);
+        wait_for(secs(10), "the lookup after a refresh", || {
+            gateway.log().iter().any(|r| r.param("i").as_deref() == Some("tt12345")).then_some(())
+        });
         server.stop();
     }
 }

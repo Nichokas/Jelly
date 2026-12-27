@@ -1504,6 +1504,11 @@ async fn scan_holding(
     crate::catalog::refresh_library_roots(&mut tx).await?;
     if synced {
         sources.apply(&mut tx, &app.media_dir, reset).await?;
+        // The reset dropped what the providers had added.
+        sqlx::query("DELETE FROM provider_checks WHERE owner=?")
+            .bind(reset)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('nfo',?)")
             .bind(nfo_key)
             .execute(&mut *tx)
@@ -1539,6 +1544,7 @@ async fn scan_holding(
         .await?;
     tx.commit().await?;
     changes.publish(app);
+    crate::providers::notify_video(app);
     crate::providers::notify(app);
     Ok(stats)
 }

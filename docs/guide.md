@@ -470,7 +470,7 @@ As in Jellyfin 12.4, each library's `TypeOptions` choose providers for an item t
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `MetadataFetchers`, `MetadataFetcherOrder` for `Movie` and `Series` | TheMovieDb, then The Open Movie Database | Earlier providers win when both supply a field. OMDb needs an IMDb ID from the item or TMDb. Clear the fetcher list to stop automatic metadata lookups for this type. |
+| `MetadataFetchers`, `MetadataFetcherOrder` for `Movie`, `Series`, `Season` and `Episode` | TheMovieDb, then The Open Movie Database, which has no seasons | Earlier providers win when both supply a field. OMDb needs an IMDb ID from the item or TMDb. Clear the fetcher list to stop automatic metadata lookups for this type. A new choice applies to later lookups. Refresh an item with `replaceAllMetadata=true` to look it up again. |
 | `MetadataFetchers`, `MetadataFetcherOrder` for `MusicArtist` and `MusicAlbum` | MusicBrainz, then TheAudioDB, except TheAudioDB for albums | Which providers add artist and album details. An earlier provider's values win and later ones fill gaps. |
 | `ImageFetchers` and `ImageFetcherOrder` for videos and songs | Episodes use `Screen Grabber` by default. Other types require explicit selection. | `Screen Grabber` takes a frame at 20% to 35% of each episode or 10% of other videos. It fills missing images and replaces downloaded portraits or repeated covers within a series. `Embedded Image Extractor` reads video cover art. `Image Extractor` reads attached audio covers. |
 | `ImageFetchers` and `ImageOptions` for `MusicArtist` and `MusicAlbum` | TheAudioDB, without artist banners, album discs and album backdrops | Which images the worker downloads. `{"Type":"Disc","Limit":1}` adds album discs. |

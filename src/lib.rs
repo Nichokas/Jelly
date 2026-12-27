@@ -257,7 +257,6 @@ async fn scanned(app: App, scan: anyhow::Result<scan::Stats>) -> ApiResult<Statu
     eprintln!("Scan: {stats:?}");
     diagnostics::scan_completed(&app, &stats).await?;
     plugins::intro_skipper::detect::queue_after_scan(&app);
-    providers::notify_video(&app);
     providers::notify(&app);
     Ok(StatusCode::NO_CONTENT)
 }

@@ -144,12 +144,6 @@ fn tmdb_id(data: &Value) -> Option<u64> {
         .filter(|id| *id > 0)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct MatchOptions {
-    pub images: bool,
-    pub omdb_first: bool,
-}
-
 /// Replaces an item's metadata with the TMDb record `id`, or the one its stored ids name.
 pub(crate) async fn identify(
     app: &App,
@@ -157,17 +151,7 @@ pub(crate) async fn identify(
     id: Option<u64>,
     replace: bool,
 ) -> ApiResult<()> {
-    match_item(
-        app,
-        item,
-        id,
-        replace,
-        MatchOptions {
-            images: true,
-            omdb_first: false,
-        },
-    )
-    .await
+    match_item(app, item, id, replace, true).await
 }
 
 async fn match_item(
@@ -175,7 +159,7 @@ async fn match_item(
     item: &Record,
     id: Option<u64>,
     replace: bool,
-    options: MatchOptions,
+    images: bool,
 ) -> ApiResult<()> {
     let client = provider(app)?;
     let target = television::Target::load(&mut *app.db.acquire().await?, item, id)
@@ -221,19 +205,11 @@ async fn match_item(
             details[key] = value.clone();
         }
     }
-    let pictures = if options.images {
+    let pictures = if images {
         images::defaults(app, item, &data, replace).await?
     } else {
         Vec::new()
     };
-    let imdb = current["ProviderIds"]["Imdb"]
-        .as_str()
-        .filter(|id| options.omdb_first && details["ProviderIds"]["Imdb"] == **id);
-    if imdb.is_some() {
-        let mut preferred = current.clone();
-        metadata::underlay(&mut preferred, details);
-        details = preferred;
-    }
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let current = Record::load(&mut tx, &item.id).await?;
     if current.details != item.details
@@ -245,19 +221,11 @@ async fn match_item(
         return Err(ApiError(StatusCode::CONFLICT));
     }
     metadata::store(&mut tx, &item.id, "tmdb", &item.fallback, details).await?;
-    if let Some(imdb) = imdb {
-        // The earlier OMDb result still applies to this IMDb id.
-        sqlx::query("UPDATE provider_checks SET fingerprint=? WHERE owner=? AND provider='omdb' AND fingerprint LIKE 'path:%'")
-            .bind(format!("tmdb:{imdb}"))
-            .bind(&item.id)
-            .execute(&mut *tx)
-            .await?;
-    } else {
-        sqlx::query("DELETE FROM provider_checks WHERE owner=?")
-            .bind(&item.id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    // New TMDb data replaces what other providers added, so they look the item up again.
+    sqlx::query("DELETE FROM provider_checks WHERE owner=?")
+        .bind(&item.id)
+        .execute(&mut *tx)
+        .await?;
     if replace {
         sqlx::query("DELETE FROM downloaded_images WHERE owner=?")
             .bind(&item.id)
@@ -316,8 +284,6 @@ pub(crate) fn automatic(app: &App) -> bool {
     app.tmdb.as_ref().is_some_and(|provider| provider.automatic)
 }
 
-pub(crate) use television::fill_gaps as fill_children;
-
 /// Matches arrive after the scan has added the sets it knew, and a failed pass keeps some.
 pub(crate) async fn add_movie_sets(app: &App) -> sqlx::Result<()> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -325,7 +291,11 @@ pub(crate) async fn add_movie_sets(app: &App) -> sqlx::Result<()> {
     tx.commit().await
 }
 
-pub(crate) async fn fill_gaps(app: &App, kind: &str, options: MatchOptions) -> ApiResult<()> {
+/// Looks up the items of `kind` that have no metadata of their own.
+pub(crate) async fn fill_gaps(app: &App, kind: &str, images: bool) -> ApiResult<()> {
+    if matches!(kind, "Season" | "Episode") {
+        return television::fill_gaps(app, kind, images).await;
+    }
     let mut cursor = 0_i64;
     loop {
         let batch: Vec<(i64, String, String, String, Option<i32>, String)> = sqlx::query_as(
@@ -351,7 +321,7 @@ pub(crate) async fn fill_gaps(app: &App, kind: &str, options: MatchOptions) -> A
             };
             // The path can name the TMDb record.
             if let Some(known) = record.data().ok().as_ref().and_then(tmdb_id) {
-                match match_item(app, &record, Some(known), false, options).await {
+                match match_item(app, &record, Some(known), false, images).await {
                     Err(error)
                         if !matches!(error.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT) =>
                     {
@@ -381,7 +351,7 @@ pub(crate) async fn fill_gaps(app: &App, kind: &str, options: MatchOptions) -> A
                 // Without a year, take TMDb's best match for the title, as Jellyfin does.
                 && (year.is_none() || matches.next().is_none())
                 && let Some(provider_id) = tmdb_id(hit)
-                && let Err(error) = match_item(app, &record, Some(provider_id), false, options).await
+                && let Err(error) = match_item(app, &record, Some(provider_id), false, images).await
                 && !matches!(error.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT)
             {
                 return Err(error);
