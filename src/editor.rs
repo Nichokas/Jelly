@@ -183,7 +183,7 @@ fn valid_text(value: &Value) -> bool {
         .is_some_and(|name| !name.trim().is_empty() && name.len() <= 1024)
 }
 
-fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
+pub(crate) fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
     let invalid = || ApiError(StatusCode::BAD_REQUEST);
     let mut changed = false;
     for (key, field) in update.as_object().ok_or_else(invalid)? {
