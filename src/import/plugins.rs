@@ -8,10 +8,11 @@ impl Source {
         app: &App,
         titles: &HashMap<String, String>,
     ) -> Result<()> {
-        let directory = self.data.join("plugins");
+        let root = self.data.canonicalize()?;
+        let directory = root.join("plugins");
         let mut installed = false;
         let mut found = false;
-        if directory.is_dir() {
+        if directory.is_dir() && directory.canonicalize()?.starts_with(&root) {
             for entry in std::fs::read_dir(&directory)? {
                 let entry = entry?;
                 if !entry.file_type()?.is_dir() {
@@ -19,22 +20,28 @@ impl Source {
                 }
                 let folder = entry.file_name();
                 let folder = folder.to_string_lossy();
-                let name = folder
+                if folder == "configurations" {
+                    continue;
+                }
+                if folder
                     .rsplit_once('_')
                     .filter(|(_, version)| {
                         version.split('.').all(|part| part.parse::<u32>().is_ok())
                     })
-                    .map_or(folder.as_ref(), |(name, _)| name);
-                if name == "configurations" {
-                    continue;
-                }
-                if name != intro::NAME {
-                    self.report.warn(format!("Skipped plugin {name}."));
+                    .map_or(folder.as_ref(), |(name, _)| name)
+                    != intro::NAME
+                {
+                    self.report.warn(format!("Skipped plugin {folder}."));
                     continue;
                 }
                 found = true;
-                let meta = self
-                    .read(app, &entry.path().join("meta.json"))
+                let meta = entry
+                    .path()
+                    .join("meta.json")
+                    .canonicalize()
+                    .ok()
+                    .filter(|path| path.starts_with(&root))
+                    .and_then(|path| self.read(app, &path))
                     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
                 installed |= meta.is_some_and(|meta| {
                     meta["guid"]
@@ -51,7 +58,7 @@ impl Source {
             }
             return Ok(());
         }
-        if let Err(error) = self.intro_skipper(app, titles, &directory).await {
+        if let Err(error) = self.intro_skipper(app, titles, &root).await {
             self.report
                 .warn(format!("Skipped plugin Intro Skipper. {error}"));
         }
@@ -62,31 +69,32 @@ impl Source {
         &mut self,
         app: &App,
         titles: &HashMap<String, String>,
-        directory: &Path,
+        root: &Path,
     ) -> Result<()> {
         let mut tx = app.db.begin().await?;
-        let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key=?)")
-            .bind(intro::installed_key())
-            .fetch_one(&mut *tx)
-            .await?;
+        let installed: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key=?)")
+                .bind(intro::installed_key())
+                .fetch_one(&mut *tx)
+                .await?;
         let imported: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM settings WHERE key='jellyfin_intro_skipper')",
         )
         .fetch_one(&mut *tx)
         .await?;
-        if !active && imported {
+        if !installed && imported {
             self.report
                 .warn("Skipped plugin Intro Skipper. It is not installed in Jelly.");
             return Ok(());
         }
         let mut config = intro::defaults();
-        if !active
-            && let Some(bytes) = self.read(
-                app,
-                &directory
-                    .join("configurations")
-                    .join(intro::CONFIGURATION_FILE),
-            )
+        if !installed
+            && let Ok(path) = root
+                .join("plugins/configurations")
+                .join(intro::CONFIGURATION_FILE)
+                .canonicalize()
+            && path.starts_with(root)
+            && let Some(bytes) = self.read(app, &path)
         {
             let text = std::str::from_utf8(&bytes)?;
             let doc = Document::parse(text.trim_start_matches('\u{feff}'))?;
@@ -109,8 +117,13 @@ impl Source {
             }
         }
         let mut copied = 0;
-        let file = self.data.join("data/introskipper/introskipper-v2.db");
+        let file = root.join("data/introskipper/introskipper-v2.db");
         if file.is_file() {
+            let file = file.canonicalize()?;
+            ensure!(
+                file.starts_with(root),
+                "Unexpected Intro Skipper database location."
+            );
             let db = SqlitePoolOptions::new()
                 .max_connections(1)
                 .connect_with(
@@ -120,7 +133,7 @@ impl Source {
                         .immutable(!file.with_extension("db-wal").exists()),
                 )
                 .await?;
-            if !active {
+            if !installed {
                 let mut disabled =
                     sqlx::query_scalar::<_, String>("SELECT ItemId FROM DisabledItems").fetch(&db);
                 while let Some(item) = disabled.try_next().await? {
@@ -134,6 +147,9 @@ impl Source {
                             .await?;
                     if let Some(path) = path {
                         let paths = config["PathExclusions"].as_array_mut().unwrap();
+                        if paths.iter().any(|value| value == &path) {
+                            continue;
+                        }
                         ensure!(paths.len() < 256, "Too many Intro Skipper path exclusions.");
                         paths.push(json!(path));
                     }
@@ -155,7 +171,7 @@ impl Source {
                 copied += result.rows_affected() as usize;
             }
         }
-        if !active {
+        if !installed {
             let config = intro::update(config)
                 .map_err(|_| anyhow::anyhow!("Invalid Intro Skipper settings"))?;
             sqlx::query("INSERT INTO settings VALUES (?,?),(?,?)")
