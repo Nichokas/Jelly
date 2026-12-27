@@ -213,6 +213,12 @@ pub(crate) struct TagOptions {
     whitelist: Vec<String>,
 }
 
+impl Default for TagOptions {
+    fn default() -> Self {
+        Self::new(&Map::new())
+    }
+}
+
 impl TagOptions {
     fn new(fields: &Map<String, Value>) -> Self {
         let strings = |key: &str| -> Vec<String> {
@@ -249,7 +255,7 @@ impl TagOptions {
     }
 
     pub fn split<'a>(&self, text: &'a str) -> Vec<&'a str> {
-        if !self.delimiters.iter().any(|d| text.contains(d)) {
+        if self.whitelist.is_empty() && !self.delimiters.iter().any(|d| text.contains(d)) {
             return if text.is_empty() {
                 Vec::new()
             } else {
@@ -260,7 +266,11 @@ impl TagOptions {
         while let Some(next) = text[at..].chars().next() {
             let rest = &text[at..];
             if let Some(length) = self.whitelisted(rest) {
+                // As in Jellyfin, such a name stands alone even without a delimiter around it.
+                parts.push(&text[start..at]);
+                parts.push(&rest[..length]);
                 at += length;
+                start = at;
             } else if let Some(delimiter) = self.delimiters.iter().find(|d| rest.starts_with(*d)) {
                 parts.push(&text[start..at]);
                 at += delimiter.len();

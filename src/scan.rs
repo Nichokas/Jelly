@@ -1344,6 +1344,7 @@ async fn scan_holding(
             continue;
         }
         let empty = MusicTags::default();
+        let plain = crate::environment::TagOptions::default();
         let mut music = QueryBuilder::new(
             "INSERT INTO scanned_music(
             item_id,title,artist,album_artist,album,genre,track,disc,year,
@@ -1367,7 +1368,8 @@ async fn scan_holding(
                 .map(|value| options.split(value))
                 .unwrap_or_else(|| artists.clone());
             let genres = options.split(tags.genre.as_deref().unwrap_or_default());
-            let composers = options.split(tags.composer.as_deref().unwrap_or_default());
+            // Jellyfin applies the custom delimiters of a library to all roles but this one.
+            let composers = plain.split(tags.composer.as_deref().unwrap_or_default());
             let mut extra = Vec::new();
             for (role, values) in [
                 ("Artist", &artists),

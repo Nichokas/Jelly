@@ -445,7 +445,7 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
         "album_artist=Zoe / Ann",
         "album=Together",
         "genre=Rock::Pop",
-        "composer=June",
+        "composer=June / May",
     ] {
         command.args(["-metadata", tag]);
     }
@@ -463,15 +463,15 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     client.refresh();
     let duet = song();
     assert_eq!(duet["AlbumId"], album);
-    assert_eq!(duet["Artists"], json!(["Zoe", "The ac/dc", "Ä/Ö", "Ann"]));
+    assert_eq!(duet["Artists"], json!(["Zoe", "The", "ac/dc", "Ä/Ö", "Ann"]));
     assert_eq!(duet["AlbumArtists"].col("Name"), ["Zoe", "Ann"]);
     assert_eq!(duet["Genres"], json!(["Rock", "Pop"]));
-    assert_eq!(duet["People"].sole("Type", "Composer")["Name"], "June");
+    assert_eq!(duet["People"].sole("Type", "Composer")["Name"], "June / May");
     let album = client.get(format!("/Items/{}", duet["AlbumId"].str()));
     assert_eq!(album["AlbumArtists"], duet["AlbumArtists"]);
     assert_eq!(album["ArtistItems"], duet["ArtistItems"]);
     let listing = client.get(format!("/Items?ids={id}&fields=People"));
-    assert_eq!(listing["Items"].only()["People"].sole("Type", "Composer")["Name"], "June");
+    assert_eq!(listing["Items"].only()["People"].sole("Type", "Composer")["Name"], "June / May");
     for (field, route, filter) in [
         ("ArtistItems", "Artists", "artistIds"),
         ("AlbumArtists", "Artists/AlbumArtists", "albumArtistIds"),

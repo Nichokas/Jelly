@@ -420,10 +420,7 @@ fn names(values: &str, delimiter: char) -> Vec<String> {
 }
 
 fn push_in(sql: &mut Sql, column: &str, values: &[String]) {
-    // `guids` already gives lowercase ids, and an index only helps without the collation.
-    let ids = column.ends_with("id");
-    sql.push(column)
-        .push(if ids { " IN (" } else { " COLLATE NOCASE IN (" });
+    sql.push(column).push(" IN (");
     let mut params = sql.separated(",");
     for value in values {
         params.push_bind(value.clone());
@@ -444,10 +441,11 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         );
     let contributors = guids(&q.contributing_artist_ids);
     let excluded = guids(&q.exclude_artist_ids);
+    // Names match in any case. `guids` gives lowercase ids, which can then use an index.
     let artist_filters = [
         (
             "role IN ('Artist','AlbumArtist')",
-            "name",
+            "name COLLATE NOCASE",
             names(&q.artists, '|'),
         ),
         (
@@ -457,11 +455,11 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         ),
         ("role='Artist'", "id", contributors.clone()),
         ("role='AlbumArtist'", "id", guids(&q.album_artist_ids)),
-        ("", "m.album", names(&q.albums, '|')),
+        ("", "m.album COLLATE NOCASE", names(&q.albums, '|')),
         ("", "m.album_id", guids(&q.album_ids)),
     ];
     let shared_filters = [
-        ("role='Genre'", "name", names(&q.genres, '|')),
+        ("role='Genre'", "name COLLATE NOCASE", names(&q.genres, '|')),
         ("role='Genre'", "id", guids(&q.genre_ids)),
     ];
     let years: Vec<i64> = q

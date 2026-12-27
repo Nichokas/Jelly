@@ -1,6 +1,7 @@
 mod folders;
 pub(crate) use folders::{
-    MusicOptions, detail, include_members, music_options, push_tracks, storage_libraries, views,
+    MusicOptions, TagOptions, detail, include_members, music_options, push_tracks,
+    storage_libraries, views,
 };
 
 use crate::{ApiError, ApiResult, App, diagnostics::Admin};
