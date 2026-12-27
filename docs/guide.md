@@ -509,6 +509,8 @@ Administrators and accounts with `EnableCollectionManagement` can create collect
 
 Jellyfin Web shows Collections and Playlists when at least one group of that type is visible to the current account. Removing a member or deleting a group leaves the original files in place. The item deletion endpoint only deletes groups.
 
+To group movies automatically, enable **Automatically add to collection** in a movie library. After each scan, movies that share a `<set>` name in their NFO files or a TMDb collection join the collection of that name. Like Jellyfin, Jelly creates a missing collection only when at least two movies belong to it. It never removes members, and a deleted collection comes back with the next scan while the option is on.
+
 ## Add subtitles
 
 Place UTF-8 SRT, WebVTT, ASS or SSA files next to a movie or episode. Use the same filename stem, optionally followed by a language code and flags. For example, `A film.spa.forced.srt` and `A film.eng.vtt` belong to `A film.mp4`. Refresh the library after adding, removing, or renaming files.

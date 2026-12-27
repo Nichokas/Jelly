@@ -258,6 +258,46 @@ pub fn run(directory: &Path) {
     server.stop();
 
     grouping(&mkdir(directory.join("grouping")));
+    movie_sets(&mkdir(directory.join("sets")));
+}
+
+fn movie_sets(directory: &Path) {
+    let media = directory.join("media");
+    let (movie, _) = fixture(&media);
+    let folder = media.join("Classics");
+    for (title, set) in [
+        ("Alien", " Alien Saga "),
+        ("Aliens", "<name>Alien Saga</name><overview>Two films</overview>"),
+        ("Heat", "Crime"),
+        ("Alone", "Single"),
+        ("Solo", " "),
+    ] {
+        let file = link(&movie, folder.join(format!("{title}.mp4")));
+        write(file.with_extension("nfo"), format!("<movie><title>{title}</title><set>{set}</set></movie>"));
+    }
+    write(movie.with_extension("nfo"), "<movie><set>Outside</set></movie>");
+    let password = secret();
+    let server = Launch::new(directory, &password).admin().start();
+    let admin = server.login("viewer", &password);
+    assert!(ids(&admin, CATALOG).is_empty());
+    let track = ids(&admin, "/Items?includeItemTypes=Audio");
+    let manual = admin.call("POST", format!("/Collections?name=Crime&ids={}", track[0]), 200).json();
+    let paths = query([("paths", folder.to_str().unwrap())]);
+    let add = format!("/Library/VirtualFolders?name=Classics&collectionType=movies&{paths}");
+    admin.post(add, json!({"LibraryOptions": {"AutomaticallyAddToCollection": true}}), 204);
+    admin.refresh();
+    let sets = admin.get(CATALOG);
+    let saga = sets["Items"].sole("Name", "Alien Saga")["Id"].str();
+    assert_eq!(sets.items().len(), 2);
+    let check_members = || {
+        let members = |id: &str| admin.get(format!("/Items?parentId={id}&sortBy=Name"))["Items"].col("Name");
+        assert_eq!(members(saga), ["Alien", "Aliens"]);
+        assert_eq!(members(manual["Id"].str()), ["Heat", "Track"]);
+    };
+    check_members();
+    admin.refresh();
+    assert_eq!(admin.get(CATALOG)["Items"].col("Id"), sets["Items"].col("Id"));
+    check_members();
 }
 
 /// Saved settings show collections in place of the movies and shows they hold. Every expected list

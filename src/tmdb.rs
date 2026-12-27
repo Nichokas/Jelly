@@ -168,6 +168,12 @@ pub(crate) async fn identify(
         return Err(UPSTREAM);
     }
     let mut details = lookup::details(&data)?;
+    if item.kind == "Movie"
+        && let Some(name) = data["belongs_to_collection"]["name"].as_str()
+        && !name.is_empty()
+    {
+        details["SetName"] = json!(name);
+    }
     let current = item.data()?;
     metadata::keep_locked(&current, &mut details);
     if !replace {
@@ -304,6 +310,10 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
         .fetch_all(&app.db)
         .await?;
         if batch.is_empty() {
+            // These matches arrive after the scan has added the sets it knew.
+            let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+            crate::catalog::add_movie_sets(&mut tx).await?;
+            tx.commit().await?;
             return television::fill_gaps(app).await;
         }
         for (row, id, kind, name, year, details) in batch {

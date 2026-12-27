@@ -11,6 +11,7 @@ const REMOTE: &str = "/Items/RemoteSearch";
 
 fn film() -> Json {
     json!({"id": 123, "title": "El jardín", "release_date": "2024-04-13", "overview": "Plot",
+        "belongs_to_collection": {"id": 37, "name": "Garden Collection"},
         "poster_path": "/film.png", "original_title": "Garden", "vote_average": 7.1,
         "genres": [{"name": "Mystery"}], "production_companies": [{"name": "Example"}],
         "external_ids": {"imdb_id": "tt12345"}, "credits": {"cast": [{"name": "Alex", "character": "Sam"}]}})
@@ -272,6 +273,12 @@ pub fn run(directory: &Path) {
     let episode_image = format!("{episode_path}/Images/Primary");
     assert_eq!(client.fetch(&episode_image).body, first_still);
     assert_eq!(get("/Items?searchTerm=amanecer&includeItemTypes=Episode")["Items"][0]["Id"], episode);
+    let movies = client.get("/Library/VirtualFolders").sole("CollectionType", "movies")["ItemId"].clone();
+    client.post(
+        "/Library/VirtualFolders/LibraryOptions",
+        json!({"Id": movies, "LibraryOptions": {"AutomaticallyAddToCollection": true}}),
+        204,
+    );
     server.stop();
 
     for name in ["S01E02 - Second", "S01E03 - Third"] {
@@ -292,6 +299,14 @@ pub fn run(directory: &Path) {
         let done = matches.items().len() == 2 && asked && episodes.iter().any(|name| *name == "Noche");
         done.then_some((matches, episodes))
     });
+    let sets = client.get("/Items?includeItemTypes=BoxSet");
+    let set = sets["Items"].only();
+    assert_eq!(set["Name"], "Garden Collection");
+    let members = client.get(format!("/Items?parentId={}", set["Id"].str()));
+    assert_eq!(members.items().len(), 2);
+    for row in matches.items() {
+        members["Items"].sole("Id", &row["Id"]);
+    }
     let names: BTreeSet<_> = episodes.iter().map(Json::str).collect();
     assert_eq!(names, BTreeSet::from(["Amanecer", "Noche", "Local episode"]));
     for request in gateway.log() {

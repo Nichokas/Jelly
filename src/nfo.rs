@@ -336,7 +336,17 @@ impl Item {
                     .or_else(|| value.starts_with("tt").then_some(value.as_str()));
                 self.provider("Imdb", imdb);
             }
-            ("set", "Movie") => self.provider("TmdbCollection", node.attribute("tmdbcolid")),
+            ("set", "Movie") => {
+                self.provider("TmdbCollection", node.attribute("tmdbcolid"));
+                let name = elements(node)
+                    .find(|child| child.has_tag_name("name"))
+                    .unwrap_or(node);
+                if let Ok(name) = text(name)
+                    && !name.is_empty()
+                {
+                    self.set("SetName", name);
+                }
+            }
             ("artist" | "album", "Movie") => {
                 raw(node)?;
             }

@@ -117,6 +117,54 @@ async fn insert(
     Ok(())
 }
 
+/// Like Jellyfin, a set needs two movies to become a collection, but one is enough to join an
+/// existing collection of that name. Manual collections can share a name, so the first one is used.
+pub(crate) async fn add_movie_sets(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    let (all, paths): (bool, String) = sqlx::query_as(
+        "SELECT (SELECT value->>'AutomaticallyAddToCollection' FROM settings
+                 WHERE key='library_options:' || ?) IS 1, json_group_array(p.value)
+         FROM virtual_folders f JOIN json_each(f.paths) p
+         WHERE f.kind IN ('movies','unknown') AND f.options->>'Enabled'=1
+           AND f.options->>'AutomaticallyAddToCollection'=1",
+    )
+    .bind(crate::library::MOVIES)
+    .fetch_one(&mut *db)
+    .await?;
+    if !all && paths == "[]" {
+        return Ok(());
+    }
+
+    for insert in [
+        "INSERT INTO collections(id,name)
+         SELECT lower(hex(randomblob(16))),name FROM movies
+         WHERE NOT EXISTS (SELECT 1 FROM collections c WHERE c.name=movies.name)
+         GROUP BY name HAVING count(*)>1",
+        "INSERT OR IGNORE INTO collection_items(collection_id,entry_id)
+         SELECT (SELECT id FROM collections c WHERE c.name=movies.name ORDER BY rowid LIMIT 1) AS collection,owner
+         FROM movies WHERE collection IS NOT NULL",
+    ] {
+        let mut sql = sqlx::QueryBuilder::new(
+            "WITH movies AS (
+             SELECT m.owner,m.details->>'SetName' AS name
+             FROM metadata m JOIN entries e ON e.id=m.owner
+             WHERE e.kind='Movie' AND m.details->>'SetName' IS NOT NULL
+               AND e.id NOT IN (SELECT child FROM extras)
+               AND e.id NOT IN (SELECT alternate FROM video_versions)",
+        );
+        if !all {
+            sql.push(" AND EXISTS (SELECT 1 FROM items i JOIN json_each(")
+                .push_bind(&paths)
+                .push(") p WHERE i.id=m.owner AND instr(i.path,p.value || '/')=1)");
+        }
+        sql.push(") ")
+            .push(insert)
+            .build()
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
 async fn create(
     State(app): State<App>,
     Extension(user): Extension<User>,
