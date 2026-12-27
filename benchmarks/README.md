@@ -4,34 +4,46 @@ For recent HTTP measurements at 1, 4, and 8 concurrent clients, see the [latency
 
 For a slow hard disk with 256 MB of memory, see [Jelly on a small server](lowspec.md).
 
-## Rerun on 2026-12-24 on the current build
+## Results on 2026-12-27
 
-The [benchmark script](../tests/src/tools/benchmark.rs) ran again on December 24, 2026 against `Jellyfin.Server 12.4.0.0` on clean current sources. The tested binary had SHA-256 `d608f3f6a0f3b52a4d0296658af1ff9254980ca96004a5826e26dc694c3f90bb`. It used the same host, 44-movie library, and cgroup caps described below. Small sets 1 GB RAM and 25% CPU, and big sets 8 GiB RAM and 400% CPU. See the [generated summary](2026-12-24/summary.md), [summary JSON](2026-12-24/summary.json), and [raw samples](2026-12-24/samples.jsonl).
+The [benchmark script](../tests/src/tools/benchmark.rs) measured commit [d43b2bd](https://github.com/Nichokas/Jelly/commit/d43b2bd264ed5356c18f24536820013148fae9b1) against `Jellyfin.Server 12.4.0.0` on December 27, 2026. The sources were clean, and the Jelly binary had SHA-256 `24328862f44d09caaccd432494e569a41d538389601b46efa76583e7c7c1dc98`. The run used the 44-movie library and the cgroup caps described below. Small has 1 GB of RAM and 25% CPU. Big has 8 GiB of RAM and 400% CPU. See the [generated summary](2026-12-27/summary.md), [summary JSON](2026-12-27/summary.json), and [raw samples](2026-12-27/samples.jsonl).
 
-Each cell is the median from [summary.json](2026-12-24/summary.json).
+Each cell is the median from [summary.json](2026-12-27/summary.json).
 
 | Metric | Small Jelly | Small Jellyfin | Big Jelly | Big Jellyfin |
 | --- | ---: | ---: | ---: | ---: |
-| Restart to `/health` (n=5), s | 0.098 | 15.89 | 0.076 | 4.60 |
-| Fresh start with 44-movie scan (n=1), s | 9.33 | 46.5 | 0.520 | 11.0 |
-| Unchanged rescan (n=5), ms | 2.26 | 498 | 2.35 | 127 |
-| Idle anonymous memory (n=1), MiB | 27.7 | 182.0 | 28.3 | 155.9 |
-| Warm API sequence CPU time (n=1), s | 0.135 | 1.93 | 0.190 | 2.46 |
-| Warm item detail (n=7), ms | 0.59 | 10.4 | 0.80 | 11.0 |
-| Warm search (n=7), ms | 0.70 | 88.9 | 0.85 | 12.0 |
-| Warm `PlaybackInfo` (n=7), ms | 0.50 | 9.25 | 0.61 | 9.82 |
-| Direct-play TTFF warm (n=7, local 32.2 and 33.5), ms | 32.6 | 39.2 | 34.2 | 40.2 |
-| Direct-play TTFF cold (n=5), ms | 38.3 | 193 | 41.5 | 103 |
-| First byte direct play warm (n=7), ms | 0.93 | 6.76 | 0.94 | 6.62 |
-| First byte direct play cold (n=5), ms | 1.45 | 153 | 1.56 | 56.2 |
-| 8-stream aggregate throughput (n=5), MB/s | 513 | 421 | 2,913 | 2,801 |
-| Server CPU per GB, 8 streams (n=5), s/GB | 0.49 | 0.61 | 0.56 | 0.75 |
+| Restart to `/health` (n=5), s | 0.102 | 14.33 | 0.072 | 4.62 |
+| Fresh start with 44-movie scan (n=1), s | 7.49 | 53.2 | 0.531 | 10.4 |
+| Unchanged rescan (n=5), ms | 3.56 | 580 | 2.83 | 126 |
+| Idle anonymous memory (n=1), MiB | 10.4 | 181.0 | 10.2 | 156.3 |
+| Warm API sequence CPU time (n=1), s | 0.259 | 2.80 | 0.219 | 2.34 |
+| Warm item detail (n=7), ms | 1.09 | 86.5 | 0.82 | 9.02 |
+| Warm search (n=7), ms | 1.08 | 92.9 | 0.86 | 11.4 |
+| Warm `PlaybackInfo` (n=7), ms | 0.70 | 85.7 | 0.58 | 8.55 |
+| Direct-play TTFF warm (n=7, local 37.2 and 32.2), ms | 38.2 | 58.0 | 33.8 | 39.7 |
+| Direct-play TTFF cold (n=5), ms | 36.3 | 177 | 38.5 | 87.4 |
+| First byte direct play warm (n=7), ms | 0.97 | 11.8 | 0.85 | 5.99 |
+| First byte direct play cold (n=5), ms | 1.24 | 143 | 1.25 | 51.8 |
+| 8-stream aggregate throughput (n=5), MB/s | 494 | 321 | 8,343 | 6,748 |
+| Server CPU per GB, 8 streams (n=5), s/GB | 0.53 | 0.80 | 0.52 | 0.63 |
 
-This run recorded 1,884 samples with 0 errors. The release build now uses thin LTO and one codegen unit ([Cargo.toml](../Cargo.toml)).
+This run recorded 1,860 samples with 0 errors. Values near the CPU quota limit vary between runs. On small, Jellyfin's warm item detail ranged between 11 and 100 ms.
 
-Warm catalog and playback API calls on Jelly are slower than on early build `ea115f2` because endpoints now enforce full catalog, policy, and DTO rules. Warm item detail on the big profile rose from 0.35 ms on `ea115f2` to 0.80 ms now, and full warm API CPU time rose from 0.126 s to 0.190 s on big.
+### Changes since 2026-12-24
 
-On the small profile, some Jellyfin values moved from the previous run: warm item detail changed from 90.7 to 10.4 ms, and one-stream throughput changed from 87 to 346 MB/s. Values near the CPU quota limit vary between runs.
+The [previous results](2026-12-24/summary.md) are for commit [1b27479](https://github.com/Nichokas/Jelly/commit/1b27479621d36edac3e0d470e53efa47114303c3). The benchmark was a Python script then, so do not compare its client-side times and throughput with the table above.
+
+To compare the two versions, the current benchmark ran both binaries on small, three times each in alternating order. Cells are the median and range of the three runs.
+
+| Metric | 1b27479 | d43b2bd |
+| --- | ---: | ---: |
+| Idle anonymous memory, MiB | 27.6 (26.9 to 46.7) | 10.6 (9.9 to 10.7) |
+| Warm API sequence CPU time, s | 0.164 (0.164 to 0.173) | 0.241 (0.227 to 0.294) |
+| Warm item detail, ms | 0.70 (0.63 to 0.74) | 0.95 (0.93 to 1.10) |
+| Unchanged rescan, ms | 2.14 (2.13 to 2.26) | 3.22 (2.87 to 3.26) |
+| Warm search, ms | 0.93 (0.75 to 0.96) | 0.98 (0.85 to 0.99) |
+
+Most of the memory and CPU change has one cause. Jelly now returns large freed blocks to the system at once, including the 19 MiB that Argon2 needs to check a password. Every login then takes that memory again, which costs about 4,870 page faults. In a separate test of 40 logins per run, a login took 19.5 ms of CPU instead of 12.2 ms. The API sequence has seven logins, so they account for about 50 of the 77 ms.
 
 ## Historical benchmark on early build ea115f2
 
