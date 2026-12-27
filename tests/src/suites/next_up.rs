@@ -222,6 +222,17 @@ fn verify(answers: &Answers) {
     assert_eq!(answers["compact"], true, "enableUserData=false must drop UserData");
 }
 
+/// As many requests at once as the server ever has database connections. If one needs a second connection
+/// while it keeps its first, they all wait for each other, and the whole server with them.
+fn crowd(client: &Client) {
+    let statuses: Vec<u16> = std::thread::scope(|scope| {
+        let request = || (0..5).map(|_| client.request("GET", "/Shows/NextUp").send().unwrap().status).max().unwrap();
+        let requests: Vec<_> = (0..32).map(|_| scope.spawn(request)).collect();
+        requests.into_iter().map(|request| request.join().unwrap()).collect()
+    });
+    assert_eq!(statuses, [200; 32]);
+}
+
 /// Replays the scenario on Jelly. `strict` also checks the answers.
 fn replay(directory: &Path, strict: bool) -> Answers {
     library(&directory.join("media"));
@@ -263,6 +274,7 @@ fn replay(directory: &Path, strict: bool) -> Answers {
     assert!(!send("DELETE", "").has("LastPlayedDate"));
     assert!(send("POST", "")["LastPlayedDate"].truthy());
     let mine = client.get("/Shows/NextUp")["Items"].col("Id");
+    crowd(&client);
     server.stop();
 
     let server = Launch::new(directory, &password).user("other").start();

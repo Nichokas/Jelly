@@ -178,7 +178,9 @@ pub(super) async fn apply(
     Json(selection): Json<Value>,
 ) -> ApiResult<StatusCode> {
     let replace = options.replace.unwrap_or(true);
-    let item = match Target::load(&mut *app.db.acquire().await?, &id).await? {
+    // Not inside the `match`, which would keep the connection until the providers have answered.
+    let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+    let item = match target {
         Target::Entity(entity) if entity.kind == "Person" => {
             people::apply(&app, &entity, &selection, replace).await?;
             return Ok(StatusCode::NO_CONTENT);
