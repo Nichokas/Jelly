@@ -1501,6 +1501,7 @@ async fn scan_holding(
     )
     .execute(&mut *tx)
     .await?;
+    // Replacing the rows above removed the old tags of these tracks through ON DELETE CASCADE.
     sqlx::query("INSERT INTO additional_music_tags
         SELECT item_id,value->>0,value->>1,value->>2,value->>3 FROM scanned_music JOIN json_each(scanned_music.tags)")
         .execute(&mut *tx).await?;
