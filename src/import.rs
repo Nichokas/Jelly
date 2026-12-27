@@ -11,6 +11,7 @@ use crate::{
     library::{MOVIES, MUSIC, TV},
     metadata,
     providers::{self, remote::Picture},
+    stream::open_media_file,
     subtitles,
 };
 use anyhow::{Context, Result, ensure};
@@ -24,7 +25,9 @@ use sqlx::{
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::{Path, PathBuf},
+    fs::File,
+    io::Read,
+    path::{Component, Path, PathBuf},
 };
 use uuid::Uuid;
 
@@ -194,8 +197,12 @@ const HOME_SECTIONS: [&str; 10] = [
     "resumebook",
 ];
 
+/// The most bytes read from one picture or subtitle. Real ones are far smaller.
+const MAX_BYTES: u64 = 32 * 1024 * 1024;
+
 impl Source {
     pub async fn open(data: PathBuf, config: PathBuf) -> Result<Self> {
+        let (data, config) = (std::path::absolute(data)?, std::path::absolute(config)?);
         let file = data.join("data/jellyfin.db");
         ensure!(
             file.is_file(),
@@ -632,9 +639,9 @@ impl Source {
         let Some(path) = path.map(|path| self.expand(&path)) else {
             return Ok(());
         };
-        let saved = match std::fs::read(&path) {
-            Ok(bytes) => artwork::import_portrait(tx, images, to, bytes).await?,
-            Err(_) => false,
+        let saved = match File::open(&path).ok().and_then(bounded) {
+            Some(bytes) => artwork::import_portrait(tx, images, to, bytes).await?,
+            None => false,
         };
         if saved {
             self.report.add("profile pictures", 1);
@@ -652,6 +659,23 @@ impl Source {
             }
         }
         PathBuf::from(path)
+    }
+
+    /// Reads a file that Jellyfin's database names. Jellyfin copies picture paths from NFO files
+    /// unchecked, so whoever made a media file can name any file of the host.
+    fn read(&self, app: &App, path: &Path) -> Option<Vec<u8>> {
+        if let Ok(relative) = path.strip_prefix(&*app.root) {
+            return bounded(open_media_file(&app.media_dir, relative.to_str()?).ok()?.0);
+        }
+        // Jellyfin may know its folder by another name than the one this command was given.
+        let own = [&self.data, &self.config].into_iter().any(|folder| {
+            [Some(folder.clone()), folder.canonicalize().ok()]
+                .into_iter()
+                .flatten()
+                .filter_map(|folder| path.strip_prefix(folder).ok())
+                .any(|rest| !rest.components().any(|part| part == Component::ParentDir))
+        });
+        bounded(own.then(|| File::open(path).ok()).flatten()?)
     }
 
     fn xml(&self, name: &str) -> Option<String> {
@@ -934,7 +958,7 @@ impl Source {
             if image.path.starts_with(&*app.root) || known.iter().any(|kind| kind == image.kind) {
                 continue;
             }
-            match image.read(app).await? {
+            match image.read(self, app).await? {
                 Some(picture) => {
                     picture
                         .save(&mut *app.db.acquire().await?, &app.images, id)
@@ -1049,8 +1073,11 @@ impl Source {
                     continue;
                 }
             };
-            let saved = match std::fs::read_to_string(&path) {
-                Ok(text) => {
+            let text = self
+                .read(app, &path)
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            let saved = match text {
+                Some(text) => {
                     subtitles::import(
                         app,
                         owner,
@@ -1061,7 +1088,7 @@ impl Source {
                     )
                     .await?
                 }
-                Err(_) => None,
+                None => None,
             };
             match saved {
                 Some(true) => self.report.add("downloaded subtitles", 1),
@@ -1295,11 +1322,14 @@ impl Source {
             }
             let images = self.images(&item).await?;
             for image in images {
-                if let Some(picture) = image.read(app).await? {
-                    picture
-                        .save_entity(&mut *app.db.acquire().await?, &app.images, &id)
-                        .await?;
-                    self.report.add("people and studio images", 1);
+                match image.read(self, app).await? {
+                    Some(picture) => {
+                        picture
+                            .save_entity(&mut *app.db.acquire().await?, &app.images, &id)
+                            .await?;
+                        self.report.add("people and studio images", 1);
+                    }
+                    None => self.report.add("skipped images", 1),
                 }
             }
             providers::merge_entity(&mut *app.db.acquire().await?, &id, &update, &[]).await?;
@@ -1317,9 +1347,9 @@ struct Image {
 
 impl Image {
     /// `None` when Jelly cannot use the file.
-    async fn read(self, app: &App) -> Result<Option<Picture>> {
-        let Some(picture) = std::fs::read(&self.path)
-            .ok()
+    async fn read(self, source: &Source, app: &App) -> Result<Option<Picture>> {
+        let Some(picture) = source
+            .read(app, &self.path)
             .and_then(|bytes| Picture::new(self.kind, bytes).ok())
         else {
             return Ok(None);
@@ -1330,6 +1360,15 @@ impl Image {
         }
         Ok(Some(picture))
     }
+}
+
+fn bounded(file: File) -> Option<Vec<u8>> {
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
 }
 
 fn series_id(path: &Path) -> Uuid {
