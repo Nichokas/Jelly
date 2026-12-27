@@ -31,6 +31,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod activity;
 mod groups;
 
 pub struct Source {
@@ -716,6 +717,7 @@ impl Source {
         self.subtitles(app, &titles).await?;
         self.groups(app, &titles).await?;
         self.history(app, &titles).await?;
+        self.activity(app, &titles).await?;
         self.people(app).await?;
         let unknown: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM items WHERE id NOT IN (SELECT value FROM json_each(?))",

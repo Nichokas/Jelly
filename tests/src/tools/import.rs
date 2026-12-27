@@ -460,6 +460,9 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let state = provision(address, &media, root);
     let guest = Device::new(address, "import");
     let owner = guest.with(&state.owner);
+    let movie = &ids(&owner)["Alpha Prime"];
+    assert_eq!(owner.send("GET", &format!("/Items/{movie}/Download"), "", None).status, 200);
+    let downloads = "/System/ActivityLog/Entries?type=UserDownloadingContent";
     let database_times = || {
         let files = walkdir::WalkDir::new(&data).into_iter().flatten();
         let files = files
@@ -521,6 +524,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     owner.call("DELETE", &format!("/UserPlayedItems/{}", ids["Show - S01E01"]));
     let phone =
         Device::new(address, "owner-phone").login("owner", &state.password).json()["AccessToken"].str().to_string();
+    let download = owner.get(downloads)["Items"].only().clone();
     let theirs = snapshot(address, &state);
     server.stop();
     let stopped = database_times();
@@ -564,6 +568,15 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         assert_eq!(new_device.login(name, password).status, status, "{name}");
     }
     let alpha = Json::Arr(titles(&owner)).find("Name", "Alpha Prime")["Id"].str().to_string();
+    let events = owner.get(downloads);
+    let event = events["Items"].only();
+    let details = ["Name", "Type", "UserId", "Severity", "Overview", "ShortOverview"];
+    assert_eq!(fields(event, &details), fields(&download, &details));
+    assert_eq!(event["ItemId"], alpha);
+    assert!(
+        first.contains("activity log entries:") && second.contains("activity log entries skipped:"),
+        "{first} {second}"
+    );
     // Artwork loads without a token, as native clients request it.
     assert_eq!(guest.send("GET", &format!("/Items/{alpha}/Images/Primary"), "", None).body, state.poster);
     assert_eq!(guest.send("GET", &format!("/UserImage?userId={}", state.admin), "", None).body, state.avatar);
