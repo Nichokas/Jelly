@@ -10,7 +10,7 @@ pub fn run(directory: &Path) {
     let media = directory.join("media");
     let book = mkdir(media.join("Books")).join("Reading.epub");
     let beach = mkdir(media.join("Photos/Trip")).join("Beach.png");
-    epub(&book, "Reading");
+    epub(&book, "The Voyage");
     let image_bytes = picture(&beach, "blue", "96x64");
     write(media.join("Outside.png"), &image_bytes);
     let password = secret();
@@ -50,7 +50,16 @@ pub fn run(directory: &Path) {
     for (item, kind, path, media_type) in
         [(&volume, "Book", &book, "application/epub+zip"), (&photo, "Photo", &beach, "image/png")]
     {
-        assert!(item["Type"] == kind && item["Name"] == stem(path));
+        assert_eq!(item["Type"], kind);
+        if kind == "Book" {
+            assert_eq!(item["Name"], "The Voyage");
+            let detail = get(&format!("/Items/{}", item["Id"].str()));
+            assert_eq!(detail["Overview"], "A day at sea.");
+            assert_eq!(detail["People"].only()["Name"], "Ann Author");
+            assert_eq!(detail["People"].only()["Type"], "Author");
+        } else {
+            assert_eq!(item["Name"], stem(path));
+        }
         let only = get(&format!("/Items?recursive=true&includeItemTypes={kind}"));
         assert_eq!(only["Items"].only()["Id"], item["Id"]);
         let detail = format!("/Items/{}", item["Id"].str());
@@ -87,6 +96,15 @@ pub fn run(directory: &Path) {
     let server = launch.start();
     let client = server.login("viewer", &password);
     assert_eq!(client.get(&image)["Name"], "Beach");
+    client.refresh();
+    let cached = client.get(format!("/Items/{}", volume["Id"].str()));
+    assert_eq!(cached["Name"], "The Voyage");
+    assert_eq!(cached["Overview"], "A day at sea.");
+    zip::ZipWriter::new(std::fs::File::create(&book).unwrap()).finish().unwrap();
+    client.refresh();
+    let fallback = client.get(format!("/Items/{}", volume["Id"].str()));
+    assert_eq!(fallback["Name"], "Reading");
+    assert!(!fallback.get("Overview").is_some_and(Json::truthy) && fallback["People"].arr().is_empty());
     remove(book);
     remove(beach);
     client.refresh();
