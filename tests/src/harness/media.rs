@@ -227,7 +227,7 @@ pub fn epub(path: impl AsRef<Path>, title: &str) {
     let package = format!(
         r#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{title}</dc:title><dc:creator>Ann Author</dc:creator>
-<dc:identifier id="id">e2e-book</dc:identifier><dc:language>en</dc:language></metadata>
+<dc:description>A day at sea.</dc:description><dc:identifier id="id">e2e-book</dc:identifier><dc:language>en</dc:language></metadata>
 <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
 <spine><itemref idref="c1"/></spine></package>"#
     );

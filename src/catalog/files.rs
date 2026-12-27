@@ -10,6 +10,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod epub;
+
 /// What a scan saw of one file.
 struct Seen {
     size: i64,
@@ -228,11 +230,13 @@ impl Index {
         {
             return Ok(());
         }
+        let mut rows = self.rows();
+        epub::scan(app, &mut rows).await?;
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query("DELETE FROM library_files")
             .execute(&mut *tx)
             .await?;
-        for row in self.rows().into_values() {
+        for row in rows.into_values() {
             sqlx::query(
                 "INSERT INTO library_files(id,library,root,parent,kind,name,search_name,sort_name,path,cover,size,tag,modified)
                 SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13 WHERE EXISTS (SELECT 1 FROM virtual_folders WHERE id=?2)",
@@ -253,6 +257,8 @@ impl Index {
             .execute(&mut *tx)
             .await?;
         }
+        sqlx::query("DELETE FROM epub_metadata WHERE tag NOT IN (SELECT tag FROM library_files WHERE kind='Book')")
+            .execute(&mut *tx).await?;
         tx.commit().await
     }
 }
@@ -379,8 +385,16 @@ pub(super) async fn attach(
         return Ok(());
     }
     let ids = json!(ids).to_string();
-    let files: Vec<File> = sqlx::query_as(
-        "SELECT * FROM active_library_files WHERE id IN (SELECT value FROM json_each(?))",
+    #[derive(sqlx::FromRow)]
+    struct Details {
+        #[sqlx(flatten)]
+        file: File,
+        author: Option<String>,
+        overview: Option<String>,
+    }
+    let files: Vec<Details> = sqlx::query_as(
+        "SELECT f.*,e.author,e.overview FROM active_library_files f
+         LEFT JOIN epub_metadata e USING(tag) WHERE id IN (SELECT value FROM json_each(?))",
     )
     .bind(&ids)
     .fetch_all(&mut *db)
@@ -401,14 +415,28 @@ pub(super) async fn attach(
         .into_iter()
         .map(|(id, name, children)| (id, (name, children)))
         .collect();
-    let files: HashMap<_, _> = files.iter().map(|file| (file.id.as_str(), file)).collect();
+    let files: HashMap<_, _> = files
+        .iter()
+        .map(|details| (details.file.id.as_str(), details))
+        .collect();
     for item in items {
-        let Some(file) = item["Id"].as_str().and_then(|id| files.get(id)) else {
+        let Some(Details {
+            file,
+            author,
+            overview,
+        }) = item["Id"].as_str().and_then(|id| files.get(id))
+        else {
             continue;
         };
         let state = item["UserData"].take();
         *item = file.dto(app, user);
         item["UserData"] = state;
+        if let Some(author) = author {
+            item["People"] = json!([{"Name": author, "Type": "Author"}]);
+        }
+        if let Some(overview) = overview {
+            item["Overview"] = json!(overview);
+        }
         if let Some((_, children)) = albums.get(&file.id) {
             item["ChildCount"] = json!(children);
         } else if file.kind == "Photo"

@@ -286,9 +286,9 @@ If Jelly stops during a recording, it marks that timer and recording `Error` at 
 
 ## Browse books and photos
 
-In Dashboard → Libraries, create a Books library (`books`) or a Home Videos and Photos library (`homevideos`) and scan the library. Choose a directory under the media root. Jelly indexes EPUB, PDF, MOBI, CBZ and CBR files by filename in a flat book list. Home Videos and Photos libraries keep the directory hierarchy. A directory with images becomes a photo album, any other becomes a folder, and videos and JPEG, PNG and WebP images are listed inside. Images elsewhere in the media root stay out of the photo list.
+In Dashboard → Libraries, create a Books library (`books`) or a Home Videos and Photos library (`homevideos`) and scan the library. Choose a directory under the media root. Jelly lists EPUB, PDF, MOBI, CBZ and CBR files in a flat book list. For EPUB files, the scan reads the title, first author and description from the embedded OPF package. If the title is missing, Jelly uses the usual file or folder name. Home Videos and Photos libraries keep the directory hierarchy. A directory with images becomes a photo album, any other becomes a folder, and videos and JPEG, PNG and WebP images are listed inside. Images elsewhere in the media root stay out of the photo list.
 
-Accounts need access to the library. Books count as unrated Book items and photos as unrated Other items. Downloading originals, including slideshow requests for the original photo, also requires download permission. Browsing a book opens its details. Reading progress and embedded book metadata are outside this implementation.
+Accounts need access to the library. Books count as unrated Book items and photos as unrated Other items. Downloading originals, including slideshow requests for the original photo, also requires download permission. Browsing a book opens its details. Jelly does not track reading progress.
 
 ## Organize music
 
