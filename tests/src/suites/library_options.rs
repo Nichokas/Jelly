@@ -86,8 +86,22 @@ pub fn run(directory: &Path) {
         assert_eq!(row["MediaStreams"].len(), 1);
     }
     for id in [1, 2] {
-        link(&episode, media.join(format!("Shows/{id}/South [tmdbid={id}]/South S01E01.mkv")));
+        link(&episode, media.join(format!("Shows/South [tmdbid={id}]/South S01E01.mkv")));
     }
     client.refresh();
     assert_eq!(series().len(), 3);
+
+    // A show keeps its identity and its name when another folder of it appears.
+    let north = series().sole("Name", "North")["Id"].clone();
+    client.call("POST", format!("/UserFavoriteItems/{}", north.str()), 200);
+    link(&episode, media.join("Series/North/North S03E01.mkv"));
+    client.refresh();
+    let kept = series().sole("Name", "North").clone();
+    assert_eq!(kept["Id"], north);
+    assert_eq!(kept["UserData"]["IsFavorite"], true);
+    for number in [2, 3] {
+        link(&episode, media.join(format!("Shows/Sur [tmdbid=1]/Sur S01E0{number}.mkv")));
+        client.refresh();
+        assert_eq!(series().col("Name"), ["North", "South [tmdbid=1]", "South [tmdbid=2]"]);
+    }
 }

@@ -689,6 +689,11 @@ fn facts(ids: Map<String, Value>, year: Option<i64>, date: Option<Date>) -> Valu
     facts
 }
 
+/// The ID of the show in `folder`.
+pub(crate) fn series_id(folder: &Path) -> Uuid {
+    Uuid::new_v5(&Uuid::NAMESPACE_OID, folder.as_os_str().as_encoded_bytes())
+}
+
 struct Batch<'a> {
     roles: &'a Roles,
     libraries: &'a Libraries,
@@ -872,18 +877,14 @@ impl<'a> Batch<'a> {
                 .then(|| naming::trailing_number(&name))
                 .flatten()
         });
-        let series = Uuid::new_v5(
-            &Uuid::NAMESPACE_OID,
-            self.libraries
-                .canonical(place.show)
-                .as_os_str()
-                .as_encoded_bytes(),
-        );
+        // Folders of one show share its ID, so its name and pictures come from one of them too.
+        let main = self.libraries.canonical(place.show);
+        let series = series_id(main);
         let season_id = Uuid::new_v5(&series, &season.to_be_bytes())
             .simple()
             .to_string();
         let series_id = series.simple().to_string();
-        let folder = name_of(place.show);
+        let folder = name_of(main);
         let show = naming::series(&folder);
         let mut title = naming::title(&name);
         if let Some(Role::Main {
@@ -907,7 +908,7 @@ impl<'a> Batch<'a> {
         let known = facts(ids, show.year, None);
         self.index(
             entry,
-            subject("Series", place.show, &folder, false),
+            subject("Series", main, &folder, false),
             known,
             pictures,
         );

@@ -2,7 +2,7 @@ use crate::{App, library, naming};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -130,11 +130,11 @@ impl Libraries {
         }
     }
 
-    // Keep the original path-based ID of the first folder. Only split shows
-    // affect the catalog fingerprint, so ordinary additions stay incremental.
-    pub fn group(&mut self, shows: BTreeSet<PathBuf>) {
-        let mut first: HashMap<_, &Path> = HashMap::new();
-        let mut grouped = BTreeMap::new();
+    /// Joins the folders that hold one show. The show keeps the ID of a folder that is already in
+    /// the catalog, because favorites and matches belong to that ID. Only split shows affect the
+    /// catalog fingerprint, so ordinary additions stay incremental.
+    pub fn group(&mut self, shows: BTreeSet<PathBuf>, known: &HashSet<String>) {
+        let mut folders: HashMap<_, Vec<&Path>> = HashMap::new();
         for path in &shows {
             let (id, options) = self.for_kind(path, true);
             if options.enable_automatic_series_grouping == Some(false) {
@@ -145,17 +145,22 @@ impl Libraries {
             };
             // As in Jellyfin, an id in the folder name identifies the show before its title does.
             let ids = naming::ids(folder, &["Tvdb", "Imdb", "Tmdb"]);
-            let known = ["Tvdb", "Imdb", "Tmdb"]
+            let given = ["Tvdb", "Imdb", "Tmdb"]
                 .into_iter()
                 .find_map(|name| Some(format!("{name}:{}", ids.get(name)?)));
             let title = naming::series(folder);
             let name =
-                known.unwrap_or_else(|| format!("{}:{:?}", title.name.to_lowercase(), title.year));
-            let key = (id, name);
-            if let Some(canonical) = first.get(&key) {
-                grouped.insert(path.clone(), canonical.to_path_buf());
-            } else {
-                first.insert(key, path.as_path());
+                given.unwrap_or_else(|| format!("{}:{:?}", title.name.to_lowercase(), title.year));
+            folders.entry((id, name)).or_default().push(path);
+        }
+        let mut grouped = BTreeMap::new();
+        for paths in folders.into_values().filter(|paths| paths.len() > 1) {
+            let main = paths
+                .iter()
+                .find(|path| known.contains(&library::series_id(path).simple().to_string()))
+                .unwrap_or(&paths[0]);
+            for path in paths.iter().filter(|path| *path != main) {
+                grouped.insert(path.to_path_buf(), main.to_path_buf());
             }
         }
         self.grouped = grouped;

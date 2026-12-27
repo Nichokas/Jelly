@@ -42,6 +42,8 @@ struct MediaFile {
 #[derive(Default)]
 struct Snapshot {
     libraries: Libraries,
+    /// The ids of the shows in the catalog.
+    series: std::collections::HashSet<String>,
     library_files: crate::catalog::files::Index,
     extras: crate::extras::Index,
     pictures: crate::library::Sidecars,
@@ -305,7 +307,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             mtime_ns,
         });
     }
-    snapshot.libraries.group(shows);
+    snapshot.libraries.group(shows, &snapshot.series);
     snapshot.stats.removed = snapshot.missing.len();
     // Only the names of videos depend on the directories beside them.
     snapshot.folders.retain(|dir| with_videos.contains(dir));
@@ -1203,6 +1205,11 @@ async fn catalog(
         .await?;
     let mut snapshot = Snapshot {
         libraries: Libraries::load(app).await?,
+        series: sqlx::query_scalar("SELECT id FROM entries WHERE kind='Series'")
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .collect(),
         library_files: crate::catalog::files::Index::new(app).await?,
         ..Snapshot::default()
     };
@@ -1257,6 +1264,7 @@ async fn catalog(
     crate::diagnostics::usage::phase("files");
     let Snapshot {
         libraries,
+        series: _,
         library_files,
         extras,
         pictures,
