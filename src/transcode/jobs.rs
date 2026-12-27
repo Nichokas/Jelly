@@ -44,6 +44,8 @@ pub struct Encodings {
     idle: Duration,
     max_jobs: usize,
     jobs: Mutex<Vec<Arc<Job>>>,
+    /// Jobs that left `jobs` and may still hold a slot. Changes with `jobs` locked.
+    leaving: AtomicUsize,
     streams: Mutex<HashMap<u64, (Owner, Run)>>,
     next: AtomicU64,
 }
@@ -70,6 +72,7 @@ impl Encodings {
             idle,
             max_jobs: slots * 2 + 2,
             jobs: Mutex::default(),
+            leaving: AtomicUsize::new(0),
             streams: Mutex::default(),
             next: AtomicU64::new(0),
         });
@@ -95,7 +98,7 @@ impl Encodings {
     }
 
     /// A slot for a new progressive conversion, ending the owner's other conversions first.
-    pub(super) async fn slot(&self, owner: &Owner) -> ApiResult<OwnedSemaphorePermit> {
+    pub(super) async fn slot(self: &Arc<Self>, owner: &Owner) -> ApiResult<OwnedSemaphorePermit> {
         self.end(|other| other == owner, None).await;
         self.acquire(owner, None)
             .await?
@@ -115,8 +118,10 @@ impl Encodings {
         if let Ok(slot) = self.slots.clone().try_acquire_owned() {
             return Ok(Some(slot));
         }
-        let mut again = false;
-        let mut jobs = self.jobs.lock().unwrap().clone();
+        let (mut jobs, mut again) = {
+            let jobs = self.jobs.lock().unwrap();
+            (jobs.clone(), self.leaving.load(Ordering::Relaxed) > 0)
+        };
         jobs.sort_by_key(|job| *job.touched.lock().unwrap());
         for job in jobs {
             let same_device = job.owner.user == owner.user && job.owner.device == owner.device;
@@ -143,6 +148,10 @@ impl Encodings {
             }
             again = true;
         }
+        // A job that was leaving may be gone by now.
+        if let Ok(slot) = self.slots.clone().try_acquire_owned() {
+            return Ok(Some(slot));
+        }
         if again && except.is_some() {
             return Ok(None);
         }
@@ -168,7 +177,7 @@ impl Encodings {
     }
 
     /// Stops every conversion of a play session, as `DELETE /Videos/ActiveEncodings` asks.
-    pub async fn end_session(&self, user: &str, session: &str) {
+    pub async fn end_session(self: &Arc<Self>, user: &str, session: &str) {
         if session.is_empty() {
             return;
         }
@@ -176,7 +185,7 @@ impl Encodings {
             .await;
     }
 
-    async fn end(&self, matches: impl Fn(&Owner) -> bool, keep: Option<&Arc<Job>>) {
+    async fn end(self: &Arc<Self>, matches: impl Fn(&Owner) -> bool, keep: Option<&Arc<Job>>) {
         let runs: Vec<Run> = {
             let mut streams = self.streams.lock().unwrap();
             let ids: Vec<u64> = streams
@@ -197,21 +206,33 @@ impl Encodings {
                 matches(&job.owner) && keep.is_none_or(|keep| !Arc::ptr_eq(keep, job))
             });
             *jobs = kept;
+            self.leaving.fetch_add(gone.len(), Ordering::Relaxed);
             gone
         };
-        for job in removed {
-            job.remove().await;
-        }
+        self.remove(removed).await;
+    }
+
+    /// Finishes what taking `jobs` out of the table and counting them as leaving began. It runs on
+    /// its own, so a client that disconnects cannot leave the count too high.
+    async fn remove(self: &Arc<Self>, jobs: Vec<Arc<Job>>) {
+        let encodings = self.clone();
+        let _ = tokio::spawn(async move {
+            for job in jobs {
+                job.remove().await;
+                encodings.leaving.fetch_sub(1, Ordering::Relaxed);
+            }
+        })
+        .await;
     }
 
     /// Stops all processes before the server exits or restarts.
-    pub async fn shutdown(&self) {
+    pub async fn shutdown(self: &Arc<Self>) {
         self.end(|_| true, None).await;
     }
 
     /// The HLS job for this owner and plan, replacing the owner's earlier conversion.
     pub async fn job(
-        &self,
+        self: &Arc<Self>,
         app: &App,
         owner: Owner,
         media: Media,
@@ -256,6 +277,7 @@ impl Encodings {
         let (job, evicted) = {
             let mut jobs = self.jobs.lock().unwrap();
             if let Some(existing) = find(&jobs, &job.owner, &job.media, &job.plan) {
+                self.leaving.fetch_add(1, Ordering::Relaxed);
                 (existing, vec![job])
             } else {
                 jobs.push(job.clone());
@@ -277,13 +299,12 @@ impl Encodings {
                         .unwrap();
                     evicted.push(jobs.remove(oldest));
                 }
+                self.leaving.fetch_add(evicted.len(), Ordering::Relaxed);
                 (job, evicted)
             }
         };
         let rejected = evicted.iter().any(|old| Arc::ptr_eq(old, &job));
-        for stale in evicted {
-            stale.remove().await;
-        }
+        self.remove(evicted).await;
         if rejected {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
         }
@@ -324,15 +345,21 @@ impl Encodings {
     }
 
     /// Ends idle jobs, pauses runs far ahead of playback and drops old segments.
-    async fn maintain(&self) {
+    async fn maintain(self: &Arc<Self>) {
         let jobs = self.jobs.lock().unwrap().clone();
         for job in jobs {
             if job.idle() > self.idle.as_secs_f64() {
-                self.jobs
-                    .lock()
-                    .unwrap()
-                    .retain(|other| !Arc::ptr_eq(other, &job));
-                job.remove().await;
+                let idle = {
+                    let mut jobs = self.jobs.lock().unwrap();
+                    let known = jobs.len();
+                    jobs.retain(|other| !Arc::ptr_eq(other, &job));
+                    let idle = jobs.len() < known;
+                    self.leaving.fetch_add(idle.into(), Ordering::Relaxed);
+                    idle
+                };
+                if idle {
+                    self.remove(vec![job]).await;
+                }
                 continue;
             }
             let Ok(mut state) = job.state.try_lock() else {
