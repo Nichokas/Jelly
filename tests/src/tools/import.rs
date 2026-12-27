@@ -389,6 +389,9 @@ fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
             "EnableLegacyAuthorization",
         ]),
     );
+    for route in ["/Startup/FirstUser", "/Startup/User"] {
+        note(route.into(), owner.get(route));
+    }
     note("network".into(), owner.get("/System/Configuration/network")["EnableRemoteAccess"].clone());
     note("guard".into(), guest.with(&state.key).send("GET", "/Sessions", "", None).status.into());
     seen
