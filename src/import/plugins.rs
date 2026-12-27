@@ -64,7 +64,7 @@ impl Source {
         titles: &HashMap<String, String>,
         directory: &Path,
     ) -> Result<()> {
-        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = app.db.begin().await?;
         let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key=?)")
             .bind(intro::installed_key())
             .fetch_one(&mut *tx)
