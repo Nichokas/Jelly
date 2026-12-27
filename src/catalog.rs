@@ -166,14 +166,12 @@ async fn library_children(app: &App, user: &User, library: &str) -> ApiResult<i6
         return library_count(app, user, library, false).await;
     }
     // Tracks hang directly off the music library here. Jellyfin's first level is the artists.
-    // Untagged tracks each have a unique item_id, so only tagged tracks need DISTINCT.
+    // An untagged track counts once. A shared album artist counts once across all tracks.
     let visible = user.visible("item_id", "?1");
     let sql = format!(
         "SELECT (SELECT count(*) FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras){visible})
-         - count(*) + count(DISTINCT coalesce(album_artist_id,artist_id))
-         FROM music_tracks
-         WHERE (album_artist_id IS NOT NULL OR artist_id IS NOT NULL)
-           AND item_id NOT IN (SELECT child FROM extras){visible}"
+         - count(DISTINCT item_id) + count(DISTINCT id)
+         FROM music_tags WHERE role='AlbumArtist' AND item_id NOT IN (SELECT child FROM extras){visible}"
     );
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(user.visibility())
@@ -1167,9 +1165,11 @@ impl Item {
                 dto[key] = json!([]);
             }
         }
+        let mut edited_people = false;
         if let Some(metadata) = &self.metadata {
             let values: serde_json::Map<String, Value> = serde_json::from_str(metadata)
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+            edited_people = values.contains_key("People");
             // `dto::project` drops what the request did not ask for.
             for (key, value) in values {
                 if !matches!(key.as_str(), crate::nfo::NAMED_SEASONS | "SetName")
@@ -1192,7 +1192,14 @@ impl Item {
                 if aggregate && !detailed {
                     continue;
                 }
-                if key == "ProviderIds" && !detailed && !contains(fields, key) {
+                if matches!(key.as_str(), "People" | "ProviderIds")
+                    && !detailed
+                    && !contains(fields, key)
+                {
+                    continue;
+                }
+                // As in Jellyfin, an edit replaces the people that the tags name, even with none.
+                if key == "People" && edited_people {
                     continue;
                 }
                 dto[key] = value.clone();
@@ -1979,7 +1986,7 @@ macro_rules! added {
         WHEN 'BoxSet' THEN (SELECT created FROM collections WHERE id=entry.id)
         WHEN 'Playlist' THEN (SELECT created FROM playlists WHERE id=entry.id)
         WHEN 'MusicAlbum' THEN (SELECT max(i.added) FROM music_tracks t JOIN items i ON i.id=t.item_id WHERE t.album_id=entry.id)
-        WHEN 'MusicArtist' THEN (SELECT max(i.added) FROM music_tracks t JOIN items i ON i.id=t.item_id WHERE t.album_artist_id=entry.id)
+        WHEN 'MusicArtist' THEN (SELECT max(i.added) FROM music_tags t JOIN items i ON i.id=t.item_id WHERE t.role='AlbumArtist' AND t.id=entry.id)
         ELSE coalesce(items.added,(SELECT modified FROM library_files WHERE id=entry.id)) END"
     };
 }
@@ -2211,24 +2218,19 @@ fn filtered(
         Projection::Facets | Projection::FacetCount => sql.push(
             " JOIN (
             SELECT owner,kind,entity_id,name,person_type FROM facets
-            UNION ALL SELECT item_id,'Genre',genre_id,genre,'' FROM music_tracks
-                WHERE genre_id IS NOT NULL
-            UNION ALL SELECT item_id,'Person',artist_id,artist,'Artist' FROM music_tracks
-                WHERE artist_id IS NOT NULL
-            UNION ALL SELECT item_id,'Person',album_artist_id,album_artist,'AlbumArtist'
-                FROM music_tracks WHERE album_artist_id IS NOT NULL
+            UNION ALL SELECT item_id,iif(role='Genre','Genre','Person'),id,name,iif(role='Genre','',role) FROM music_tags
         ) facet ON facet.owner=entry.id",
         ),
         Projection::FilterOptions => sql.push(" JOIN (").push(years::FROM_FILE_NAMES).push(
             " UNION ALL SELECT owner,kind,entity_id,name FROM facets
-            UNION ALL SELECT item_id,'Genre',genre_id,genre FROM music_tracks WHERE genre_id IS NOT NULL
+            UNION ALL SELECT item_id,'Genre',id,name FROM music_tags WHERE role='Genre'
             UNION ALL SELECT item_id,'Year','',CAST(year AS TEXT) FROM music_tracks WHERE year IS NOT NULL
         ) facet ON facet.owner=entry.id",
         ),
         Projection::FilterOptionsV2 => sql.push(
             " JOIN (
             SELECT owner,kind,entity_id,name FROM facets
-            UNION ALL SELECT item_id,'Genre',genre_id,genre FROM music_tracks WHERE genre_id IS NOT NULL
+            UNION ALL SELECT item_id,'Genre',id,name FROM music_tags WHERE role='Genre'
         ) facet ON facet.owner=entry.id",
         ),
         Projection::Ids | Projection::Count => &mut sql,
@@ -2380,9 +2382,11 @@ fn filtered(
             if recursive {
                 sql.push(" OR entry.series_id=").push_bind(parent.clone());
             }
-            sql.push(" OR entry.id IN (SELECT item_id FROM music_tracks WHERE ")
+            sql.push(" OR entry.id IN (SELECT item_id FROM music_tracks WHERE album_id=")
                 .push_bind(parent.clone())
-                .push(" IN (album_id,artist_id,album_artist_id,genre_id))");
+                .push(" UNION ALL SELECT item_id FROM music_tags WHERE role!='Composer' AND id=")
+                .push_bind(parent.clone())
+                .push(")");
             if groups {
                 sql.push(" OR entry.kind IN ('MusicArtist','MusicAlbum','MusicGenre')");
             }
@@ -3732,13 +3736,7 @@ async fn stored_detail(app: App, user: User, id: String) -> ApiResult<Json<Value
         return Ok(Json(folder));
     }
     let mut item = match find(&app, &user, &id).await {
-        Ok(item) => {
-            let mut dto = item.dto(&app, &user, "*")?;
-            if item.kind == "Audio" {
-                music::attach_people(&mut dto);
-            }
-            dto
-        }
+        Ok(item) => item.dto(&app, &user, "*")?,
         Err(ApiError(StatusCode::NOT_FOUND)) => {
             if let Some(folder) = hierarchy::detail(&app, &user, &id).await? {
                 return Ok(Json(folder));

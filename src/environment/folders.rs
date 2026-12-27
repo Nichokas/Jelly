@@ -206,6 +206,137 @@ impl Options {
     }
 }
 
+#[derive(serde::Serialize, Deserialize, PartialEq)]
+pub(crate) struct TagOptions {
+    pub prefer_artists: bool,
+    delimiters: Vec<String>,
+    whitelist: Vec<String>,
+}
+
+impl Default for TagOptions {
+    fn default() -> Self {
+        Self::new(&Map::new())
+    }
+}
+
+impl TagOptions {
+    fn new(fields: &Map<String, Value>) -> Self {
+        let strings = |key: &str| -> Vec<String> {
+            fields
+                .get(key)
+                .unwrap_or(&DEFAULTS[key])
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let custom = fields.get("UseCustomTagDelimiters") == Some(&Value::Bool(true));
+        Self {
+            prefer_artists: fields.get("PreferNonstandardArtistsTag") == Some(&Value::Bool(true)),
+            // FFmpeg joins the values of a repeated tag with semicolons.
+            delimiters: [";".to_owned()]
+                .into_iter()
+                .chain(
+                    custom
+                        .then(|| strings("CustomTagDelimiters"))
+                        .into_iter()
+                        .flatten(),
+                )
+                .collect(),
+            whitelist: if custom {
+                strings("DelimiterWhitelist")
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    pub fn split<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        if self.whitelist.is_empty() && !self.delimiters.iter().any(|d| text.contains(d)) {
+            return if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![text]
+            };
+        }
+        let (mut parts, mut start, mut at) = (Vec::new(), 0, 0);
+        while let Some(next) = text[at..].chars().next() {
+            let rest = &text[at..];
+            if let Some(length) = self.whitelisted(rest) {
+                // As in Jellyfin, such a name stands alone even without a delimiter around it.
+                parts.push(&text[start..at]);
+                parts.push(&rest[..length]);
+                at += length;
+                start = at;
+            } else if let Some(delimiter) = self.delimiters.iter().find(|d| rest.starts_with(*d)) {
+                parts.push(&text[start..at]);
+                at += delimiter.len();
+                start = at;
+            } else {
+                at += next.len_utf8();
+            }
+        }
+        parts.push(&text[start..]);
+        let mut seen = std::collections::HashSet::new();
+        parts
+            .into_iter()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+            .collect()
+    }
+
+    /// The bytes of the longest whitelisted name that `text` starts with, in any case.
+    fn whitelisted(&self, text: &str) -> Option<usize> {
+        let length = |name: &String| {
+            let mut rest = text.chars();
+            name.chars().try_fold(0, |length, wanted| {
+                let found = rest.next()?;
+                found
+                    .to_lowercase()
+                    .eq(wanted.to_lowercase())
+                    .then_some(length + found.len_utf8())
+            })
+        };
+        self.whitelist.iter().filter_map(length).max()
+    }
+}
+
+#[derive(serde::Serialize, Deserialize, PartialEq)]
+pub(crate) struct MusicOptions {
+    builtin: TagOptions,
+    folders: Vec<(String, TagOptions)>,
+}
+
+impl MusicOptions {
+    pub fn for_path(&self, path: &str) -> &TagOptions {
+        self.folders
+            .iter()
+            .find(|(root, _)| Path::new(path).starts_with(root))
+            .map_or(&self.builtin, |(_, options)| options)
+    }
+}
+
+pub(crate) async fn music_options(app: &App) -> ApiResult<MusicOptions> {
+    let saved = builtin_options(&mut *app.db.acquire().await?, crate::library::MUSIC).await?;
+    let mut folders = Vec::new();
+    for folder in all(app).await? {
+        if matches!(folder.kind.as_str(), "music" | "unknown") && Options::enabled(&folder.options)
+        {
+            for path in folder.paths.iter() {
+                folders.push((path.clone(), TagOptions::new(&folder.options)));
+            }
+        }
+    }
+    folders.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    Ok(MusicOptions {
+        builtin: TagOptions::new(&saved),
+        folders,
+    })
+}
+
 /// The `LibraryOptions` a library returns: its saved fields over Jellyfin's defaults.
 fn library_options(saved: &Map<String, Value>, locations: &[PathBuf], types: Value) -> Value {
     let mut options = DEFAULTS.clone();
@@ -367,9 +498,8 @@ pub(crate) fn include_members(sql: &mut QueryBuilder<Sqlite>, parent: &str, recu
         sql.push(" WHERE kind!='Episode'");
     }
     sql.push(
-        " UNION ALL SELECT g.value FROM music_tracks t JOIN matched ON matched.id=t.item_id
-        JOIN json_each(json_array(t.album_id,t.artist_id,t.album_artist_id,t.genre_id)) g
-        WHERE g.value IS NOT NULL)",
+        " UNION ALL SELECT t.album_id FROM music_tracks t JOIN matched ON matched.id=t.item_id WHERE t.album_id IS NOT NULL
+        UNION ALL SELECT t.id FROM music_tags t JOIN matched ON matched.id=t.item_id WHERE t.role!='Composer')",
     );
 }
 

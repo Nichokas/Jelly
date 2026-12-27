@@ -536,6 +536,8 @@ fn media_stream(track: &Value, music: bool) -> Option<Value> {
 struct MusicTags {
     title: Option<String>,
     artist: Option<String>,
+    artists: Option<String>,
+    composer: Option<String>,
     album_artist: Option<String>,
     album: Option<String>,
     genre: Option<String>,
@@ -598,6 +600,8 @@ impl MusicTags {
             match key.as_str() {
                 "title" => music.title = Some(value.into()),
                 "artist" => music.artist = Some(value.into()),
+                "artists" => music.artists = Some(value.into()),
+                "composer" => music.composer = Some(value.into()),
                 "album_artist" | "albumartist" | "album artist" => {
                     music.album_artist = Some(value.into())
                 }
@@ -626,9 +630,6 @@ impl MusicTags {
                 }
                 _ => {}
             }
-        }
-        if music.album_artist.is_none() {
-            music.album_artist.clone_from(&music.artist);
         }
         music
     }
@@ -932,6 +933,12 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     {
         let stream = MusicTags::parse(&audio["tags"]);
         music.track_gain = music.track_gain.or(stream.track_gain);
+        music.artist = music.artist.or(stream.artist);
+        music.artists = music.artists.or(stream.artists);
+        music.album_artist = music.album_artist.or(stream.album_artist);
+        music.album = music.album.or(stream.album);
+        music.genre = music.genre.or(stream.genre);
+        music.composer = music.composer.or(stream.composer);
     }
     let summary = summarize_streams(&streams);
     Some(Probe {
@@ -948,8 +955,8 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     })
 }
 
-/// What a file holds. An error names a file that cannot be opened, so the scan leaves out what it
-/// would write for it and tries again next time.
+/// What a file holds. An error names a file that cannot be read for now, so the scan leaves out what
+/// it would write for it and tries again next time.
 type Probed = std::result::Result<(MediaFile, Option<Probe>), String>;
 
 async fn probe(app: &App, file: MediaFile) -> Result<Probed> {
@@ -1139,15 +1146,29 @@ async fn scan_holding(
         library_files: crate::catalog::files::Index::new(app).await?,
         ..Snapshot::default()
     };
-    let mut rows = sqlx::query_as::<_, (String, i64, i64, bool)>(
-        "SELECT path,size,mtime_ns,CASE
+    let options = crate::environment::music_options(app)
+        .await
+        .map_err(|_| anyhow::anyhow!("cannot read music tag options"))?;
+    let old_options: Option<sqlx::types::Json<crate::environment::MusicOptions>> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key='music_options'")
+            .fetch_optional(&app.db)
+            .await?;
+    let same_options = |path: &str| {
+        old_options
+            .as_ref()
+            .is_some_and(|old| old.for_path(path) == options.for_path(path))
+    };
+    let mut rows = sqlx::query_as::<_, (String, i64, i64, bool, bool)>(
+        "SELECT path,size,mtime_ns,kind='Audio',CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM settings WHERE key='replay_gain')
                 AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND tagged_lyrics IS NOT NULL)
+                AND NOT EXISTS(SELECT 1 FROM unread_tracks WHERE item_id=items.id)
             ELSE NOT ? END FROM items",
     )
     .bind(upgrade_video)
     .fetch(&app.db);
-    while let Some((path, size, mtime, complete)) = rows.try_next().await? {
+    while let Some((path, size, mtime, audio, complete)) = rows.try_next().await? {
+        let complete = complete && (!audio || same_options(&path));
         snapshot.missing.insert(path, (size, mtime, complete));
     }
     drop(rows);
@@ -1248,13 +1269,26 @@ async fn scan_holding(
     sqlx::query("DROP TABLE IF EXISTS temp.scanned_music")
         .execute(&mut *connection)
         .await?;
-    sqlx::query("CREATE TEMP TABLE scanned_music AS SELECT music_tracks.*, entries.name, search_name, joined_name, NULL AS track_gain
+    sqlx::query("CREATE TEMP TABLE scanned_music AS SELECT music_tracks.*, entries.name, search_name, joined_name, NULL AS track_gain, NULL AS tags
         FROM music_tracks, entries LIMIT 0")
         .execute(&mut *connection).await?;
     let mut chapters = Vec::new();
     while let Some(batch) = files.try_next().await.map_err(|err| err.1)? {
         let mut probed = Vec::with_capacity(batch.len());
-        for result in batch {
+        for mut result in batch {
+            // The same bytes were readable before, so what is known about them still holds.
+            if let Ok((file, None)) = &result
+                && sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM items WHERE id=? AND size=? AND mtime_ns=? AND duration_ticks IS NOT NULL)",
+                )
+                .bind(&file.id)
+                .bind(file.size)
+                .bind(file.mtime_ns)
+                .fetch_one(&mut *connection)
+                .await?
+            {
+                result = Err(file.id.clone());
+            }
             match result {
                 Ok(file) => probed.push(file),
                 Err(id) => {
@@ -1329,44 +1363,80 @@ async fn scan_holding(
             continue;
         }
         let empty = MusicTags::default();
+        let plain = crate::environment::TagOptions::default();
         let mut music = QueryBuilder::new(
             "INSERT INTO scanned_music(
             item_id,title,artist,album_artist,album,genre,track,disc,year,
-            artist_id,album_artist_id,album_id,genre_id,provider_ids,released,tagged_lyrics,name,search_name,joined_name,track_gain) ",
+            artist_id,album_artist_id,album_id,genre_id,provider_ids,released,tagged_lyrics,name,search_name,joined_name,track_gain,tags) ",
         );
         music.push_values(audio, |mut row, (file, result)| {
             let tags = result.as_ref().map_or(&empty, |probe| &probe.music);
             let name = tags.title.as_deref().unwrap_or(&file.name);
             let (key, joined) = crate::library::title_keys(name);
             let artist_id = |name: &str| music_id("MusicArtist", name);
+            let options = options.for_path(&file.path);
+            let artist = if options.prefer_artists {
+                tags.artists.as_deref().or(tags.artist.as_deref())
+            } else {
+                tags.artist.as_deref().or(tags.artists.as_deref())
+            };
+            let artists = options.split(artist.unwrap_or_default());
+            let album_artists = tags
+                .album_artist
+                .as_deref()
+                .map(|value| options.split(value))
+                .unwrap_or_else(|| artists.clone());
+            let genres = options.split(tags.genre.as_deref().unwrap_or_default());
+            // Jellyfin applies the custom delimiters of a library to all roles but this one.
+            let composers = plain.split(tags.composer.as_deref().unwrap_or_default());
+            let mut extra = Vec::new();
+            for (role, values) in [
+                ("Artist", &artists),
+                ("AlbumArtist", &album_artists),
+                ("Genre", &genres),
+                ("Composer", &composers),
+            ] {
+                for (index, name) in values
+                    .iter()
+                    .enumerate()
+                    .skip(usize::from(role != "Composer"))
+                {
+                    let id = match role {
+                        "Composer" => crate::metadata::facet_id("Person", name),
+                        "Genre" => music_id("MusicGenre", name),
+                        _ => artist_id(name),
+                    };
+                    extra.push((role, index, id, *name));
+                }
+            }
             let album_id = tags.album.as_ref().map(|album| {
-                let artist = tags.album_artist.as_deref().unwrap_or_default();
+                // The tag as written, so an album keeps its id and favorites when options change.
+                let artist = tags.album_artist.as_ref().or(tags.artist.as_ref());
+                let artist = artist.or(tags.artists.as_ref()).map(String::as_str);
+                let artist = artist.unwrap_or_default();
                 music_id("MusicAlbum", &format!("{artist}\0{album}"))
             });
             row.push_bind(&file.id)
                 .push_bind(&tags.title)
-                .push_bind(&tags.artist)
-                .push_bind(&tags.album_artist)
+                .push_bind(artists.first().copied())
+                .push_bind(album_artists.first().copied())
                 .push_bind(&tags.album)
-                .push_bind(&tags.genre)
+                .push_bind(genres.first().copied())
                 .push_bind(tags.track)
                 .push_bind(tags.disc)
                 .push_bind(tags.year)
-                .push_bind(tags.artist.as_deref().map(artist_id))
-                .push_bind(tags.album_artist.as_deref().map(artist_id))
+                .push_bind(artists.first().copied().map(artist_id))
+                .push_bind(album_artists.first().copied().map(artist_id))
                 .push_bind(album_id)
-                .push_bind(
-                    tags.genre
-                        .as_deref()
-                        .map(|name| music_id("MusicGenre", name)),
-                )
+                .push_bind(genres.first().map(|name| music_id("MusicGenre", name)))
                 .push_bind(Value::Object(tags.ids.clone()).to_string())
                 .push_bind(tags.released())
                 .push_bind(tags.lyrics.as_deref().unwrap_or_default())
                 .push_bind(name)
                 .push_bind(key)
                 .push_bind(joined)
-                .push_bind(tags.track_gain);
+                .push_bind(tags.track_gain)
+                .push_bind(json!(extra).to_string());
         });
         music.build().execute(&mut *connection).await?;
     }
@@ -1453,6 +1523,34 @@ async fn scan_holding(
     )
     .execute(&mut *tx)
     .await?;
+    // Replacing the rows above removed the old tags of these tracks through ON DELETE CASCADE.
+    sqlx::query("INSERT INTO additional_music_tags
+        SELECT item_id,value->>0,value->>1,value->>2,value->>3 FROM scanned_music JOIN json_each(scanned_music.tags)")
+        .execute(&mut *tx).await?;
+    if old_options.as_ref().is_none_or(|old| old.0 != options) {
+        // Tracks out of reach keep their old tags, so have the next scan read them again.
+        let mut unread = Vec::new();
+        let mut rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT id,path FROM items WHERE kind='Audio' AND id NOT IN (SELECT item_id FROM scanned_music)",
+        )
+        .fetch(&mut *tx);
+        while let Some((id, path)) = rows.try_next().await? {
+            if !same_options(&path) {
+                unread.push(id);
+            }
+        }
+        drop(rows);
+        sqlx::query(
+            "INSERT OR IGNORE INTO unread_tracks SELECT item_id FROM music_tracks WHERE item_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(sqlx::types::Json(unread))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('music_options',?)")
+            .bind(sqlx::types::Json(&options))
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(
         "INSERT INTO replay_gain(item_id,track_gain)
          SELECT item_id,track_gain FROM scanned_music

@@ -20,8 +20,8 @@ pub(super) const AUDIODB: &str = "TheAudioDB";
 pub(super) const MUSICBRAINZ: &str = "MusicBrainz";
 pub(super) const ARTIST_IMAGES: [&str; 4] = ["Primary", "Logo", "Banner", "Backdrop"];
 pub(super) const ALBUM_IMAGES: [&str; 2] = ["Primary", "Disc"];
-/// Renamed when lookups gained MusicBrainz details, so every artist and album is looked up again.
 const CHECK: &str = "music-details";
+const ALBUM_CHECK: &str = "music-credits";
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
 /// MusicBrainz asks clients to send at most one request per second.
 const MUSICBRAINZ_INTERVAL: Duration = Duration::from_millis(1100);
@@ -70,7 +70,11 @@ const SUBJECTS: &str = "
         SELECT artist_id id,artist name,provider_ids->>'MusicBrainzArtist' mbid FROM music_tracks
             WHERE artist_id IS NOT NULL
         UNION ALL SELECT album_artist_id,album_artist,provider_ids->>'MusicBrainzAlbumArtist'
-            FROM music_tracks WHERE album_artist_id IS NOT NULL) GROUP BY id
+            FROM music_tracks WHERE album_artist_id IS NOT NULL
+        UNION ALL SELECT id,name,NULL FROM additional_music_tags
+            WHERE role IN ('Artist','AlbumArtist')
+        UNION ALL SELECT value->>'Id',value->>'Name',value->>'MusicBrainzArtist'
+            FROM release_artists,json_each(credits)) GROUP BY id
     UNION ALL
     SELECT album_id,1,min(album),min(album_artist),max(provider_ids->>'MusicBrainzReleaseGroup'),
         max(provider_ids->>'MusicBrainzAlbum')
@@ -107,9 +111,10 @@ pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
     let language = language(&mut *app.db.acquire().await?).await?;
     let rows: Vec<SubjectRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT * FROM ({SUBJECTS}) s
-         WHERE NOT EXISTS(SELECT 1 FROM provider_checks c WHERE c.owner=s.id AND c.provider=?
+         WHERE NOT EXISTS(SELECT 1 FROM provider_checks c WHERE c.owner=s.id AND c.provider=iif(s.album,?,?)
             AND c.fingerprint=coalesce(s.tagged,'')) LIMIT 500"
     )))
+    .bind(ALBUM_CHECK)
     .bind(CHECK)
     .fetch_all(&app.db)
     .await?;
@@ -128,7 +133,13 @@ pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
         if update != json!({}) || !pending.is_empty() {
             merge_entity(&mut tx, &subject.id, &update, &pending).await?;
         }
-        checked(&mut tx, &subject.id, CHECK, &fingerprint).await?;
+        checked(
+            &mut tx,
+            &subject.id,
+            if subject.album { ALBUM_CHECK } else { CHECK },
+            &fingerprint,
+        )
+        .await?;
         tx.commit().await?;
     }
     Ok(())
@@ -306,6 +317,29 @@ async fn musicbrainz_album(
     }
     if let Some(id) = &group {
         update["ProviderIds"]["MusicBrainzReleaseGroup"] = json!(id);
+    }
+    let credits = [&found_release, &found_group]
+        .into_iter()
+        .flatten()
+        .find_map(|found| found["artist-credit"].as_array());
+    if let Some(credits) = credits {
+        let mut artists: Vec<Value> = credits
+            .iter()
+            .filter_map(|credit| {
+                let artist = &credit["artist"];
+                let name = text(artist, "name").or_else(|| text(credit, "name"))?;
+                Some(
+                    json!({"Id":crate::scan::music_id("MusicArtist", &name),"Name":name,
+                    "MusicBrainzArtist":artist["id"]}),
+                )
+            })
+            .collect();
+        // One credited artist says no more than the file tags. Several split a tag such as
+        // "A & B". An empty list replaces the credits of an earlier match.
+        if artists.len() < 2 {
+            artists.clear();
+        }
+        update["AlbumArtists"] = json!(artists);
     }
     let first = found_group
         .as_ref()
@@ -919,7 +953,13 @@ pub(super) async fn apply(
             .await?;
     }
     merge_entity(&mut tx, &entity.id, &json!({}), &pending).await?;
-    checked(&mut tx, &entity.id, CHECK, &fingerprint).await?;
+    checked(
+        &mut tx,
+        &entity.id,
+        if album { ALBUM_CHECK } else { CHECK },
+        &fingerprint,
+    )
+    .await?;
     tx.commit().await?;
     super::notify(app);
     Ok(())

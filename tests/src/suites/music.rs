@@ -2,6 +2,7 @@
 //! conversion of songs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::harness::media::{ffmpeg, fixture, link, picture, probe};
@@ -435,4 +436,123 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     assert_eq!(names(format!("/Items?{scope}&includeItemTypes=MusicAlbum")), set(&["Light"]));
     assert_eq!(names(format!("/Artists/AlbumArtists?{scope}")), set(&["Blue Sky"]));
     assert_eq!(names(format!("/Items?{scope}&includeItemTypes=Audio")), set(&["Dawn", "Noon"]));
+
+    let mut command = ffmpeg();
+    command.arg("-i").arg(folder.join("a.flac")).args(["-c", "copy"]);
+    for tag in [
+        "title=Duet",
+        "artist=Display / Credit",
+        "ARTISTS=Zoe / The ac/dc / Ä/Ö / Ann",
+        "album_artist=Zoe / Ann",
+        "album=Together",
+        "genre=Rock::Pop",
+        "composer=June / May",
+        "lyrics=Side by side",
+    ] {
+        command.args(["-metadata", tag]);
+    }
+    crate::harness::run(command.arg(folder.join("duet.flac")));
+    client.refresh();
+    let id = items(&client, "/Items?includeItemTypes=Audio", "Audio")["Duet"].clone();
+    let song = || client.get(format!("/Items/{id}"));
+    assert_eq!(song()["Artists"], json!(["Display / Credit"]));
+    let album = song()["AlbumId"].clone();
+
+    let library = &libraries.sole("Name", "Tunes")["ItemId"];
+    let options = json!({"Enabled": true, "UseCustomTagDelimiters": true, "CustomTagDelimiters": ["/", "::"],
+        "DelimiterWhitelist": ["AC/DC", "ä/ö"], "PreferNonstandardArtistsTag": true});
+    client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": options}), 204);
+    client.refresh();
+    let duet = song();
+    assert_eq!(duet["AlbumId"], album);
+    assert_eq!(duet["Artists"], json!(["Zoe", "The", "ac/dc", "Ä/Ö", "Ann"]));
+    assert_eq!(duet["AlbumArtists"].col("Name"), ["Zoe", "Ann"]);
+    assert_eq!(duet["Genres"], json!(["Rock", "Pop"]));
+    assert_eq!(duet["People"].sole("Type", "Composer")["Name"], "June / May");
+    let album = client.get(format!("/Items/{}", duet["AlbumId"].str()));
+    assert_eq!(album["AlbumArtists"], duet["AlbumArtists"]);
+    assert_eq!(album["ArtistItems"], duet["ArtistItems"]);
+    let listing = client.get(format!("/Items?ids={id}&fields=People"));
+    assert_eq!(listing["Items"].only()["People"].sole("Type", "Composer")["Name"], "June / May");
+    for (field, route, filter) in [
+        ("ArtistItems", "Artists", "artistIds"),
+        ("AlbumArtists", "Artists/AlbumArtists", "albumArtistIds"),
+        ("GenreItems", "Items", "genreIds"),
+    ] {
+        let kind = if route == "Items" { "&includeItemTypes=MusicGenre" } else { "" };
+        let groups = client.get(format!("/{route}?{scope}{kind}"));
+        for credit in duet[field].iter() {
+            let group = credit["Id"].str();
+            assert_eq!(groups["Items"].sole("Id", group)["Name"], credit["Name"]);
+            let tracks = client.get(format!("/Items?includeItemTypes=Audio&{filter}={group}"));
+            assert_eq!(tracks["Items"].only()["Id"], id);
+        }
+    }
+
+    // A playlist mix and the suggested genres look at every genre of a track, not only the first.
+    let mut command = ffmpeg();
+    command.arg("-i").arg(folder.join("a.flac")).args(["-map_metadata", "-1", "-c", "copy"]);
+    for tag in ["title=Popular", "artist=Blue Sky", "album=Elsewhere", "genre=Pop"] {
+        command.args(["-metadata", tag]);
+    }
+    crate::harness::run(command.arg(folder.join("popular.flac")));
+    client.refresh();
+    let playlist = client.post("/Playlists", json!({"Name": "Duets", "Ids": [id], "MediaType": "Audio"}), 200).json();
+    let mix = client.get(format!("/Playlists/{}/InstantMix", playlist["Id"].str()));
+    assert!(mix["Items"].col("Name").iter().any(|name| name == "Popular"), "{mix}");
+    let suggested = client.get("/Items/Suggestions?type=Genre&limit=100");
+    let suggested = suggested["Items"].col("Name");
+    assert!(suggested.iter().any(|name| name == "Pop"), "{suggested:?}");
+
+    // A track that cannot be opened keeps its tags until a later scan can read it.
+    let allow = |mode| std::fs::set_permissions(folder.join("duet.flac"), PermissionsExt::from_mode(mode)).unwrap();
+    allow(0o000);
+    client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": {}}), 204);
+    client.refresh();
+    assert_eq!(song()["Artists"], duet["Artists"]);
+    assert_eq!(client.get(format!("/Audio/{id}/Lyrics"))["Lyrics"].only()["Text"], "Side by side");
+    allow(0o644);
+    client.refresh();
+    assert_eq!(song()["Artists"], json!(["Display / Credit"]));
+
+    // Nor does a failed probe of an unchanged file erase its tags.
+    let file = folder.join("duet.flac");
+    let (bytes, modified) = (std::fs::read(&file).unwrap(), file.metadata().unwrap().modified().unwrap());
+    let fill = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+    };
+    fill(&vec![0; bytes.len()]);
+    client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": options}), 204);
+    client.refresh();
+    assert_eq!(song()["Artists"], json!(["Display / Credit"]));
+    fill(&bytes);
+    client.refresh();
+    assert_eq!(song()["Artists"], duet["Artists"]);
+    client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": {}}), 204);
+    client.refresh();
+    assert_eq!(song()["Artists"], json!(["Display / Credit"]));
+    assert_eq!(names(format!("/Artists?{scope}")), set(&["Blue Sky", "Guest", "Display / Credit"]));
+
+    // People set by an edit replace the ones from the tags, in lists too.
+    let listed = || client.get(format!("/Items?ids={id}&fields=People"))["Items"].only()["People"].clone();
+    assert_eq!(listed().col("Type"), ["AlbumArtist", "Artist", "Composer"]);
+    for (people, expected) in [(json!([{"Name": "Jo", "Type": "Director"}]), vec!["Jo"]), (json!([]), vec![])] {
+        client.post(format!("/Items/{id}"), json!({"Name": "Duet", "People": people}), 204);
+        assert_eq!(listed().col("Name"), expected);
+        assert_eq!(song()["People"].col("Name"), expected);
+    }
+
+    // Albums of one name stay apart when only ARTISTS names who made them.
+    for artist in ["Kim", "Lee"] {
+        let mut command = ffmpeg();
+        command.arg("-i").arg(folder.join("a.flac")).args(["-map_metadata", "-1", "-c", "copy", "-metadata"]);
+        command.arg(format!("ARTISTS={artist}")).args(["-metadata", "album=Best of"]);
+        crate::harness::run(command.arg(folder.join(format!("{artist}.flac"))));
+    }
+    client.refresh();
+    let albums = client.get(format!("/Items?{scope}&includeItemTypes=MusicAlbum"));
+    let best = albums.items().iter().filter(|album| album["Name"] == "Best of");
+    let artists: BTreeSet<String> = best.map(|album| album["AlbumArtist"].str().into()).collect();
+    assert_eq!(artists, set(&["Kim", "Lee"]));
 }

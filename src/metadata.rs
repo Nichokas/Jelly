@@ -431,7 +431,7 @@ async fn rename(db: &mut SqliteConnection, id: &str, name: &str) -> sqlx::Result
 
 /// The detail keys that each Jellyfin `MetadataField` in `LockedFields` protects.
 const LOCKABLE: [(&str, &[&str]); 9] = [
-    ("Cast", &["People"]),
+    ("Cast", &["People", "AlbumArtists"]),
     ("Genres", &["Genres"]),
     ("ProductionLocations", &["ProductionLocations"]),
     ("Studios", &["Studios"]),

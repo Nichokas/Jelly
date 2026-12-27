@@ -231,9 +231,7 @@ async fn settle_group_names(db: &mut SqliteConnection) -> sqlx::Result<()> {
     let groups: Vec<(String, String)> = sqlx::query_as(
         "SELECT id,min(name) FROM (
             SELECT album_id id,album name FROM music_tracks
-            UNION SELECT artist_id,artist FROM music_tracks
-            UNION SELECT album_artist_id,album_artist FROM music_tracks
-            UNION SELECT genre_id,genre FROM music_tracks)
+            UNION SELECT id,name FROM music_tags WHERE role!='Composer')
          WHERE id IS NOT NULL AND name IS NOT NULL AND id NOT IN (SELECT id FROM group_names)
          GROUP BY id",
     )

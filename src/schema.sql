@@ -99,6 +99,47 @@ CREATE INDEX IF NOT EXISTS music_artist_present ON music_tracks(artist_id, artis
 CREATE INDEX IF NOT EXISTS music_album_artist_present ON music_tracks(album_artist_id, album_artist, artist_id, item_id) WHERE album_artist_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS music_tagged_artists ON music_tracks(album_artist_id, artist_id, item_id) WHERE album_artist_id IS NOT NULL OR artist_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS music_disc_track ON music_tracks(item_id, disc, track) WHERE disc IS NOT NULL OR track IS NOT NULL;
+-- Keep the common single-value case in music_tracks, including the primary sort keys.
+CREATE TABLE IF NOT EXISTS additional_music_tags(
+    item_id TEXT NOT NULL REFERENCES music_tracks(item_id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY(item_id,role,position)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS music_tag_id ON additional_music_tags(id);
+-- Tracks that were out of reach when their tag options changed. Reading one replaces its row in
+-- music_tracks, which clears it here.
+CREATE TABLE IF NOT EXISTS unread_tracks(
+    item_id TEXT PRIMARY KEY REFERENCES music_tracks(item_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS entity_metadata(
+    entity_id TEXT PRIMARY KEY,
+    details TEXT NOT NULL CHECK(json_type(details) = 'object'),
+    pending TEXT NOT NULL DEFAULT '[]' CHECK(json_type(pending) = 'array')
+);
+CREATE INDEX IF NOT EXISTS release_artist_albums ON entity_metadata(entity_id)
+    WHERE json_array_length(details,'$.AlbumArtists')>0;
+-- Providers store what they know of an album under its `album_id`.
+CREATE VIEW IF NOT EXISTS release_artists AS
+    SELECT e.entity_id AS album_id,e.details->'AlbumArtists' AS credits
+    FROM entity_metadata e LEFT JOIN music_files f ON f.owner=e.entity_id
+    WHERE json_array_length(e.details,'$.AlbumArtists')>0
+        AND e.details->>'LockData' IS NOT 1 AND f.details->>'LockData' IS NOT 1
+        AND NOT EXISTS(SELECT 1 FROM json_each(e.details,'$.LockedFields') WHERE value='Cast')
+        AND NOT EXISTS(SELECT 1 FROM json_each(f.details,'$.LockedFields') WHERE value='Cast');
+-- The file tags stay in their tables, so locking an album brings them back.
+CREATE VIEW IF NOT EXISTS music_tags(item_id,role,position,id,name) AS
+    SELECT item_id,'Artist',0,artist_id,artist FROM music_tracks WHERE artist_id IS NOT NULL
+    UNION ALL SELECT item_id,'AlbumArtist',0,album_artist_id,album_artist FROM music_tracks
+        WHERE album_artist_id IS NOT NULL AND (album_id IS NULL OR album_id NOT IN (SELECT album_id FROM release_artists))
+    UNION ALL SELECT item_id,'Genre',0,genre_id,genre FROM music_tracks WHERE genre_id IS NOT NULL
+    UNION ALL SELECT * FROM additional_music_tags WHERE role!='AlbumArtist' OR item_id NOT IN (
+        SELECT item_id FROM music_tracks JOIN release_artists USING(album_id))
+    UNION ALL SELECT t.item_id,'AlbumArtist',a.key,a.value->>'Id',a.value->>'Name'
+        FROM release_artists r JOIN music_tracks t USING(album_id) JOIN json_each(r.credits) a;
+
 -- ReplayGain values in dB from scanned tags. Replacing music_tracks rows removes old tags.
 -- Jellyfin's SortName of the albums, artists and genres that tracks name.
 CREATE TABLE IF NOT EXISTS group_names(

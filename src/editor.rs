@@ -311,7 +311,8 @@ pub(crate) fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
 
 /// The fields a person, studio, genre, artist or album keeps from an edit. Names come from
 /// item metadata and tags, so an edit cannot rename them.
-const ENTITY_FIELDS: [&str; 7] = [
+const ENTITY_FIELDS: [&str; 8] = [
+    "AlbumArtists",
     "Overview",
     "ProviderIds",
     "LockData",

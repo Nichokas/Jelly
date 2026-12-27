@@ -233,12 +233,13 @@ pub(super) fn append_facets(sql: &mut QueryBuilder<Sqlite>, q: &Browse, user: &U
             sql.push(" UNION ALL SELECT id,name FROM members WHERE kind='MusicArtist'");
         } else if kind == "Genre" && user.sees_folder(playlists::FOLDER) {
             // Audio tracks use MusicGenre. A playlist additionally exposes their general Genre.
-            sql.push(" UNION ALL SELECT m.genre_id,m.genre FROM songs m
+            sql.push(" UNION ALL SELECT id,name FROM music_tags WHERE role='Genre' AND item_id IN (
+                SELECT m.item_id FROM songs m
                 JOIN playlist_entries pe ON pe.item_id=m.item_id JOIN playlists p ON p.id=pe.playlist_id
-                WHERE m.genre_id IS NOT NULL AND (p.is_public OR p.owner_id=")
+                WHERE (p.is_public OR p.owner_id=")
                 .push_bind(user.id.clone())
                 .push(" OR EXISTS (SELECT 1 FROM playlist_users u WHERE u.playlist_id=p.id AND u.user_id=")
-                .push_bind(user.id.clone()).push("))");
+                .push_bind(user.id.clone()).push(")))");
         }
         sql.push(") GROUP BY lower(name)");
     }
