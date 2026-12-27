@@ -1,17 +1,23 @@
 //! Gathers what the Intro Skipper plugin decides from, and keeps what it decides.
 
 use super::AnalysisSettings;
-use crate::{ApiResult, App, plugins::runtime, stream::open_media_file};
+use crate::{ApiResult, App, child::Reaped, plugins::runtime, stream::open_media_file};
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    process::Stdio,
+    process::{Output, Stdio},
     time::Duration,
 };
-use tokio::{process::Command, sync::Mutex, task::spawn_blocking, time::timeout};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Command,
+    sync::Mutex,
+    task::spawn_blocking,
+    time::timeout,
+};
 
 static RUNNING: Mutex<()> = Mutex::const_new(());
 
@@ -222,18 +228,48 @@ impl From<String> for Failure {
     }
 }
 
-async fn output(
-    mut command: Command,
-    limit: Duration,
-    what: &str,
-) -> Result<std::process::Output, Failure> {
-    let output = timeout(limit, command.output())
-        .await
-        .map_err(|_| format!("{what} timed out"))?
-        .map_err(|error| Failure {
-            message: format!("failed to start {what}: {error}"),
-            retry: true,
-        })?;
+/// Reads what a child prints. FFmpeg repeats tags from the file, which can be of any size.
+async fn capped(pipe: Option<impl AsyncRead + Unpin>, what: &str) -> Result<Vec<u8>, Failure> {
+    const MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    if let Some(pipe) = pipe {
+        pipe.take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|error| Failure {
+                message: format!("failed to read {what}: {error}"),
+                retry: true,
+            })?;
+    }
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(format!("{what} printed too much").into());
+    }
+    Ok(bytes)
+}
+
+async fn output(mut command: Command, limit: Duration, what: &str) -> Result<Output, Failure> {
+    let failed = |error| Failure {
+        message: format!("failed to start {what}: {error}"),
+        retry: true,
+    };
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = Reaped::new(child.map_err(failed)?);
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let output = timeout(limit, async {
+        // Returns at the first pipe over the limit, because the child would wait for its reader.
+        let (stdout, stderr) = tokio::try_join!(capped(stdout, what), capped(stderr, what))?;
+        let status = child.wait().await.map_err(failed)?;
+        Ok::<_, Failure>(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })
+    .await
+    .map_err(|_| format!("{what} timed out"))??;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.lines().take(4).collect::<Vec<_>>().join(" ");
@@ -353,7 +389,8 @@ async fn chapter_process(input: &str, limit: Duration) -> Result<Vec<Chapter>, F
         "error",
         "-print_format",
         "json",
-        "-show_chapters",
+        "-show_entries",
+        "chapter=start_time,end_time:chapter_tags=title",
         "-i",
         input,
     ]);
@@ -860,5 +897,24 @@ mod tests {
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0].start, 127.0);
         assert_eq!(ranges[0].end, 154.917);
+    }
+
+    #[tokio::test]
+    async fn a_child_that_prints_too_much_is_stopped() {
+        let run = async |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]).kill_on_drop(true);
+            output(command, Duration::from_secs(20), "probe").await
+        };
+        let kept = run("echo out; echo err >&2").await.unwrap();
+        assert_eq!(
+            (&kept.stdout[..], &kept.stderr[..]),
+            (&b"out\n"[..], &b"err\n"[..])
+        );
+        for script in ["cat /dev/zero", "cat /dev/zero >&2"] {
+            let failure = run(script).await.unwrap_err();
+            assert_eq!(failure.message, "probe printed too much");
+            assert!(!failure.retry);
+        }
     }
 }

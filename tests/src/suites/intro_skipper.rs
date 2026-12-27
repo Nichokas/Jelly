@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use crate::harness::media::ffmpeg;
 use crate::harness::*;
 use crate::json;
+use crate::tools::proc::status;
 
 const ID: &str = "c83d86bba1e04c35a113e2101cf4ee6b";
 const VERSION: &str = "12.0.8.0";
@@ -380,4 +381,32 @@ pub fn run(directory: &Path) {
     assert_eq!(found, 2);
     // Reading that file again would fail again, so it waits for a change like the other files.
     assert_eq!(untouched(""), 10);
+
+    // FFmpeg repeats every tag of a file. Large ones do not fill the memory, and the titles count.
+    let mut text = chapters(100.0, 5.0, 80.0);
+    let comment = "x".repeat(64 * 1024);
+    for start in 90000..91500 {
+        text += &format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={}\ncomment={comment}\n", start + 1);
+    }
+    write(&metadata, text);
+    let mut command = ffmpeg();
+    command.args(["-f", "lavfi", "-i", "testsrc2=size=64x64:rate=5:duration=100", "-f", "ffmetadata", "-i"]);
+    command.arg(&metadata).args("-map 0:v -map_chapters 1 -c:v libx264".split(' '));
+    crate::harness::run(command.arg(directory.join("media/Loud Tags (2021).mkv")));
+    remove(&metadata);
+    let update = format!("UPDATE intro_skipper_evidence SET chapters='[]' WHERE item_id='{changed}'");
+    database(directory.join("test.db")).execute_batch(&update).unwrap();
+    let server = launch.start();
+    let client = server.login("viewer", &password);
+    let scanned = || client.get("/Items?includeItemTypes=Movie&searchTerm=Loud")["TotalRecordCount"].int();
+    wait_until(secs(60), "the film with large tags", || scanned() == 1);
+    client.run_task(TASK, secs(90));
+    let peak = status(server.pid(), "VmHWM").unwrap();
+    println!("peak {peak} KiB");
+    assert!(peak < 160 * 1024, "the server used {peak} KiB");
+    server.stop();
+    let query = "SELECT count(*) FROM intro_skipper_segments
+        WHERE source='chapter' AND item_id IN (SELECT id FROM items WHERE path LIKE '%Loud Tags%')";
+    let found = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(found, 2);
 }
