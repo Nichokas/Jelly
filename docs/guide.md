@@ -296,7 +296,11 @@ Place `Track.lrc`, `Track.elrc` or `Track.txt` beside `Track.flac` for lyrics. W
 
 To download missing lyrics daily, set both `JFRS_LRCLIB=1` and `JFRS_LRCLIB_AUTO=1`. The job sends the title, artist, album and duration of tagged tracks to LRCLIB. It skips existing lyrics and local LRC files, respects disabled lyric fetchers, and stores matches in SQLite. Leave the second flag unset for manual lookup only.
 
-Jelly reads audio tags with `ffprobe`. It uses the title, artist, album, album artist, genre, date, disc, and track tags. Albums group by album name and album artist. Without an album artist tag, Jelly uses the artist. A track with a guest artist still belongs to the album artist's album. Theme songs and soundtracks linked to a movie stay out of music listings.
+Jelly reads audio tags with `ffprobe`. It uses the title, artist, album, album artist, genre, composer, date, disc, and track tags. Albums group by album name and album artist. Without an album artist tag, Jelly uses the artist. A track with a guest artist still belongs to the album artist's album. Theme songs and soundtracks linked to a movie stay out of music listings.
+
+A tag can hold several artists, genres or composers separated by `;`. For other separators, enable `UseCustomTagDelimiters` in the library's options and list them in `CustomTagDelimiters`. Names in `DelimiterWhitelist`, such as `AC/DC`, stay whole. `PreferNonstandardArtistsTag` reads the `ARTISTS` tag before `ARTIST`. The next scan reads the audio files of that library again to apply a change. The first scan after upgrading to a version with these options also reads every audio file once.
+
+With MusicBrainz enabled, an album takes its album artists from the release when MusicBrainz credits more than one, so `A & B` becomes two artists. With a single credit, Jelly keeps the name in the tags. Lock the album or its `Cast` field to return to the tags.
 
 Browse with `/Artists`, `/Artists/AlbumArtists`, `/MusicGenres`, and `/Items?includeItemTypes=MusicAlbum`. Instant mixes start from a song, album, artist, or music genre and contain only indexed tracks. After a refresh, Jelly removes albums and artists that no longer have tracks.
 

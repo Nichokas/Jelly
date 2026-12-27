@@ -435,4 +435,57 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     assert_eq!(names(format!("/Items?{scope}&includeItemTypes=MusicAlbum")), set(&["Light"]));
     assert_eq!(names(format!("/Artists/AlbumArtists?{scope}")), set(&["Blue Sky"]));
     assert_eq!(names(format!("/Items?{scope}&includeItemTypes=Audio")), set(&["Dawn", "Noon"]));
+
+    let mut command = ffmpeg();
+    command.arg("-i").arg(folder.join("a.flac")).args(["-c", "copy"]);
+    for tag in [
+        "title=Duet",
+        "artist=Display / Credit",
+        "ARTISTS=Zoe / AC/DC / Ann",
+        "album_artist=Zoe / Ann",
+        "album=Together",
+        "genre=Rock::Pop",
+        "composer=June",
+    ] {
+        command.args(["-metadata", tag]);
+    }
+    crate::harness::run(command.arg(folder.join("duet.flac")));
+    client.refresh();
+    let id = items(&client, "/Items?includeItemTypes=Audio", "Audio")["Duet"].clone();
+    let song = || client.get(format!("/Items/{id}"));
+    assert_eq!(song()["Artists"], json!(["Display / Credit"]));
+
+    let library = &libraries.sole("Name", "Tunes")["ItemId"];
+    let options = json!({"Enabled": true, "UseCustomTagDelimiters": true, "CustomTagDelimiters": ["/", "::"],
+        "DelimiterWhitelist": ["AC/DC"], "PreferNonstandardArtistsTag": true});
+    client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": options}), 204);
+    client.refresh();
+    let duet = song();
+    assert_eq!(duet["Artists"], json!(["Zoe", "AC/DC", "Ann"]));
+    assert_eq!(duet["AlbumArtists"].col("Name"), ["Zoe", "Ann"]);
+    assert_eq!(duet["Genres"], json!(["Rock", "Pop"]));
+    assert_eq!(duet["People"].sole("Type", "Composer")["Name"], "June");
+    let album = client.get(format!("/Items/{}", duet["AlbumId"].str()));
+    assert_eq!(album["AlbumArtists"], duet["AlbumArtists"]);
+    assert_eq!(album["ArtistItems"], duet["ArtistItems"]);
+    let listing = client.get(format!("/Items?ids={id}&fields=People"));
+    assert_eq!(listing["Items"].only()["People"].sole("Type", "Composer")["Name"], "June");
+    for (field, route, filter) in [
+        ("ArtistItems", "Artists", "artistIds"),
+        ("AlbumArtists", "Artists/AlbumArtists", "albumArtistIds"),
+        ("GenreItems", "MusicGenres", "genreIds"),
+    ] {
+        let groups = client.get(format!("/{route}?{scope}"));
+        for credit in duet[field].iter() {
+            let group = credit["Id"].str();
+            assert_eq!(groups["Items"].sole("Id", group)["Name"], credit["Name"]);
+            let tracks = client.get(format!("/Items?includeItemTypes=Audio&{filter}={group}"));
+            assert_eq!(tracks["Items"].only()["Id"], id);
+        }
+    }
+
+    client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": {}}), 204);
+    client.refresh();
+    assert_eq!(song()["Artists"], json!(["Display / Credit"]));
+    assert_eq!(names(format!("/Artists?{scope}")), set(&["Blue Sky", "Guest", "Display / Credit"]));
 }

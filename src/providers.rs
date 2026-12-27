@@ -42,11 +42,6 @@ pub(crate) use similar::similar;
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
 
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS entity_metadata(
-    entity_id TEXT PRIMARY KEY,
-    details TEXT NOT NULL CHECK(json_type(details) = 'object'),
-    pending TEXT NOT NULL DEFAULT '[]' CHECK(json_type(pending) = 'array')
-);
 CREATE TABLE IF NOT EXISTS entity_images(
     entity_id TEXT NOT NULL,
     image_type TEXT NOT NULL,
@@ -278,10 +273,9 @@ impl Entity {
         let id = id.replace('-', "").to_ascii_lowercase();
         let row: Option<(String, String)> = sqlx::query_as(
             "SELECT kind,name FROM facets WHERE entity_id=?1 AND kind IN ('Genre','Studio','Person')
-             UNION ALL SELECT 'MusicArtist',iif(artist_id=?1,artist,album_artist) FROM music_tracks
-                WHERE artist_id=?1 OR album_artist_id=?1
+             UNION ALL SELECT 'MusicArtist',name FROM music_tags WHERE id=?1 AND role IN ('Artist','AlbumArtist')
              UNION ALL SELECT 'MusicAlbum',album FROM music_tracks WHERE album_id=?1
-             UNION ALL SELECT 'MusicGenre',genre FROM music_tracks WHERE genre_id=?1
+             UNION ALL SELECT 'MusicGenre',name FROM music_tags WHERE id=?1 AND role='Genre'
              UNION ALL SELECT 'Playlist',name FROM playlists WHERE id=?1
              UNION ALL SELECT 'BoxSet',name FROM collections WHERE id=?1
              LIMIT 1",

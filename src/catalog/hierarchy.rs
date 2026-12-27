@@ -401,13 +401,13 @@ pub(super) async fn playlist_genres(
         return Ok(());
     }
     let mut sql = sqlx::QueryBuilder::new(
-        "SELECT p.playlist_id, m.genre FROM playlist_entries p
-        JOIN music_tracks m ON m.item_id=p.item_id
-        WHERE m.genre_id IS NOT NULL AND p.playlist_id IN (SELECT value FROM json_each(",
+        "SELECT p.playlist_id, m.name FROM playlist_entries p
+        JOIN music_tags m ON m.item_id=p.item_id
+        WHERE m.role='Genre' AND p.playlist_id IN (SELECT value FROM json_each(",
     );
     sql.push_bind(json!(ids).to_string()).push("))");
     crate::access::restrict(&mut sql, user.hidden(), "p.item_id");
-    sql.push(" GROUP BY p.playlist_id,m.genre_id ORDER BY min(p.ordinal)");
+    sql.push(" GROUP BY p.playlist_id,m.id ORDER BY min(p.ordinal),m.position");
     let mut genres = std::collections::HashMap::<String, Vec<Value>>::new();
     for (playlist, name) in sql
         .build_query_as::<(String, String)>()

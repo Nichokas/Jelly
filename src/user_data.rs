@@ -118,8 +118,7 @@ impl Subject {
                 OR EXISTS(SELECT 1 FROM collections WHERE id=?1)
                 OR EXISTS(SELECT 1 FROM playlists WHERE id=?1)
                 OR EXISTS(SELECT 1 FROM music_tracks WHERE album_id=?1)
-                OR EXISTS(SELECT 1 FROM music_tracks WHERE album_artist_id=?1)
-                OR EXISTS(SELECT 1 FROM music_tracks WHERE artist_id=?1)
+                OR EXISTS(SELECT 1 FROM music_tags WHERE role IN ('Artist','AlbumArtist') AND id=?1)
                 OR EXISTS(SELECT 1 FROM library_files WHERE id=?1 AND kind IN ('Folder','PhotoAlbum'))",
         )
         .bind(&id)
@@ -159,7 +158,7 @@ impl Subject {
             WHERE e.id NOT IN (SELECT alternate FROM video_versions)
               AND e.id NOT IN (SELECT child FROM extras)
               AND (?2 OR e.parent_id=?1 OR e.series_id=?1 OR (?1=?4 AND e.kind='Episode')
-                OR ?1 IN (t.album_id,t.album_artist_id)
+                OR t.album_id=?1 OR t.item_id IN (SELECT item_id FROM music_tags WHERE role='AlbumArtist' AND id=?1)
                 OR EXISTS(SELECT 1 FROM playlist_entries p WHERE p.playlist_id=?1 AND p.item_id=e.id)
                 OR EXISTS(SELECT 1 FROM collection_items c
                     WHERE c.collection_id=?1 AND c.entry_id IN (e.id,e.parent_id,e.series_id))
@@ -192,7 +191,7 @@ pub(crate) async fn files(app: &App, user: &User, id: &str) -> ApiResult<Vec<Str
             FROM playlist_entries WHERE playlist_id=?1
             UNION ALL
             SELECT item_id,NULL,album_artist,album,disc,track,title
-            FROM music_tracks WHERE ?1=artist_id OR ?1=album_artist_id OR ?1=genre_id
+            FROM music_tracks WHERE item_id IN (SELECT item_id FROM music_tags WHERE id=?1 AND role!='Composer')
         ) WHERE true{}
         ORDER BY ordinal, album_artist, album, disc, track, title",
         user.visible("item_id", "?2")

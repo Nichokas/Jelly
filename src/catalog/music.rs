@@ -41,17 +41,14 @@ fn members(sql: &mut Sql, user: &User) {
         "WITH songs AS (SELECT * FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras)",
     );
     crate::access::restrict(sql, user.hidden(), "item_id");
-    sql.push("), members(item_id,id,name,kind) AS (SELECT item_id,item_id,title,'Audio' FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras)");
-    crate::access::restrict(sql, user.hidden(), "item_id");
-    sql.push(" UNION ALL SELECT item_id,album_id,album,'MusicAlbum' FROM music_tracks WHERE album_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)");
-    crate::access::restrict(sql, user.hidden(), "item_id");
-    sql.push(" UNION ALL SELECT item_id,artist_id,artist,'MusicArtist' FROM music_tracks WHERE artist_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)");
-    crate::access::restrict(sql, user.hidden(), "item_id");
-    sql.push(" UNION ALL SELECT item_id,album_artist_id,album_artist,'MusicArtist' FROM music_tracks WHERE album_artist_id IS NOT NULL AND album_artist_id IS NOT artist_id AND item_id NOT IN (SELECT child FROM extras)");
-    crate::access::restrict(sql, user.hidden(), "item_id");
-    sql.push(" UNION ALL SELECT item_id,genre_id,genre,'MusicGenre' FROM music_tracks WHERE genre_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)");
-    crate::access::restrict(sql, user.hidden(), "item_id");
-    sql.push(") ");
+    sql.push(
+        "), members(item_id,id,name,kind) AS (
+        SELECT item_id,item_id,title,'Audio' FROM songs
+        UNION ALL SELECT item_id,album_id,album,'MusicAlbum' FROM songs WHERE album_id IS NOT NULL
+        UNION ALL SELECT item_id,id,min(name),iif(role='Genre','MusicGenre','MusicArtist')
+            FROM music_tags WHERE role!='Composer' AND item_id IN (SELECT item_id FROM songs)
+            GROUP BY item_id,id) ",
+    );
 }
 
 pub(super) async fn counts(
@@ -60,11 +57,7 @@ pub(super) async fn counts(
     favorite: Option<bool>,
 ) -> ApiResult<(i64, i64)> {
     let mut sql = QueryBuilder::new(
-        "SELECT (SELECT count(*) FROM (SELECT artist_id id FROM music_tracks WHERE artist_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)",
-    );
-    crate::access::restrict(&mut sql, user.hidden(), "item_id");
-    sql.push(
-        " UNION SELECT album_artist_id id FROM music_tracks WHERE album_artist_id IS NOT NULL AND item_id NOT IN (SELECT child FROM extras)",
+        "SELECT (SELECT count(*) FROM (SELECT DISTINCT id FROM music_tags WHERE role IN ('Artist','AlbumArtist') AND item_id NOT IN (SELECT child FROM extras)",
     );
     crate::access::restrict(&mut sql, user.hidden(), "item_id");
     sql.push(")");
@@ -172,58 +165,47 @@ fn append_group_union(
         coalesce((SELECT sort_name FROM group_names WHERE group_names.id=found.id),lower(min(name))),kind,")
         .push_bind(MUSIC)
         .push(",NULL,NULL,NULL,NULL,NULL FROM (");
-    let mut first = true;
-    let mut push_branch =
-        |sql: &mut Sql, id_col: &str, name_col: &str, kind: &'static str, extra_where: &str| {
-            if !first {
-                sql.push(" UNION ALL ");
-            }
-            first = false;
-            sql.push("SELECT ")
-                .push(id_col)
-                .push(" id,")
-                .push(name_col)
-                .push(" name,")
-                .push_bind(kind)
-                .push(" kind FROM music_tracks WHERE ")
-                .push(id_col)
-                .push(" IS NOT NULL");
-            if !extra_where.is_empty() {
-                sql.push(extra_where);
-            }
-            if let Some(ids_json) = id_filter_json {
-                sql.push(" AND ")
-                    .push(id_col)
-                    .push(" IN (SELECT value FROM json_each(")
-                    .push_bind(ids_json.to_owned())
-                    .push("))");
-            }
-            if let Some(term) = search_term {
-                sql.push(" AND instr(lower(")
-                    .push(name_col)
-                    .push("),")
-                    .push_bind(term.to_owned())
-                    .push(")>0");
-            }
-            sql.push(" AND item_id NOT IN (SELECT child FROM extras)");
-            crate::access::restrict(sql, user.hidden(), "item_id");
-        };
-    for &kind in kinds {
-        match kind {
-            ARTIST => {
-                push_branch(sql, "artist_id", "artist", ARTIST, "");
-                push_branch(
-                    sql,
-                    "album_artist_id",
-                    "album_artist",
-                    ARTIST,
-                    " AND album_artist_id IS NOT artist_id",
-                );
-            }
-            ALBUM => push_branch(sql, "album_id", "album", ALBUM, ""),
-            GENRE => push_branch(sql, "genre_id", "genre", GENRE, ""),
-            _ => {}
+    for (index, &kind) in kinds.iter().enumerate() {
+        if index > 0 {
+            sql.push(" UNION ALL ");
         }
+        let (id_col, name_col, source) = match kind {
+            ALBUM => (
+                "album_id",
+                "album",
+                "music_tracks WHERE album_id IS NOT NULL",
+            ),
+            ARTIST => (
+                "id",
+                "name",
+                "music_tags WHERE role IN ('Artist','AlbumArtist')",
+            ),
+            _ => ("id", "name", "music_tags WHERE role='Genre'"),
+        };
+        sql.push("SELECT ")
+            .push(id_col)
+            .push(" id,")
+            .push(name_col)
+            .push(" name,")
+            .push_bind(kind)
+            .push(" kind FROM ")
+            .push(source);
+        if let Some(ids_json) = id_filter_json {
+            sql.push(" AND ")
+                .push(id_col)
+                .push(" IN (SELECT value FROM json_each(")
+                .push_bind(ids_json.to_owned())
+                .push("))");
+        }
+        if let Some(term) = search_term {
+            sql.push(" AND instr(lower(")
+                .push(name_col)
+                .push("),")
+                .push_bind(term.to_owned())
+                .push(")>0");
+        }
+        sql.push(" AND item_id NOT IN (SELECT child FROM extras)");
+        crate::access::restrict(sql, user.hidden(), "item_id");
     }
     sql.push(") found GROUP BY id");
 }
@@ -451,21 +433,25 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         );
     let contributors = guids(&q.contributing_artist_ids);
     let excluded = guids(&q.exclude_artist_ids);
-    // Each filter is one track condition: any of its columns holds any of its values.
     let artist_filters = [
-        (&["m.artist", "m.album_artist"][..], names(&q.artists, '|')),
         (
-            &["m.artist_id", "m.album_artist_id"][..],
+            "role IN ('Artist','AlbumArtist')",
+            "name",
+            names(&q.artists, '|'),
+        ),
+        (
+            "role IN ('Artist','AlbumArtist')",
+            "id",
             guids(&q.artist_ids),
         ),
-        (&["m.artist_id"][..], contributors.clone()),
-        (&["m.album_artist_id"][..], guids(&q.album_artist_ids)),
-        (&["m.album"][..], names(&q.albums, '|')),
-        (&["m.album_id"][..], guids(&q.album_ids)),
+        ("role='Artist'", "id", contributors.clone()),
+        ("role='AlbumArtist'", "id", guids(&q.album_artist_ids)),
+        ("", "m.album", names(&q.albums, '|')),
+        ("", "m.album_id", guids(&q.album_ids)),
     ];
     let shared_filters = [
-        (&["m.genre"][..], names(&q.genres, '|')),
-        (&["m.genre_id"][..], guids(&q.genre_ids)),
+        ("role='Genre'", "name", names(&q.genres, '|')),
+        ("role='Genre'", "id", guids(&q.genre_ids)),
     ];
     let years: Vec<i64> = q
         .years
@@ -482,18 +468,18 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         sql.push(" AND (entry.kind!='MusicArtist' OR NOT ");
         push_in(sql, "entry.id", &excluded);
         sql.push(")");
-        sql.push(" AND entry.id NOT IN (").push(tracks).push("(");
-        push_in(sql, "m.artist_id", &excluded);
-        push_in(sql.push(" OR "), "m.album_artist_id", &excluded);
+        sql.push(" AND entry.id NOT IN (").push(tracks).push("m.item_id IN (SELECT item_id FROM music_tags WHERE role IN ('Artist','AlbumArtist') AND ");
+        push_in(sql, "id", &excluded);
         sql.push("))");
     }
     if !contributors.is_empty() {
         // A contributor is credited on a track without being its album artist.
         sql.push(" AND entry.id NOT IN (").push(tracks);
-        push_in(sql, "m.album_artist_id", &contributors);
-        sql.push(")");
+        sql.push("m.item_id IN (SELECT item_id FROM music_tags WHERE role='AlbumArtist' AND ");
+        push_in(sql, "id", &contributors);
+        sql.push("))");
     }
-    let music_only = artist_filters.iter().any(|(_, v)| !v.is_empty())
+    let music_only = artist_filters.iter().any(|(.., v)| !v.is_empty())
         || q.album_artists_only
         || q.performers_only
         || !q.related.is_empty();
@@ -506,7 +492,7 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     if !music_only
         && !scoped
         && years.is_empty()
-        && shared_filters.iter().all(|(_, v)| v.is_empty())
+        && shared_filters.iter().all(|(.., v)| v.is_empty())
     {
         return;
     }
@@ -517,10 +503,10 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     if groups {
         sql.push("entry.id IN (SELECT member.id FROM members member JOIN songs m ON member.item_id=m.item_id WHERE 1");
         if q.album_artists_only {
-            sql.push(" AND member.id=m.album_artist_id");
+            sql.push(" AND member.id IN (SELECT id FROM music_tags WHERE item_id=m.item_id AND role='AlbumArtist')");
         }
         if q.performers_only {
-            sql.push(" AND member.id=m.artist_id");
+            sql.push(" AND member.id IN (SELECT id FROM music_tags WHERE item_id=m.item_id AND role='Artist')");
         }
         if scoped {
             sql.push(
@@ -534,22 +520,22 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     } else {
         sql.push("entry.id IN (SELECT m.item_id FROM music_tracks m WHERE m.item_id NOT IN (SELECT child FROM extras)");
     }
-    for (columns, values) in artist_filters.iter().chain(&shared_filters) {
+    for (role, column, values) in artist_filters.iter().chain(&shared_filters) {
         if values.is_empty() {
             continue;
         }
-        sql.push(" AND (");
-        for (index, column) in columns.iter().enumerate() {
-            if index > 0 {
-                sql.push(" OR ");
-            }
+        sql.push(" AND ");
+        if role.is_empty() {
             push_in(sql, column, values);
-        }
-        sql.push(")");
-        if columns[0].starts_with("m.album") && !columns[0].starts_with("m.album_artist") {
             sql.push(" AND m.item_id NOT IN (")
                 .push(DISC_TRACKS)
                 .push(")");
+        } else {
+            sql.push("m.item_id IN (SELECT item_id FROM music_tags WHERE ")
+                .push(*role)
+                .push(" AND ");
+            push_in(sql, column, values);
+            sql.push(")");
         }
     }
     if !years.is_empty() {
@@ -567,31 +553,30 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     }
     if !q.related.is_empty() {
         sql.push(" AND m.item_id IN (WITH seed AS MATERIALIZED (
-            SELECT * FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras) AND ")
-            .push_bind(q.related.clone()).push(" IN (item_id,artist_id,album_artist_id,album_id,genre_id))
+            SELECT item_id,album_id FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras) AND (")
+            .push_bind(q.related.clone()).push(" IN (item_id,album_id) OR item_id IN (
+                SELECT item_id FROM music_tags WHERE role!='Composer' AND id=")
+            .push_bind(q.related.clone()).push(")))
             SELECT item_id FROM music_tracks WHERE item_id IN (SELECT item_id FROM seed)
-                OR genre_id IN (SELECT genre_id FROM seed)
                 OR album_id IN (SELECT album_id FROM seed)
-                OR artist_id IN (SELECT artist_id FROM seed UNION SELECT album_artist_id FROM seed)
-                OR album_artist_id IN (SELECT artist_id FROM seed UNION SELECT album_artist_id FROM seed))");
+            UNION ALL SELECT item_id FROM music_tags WHERE id IN (
+                SELECT id FROM music_tags WHERE role!='Composer' AND item_id IN (SELECT item_id FROM seed)))");
     }
     sql.push("))");
 }
 
+type Credit = (String, String, String);
+
 #[derive(FromRow)]
 struct Tags {
     id: String,
-    artist: Option<String>,
-    artist_id: Option<String>,
-    album_artist: Option<String>,
-    album_artist_id: Option<String>,
     album: Option<String>,
     album_id: Option<String>,
     track: Option<i64>,
     disc: Option<i64>,
     year: Option<i64>,
     released: Option<String>,
-    genres: String,
+    credits: sqlx::types::Json<Vec<Vec<Credit>>>,
     tracks: i64,
     /// The tracks and albums that count for the artist: in `/Artists` only those it performs.
     songs: i64,
@@ -601,23 +586,25 @@ struct Tags {
     group_ids: String,
     /// Whether a directory above the album folders carries the artist's name.
     directory: bool,
-    /// The performer of every track of an album, in track order.
-    performers: String,
 }
 
-/// The performers of an album, those with the most tracks first.
-fn performers(tracks: &str) -> Vec<Value> {
-    let tracks: Vec<Value> = serde_json::from_str(tracks).unwrap_or_default();
-    let mut found: Vec<(String, Value, usize)> = Vec::new();
-    for track in tracks {
-        let name = track["Name"].as_str().unwrap_or_default().to_lowercase();
-        match found.iter_mut().find(|(known, ..)| *known == name) {
-            Some((.., count)) => *count += 1,
-            None => found.push((name, track, 1)),
+/// Album performers are ranked by track count. Ties and other roles keep tag order.
+fn credits(tags: &Tags, role: &str) -> Vec<Value> {
+    let mut found = Vec::new();
+    let mut counts = std::collections::HashMap::new();
+    for (kind, id, name) in tags.credits.iter().flatten() {
+        if kind == role {
+            let count = counts.entry(id.as_str()).or_insert(0);
+            if *count == 0 {
+                found.push((id, json!({"Name":name,"Id":id})));
+            }
+            *count += 1;
         }
     }
-    found.sort_by_key(|(.., count)| std::cmp::Reverse(*count));
-    found.into_iter().map(|(_, artist, _)| artist).collect()
+    if role == "Artist" {
+        found.sort_by_key(|(id, _)| std::cmp::Reverse(counts[id.as_str()]));
+    }
+    found.into_iter().map(|(_, value)| value).collect()
 }
 
 /// The directory that holds the album folder of the track at `i.path`, as `/music/Artist/`.
@@ -644,15 +631,17 @@ pub(super) async fn attach<'a>(
     if groups {
         members(&mut sql, user);
     }
-    sql.push(" SELECT member.id,m.artist,m.artist_id,m.album_artist,m.album_artist_id,m.album,m.album_id,
+    sql.push(" SELECT member.id,m.album,m.album_id,
         m.track,m.disc,min(m.year) year,min(nullif(m.released,'')) released,count(*) tracks,
         count(iif(NOT ")
         .push_bind(performers_only)
-        .push(" OR m.artist_id=member.id,1,NULL)) songs,
+        .push(" OR member.id IN (SELECT id FROM music_tags WHERE item_id=m.item_id AND role='Artist'),1,NULL)) songs,
         count(DISTINCT iif(NOT ")
         .push_bind(performers_only)
-        .push(" OR m.artist_id=member.id,m.album_id,NULL)) albums,sum(i.duration_ticks) ticks,
-        json_group_array(DISTINCT json_object('Name',m.genre,'Id',m.genre_id) ORDER BY m.rowid) FILTER(WHERE m.genre_id IS NOT NULL) genres,
+        .push(" OR member.id IN (SELECT id FROM music_tags WHERE item_id=m.item_id AND role='Artist'),m.album_id,NULL)) albums,sum(i.duration_ticks) ticks,
+        json_group_array(json((SELECT json_group_array(json_array(role,id,name) ORDER BY position)
+            FROM music_tags WHERE item_id=m.item_id AND (role='Genre' OR member.id IN (m.item_id,m.album_id))))
+            ORDER BY m.disc,m.track,m.rowid) credits,
         coalesce(max(m.provider_ids),'{}') track_ids,
         json_object('MusicBrainzArtist',coalesce(
                 max(iif(m.artist_id=member.id,m.provider_ids->>'MusicBrainzArtist',NULL)),
@@ -663,13 +652,9 @@ pub(super) async fn attach<'a>(
     if groups {
         sql.push("max(member.kind='MusicArtist' AND instr(")
             .push(ABOVE_ALBUM)
-            .push(
-                ",'/'||lower(member.name)||'/')>0) directory,
-                json_group_array(json_object('Name',m.artist,'Id',m.artist_id) ORDER BY m.disc,m.track,m.rowid)
-                    FILTER (WHERE member.kind='MusicAlbum' AND m.artist_id IS NOT NULL) performers FROM ",
-            );
+            .push(",'/'||lower(member.name)||'/')>0) directory FROM ");
     } else {
-        sql.push("0 directory,'[]' performers FROM ");
+        sql.push("0 directory FROM ");
     }
     if groups {
         sql.push("members member");
@@ -728,24 +713,32 @@ pub(super) async fn attach<'a>(
             if let Some(day) = &t.released {
                 data["PremiereDate"] = json!(format!("{day}T00:00:00Z"));
             }
-            if item.kind == ALBUM {
-                let artists = performers(&t.performers);
+            let artists = credits(t, "Artist");
+            if !artists.is_empty() || item.kind == ALBUM {
                 data["Artists"] = artists
                     .iter()
                     .map(|artist| artist["Name"].clone())
                     .collect();
                 data["ArtistItems"] = Value::Array(artists);
-            } else if let Some(name) = &t.artist {
-                data["Artists"] = json!([name]);
-                data["ArtistItems"] = json!([{"Name":name,"Id":t.artist_id}]);
             }
-            if let Some(name) = &t.album_artist {
-                data["AlbumArtist"] = json!(name);
-                data["AlbumArtists"] = json!([{"Name":name,"Id":t.album_artist_id}]);
+            let album_artists = credits(t, "AlbumArtist");
+            if let Some(first) = album_artists.first() {
+                data["AlbumArtist"] = first["Name"].clone();
+                data["AlbumArtists"] = Value::Array(album_artists);
+            }
+            if item.kind == "Audio" {
+                let composers = credits(t, "Composer");
+                data["People"] = composers
+                    .into_iter()
+                    .map(|mut person| {
+                        person["Role"] = json!("");
+                        person["Type"] = json!("Composer");
+                        person
+                    })
+                    .collect();
             }
         }
-        let genres: Vec<Value> = serde_json::from_str(&t.genres)
-            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+        let genres = credits(t, "Genre");
         if !genres.is_empty() && item.kind != GENRE {
             data["Genres"] = genres.iter().map(|g| g["Name"].clone()).collect();
             data["GenreItems"] = Value::Array(genres);
@@ -908,9 +901,6 @@ fn complete_detail(item: &mut Value) {
     let kind = item["Type"].as_str().unwrap_or_default().to_owned();
     item["LocalTrailerCount"] = json!(0);
     item["SpecialFeatureCount"] = json!(0);
-    if kind == ALBUM {
-        attach_people(item);
-    }
     let Some(fields) = item.as_object_mut() else {
         return;
     };
@@ -937,7 +927,7 @@ fn complete_detail(item: &mut Value) {
 
 /// Jellyfin credits the tagged artists of tracks and albums as people.
 pub(super) fn attach_people(item: &mut Value) {
-    let people: Vec<Value> = [("AlbumArtists", "AlbumArtist"), ("ArtistItems", "Artist")]
+    let mut people: Vec<Value> = [("AlbumArtists", "AlbumArtist"), ("ArtistItems", "Artist")]
         .into_iter()
         .flat_map(|(field, role)| {
             item[field]
@@ -951,7 +941,10 @@ pub(super) fn attach_people(item: &mut Value) {
                 })
         })
         .collect();
-    item["People"] = json!(people);
+    if let Some(composers) = item["People"].as_array_mut() {
+        people.append(composers);
+    }
+    item["People"] = Value::Array(people);
 }
 
 pub(super) async fn related(

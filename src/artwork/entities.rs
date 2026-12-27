@@ -188,9 +188,9 @@ fn entity_id(kind: Kind, name: &str) -> String {
 async fn exists(app: &App, kind: Kind, name: &str) -> ApiResult<bool> {
     let sql = match kind {
         Kind::Artist => {
-            "SELECT EXISTS(SELECT 1 FROM music_tracks WHERE artist_id=?1 OR album_artist_id=?1)"
+            "SELECT EXISTS(SELECT 1 FROM music_tags WHERE id=?1 AND role IN ('Artist','AlbumArtist'))"
         }
-        Kind::MusicGenre => "SELECT EXISTS(SELECT 1 FROM music_tracks WHERE genre_id=?1)",
+        Kind::MusicGenre => "SELECT EXISTS(SELECT 1 FROM music_tags WHERE id=?1 AND role='Genre')",
         Kind::Genre | Kind::Person | Kind::Studio => {
             "SELECT EXISTS(SELECT 1 FROM facets WHERE entity_id=?1 AND kind=?2)"
         }

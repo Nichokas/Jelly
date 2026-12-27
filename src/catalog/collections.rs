@@ -725,7 +725,8 @@ pub(super) async fn group(
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1
                 UNION ALL SELECT 1 FROM entries WHERE id=?1 AND kind='Season'
-                UNION ALL SELECT 1 FROM music_tracks WHERE ?1 IN (album_id,artist_id,album_artist_id))",
+                UNION ALL SELECT 1 FROM music_tracks WHERE album_id=?1
+                UNION ALL SELECT 1 FROM music_tags WHERE id=?1 AND role IN ('Artist','AlbumArtist'))",
         )
         .bind(&parent)
         .fetch_one(&mut *db)

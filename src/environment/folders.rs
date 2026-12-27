@@ -206,6 +206,121 @@ impl Options {
     }
 }
 
+#[derive(serde::Serialize, Deserialize, PartialEq)]
+pub(crate) struct TagOptions {
+    pub prefer_artists: bool,
+    delimiters: Vec<String>,
+    whitelist: Vec<String>,
+}
+
+impl TagOptions {
+    fn new(fields: &Map<String, Value>) -> Self {
+        let strings = |key: &str| -> Vec<String> {
+            fields
+                .get(key)
+                .unwrap_or(&DEFAULTS[key])
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let custom = fields.get("UseCustomTagDelimiters") == Some(&Value::Bool(true));
+        Self {
+            prefer_artists: fields.get("PreferNonstandardArtistsTag") == Some(&Value::Bool(true)),
+            // FFmpeg joins the values of a repeated tag with semicolons.
+            delimiters: [";".to_owned()]
+                .into_iter()
+                .chain(
+                    custom
+                        .then(|| strings("CustomTagDelimiters"))
+                        .into_iter()
+                        .flatten(),
+                )
+                .collect(),
+            whitelist: if custom {
+                strings("DelimiterWhitelist")
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    pub fn split<'a>(&self, mut text: &'a str) -> Vec<&'a str> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        if !self.delimiters.iter().any(|d| text.contains(d)) {
+            return vec![text];
+        }
+        let mut names = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        while !text.is_empty() {
+            text = text.trim_start();
+            let protected = self
+                .whitelist
+                .iter()
+                .filter_map(|name| {
+                    let prefix = text.get(..name.len())?;
+                    prefix.eq_ignore_ascii_case(name).then_some(name.len())
+                })
+                .max()
+                .unwrap_or(0);
+            let (end, len) = text[protected..]
+                .char_indices()
+                .find_map(|(i, _)| {
+                    let at = protected + i;
+                    self.delimiters
+                        .iter()
+                        .find(|d| text[at..].starts_with(*d))
+                        .map(|d| (at, d.len()))
+                })
+                .unwrap_or((text.len(), 0));
+            let name = text[..end].trim();
+            if !name.is_empty() && seen.insert(name.to_lowercase()) {
+                names.push(name);
+            }
+            text = &text[end + len..];
+        }
+        names
+    }
+}
+
+#[derive(serde::Serialize, Deserialize, PartialEq)]
+pub(crate) struct MusicOptions {
+    builtin: TagOptions,
+    folders: Vec<(String, TagOptions)>,
+}
+
+impl MusicOptions {
+    pub fn for_path(&self, path: &str) -> &TagOptions {
+        self.folders
+            .iter()
+            .find(|(root, _)| path.starts_with(root))
+            .map_or(&self.builtin, |(_, options)| options)
+    }
+}
+
+pub(crate) async fn music_options(app: &App) -> ApiResult<MusicOptions> {
+    let saved = builtin_options(&mut *app.db.acquire().await?, crate::library::MUSIC).await?;
+    let mut folders = Vec::new();
+    for folder in all(app).await? {
+        if matches!(folder.kind.as_str(), "music" | "unknown") && Options::enabled(&folder.options)
+        {
+            for path in folder.paths.iter() {
+                folders.push((format!("{path}/"), TagOptions::new(&folder.options)));
+            }
+        }
+    }
+    folders.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    Ok(MusicOptions {
+        builtin: TagOptions::new(&saved),
+        folders,
+    })
+}
+
 /// The `LibraryOptions` a library returns: its saved fields over Jellyfin's defaults.
 fn library_options(saved: &Map<String, Value>, locations: &[PathBuf], types: Value) -> Value {
     let mut options = DEFAULTS.clone();
@@ -367,9 +482,8 @@ pub(crate) fn include_members(sql: &mut QueryBuilder<Sqlite>, parent: &str, recu
         sql.push(" WHERE kind!='Episode'");
     }
     sql.push(
-        " UNION ALL SELECT g.value FROM music_tracks t JOIN matched ON matched.id=t.item_id
-        JOIN json_each(json_array(t.album_id,t.artist_id,t.album_artist_id,t.genre_id)) g
-        WHERE g.value IS NOT NULL)",
+        " UNION ALL SELECT t.album_id FROM music_tracks t JOIN matched ON matched.id=t.item_id WHERE t.album_id IS NOT NULL
+        UNION ALL SELECT t.id FROM music_tags t JOIN matched ON matched.id=t.item_id WHERE t.role!='Composer')",
     );
 }
 

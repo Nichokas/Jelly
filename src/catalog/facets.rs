@@ -492,13 +492,9 @@ async fn lookup_all(app: &App, user: &User, ids: &[String]) -> ApiResult<Vec<Fac
         return Ok(found);
     }
     // Audio-only names don't have a separate general Genre or Person ID on disk.
-    let mut sql = QueryBuilder::new("WITH visible AS (SELECT * FROM music_tracks WHERE 1");
+    let mut sql = QueryBuilder::new("WITH visible AS (SELECT * FROM music_tags WHERE 1");
     crate::access::restrict(&mut sql, user.hidden(), "item_id");
-    sql.push(
-        ") SELECT 'Genre',genre FROM visible WHERE genre IS NOT NULL
-        UNION SELECT 'Person',artist FROM visible WHERE artist IS NOT NULL
-        UNION SELECT 'Person',album_artist FROM visible WHERE album_artist IS NOT NULL",
-    );
+    sql.push(") SELECT DISTINCT iif(role='Genre','Genre','Person'),name FROM visible");
     let audio: Vec<(String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
     for (kind, name) in audio {
         let entity = crate::metadata::facet_id(&kind, &name);
@@ -671,8 +667,8 @@ async fn count_tracks(
     item: &mut Value,
 ) -> ApiResult<()> {
     let matches = match kind {
-        "Genre" => "genre=?1",
-        "Person" => "(artist=?1 OR album_artist=?1)",
+        "Genre" => "item_id IN (SELECT item_id FROM music_tags WHERE role='Genre' AND name=?1)",
+        "Person" => "item_id IN (SELECT item_id FROM music_tags WHERE role!='Genre' AND name=?1)",
         "Year" => "year=CAST(?1 AS INTEGER)",
         _ => return Ok(()),
     };

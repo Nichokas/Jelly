@@ -12,6 +12,7 @@ use crate::json;
 
 const STUDIOS: &str = "/jellyfin/emby-artwork/master/studios";
 const AUDIODB: &str = "/api/v1/json/test";
+const GUEST: &str = "fd2df368-3687-4aa1-9196-001b9d235d49";
 
 /// Every answer except OMDb's, by decoded path.
 fn answers(png: &[u8]) -> BTreeMap<String, Vec<u8>> {
@@ -35,9 +36,14 @@ fn answers(png: &[u8]) -> BTreeMap<String, Vec<u8>> {
         ),
         (
             format!("/ws/2/release/{RELEASE}"),
-            json!({"id": RELEASE, "title": "light", "date": "2019-02-01", "release-group": group}),
+            json!({"id": RELEASE, "title": "light", "date": "2019-02-01", "release-group": group,
+            "artist-credit": [
+                {"name":"Zed", "joinphrase":" & ", "artist":{"name":"Zed Smith","id":GUEST}},
+                {"artist":{"name":"Sam Kit","id":ARTIST}}
+            ]}),
         ),
         (format!("/ws/2/release-group/{GROUP}"), json!({"id": GROUP, "title": "Light", "first-release-date": "2018"})),
+        (format!("/ws/2/artist/{GUEST}"), json!({"id": GUEST, "name": "Zed Smith"})),
         (format!("/ws/2/artist/{ARTIST}"), json!({"id": ARTIST, "name": "Sam Kit", "life-span": {"begin": "1999"}})),
         (
             format!("{AUDIODB}/artist-mb.php"),
@@ -246,6 +252,13 @@ pub fn run(directory: &Path) {
     let albums = get("/Items?includeItemTypes=MusicAlbum&recursive=true");
     let light_route = format!("/Items/{}", albums["Items"].only()["Id"].str());
     let light = wait(&light_route, "the album cover", &|found| has_image(found, "Primary"));
+    assert_eq!(light["AlbumArtist"], "Zed Smith");
+    assert_eq!(light["AlbumArtists"].col("Name"), ["Zed Smith", "Sam Kit"]);
+    assert_eq!(light["AlbumArtists"][1]["Id"], artist["Id"]);
+    let zed = light["AlbumArtists"][0]["Id"].str();
+    assert_eq!(get(&format!("/Items/{zed}"))["Name"], "Zed Smith");
+    let by_artist = get(&format!("/Items?includeItemTypes=MusicAlbum&albumArtistIds={zed}"));
+    assert_eq!(by_artist["Items"].only()["Id"], light["Id"]);
     // As in Jellyfin 12.4, TheAudioDB adds no album metadata by default and the year comes
     // from the MusicBrainz release group.
     assert!(!light.has("Overview") && light["ProductionYear"] == 2018, "{light}");
@@ -268,6 +281,16 @@ pub fn run(directory: &Path) {
         Json::from(get(&format!("{light_route}/ExternalIdInfos")).col("Key")),
         ["MusicBrainzAlbum", "MusicBrainzArtist", "MusicBrainzReleaseGroup", "AudioDbAlbum", "AudioDbArtist"]
     );
+    let apply = format!("/Items/RemoteSearch/Apply/{}", light["Id"].str());
+    let selection = json!({"ProviderIds":{"MusicBrainzAlbum":RELEASE,"MusicBrainzReleaseGroup":GROUP}});
+    client.post(&light_route, json!({"LockData":true}), 204);
+    client.post(&apply, &selection, 204);
+    let locked = get(&light_route);
+    assert_eq!(locked["AlbumArtist"], "Sam Kit");
+    assert_eq!(locked["AlbumArtists"].col("Name"), ["Sam Kit"]);
+    client.post(&light_route, json!({"LockData":false}), 204);
+    client.post(&apply, selection, 204);
+    assert_eq!(get(&light_route)["AlbumArtists"], light["AlbumArtists"]);
     for request in gateway.log() {
         assert!(known.contains(&path(&request)), "{request:?}");
     }
@@ -279,5 +302,6 @@ pub fn run(directory: &Path) {
     let client = server.login("editor", &password);
     assert!(client.fetch("/Persons/Alex/Images/Primary").body == png);
     assert_eq!(client.get(kit)["Overview"], "Sam and Kit.");
+    assert_eq!(client.get(&light_route)["AlbumArtists"], light["AlbumArtists"]);
     assert_eq!(client.get(&route)["CriticRating"], 91);
 }

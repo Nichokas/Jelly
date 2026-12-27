@@ -1052,9 +1052,7 @@ pub(crate) async fn owner_name(app: &App, owner: &str) -> ApiResult<Option<Strin
     Ok(sqlx::query_scalar(
         "SELECT name FROM entries WHERE id=?1
          UNION ALL SELECT album FROM music_tracks WHERE album_id=?1
-         UNION ALL SELECT album_artist FROM music_tracks WHERE album_artist_id=?1
-         UNION ALL SELECT artist FROM music_tracks WHERE artist_id=?1
-         UNION ALL SELECT genre FROM music_tracks WHERE genre_id=?1
+         UNION ALL SELECT name FROM music_tags WHERE id=?1 AND role!='Composer'
          UNION ALL SELECT name FROM facets WHERE entity_id=?1
          UNION ALL SELECT name FROM playlists WHERE id=?1
          UNION ALL SELECT name FROM collections WHERE id=?1
