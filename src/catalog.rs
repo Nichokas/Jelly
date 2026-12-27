@@ -1164,9 +1164,11 @@ impl Item {
                 dto[key] = json!([]);
             }
         }
+        let mut edited_people = false;
         if let Some(metadata) = &self.metadata {
             let values: serde_json::Map<String, Value> = serde_json::from_str(metadata)
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
+            edited_people = values.contains_key("People");
             // `dto::project` drops what the request did not ask for.
             for (key, value) in values {
                 if key != crate::nfo::NAMED_SEASONS && (detailed || key != "Name") {
@@ -1193,8 +1195,8 @@ impl Item {
                 {
                     continue;
                 }
-                // As in Jellyfin, people set by an edit replace the ones that the tags name.
-                if key == "People" && dto[key].as_array().is_some_and(|people| !people.is_empty()) {
+                // As in Jellyfin, an edit replaces the people that the tags name, even with none.
+                if key == "People" && edited_people {
                     continue;
                 }
                 dto[key] = value.clone();

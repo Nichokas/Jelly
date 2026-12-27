@@ -457,13 +457,16 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         ),
         ("role='Artist'", "id", contributors.clone()),
         ("role='AlbumArtist'", "id", guids(&q.album_artist_ids)),
-        ("", "m.album COLLATE NOCASE", names(&q.albums, '|')),
-        ("", "m.album_id", guids(&q.album_ids)),
     ];
-    let shared_filters = [
+    let genre_filters = [
         ("role='Genre'", "name COLLATE NOCASE", names(&q.genres, '|')),
         ("role='Genre'", "id", guids(&q.genre_ids)),
     ];
+    let album_filters = [
+        ("m.album COLLATE NOCASE", names(&q.albums, '|')),
+        ("m.album_id", guids(&q.album_ids)),
+    ];
+    let by_album = album_filters.iter().any(|(_, v)| !v.is_empty());
     let years: Vec<i64> = q
         .years
         .split(',')
@@ -491,19 +494,20 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         sql.push("))");
     }
     let music_only = artist_filters.iter().any(|(.., v)| !v.is_empty())
+        || by_album
         || q.album_artists_only
         || q.performers_only
         || !q.related.is_empty();
     if music_only && q.include_item_types.is_empty() && q.hierarchy.music {
         sql.push(" AND entry.kind!='MusicArtist'");
-        if !q.albums.is_empty() || !guids(&q.album_ids).is_empty() {
+        if by_album {
             sql.push(" AND entry.kind!='MusicAlbum'");
         }
     }
     if !music_only
         && !scoped
         && years.is_empty()
-        && shared_filters.iter().all(|(.., v)| v.is_empty())
+        && genre_filters.iter().all(|(.., v)| v.is_empty())
     {
         return;
     }
@@ -526,11 +530,7 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
             },
         );
         // Joining every track is slow, and only these two filters need its columns.
-        if !years.is_empty()
-            || artist_filters
-                .iter()
-                .any(|(role, _, v)| role.is_empty() && !v.is_empty())
-        {
+        if !years.is_empty() || by_album {
             sql.push(" JOIN songs m ON m.item_id=member.item_id");
         }
         sql.push(" WHERE 1");
@@ -552,26 +552,29 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     } else {
         sql.push("entry.id IN (SELECT m.item_id FROM music_tracks m WHERE m.item_id NOT IN (SELECT child FROM extras)");
     }
-    for (role, column, values) in artist_filters.iter().chain(&shared_filters) {
-        if values.is_empty() {
-            continue;
-        }
-        sql.push(" AND ");
-        if role.is_empty() {
-            push_in(sql, column, values);
+    for (role, column, values) in artist_filters.iter().chain(&genre_filters) {
+        if !values.is_empty() {
             sql.push(" AND ")
                 .push(track)
-                .push(" NOT IN (")
-                .push(DISC_TRACKS)
-                .push(")");
-        } else {
-            sql.push(track)
                 .push(" IN (SELECT item_id FROM music_tags WHERE ")
                 .push(*role)
                 .push(" AND ");
             push_in(sql, column, values);
             sql.push(")");
         }
+    }
+    for (column, values) in &album_filters {
+        if !values.is_empty() {
+            sql.push(" AND ");
+            push_in(sql, column, values);
+        }
+    }
+    if by_album {
+        sql.push(" AND ")
+            .push(track)
+            .push(" NOT IN (")
+            .push(DISC_TRACKS)
+            .push(")");
     }
     if !years.is_empty() {
         // An album's year is its earliest track's year, as `attach` reports it.
@@ -797,10 +800,7 @@ pub(super) async fn attach<'a>(
                 data[key] = value;
             }
         }
-        let named = data["People"]
-            .as_array()
-            .is_some_and(|people| !people.is_empty());
-        if matches!(item.kind.as_str(), "Audio" | ALBUM) && !named {
+        if matches!(item.kind.as_str(), "Audio" | ALBUM) && data.get("People").is_none() {
             data["People"] = Value::Array(credits::people(&data, &item.kind, &t.members, &tracks));
         }
         data["ProviderIds"] = Value::Object(ids);
