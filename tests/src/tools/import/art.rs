@@ -23,7 +23,12 @@ pub(super) fn check(owner: &Device, alpha: &str, root: &Path, first: &str, secon
         assert_eq!(response.status, 200, "{url}");
         assert!(response.body == read(root.join(name)), "wrong image at {url}");
     };
+    let images = owner.get(&format!("/Items/{alpha}/Images"));
     for index in 0..2 {
+        let info = images.iter().find(|row| row["ImageType"] == "Backdrop" && row["ImageIndex"] == index).unwrap();
+        assert_eq!(info["Width"], 160 * (index + 1));
+        assert_eq!(info["Height"], 90 * (index + 1));
+        assert!(!info["BlurHash"].str().is_empty());
         verify(format!("/Items/{alpha}/Images/Backdrop/{index}"), format!("source{index}.png"));
     }
     for item in music(owner) {

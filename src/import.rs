@@ -1085,6 +1085,9 @@ impl Source {
                 continue;
             };
             if let Some(tag) = artwork::import_blob(&mut tx, &app.images, &bytes).await? {
+                if let Some((hash, width, height)) = image.analysis {
+                    artwork::save_analysis(&mut *tx, &tag, &hash, width, height).await?;
+                }
                 slots.push(Value::String(tag));
                 self.report.add("extra backdrops", 1);
             } else {
