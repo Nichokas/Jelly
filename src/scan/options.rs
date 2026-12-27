@@ -1,0 +1,219 @@
+use crate::{App, library, naming};
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+// Stored in items.subtitle_mode to invalidate only files whose filter changed.
+#[repr(i64)]
+pub(crate) enum Subtitles {
+    #[default]
+    #[serde(rename = "AllowAll")]
+    All = 0,
+    #[serde(rename = "AllowText")]
+    Text = 1,
+    #[serde(rename = "AllowImage")]
+    Image = 2,
+    #[serde(rename = "AllowNone")]
+    None = 3,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub(crate) struct Options {
+    #[serde(skip_serializing)]
+    pub enable_chapter_image_extraction: bool,
+    #[serde(skip_serializing)]
+    pub extract_chapter_images_during_library_scan: bool,
+    #[serde(skip_serializing)]
+    pub enable_trickplay_image_extraction: bool,
+    #[serde(skip_serializing)]
+    pub extract_trickplay_images_during_library_scan: bool,
+    #[serde(skip_serializing)]
+    pub disabled_media_segment_providers: Vec<String>,
+    #[serde(skip_serializing)]
+    pub automatic_refresh_interval_days: i32,
+    pub season_zero_display_name: Option<String>,
+    pub enable_embedded_titles: bool,
+    pub enable_embedded_extras_titles: bool,
+    pub enable_embedded_episode_infos: bool,
+    pub enable_automatic_series_grouping: Option<bool>,
+    pub allow_embedded_subtitles: Subtitles,
+}
+
+impl Options {
+    pub fn intro_skipper(&self) -> bool {
+        let disabled = &self.disabled_media_segment_providers;
+        !disabled.iter().any(|name| {
+            name.eq_ignore_ascii_case(crate::plugins::intro_skipper::NAME)
+                || name.eq_ignore_ascii_case(crate::plugins::intro_skipper::ID)
+        })
+    }
+
+    pub fn chapters(&self) -> bool {
+        self.enable_chapter_image_extraction && self.extract_chapter_images_during_library_scan
+    }
+
+    pub fn trickplay(&self) -> bool {
+        self.enable_trickplay_image_extraction && self.extract_trickplay_images_during_library_scan
+    }
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct Libraries {
+    movies: Options,
+    shows: Options,
+    grouped: BTreeMap<PathBuf, PathBuf>,
+    folders: Vec<(String, String, PathBuf, Options)>,
+}
+
+impl Libraries {
+    pub async fn load(app: &App) -> sqlx::Result<Self> {
+        let mut options = Self::default();
+        for (id, target) in [
+            (library::MOVIES, &mut options.movies),
+            (library::TV, &mut options.shows),
+        ] {
+            if let Some(Json(saved)) =
+                sqlx::query_scalar("SELECT value FROM settings WHERE key='library_options:' || ?")
+                    .bind(id)
+                    .fetch_optional(&app.db)
+                    .await?
+            {
+                *target = saved;
+            }
+        }
+        let roots: Vec<(String, String, String, Json<Options>)> = sqlx::query_as(
+            "SELECT f.id,f.kind,p.value,f.options FROM virtual_folders f JOIN json_each(f.paths) p
+             WHERE f.options->>'Enabled'=1 AND f.kind IN ('movies','tvshows','homevideos','unknown')
+             ORDER BY length(p.value) DESC,f.id,p.value",
+        )
+        .fetch_all(&app.db)
+        .await?;
+        for (id, kind, root, Json(saved)) in roots {
+            options.folders.push((id, kind, root.into(), saved));
+        }
+        Ok(options)
+    }
+
+    pub fn video(&self, path: &Path) -> (bool, &Options) {
+        let shows = match naming::library(path) {
+            Some(naming::Library::Shows) => true,
+            Some(_) => false,
+            None => path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(naming::is_numbered),
+        };
+        (shows, self.for_kind(path, shows).1)
+    }
+
+    pub fn for_kind(&self, path: &Path, shows: bool) -> (&str, &Options) {
+        for (id, kind, root, saved) in &self.folders {
+            if path.starts_with(root)
+                && match kind.as_str() {
+                    "tvshows" => shows,
+                    "movies" => !shows,
+                    _ => true,
+                }
+            {
+                return (id, saved);
+            }
+        }
+        if shows {
+            (library::TV, &self.shows)
+        } else {
+            (library::MOVIES, &self.movies)
+        }
+    }
+
+    // Keep the original path-based ID of the first folder. Only split shows
+    // affect the catalog fingerprint, so ordinary additions stay incremental.
+    pub fn group(&mut self, shows: BTreeSet<PathBuf>) {
+        let mut first: HashMap<_, &Path> = HashMap::new();
+        let mut grouped = BTreeMap::new();
+        for path in &shows {
+            let (id, options) = self.for_kind(path, true);
+            if options.enable_automatic_series_grouping == Some(false) {
+                continue;
+            }
+            let Some(folder) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            // As in Jellyfin, an id in the folder name identifies the show before its title does.
+            let ids = naming::ids(folder, &["Tvdb", "Imdb", "Tmdb"]);
+            let known = ["Tvdb", "Imdb", "Tmdb"]
+                .into_iter()
+                .find_map(|name| Some(format!("{name}:{}", ids.get(name)?)));
+            let title = naming::series(folder);
+            let name =
+                known.unwrap_or_else(|| format!("{}:{:?}", title.name.to_lowercase(), title.year));
+            let key = (id, name);
+            if let Some(canonical) = first.get(&key) {
+                grouped.insert(path.clone(), canonical.to_path_buf());
+            } else {
+                first.insert(key, path.as_path());
+            }
+        }
+        self.grouped = grouped;
+    }
+
+    pub fn canonical<'a>(&'a self, path: &'a Path) -> &'a Path {
+        self.grouped.get(path).map_or(path, PathBuf::as_path)
+    }
+
+    pub fn filters_subtitles(&self) -> bool {
+        self.all()
+            .any(|options| !matches!(options.allow_embedded_subtitles, Subtitles::All))
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &Options> {
+        [&self.movies, &self.shows]
+            .into_iter()
+            .chain(self.folders.iter().map(|folder| &folder.3))
+    }
+
+    pub fn fingerprint(&self) -> String {
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            &serde_json::to_vec(self).unwrap(),
+        )
+        .simple()
+        .to_string()
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct VideoTags {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub season: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub episode: Option<i64>,
+}
+
+impl VideoTags {
+    pub fn parse(tags: &serde_json::Value) -> Self {
+        let mut found = Self::default();
+        for (key, value) in tags.as_object().into_iter().flatten() {
+            let Some(text) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            let number = || text.parse::<u16>().ok().map(i64::from);
+            match key.to_ascii_lowercase().as_str() {
+                "title" => found.title = Some(text.to_owned()),
+                "season" | "season_number" => found.season = number().or(found.season),
+                "episode" | "episode_id" | "episode_sort" | "episode_number" => {
+                    found.episode = number().or(found.episode)
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+}

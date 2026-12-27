@@ -1,4 +1,6 @@
 mod ignored;
+pub(crate) mod options;
+use options::{Libraries, Subtitles, VideoTags};
 
 use crate::App;
 use anyhow::{Context, Result, ensure};
@@ -27,6 +29,7 @@ pub struct Stats {
 }
 
 struct MediaFile {
+    subtitles: Subtitles,
     id: String,
     path: String,
     name: String,
@@ -38,6 +41,7 @@ struct MediaFile {
 
 #[derive(Default)]
 struct Snapshot {
+    libraries: Libraries,
     library_files: crate::catalog::files::Index,
     extras: crate::extras::Index,
     pictures: crate::library::Sidecars,
@@ -117,6 +121,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
     }
 
     let mut ignored = ignored::Ignored::default();
+    let mut shows = BTreeSet::new();
     let mut with_videos = crate::library::Folders::new();
     let walk = WalkDir::new(root)
         .follow_root_links(false)
@@ -253,6 +258,21 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             continue;
         }
         snapshot.extras.add(relative, kind == "Audio");
+        let subtitles = if kind == "Movie" {
+            let (episode, options) = snapshot.libraries.video(relative);
+            if episode
+                && !crate::extras::is_candidate(relative, false, false)
+                && let Some(dir) = relative.parent()
+            {
+                let show = crate::library::place(dir).show;
+                if !shows.contains(show) {
+                    shows.insert(show.to_owned());
+                }
+            }
+            options.allow_embedded_subtitles
+        } else {
+            Subtitles::All
+        };
         let old = snapshot.missing.remove(path);
         match old {
             Some(old) if old == (size, mtime_ns, true) => {
@@ -271,6 +291,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             snapshot.changes.added.push(id.clone());
         }
         snapshot.changed.push(MediaFile {
+            subtitles,
             id,
             path: path.to_owned(),
             name: relative
@@ -284,6 +305,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
             mtime_ns,
         });
     }
+    snapshot.libraries.group(shows);
     snapshot.stats.removed = snapshot.missing.len();
     // Only the names of videos depend on the directories beside them.
     snapshot.folders.retain(|dir| with_videos.contains(dir));
@@ -643,6 +665,7 @@ pub(crate) fn music_id(kind: &str, name: &str) -> String {
 }
 
 struct Probe {
+    video_tags: Option<VideoTags>,
     music: MusicTags,
     duration_ticks: Option<i64>,
     format: String,
@@ -837,6 +860,7 @@ fn probe_flac<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<Probe>
     let duration_ticks = Some(((seconds * 1_000_000.0).round() as i64).checked_mul(10)?);
     let music = MusicTags::parse(&Value::Object(tags));
     Some(Probe {
+        video_tags: None,
         chapters: None,
         music,
         duration_ticks,
@@ -914,6 +938,15 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
             };
         crate::subtitles::embedded::describe(deliverable.then_some(file.id.as_str()), track);
     }
+    streams.retain(|track| {
+        track["Type"] != "Subtitle"
+            || match file.subtitles {
+                Subtitles::All => true,
+                Subtitles::Text => track["IsTextSubtitleStream"] == true,
+                Subtitles::Image => track["IsTextSubtitleStream"] == false,
+                Subtitles::None => false,
+            }
+    });
     if streams.is_empty() {
         return None;
     }
@@ -943,6 +976,7 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     let summary = summarize_streams(&streams);
     Some(Probe {
         music,
+        video_tags: (file.kind == "Movie").then(|| VideoTags::parse(&data["format"]["tags"])),
         chapters: crate::artwork::chapters::embedded(&data, duration_ticks),
         duration_ticks,
         format: format_names(data["format"]["format_name"].as_str()?, &streams),
@@ -1023,7 +1057,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<Probed> {
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
-            "format=duration,format_name:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data:chapter=start_time:chapter_tags=title",
+            "format=duration,format_name:format_tags=title,season,season_number,episode,episode_number,episode_id,episode_sort:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data:chapter=start_time:chapter_tags=title",
             "-of", "json", "-i"])
         .arg(path);
     let result = match timeout(Duration::from_secs(15), probe_output(command)).await {
@@ -1121,6 +1155,25 @@ async fn scan_holding(
     reset: Option<&str>,
     reset_images: Option<&str>,
 ) -> anyhow::Result<Stats> {
+    let (stats, libraries) = catalog(app, reset, reset_images).await?;
+    if libraries.all().any(options::Options::chapters) {
+        crate::artwork::chapters::run(app, Some(&libraries))
+            .await
+            .map_err(|e| anyhow::anyhow!("chapter extraction: {}", e.0))?;
+    }
+    if libraries.all().any(options::Options::trickplay) {
+        crate::trickplay::scan(app, &libraries)
+            .await
+            .map_err(|e| anyhow::anyhow!("trickplay extraction: {}", e.0))?;
+    }
+    Ok(stats)
+}
+
+async fn catalog(
+    app: &App,
+    reset: Option<&str>,
+    reset_images: Option<&str>,
+) -> Result<(Stats, Libraries)> {
     let (upgrade, upgrade_video) = sqlx::query_as::<_, (bool, bool)>(
         "SELECT NOT EXISTS(SELECT 1 FROM settings WHERE key='extras'),
                 NOT EXISTS(SELECT 1 FROM settings WHERE key='chapters')",
@@ -1143,6 +1196,7 @@ async fn scan_holding(
         .execute(&app.db)
         .await?;
     let mut snapshot = Snapshot {
+        libraries: Libraries::load(app).await?,
         library_files: crate::catalog::files::Index::new(app).await?,
         ..Snapshot::default()
     };
@@ -1158,17 +1212,30 @@ async fn scan_holding(
             .as_ref()
             .is_some_and(|old| old.for_path(path) == options.for_path(path))
     };
-    let mut rows = sqlx::query_as::<_, (String, i64, i64, bool, bool)>(
+    let mut rows = sqlx::query_as::<_, (String, i64, i64, bool, bool, bool, Option<i64>)>(
         "SELECT path,size,mtime_ns,kind='Audio',CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM settings WHERE key='replay_gain')
                 AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND tagged_lyrics IS NOT NULL)
                 AND NOT EXISTS(SELECT 1 FROM unread_tracks WHERE item_id=items.id)
-            ELSE NOT ? END FROM items",
+            ELSE NOT ? END,video_tags IS NULL,iif(kind='Movie',subtitle_mode,NULL) FROM items",
     )
     .bind(upgrade_video)
     .fetch(&app.db);
-    while let Some((path, size, mtime, audio, complete)) = rows.try_next().await? {
-        let complete = complete && (!audio || same_options(&path));
+    let filters = snapshot.libraries.filters_subtitles();
+    while let Some((path, size, mtime, audio, mut complete, missing_tags, mode)) =
+        rows.try_next().await?
+    {
+        complete &= !audio || same_options(&path);
+        if let Some(mode) = mode
+            && (missing_tags || mode != 0 || filters)
+        {
+            let (_, saved) = snapshot.libraries.video(std::path::Path::new(&path));
+            complete &= mode == saved.allow_embedded_subtitles as i64
+                && !(missing_tags
+                    && (saved.enable_embedded_titles
+                        || saved.enable_embedded_extras_titles
+                        || saved.enable_embedded_episode_infos));
+        }
         snapshot.missing.insert(path, (size, mtime, complete));
     }
     drop(rows);
@@ -1183,6 +1250,7 @@ async fn scan_holding(
     let scanner = app.clone();
     crate::diagnostics::usage::phase("files");
     let Snapshot {
+        libraries,
         library_files,
         extras,
         pictures,
@@ -1203,7 +1271,8 @@ async fn scan_holding(
     // Revisit existing entries once when the filename fallback changes.
     let homes = crate::library::home_videos_fingerprint(&mut *app.db.acquire().await?).await?;
     let fingerprint = format!(
-        "jellyfin-names-5:{}:{homes}{}",
+        "jellyfin-names-6:{}:{homes}{}:{}",
+        libraries.fingerprint(),
         pictures.fingerprint(),
         crate::library::folders_fingerprint(&folders)
     );
@@ -1246,7 +1315,7 @@ async fn scan_holding(
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
         crate::catalog::add_movie_sets(&mut tx).await?;
         tx.commit().await?;
-        return Ok(stats);
+        return Ok((stats, libraries));
     }
     // One probe per core, as Jellyfin's default `LibraryScanFanoutConcurrency` does.
     let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get());
@@ -1258,7 +1327,7 @@ async fn scan_holding(
     sqlx::query("DROP TABLE IF EXISTS temp.scanned")
         .execute(&mut *connection)
         .await?;
-    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format FROM items LIMIT 0")
+    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format,video_tags,subtitle_mode FROM items LIMIT 0")
         .execute(&mut *connection).await?;
     sqlx::query("DROP TABLE IF EXISTS temp.scanned_languages")
         .execute(&mut *connection)
@@ -1331,7 +1400,14 @@ async fn scan_holding(
                 .push_bind(result.as_ref().map_or(0, |probe| probe.video_streams))
                 .push_bind(result.as_ref().and_then(|probe| probe.video_width))
                 .push_bind(result.as_ref().and_then(|probe| probe.video_height))
-                .push_bind(result.as_ref().map_or("", |probe| probe.format.as_str()));
+                .push_bind(result.as_ref().map_or("", |probe| probe.format.as_str()))
+                .push_bind(
+                    result
+                        .as_ref()
+                        .and_then(|p| p.video_tags.as_ref())
+                        .map(sqlx::types::Json),
+                )
+                .push_bind(file.subtitles as i64);
         });
         query.build().execute(&mut *connection).await?;
 
@@ -1453,11 +1529,11 @@ async fn scan_holding(
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format)
+    sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format,video_tags,subtitle_mode)
         SELECT * FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
         size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams,
         has_embedded_subtitles=excluded.has_embedded_subtitles,video_streams=excluded.video_streams,
-        video_width=excluded.video_width,video_height=excluded.video_height,format=excluded.format")
+        video_width=excluded.video_width,video_height=excluded.video_height,format=excluded.format,video_tags=excluded.video_tags,subtitle_mode=excluded.subtitle_mode")
         .execute(&mut *tx).await?;
     if from_files {
         // The files read just now, new or changed. Nothing is newer than the scan.
@@ -1503,15 +1579,20 @@ async fn scan_holding(
         query.push(")").build().execute(&mut *tx).await?;
     }
     let mut roles = crate::library::Roles::default();
-    let synced = new_artwork.is_some() || stats.added > 0 || stats.removed > 0 || new_nfos;
+    let synced = new_artwork.is_some()
+        || stats.updated > 0
+        || stats.added > 0
+        || stats.removed > 0
+        || new_nfos;
     if synced {
         roles = crate::library::sync(
             &mut tx,
             &pictures,
             &folders,
             new_artwork,
-            stats.removed > 0,
+            stats.removed > 0 || stats.updated > 0,
             &mut sources,
+            &libraries,
         )
         .await?;
     }
@@ -1644,7 +1725,7 @@ async fn scan_holding(
     changes.publish(app);
     crate::providers::notify_video(app);
     crate::providers::notify(app);
-    Ok(stats)
+    Ok((stats, libraries))
 }
 
 #[cfg(test)]

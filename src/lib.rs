@@ -591,6 +591,16 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
             .await?;
         }
     }
+    let has_refresh_time: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('metadata') WHERE name='refreshed')",
+    )
+    .fetch_one(&mut *schema)
+    .await?;
+    if !has_refresh_time {
+        sqlx::query("ALTER TABLE metadata ADD COLUMN refreshed INTEGER NOT NULL DEFAULT 0")
+            .execute(&mut *schema)
+            .await?;
+    }
     let has_year: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='year')",
     )
@@ -627,6 +637,8 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         ("video_width", "INTEGER"),
         ("video_height", "INTEGER"),
         ("format", "TEXT NOT NULL DEFAULT ''"),
+        ("video_tags", "TEXT"),
+        ("subtitle_mode", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         let present: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name=?)",

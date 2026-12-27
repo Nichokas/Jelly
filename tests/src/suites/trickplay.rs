@@ -322,6 +322,14 @@ fn scheduled(directory: &Path) {
 
     // An enabled library gets every sheet of every configured width, drawn from all frames.
     extraction(true, false);
+    client.refresh();
+    assert_eq!(stored(), []);
+    let folders = client.get("/Library/VirtualFolders");
+    let options = json!({"EnableTrickplayImageExtraction":true,"ExtractTrickplayImagesDuringLibraryScan":true});
+    let body = json!({"Id": folders.sole("CollectionType", "movies")["ItemId"], "LibraryOptions": options});
+    client.post("/Library/VirtualFolders/LibraryOptions", body, 204);
+    client.refresh();
+    assert!(!stored().is_empty());
     run_task();
     let (size, mtime, time) = (read(&path).len() as i64, mtime_ns(&path), modified(&path));
     let base = format!("/Videos/{item}/Trickplay/320/");

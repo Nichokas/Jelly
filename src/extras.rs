@@ -305,6 +305,7 @@ mod tests {
             Some(String::new()),
             false,
             &mut crate::metadata::Sources::new(Default::default(), true),
+            &Default::default(),
         )
         .await?;
         roles.save(db).await?;

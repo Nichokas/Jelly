@@ -3,6 +3,7 @@ pub mod albums;
 use crate::{
     artwork::local::{Pictures, Subject},
     naming::{self, Library},
+    scan::options::{Libraries, VideoTags},
 };
 use futures_util::TryStreamExt;
 use jiff::civil::Date;
@@ -688,15 +689,15 @@ fn facts(ids: Map<String, Value>, year: Option<i64>, date: Option<Date>) -> Valu
     facts
 }
 
-#[derive(Default)]
 struct Batch<'a> {
-    roles: Option<&'a Roles>,
+    roles: &'a Roles,
+    libraries: &'a Libraries,
     entries: Vec<Entry>,
     images: Vec<(String, &'static str, usize, &'a Sidecar)>,
     /// Shows and seasons come up once for every episode. The value says that the item still has
     /// no directory of its own.
     seen: HashMap<String, bool>,
-    sources: Option<&'a mut crate::metadata::Sources>,
+    sources: &'a mut crate::metadata::Sources,
 }
 
 impl<'a> Batch<'a> {
@@ -719,10 +720,9 @@ impl<'a> Batch<'a> {
             self.images.retain(|(owner, ..)| *owner != item.id);
             self.entries.retain(|entry| entry.id != item.id);
         }
-        if let Some(sources) = &mut self.sources {
-            let place = (at.dir, at.stem, !at.mixed);
-            sources.index(&item.id, at.kind, &item.name, place, facts);
-        }
+        let place = (at.dir, at.stem, !at.mixed);
+        self.sources
+            .index(&item.id, at.kind, &item.name, place, facts);
         let mut found = Vec::new();
         if let (Some(show), Some(number)) = (at.show, item.season) {
             found = pictures.of_season(show, number);
@@ -745,29 +745,39 @@ impl<'a> Batch<'a> {
         self.entries.push(item);
     }
 
-    fn add(&mut self, id: String, path: &Path, name: String, audio: bool, pictures: &Pictures<'a>) {
+    fn add(
+        &mut self,
+        id: String,
+        path: &Path,
+        name: String,
+        audio: bool,
+        tags: VideoTags,
+        pictures: &Pictures<'a>,
+    ) {
         let dir = path.parent().unwrap_or(Path::new(""));
         let home = self
             .roles
-            .filter(|_| !audio)
-            .and_then(|roles| roles.home.iter().find(|home| dir.starts_with(&home.root)));
+            .home
+            .iter()
+            .find(|home| !audio && dir.starts_with(&home.root));
         let extra = crate::extras::is_candidate(path, audio, home.is_some());
         // The folder that shows a home video, which is the library itself at its top.
         let home = home
             .filter(|_| !extra)
             .map(|home| crate::catalog::files::folder_id(&home.library, &home.root, dir));
         let place = place(dir);
-        let episode = !audio
-            && !extra
-            && home.is_none()
-            && place.show.file_name().is_some()
-            && match naming::library(path) {
-                Some(Library::Shows) => true,
-                Some(Library::Movies | Library::HomeVideos) => false,
-                None => naming::is_numbered(&name),
-            };
+        let (show, options) = self.libraries.video(path);
+        let episode =
+            !audio && !extra && home.is_none() && place.show.file_name().is_some() && show;
+        let embedded = tags.title.filter(|_| {
+            if extra {
+                options.enable_embedded_extras_titles
+            } else {
+                options.enable_embedded_titles
+            }
+        });
         if !episode {
-            let role = self.roles.and_then(|roles| roles.roles.get(path));
+            let role = self.roles.roles.get(path);
             let (given, mixed) = match role {
                 Some(Role::Main { name, mixed }) => (name.clone(), *mixed),
                 Some(Role::Member) => (None, true),
@@ -812,7 +822,7 @@ impl<'a> Batch<'a> {
             };
             let file = Entry {
                 id,
-                name: title.name,
+                name: embedded.unwrap_or(title.name),
                 kind: match (audio, &home) {
                     (true, _) => "Audio",
                     (false, Some(_)) => "Video",
@@ -846,8 +856,16 @@ impl<'a> Batch<'a> {
             .unwrap_or_default();
         // Jellyfin files these under an unknown season without numbers. A first season keeps
         // them in order and lets providers match them.
-        let season = numbers.season.or(place.number).unwrap_or(1);
-        let number = numbers.number.or_else(|| {
+        let embedded_episode = tags
+            .episode
+            .filter(|_| options.enable_embedded_episode_infos);
+        let season = tags
+            .season
+            .filter(|_| options.enable_embedded_episode_infos)
+            .or(numbers.season)
+            .or(place.number)
+            .unwrap_or(1);
+        let number = embedded_episode.or(numbers.number).or_else(|| {
             numbers
                 .date
                 .is_none()
@@ -856,7 +874,10 @@ impl<'a> Batch<'a> {
         });
         let series = Uuid::new_v5(
             &Uuid::NAMESPACE_OID,
-            place.show.as_os_str().as_encoded_bytes(),
+            self.libraries
+                .canonical(place.show)
+                .as_os_str()
+                .as_encoded_bytes(),
         );
         let season_id = Uuid::new_v5(&series, &season.to_be_bytes())
             .simple()
@@ -867,7 +888,7 @@ impl<'a> Batch<'a> {
         let mut title = naming::title(&name);
         if let Some(Role::Main {
             name: Some(name), ..
-        }) = self.roles.and_then(|roles| roles.roles.get(path))
+        }) = self.roles.roles.get(path)
         {
             title.name.clone_from(name);
         }
@@ -892,7 +913,12 @@ impl<'a> Batch<'a> {
         );
         let entry = Entry {
             id: season_id.clone(),
-            name: season_name(season),
+            name: options
+                .season_zero_display_name
+                .as_ref()
+                .filter(|name| season == 0 && !name.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| season_name(season)),
             kind: "Season",
             parent: series_id.clone(),
             series: Some(series_id.clone()),
@@ -919,13 +945,13 @@ impl<'a> Batch<'a> {
         }
         let entry = Entry {
             id,
-            name: title.name,
+            name: embedded.unwrap_or(title.name),
             kind: "Episode",
             parent: season_id,
             series: Some(series_id),
             season: Some(season),
             episode: number,
-            episode_end: numbers.end,
+            episode_end: numbers.end.filter(|_| embedded_episode.is_none()),
             year: title
                 .year
                 .or_else(|| numbers.date.map(|date| i64::from(date.year()))),
@@ -1019,14 +1045,9 @@ pub async fn sync(
     new_artwork: Option<String>,
     removed: bool,
     sources: &mut crate::metadata::Sources,
+    libraries: &Libraries,
 ) -> sqlx::Result<Roles> {
-    // The rules for names changed. Entries can move between movies and shows.
-    let renamed = new_artwork.is_some()
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='artwork' AND value NOT LIKE 'jellyfin-names-5:%')",
-        )
-        .fetch_one(&mut *db)
-        .await?;
+    let renamed = new_artwork.is_some();
     let roles = Roles::load(db, folders).await?;
     let pictures = &Pictures::new(pictures);
     if new_artwork.is_some() || sources.is_full() {
@@ -1044,27 +1065,43 @@ pub async fn sync(
         "temp.scanned"
     };
     let select = format!(
-        "SELECT rowid,id,path,name,kind='Audio' FROM {source} WHERE rowid>? ORDER BY rowid LIMIT 100"
+        "SELECT rowid,id,path,name,kind='Audio',video_tags FROM {source} WHERE rowid>? ORDER BY rowid LIMIT 100"
     );
     let mut cursor = 0_i64;
     loop {
-        let files = sqlx::query_as::<_, (i64, String, String, String, bool)>(sqlx::AssertSqlSafe(
-            select.as_str(),
-        ))
-        .bind(cursor)
-        .fetch_all(&mut *db)
-        .await?;
+        type File = (
+            i64,
+            String,
+            String,
+            String,
+            bool,
+            Option<sqlx::types::Json<VideoTags>>,
+        );
+        let files = sqlx::query_as::<_, File>(sqlx::AssertSqlSafe(select.as_str()))
+            .bind(cursor)
+            .fetch_all(&mut *db)
+            .await?;
         if files.is_empty() {
             break;
         }
         let mut batch = Batch {
-            roles: Some(&roles),
-            sources: Some(&mut *sources),
-            ..Default::default()
+            roles: &roles,
+            libraries,
+            sources: &mut *sources,
+            entries: Vec::new(),
+            images: Vec::new(),
+            seen: HashMap::new(),
         };
-        for (rowid, id, path, name, audio) in files {
+        for (rowid, id, path, name, audio, tags) in files {
             cursor = rowid;
-            batch.add(id, Path::new(&path), name, audio, pictures);
+            batch.add(
+                id,
+                Path::new(&path),
+                name,
+                audio,
+                tags.map(|tags| tags.0).unwrap_or_default(),
+                pictures,
+            );
         }
         batch.save(db).await?;
     }

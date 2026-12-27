@@ -180,6 +180,7 @@ fn excluded(media: &Media, settings: &AnalysisSettings) -> bool {
 }
 
 async fn media(app: &App, settings: &AnalysisSettings) -> ApiResult<Vec<Media>> {
+    let libraries = crate::scan::options::Libraries::load(app).await?;
     let rows = sqlx::query_as::<_, Media>(
         "SELECT i.id,i.path,i.size,i.mtime_ns,i.duration_ticks,
             e.kind entry_kind,e.parent_id season_id,e.season_number,e.episode_number,
@@ -194,6 +195,12 @@ async fn media(app: &App, settings: &AnalysisSettings) -> ApiResult<Vec<Media>> 
         .into_iter()
         .filter(|media| media.duration() >= settings.minimum_credits_duration.max(5.0))
         .filter(|media| !excluded(media, settings))
+        .filter(|media| {
+            libraries
+                .for_kind(media.path.as_ref(), !media.movie())
+                .1
+                .intro_skipper()
+        })
         .collect())
 }
 

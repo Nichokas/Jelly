@@ -147,6 +147,13 @@ fn bounds(name: &str) -> Option<(u32, u32)> {
 /// and the next run continues from them. A video whose image cannot be drawn is marked failed
 /// for its current file and skipped by later runs, as Jellyfin's failure history does.
 pub async fn refresh(app: &App) -> ApiResult<()> {
+    run(app, None).await
+}
+
+pub(crate) async fn run(
+    app: &App,
+    scan: Option<&crate::scan::options::Libraries>,
+) -> ApiResult<()> {
     let settings = settings(app).await?;
     let mut after = String::new();
     loop {
@@ -167,6 +174,11 @@ pub async fn refresh(app: &App) -> ApiResult<()> {
         };
         after = last.id.clone();
         for video in page {
+            if scan.is_some_and(|libraries| {
+                !libraries.video(video.path.as_ref()).1.chapters() || !video.enabled
+            }) {
+                continue;
+            }
             if !video.enabled {
                 forget(app, &video.id).await?;
                 continue;

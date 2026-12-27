@@ -200,7 +200,7 @@ fn verify(answers: &Answers) {
 pub fn run(directory: &Path) {
     fixture(directory);
     let password = secret();
-    let server = Launch::new(directory, &password).transcode().start();
+    let server = Launch::new(directory, &password).admin().transcode().start();
     let client = server.login("viewer", &password);
     let ask = |path: &str, data: Option<Json>| match data {
         None => client.get(path),
@@ -229,6 +229,18 @@ pub fn run(directory: &Path) {
         [("2/Stream.pgssub", 400), ("3/Stream.ass", 400), ("3/Stream.vtt", 400), ("9/Stream.ass", 404)]
     {
         client.call("GET", format!("/Videos/{disc}/{disc}/Subtitles/{resource}"), status);
+    }
+    let folders = client.get("/Library/VirtualFolders");
+    let library = &folders.sole("CollectionType", "movies")["ItemId"];
+    let tracks = |id: &str| playback(&ask, id, &["ass", "pgssub"]).tracks;
+    for (mode, expected) in
+        [("AllowImage", json!([3])), ("AllowText", json!([2])), ("AllowNone", json!([])), ("AllowAll", json!([2, 3]))]
+    {
+        let body = json!({"Id": library, "LibraryOptions":{"AllowEmbeddedSubtitles": mode}});
+        client.post("/Library/VirtualFolders/LibraryOptions", body, 204);
+        client.refresh();
+        assert_eq!(Json::from(tracks(disc).col("Index")), expected, "{mode}");
+        assert_eq!(tracks(sidecar).only()["IsExternal"], true);
     }
 }
 

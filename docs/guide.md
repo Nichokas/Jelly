@@ -487,6 +487,22 @@ Jelly reads MusicBrainz IDs from audio tags during scans, as Jellyfin does. Song
 
 By default, OMDb fills empty fields and keeps TMDb's community rating. Move OMDb first to use its rating instead. TheAudioDB picks the biography in the server's preferred metadata language, then English. For tests, each provider also accepts a loopback `JFRS_<NAME>_GATEWAY` that serves the same paths. The [provider check](../tests/src/suites/metadata_providers.rs) shows the expected requests.
 
+### Change how a library is scanned
+
+Jelly applies these options from the library form in the dashboard, with Jellyfin's defaults. A change takes effect on the next scan.
+
+| Option | Effect |
+| --- | --- |
+| `SeasonZeroDisplayName` | Names season 0. |
+| `EnableEmbeddedTitles`, `EnableEmbeddedExtrasTitles` | Use the title tag of a video or an extra instead of its file name. |
+| `EnableEmbeddedEpisodeInfos` | Use the season and episode numbers in the file before those in its name. |
+| `EnableAutomaticSeriesGrouping` | Joins folders of the same library that hold one show. An ID in the folder name, such as `[tvdbid=123]`, identifies the show, otherwise its title and year. Enabled by default. |
+| `AllowEmbeddedSubtitles` | Shows all embedded subtitles, only text, only images or none. |
+| `EnablePhotos` | Clear it to leave photos out of a home video library. |
+| `ExtractChapterImagesDuringLibraryScan`, `ExtractTrickplayImagesDuringLibraryScan` | Draw these images as part of the scan if their extraction is enabled. Both decode every new video, so the scan takes much longer. |
+| `DisabledMediaSegmentProviders` | List `Intro Skipper` to skip its analysis and hide its segments. |
+| `AutomaticRefreshIntervalDays` | With `JFRS_TMDB_AUTO=1`, a scan asks TMDb again for matches older than this many days. Locked items and local NFO metadata stay unchanged. |
+
 ### Search providers and apply a result
 
 The metadata editor's identify dialog calls `/Items/RemoteSearch/{type}`. Jelly asks every enabled provider for the type, in Jellyfin's order, and merges results that share a provider ID.

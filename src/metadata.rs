@@ -297,7 +297,7 @@ pub async fn store(
             summary[key] = value.clone();
         }
     }
-    sqlx::query("INSERT OR REPLACE INTO metadata(owner,fingerprint,fallback,summary,details) VALUES (?,?,?,?,?)")
+    sqlx::query("INSERT OR REPLACE INTO metadata(owner,fingerprint,fallback,summary,details,refreshed) VALUES (?,?,?,?,?,unixepoch())")
                 .bind(owner).bind(fingerprint).bind(fallback)
                 .bind(summary.to_string()).bind(details.to_string()).execute(&mut *db).await?;
     for chunk in facets.chunks(256) {

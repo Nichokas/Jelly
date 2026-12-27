@@ -16,7 +16,9 @@ CREATE TABLE IF NOT EXISTS items(
     video_width INTEGER,
     video_height INTEGER,
     -- What the file holds, whatever its extension says: the names of its format.
-    format TEXT NOT NULL DEFAULT ''
+    format TEXT NOT NULL DEFAULT '',
+    video_tags TEXT,
+    subtitle_mode INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS by_name ON items(name, id);
 CREATE INDEX IF NOT EXISTS by_kind ON items(kind, name, id);
@@ -256,6 +258,7 @@ END;
 CREATE TABLE IF NOT EXISTS metadata(
     owner TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
     fingerprint TEXT NOT NULL,
+    refreshed INTEGER NOT NULL DEFAULT 0,
     fallback TEXT NOT NULL,
     summary TEXT NOT NULL,
     details TEXT NOT NULL

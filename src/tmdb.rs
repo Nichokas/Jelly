@@ -291,8 +291,78 @@ pub(crate) async fn add_movie_sets(app: &App) -> sqlx::Result<()> {
     tx.commit().await
 }
 
+// Only revisit matches this provider owns. Failed requests leave both the
+// metadata and its refresh time intact for the next scan.
+async fn refresh_stale(app: &App, kind: &str, images: bool) -> ApiResult<()> {
+    let libraries = crate::scan::options::Libraries::load(app).await?;
+    let Some(shortest) = libraries
+        .all()
+        .map(|o| o.automatic_refresh_interval_days)
+        .filter(|days| *days > 0)
+        .min()
+    else {
+        return Ok(());
+    };
+    let now = jiff::Timestamp::now().as_second();
+    let cutoff = |days: i32| now - i64::from(days) * 86400;
+    let mut cursor = String::new();
+    loop {
+        let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+            "SELECT m.owner,m.refreshed,coalesce(i.path,
+                (SELECT f.path FROM entries child JOIN items f ON f.id=child.id
+                 WHERE child.parent_id=e.id LIMIT 1),
+                (SELECT f.path FROM entries child JOIN items f ON f.id=child.id
+                 WHERE child.series_id=e.id LIMIT 1))
+             FROM metadata m JOIN entries e ON e.id=m.owner LEFT JOIN items i ON i.id=m.owner
+             WHERE m.owner>? AND m.fingerprint='tmdb' AND m.refreshed<=?
+             AND m.details->>'LockData' IS NOT 1 AND e.kind=?
+             ORDER BY m.owner LIMIT 100",
+        )
+        .bind(&cursor)
+        .bind(cutoff(shortest))
+        .bind(kind)
+        .fetch_all(&app.db)
+        .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for (owner, refreshed, path) in rows {
+            cursor = owner;
+            let Some(path) = path else { continue };
+            let days = libraries
+                .for_kind(path.as_ref(), kind != "Movie")
+                .1
+                .automatic_refresh_interval_days;
+            if days <= 0 || refreshed > cutoff(days) {
+                continue;
+            }
+            // An edit may have replaced the match while earlier requests were in flight.
+            let Some(item) = sqlx::query_as::<_, Record>(
+                "SELECT owner AS id,kind,fallback,details FROM metadata JOIN entries ON id=owner
+                 WHERE owner=? AND fingerprint='tmdb' AND refreshed=? AND details->>'LockData' IS NOT 1",
+            ).bind(&cursor).bind(refreshed).fetch_optional(&app.db).await? else {continue};
+            // Seasons and episodes are found through their show, which keeps local season names.
+            let id = match kind {
+                "Season" | "Episode" => None,
+                _ => match tmdb_id(&item.data()?) {
+                    Some(id) => Some(id),
+                    None => continue,
+                },
+            };
+            if let Err(error) = match_item(app, &item, id, false, images).await {
+                if error.0 == StatusCode::TOO_MANY_REQUESTS {
+                    return Err(error);
+                }
+                eprintln!("TMDb refresh skipped {cursor}: {}", error.0);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+}
+
 /// Looks up the items of `kind` that have no metadata of their own.
 pub(crate) async fn fill_gaps(app: &App, kind: &str, images: bool) -> ApiResult<()> {
+    refresh_stale(app, kind, images).await?;
     if matches!(kind, "Season" | "Episode") {
         return television::fill_gaps(app, kind, images).await;
     }
