@@ -1,5 +1,5 @@
 # Runs the review bot from Nichokas/SDAT, which keeps its only copy and its tests.
-# The bot reads MACROSCOPE_AUTH from this repository's secrets (`secrets: inherit`).
+# The bot reads CUBIC_API_KEY from this repository's secrets (`secrets: inherit`).
 name: Review bot
 run-name: "Review bot #${{ github.event.pull_request.number || github.event.issue.number }}"
 
@@ -19,5 +19,5 @@ jobs:
       pull-requests: write
     # To update, set the full SHA of a commit on SDAT's main. Renovate proposes the same change.
     # The pin covers the workflow file only: its jobs check out the bot's script from SDAT's main.
-    uses: Nichokas/SDAT/.github/workflows/review-bot.yml@15f9f4479ce58570770d13ecfa0dc265a07fc36a # main
+    uses: Nichokas/SDAT/.github/workflows/review-bot.yml@67d2b74f473145e6a1fe658f80287f883ebdcf2c # main
     secrets: inherit
