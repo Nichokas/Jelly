@@ -1,3 +1,5 @@
+mod credits;
+
 use super::{Browse, Item, Page, browse, contains, no_items, playlists, strip_user_fields};
 use crate::{ApiError, ApiResult, App, auth::User, library::MUSIC};
 use axum::{
@@ -602,9 +604,6 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     sql.push("))");
 }
 
-/// The id and name of an artist or genre.
-type Named = (String, String);
-
 #[derive(FromRow)]
 struct Tags {
     id: String,
@@ -615,7 +614,7 @@ struct Tags {
     year: Option<i64>,
     released: Option<String>,
     /// The genres of an artist's tracks: the first of each track, then its other ones.
-    genres: sqlx::types::Json<Vec<(Option<Named>, Vec<Named>)>>,
+    genres: sqlx::types::Json<Vec<(Option<credits::Named>, Vec<credits::Named>)>>,
     /// The tracks of an album in playing order, or the track itself.
     members: sqlx::types::Json<Vec<String>>,
     tracks: i64,
@@ -627,62 +626,6 @@ struct Tags {
     group_ids: String,
     /// Whether a directory above the album folders carries the artist's name.
     directory: bool,
-}
-
-type TrackTags = std::collections::HashMap<String, Vec<(String, Named)>>;
-
-/// Every tag of `tracks`, by track and in tag order.
-async fn track_tags(db: &mut SqliteConnection, tracks: &[&String]) -> ApiResult<TrackTags> {
-    let mut found = TrackTags::new();
-    if tracks.is_empty() {
-        return Ok(found);
-    }
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT item_id,role,id,name FROM music_tags
-         WHERE item_id IN (SELECT value FROM json_each(?)) ORDER BY position",
-    )
-    .bind(json!(tracks).to_string())
-    .fetch_all(db)
-    .await?;
-    for (track, role, id, name) in rows {
-        found.entry(track).or_default().push((role, (id, name)));
-    }
-    Ok(found)
-}
-
-/// Each entry once, in the order in which the tracks name them.
-fn distinct<'a>(named: impl Iterator<Item = &'a Named>) -> Vec<(&'a Named, usize)> {
-    let mut found: Vec<(&Named, usize)> = Vec::new();
-    for next in named {
-        match found.iter_mut().find(|((id, _), _)| *id == next.0) {
-            Some((_, uses)) => *uses += 1,
-            None => found.push((next, 1)),
-        }
-    }
-    found
-}
-
-fn refs(found: Vec<(&Named, usize)>) -> Vec<Value> {
-    found
-        .into_iter()
-        .map(|((id, name), _)| json!({"Name":name,"Id":id}))
-        .collect()
-}
-
-/// Album performers are ranked by track count. Ties and other roles keep the order of the tracks.
-fn credits(tags: &Tags, tracks: &TrackTags, role: &str) -> Vec<Value> {
-    let mut found = distinct(
-        tags.members
-            .iter()
-            .filter_map(|track| tracks.get(track))
-            .flatten()
-            .filter(|(kind, _)| kind == role)
-            .map(|(_, named)| named),
-    );
-    if role == "Artist" {
-        found.sort_by_key(|(_, uses)| std::cmp::Reverse(*uses));
-    }
-    refs(found)
 }
 
 /// The directory that holds the album folder of the track at `i.path`, as `/music/Artist/`.
@@ -751,7 +694,7 @@ pub(super) async fn attach<'a>(
     sql.push("picked member CROSS JOIN music_tracks m ON m.item_id=member.item_id CROSS JOIN items i ON i.id=m.item_id GROUP BY member.id");
     let tags: Vec<Tags> = sql.build_query_as().fetch_all(&mut *db).await?;
     let tracks: Vec<_> = tags.iter().flat_map(|t| t.members.iter()).collect();
-    let tracks = track_tags(&mut *db, &tracks).await?;
+    let tracks = credits::track_tags(&mut *db, &tracks).await?;
     let groups: Vec<&str> = items
         .iter()
         .filter(|item| item.kind != "Audio")
@@ -798,7 +741,7 @@ pub(super) async fn attach<'a>(
             if let Some(day) = &t.released {
                 data["PremiereDate"] = json!(format!("{day}T00:00:00Z"));
             }
-            let artists = credits(t, &tracks, "Artist");
+            let artists = credits::of(&t.members, &tracks, "Artist");
             if !artists.is_empty() || item.kind == ALBUM {
                 data["Artists"] = artists
                     .iter()
@@ -806,13 +749,13 @@ pub(super) async fn attach<'a>(
                     .collect();
                 data["ArtistItems"] = Value::Array(artists);
             }
-            let album_artists = credits(t, &tracks, "AlbumArtist");
+            let album_artists = credits::of(&t.members, &tracks, "AlbumArtist");
             if let Some(first) = album_artists.first() {
                 data["AlbumArtist"] = first["Name"].clone();
                 data["AlbumArtists"] = Value::Array(album_artists);
             }
             if item.kind == "Audio" {
-                let composers = credits(t, &tracks, "Composer");
+                let composers = credits::of(&t.members, &tracks, "Composer");
                 data["People"] = composers
                     .into_iter()
                     .map(|mut person| {
@@ -825,12 +768,12 @@ pub(super) async fn attach<'a>(
         }
         let genres = match item.kind.as_str() {
             GENRE => Vec::new(),
-            ARTIST => refs(distinct(
+            ARTIST => credits::refs(credits::distinct(
                 t.genres
                     .iter()
                     .flat_map(|(first, more)| first.iter().chain(more)),
             )),
-            _ => credits(t, &tracks, "Genre"),
+            _ => credits::of(&t.members, &tracks, "Genre"),
         };
         if !genres.is_empty() {
             data["Genres"] = genres.iter().map(|g| g["Name"].clone()).collect();
