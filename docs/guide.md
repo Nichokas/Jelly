@@ -470,6 +470,7 @@ As in Jellyfin 12.4, each library's `TypeOptions` choose providers for an item t
 
 | Option | Default | Effect |
 | --- | --- | --- |
+| `MetadataFetchers`, `MetadataFetcherOrder` for `Movie` and `Series` | TheMovieDb, then The Open Movie Database | Earlier providers win when both supply a field. OMDb needs an IMDb ID from the item or TMDb. Clear the fetcher list to stop automatic metadata lookups for this type. |
 | `MetadataFetchers`, `MetadataFetcherOrder` for `MusicArtist` and `MusicAlbum` | MusicBrainz, then TheAudioDB, except TheAudioDB for albums | Which providers add artist and album details. An earlier provider's values win and later ones fill gaps. |
 | `ImageFetchers` and `ImageFetcherOrder` for videos and songs | Episodes use `Screen Grabber` by default. Other types require explicit selection. | `Screen Grabber` takes a frame at 20% to 35% of each episode or 10% of other videos. It fills missing images and replaces downloaded portraits or repeated covers within a series. `Embedded Image Extractor` reads video cover art. `Image Extractor` reads attached audio covers. |
 | `ImageFetchers` and `ImageOptions` for `MusicArtist` and `MusicAlbum` | TheAudioDB, without artist banners, album discs and album backdrops | Which images the worker downloads. `{"Type":"Disc","Limit":1}` adds album discs. |
@@ -480,7 +481,7 @@ The six similarity routes for items, movies, shows, artists, albums and trailers
 
 Jelly reads MusicBrainz IDs from audio tags during scans, as Jellyfin does. Songs show `MusicBrainzArtist`, `MusicBrainzAlbumArtist`, `MusicBrainzAlbum`, `MusicBrainzReleaseGroup`, `MusicBrainzTrack` and `MusicBrainzRecording`. Artists and albums inherit the matching IDs. Files scanned by an earlier version are probed once more to read them.
 
-OMDb fills only empty fields because Jellyfin runs it after TMDb, so TMDb's community rating stays. TheAudioDB picks the biography in the server's preferred metadata language, then English. For tests, each provider also accepts a loopback `JFRS_<NAME>_GATEWAY` that serves the same paths. The [provider check](../tests/src/suites/metadata_providers.rs) shows the expected requests.
+By default, OMDb fills empty fields and keeps TMDb's community rating. Move OMDb first to use its rating instead. TheAudioDB picks the biography in the server's preferred metadata language, then English. For tests, each provider also accepts a loopback `JFRS_<NAME>_GATEWAY` that serves the same paths. The [provider check](../tests/src/suites/metadata_providers.rs) shows the expected requests.
 
 ### Search providers and apply a result
 

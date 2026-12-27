@@ -99,6 +99,7 @@ mod usage;
 mod user_data;
 mod users;
 mod versions;
+mod video_fetchers;
 mod video_progressive;
 mod view_preferences;
 mod years;
@@ -203,6 +204,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("user_data", user_data::run),
     ("users", users::run),
     ("versions", versions::run),
+    ("video_fetchers", video_fetchers::run),
     ("video_progressive", video_progressive::run),
     ("view_preferences", view_preferences::run),
     ("years", years::run),

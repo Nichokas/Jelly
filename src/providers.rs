@@ -3,7 +3,7 @@
 //! Persons, studios, genres, artists and albums are derived from item metadata and music tags,
 //! so they have no `entries` row. Their provider ids and overview live in `entity_metadata` and
 //! their downloaded images in `entity_images`, which `catalog_images` serves like any other
-//! item image. A background worker fills both and merges OMDb ratings into item metadata.
+//! item image. A separate worker runs the video metadata providers in library order.
 //! Every provider can point at a loopback gateway that serves the same paths, for tests.
 
 mod itunes;
@@ -146,6 +146,7 @@ pub struct Providers {
     listenbrainz: Option<Remote>,
     itunes: Option<itunes::Store>,
     signal: Notify,
+    video: Notify,
 }
 
 #[derive(Clone, Copy)]
@@ -181,6 +182,7 @@ impl Providers {
             listenbrainz: music::listenbrainz()?,
             itunes: itunes::Store::configured()?,
             signal: Notify::new(),
+            video: Notify::new(),
         }))
     }
 }
@@ -190,7 +192,22 @@ pub fn notify(app: &App) {
     app.providers.signal.notify_one();
 }
 
+pub fn notify_video(app: &App) {
+    app.providers.video.notify_one();
+}
+
 pub fn start(app: &App) {
+    if tmdb::automatic(app) || app.providers.omdb.is_some() {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Err(error) = video(&app).await {
+                    eprintln!("Video metadata paused: {}", error.0);
+                }
+                app.providers.video.notified().await;
+            }
+        });
+    }
     let app = app.clone();
     tokio::spawn(async move {
         loop {
@@ -217,11 +234,53 @@ pub fn start(app: &App) {
     });
 }
 
+// One worker owns both providers so they cannot race to update the same path.
+async fn video(app: &App) -> ApiResult<()> {
+    let mut automatic = tmdb::automatic(app);
+    let mut omdb = app.providers.omdb.as_ref();
+    for kind in ["Movie", "Series"] {
+        let library = options::for_kind(app, kind).await?;
+        let enabled = options::fetchers(library.as_ref(), kind, &[tmdb::PROVIDER, omdb::NAME]);
+        let options = tmdb::MatchOptions {
+            images: options::image_fetcher(library.as_ref(), tmdb::PROVIDER),
+            omdb_first: omdb.is_some() && enabled.first() == Some(&omdb::NAME),
+        };
+        // TMDb can supply missing IMDb ids. Checked ids skip the second OMDb pass.
+        let retry = (options.omdb_first && automatic && enabled.contains(&tmdb::PROVIDER))
+            .then_some(omdb::NAME);
+        for name in enabled.into_iter().chain(retry) {
+            if name == tmdb::PROVIDER
+                && automatic
+                && let Err(error) = tmdb::fill_gaps(app, kind, options).await
+            {
+                eprintln!("TMDb scan paused: {}", error.0);
+                automatic = false;
+            }
+            if name == omdb::NAME
+                && let Some(remote) = omdb
+                && let Err(error) = omdb::fill_gaps(app, remote, kind, options.omdb_first).await
+            {
+                eprintln!("OMDb scan paused: {}", error.0);
+                omdb = None;
+            }
+        }
+    }
+    if tmdb::automatic(app)
+        && let Err(error) = tmdb::add_movie_sets(app).await
+    {
+        eprintln!("Movie sets were not added: {error}");
+    }
+    if automatic && let Err(error) = tmdb::fill_children(app).await {
+        eprintln!("TMDb scan paused: {}", error.0);
+    }
+    if let Some(remote) = omdb {
+        omdb::fill_gaps(app, remote, "Episode", false).await?;
+    }
+    Ok(())
+}
+
 async fn run(app: &App) -> ApiResult<()> {
     let providers = &app.providers;
-    if let Some(remote) = &providers.omdb {
-        omdb::fill_gaps(app, remote).await?;
-    }
     if let Some(remote) = &providers.artwork {
         studios::fill_gaps(app, remote).await?;
     }

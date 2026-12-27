@@ -60,7 +60,7 @@ impl Target {
 
 /// Run after the series pass so a newly identified series can populate its
 /// children in the same scan. Existing local, manual and remote metadata wins.
-pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
+pub(crate) async fn fill_gaps(app: &App) -> ApiResult<()> {
     let mut cursor = 0_i64;
     loop {
         let batch: Vec<(i64, String, String, String, String)> = sqlx::query_as(

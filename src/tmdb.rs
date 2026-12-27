@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use reqwest::{Client, RequestBuilder, redirect::Policy};
 use serde_json::{Value, json};
 use std::{env, net::SocketAddr, sync::Arc, time::Duration};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::Semaphore;
 
 pub(crate) const PROVIDER: &str = "TheMovieDb";
 pub(crate) const IMAGE_ROOT: &str = "https://image.tmdb.org/t/p/";
@@ -30,7 +30,7 @@ pub struct Provider {
     token: Option<String>,
     gateway: Option<String>,
     language: String,
-    automatic: Option<Notify>,
+    automatic: bool,
 }
 
 impl Provider {
@@ -53,7 +53,7 @@ impl Provider {
             token,
             gateway,
             language: env::var("JFRS_TMDB_LANGUAGE").unwrap_or_else(|_| "en-US".into()),
-            automatic: (env::var("JFRS_TMDB_AUTO").as_deref() == Ok("1")).then(Notify::new),
+            automatic: env::var("JFRS_TMDB_AUTO").as_deref() == Ok("1"),
         })))
     }
 }
@@ -144,12 +144,38 @@ fn tmdb_id(data: &Value) -> Option<u64> {
         .filter(|id| *id > 0)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MatchOptions {
+    pub images: bool,
+    pub omdb_first: bool,
+}
+
 /// Replaces an item's metadata with the TMDb record `id`, or the one its stored ids name.
 pub(crate) async fn identify(
     app: &App,
     item: &Record,
     id: Option<u64>,
     replace: bool,
+) -> ApiResult<()> {
+    match_item(
+        app,
+        item,
+        id,
+        replace,
+        MatchOptions {
+            images: true,
+            omdb_first: false,
+        },
+    )
+    .await
+}
+
+async fn match_item(
+    app: &App,
+    item: &Record,
+    id: Option<u64>,
+    replace: bool,
+    options: MatchOptions,
 ) -> ApiResult<()> {
     let client = provider(app)?;
     let target = television::Target::load(&mut *app.db.acquire().await?, item, id)
@@ -195,7 +221,19 @@ pub(crate) async fn identify(
             details[key] = value.clone();
         }
     }
-    let pictures = images::defaults(app, item, &data, replace).await?;
+    let pictures = if options.images {
+        images::defaults(app, item, &data, replace).await?
+    } else {
+        Vec::new()
+    };
+    let imdb = current["ProviderIds"]["Imdb"]
+        .as_str()
+        .filter(|id| options.omdb_first && details["ProviderIds"]["Imdb"] == **id);
+    if imdb.is_some() {
+        let mut preferred = current.clone();
+        metadata::underlay(&mut preferred, details);
+        details = preferred;
+    }
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     let current = Record::load(&mut tx, &item.id).await?;
     if current.details != item.details
@@ -207,11 +245,19 @@ pub(crate) async fn identify(
         return Err(ApiError(StatusCode::CONFLICT));
     }
     metadata::store(&mut tx, &item.id, "tmdb", &item.fallback, details).await?;
-    // New TMDb data replaces what other providers added, so they look the item up again.
-    sqlx::query("DELETE FROM provider_checks WHERE owner=?")
-        .bind(&item.id)
-        .execute(&mut *tx)
-        .await?;
+    if let Some(imdb) = imdb {
+        // The earlier OMDb result still applies to this IMDb id.
+        sqlx::query("UPDATE provider_checks SET fingerprint=? WHERE owner=? AND provider='omdb' AND fingerprint LIKE 'path:%'")
+            .bind(format!("tmdb:{imdb}"))
+            .bind(&item.id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query("DELETE FROM provider_checks WHERE owner=?")
+            .bind(&item.id)
+            .execute(&mut *tx)
+            .await?;
+    }
     if replace {
         sqlx::query("DELETE FROM downloaded_images WHERE owner=?")
             .bind(&item.id)
@@ -266,66 +312,34 @@ fn portraits(data: &Value) -> impl Iterator<Item = (&str, u64, Option<&str>)> {
     })
 }
 
-pub fn notify(app: &App) {
-    if let Some(signal) = app
-        .tmdb
-        .as_ref()
-        .and_then(|provider| provider.automatic.as_ref())
-    {
-        signal.notify_one();
-    }
+pub(crate) fn automatic(app: &App) -> bool {
+    app.tmdb.as_ref().is_some_and(|provider| provider.automatic)
 }
 
-pub fn start(app: &App) {
-    if app
-        .tmdb
-        .as_ref()
-        .is_none_or(|provider| provider.automatic.is_none())
-    {
-        return;
-    }
-    let app = app.clone();
-    tokio::spawn(async move {
-        let Some(signal) = app
-            .tmdb
-            .as_ref()
-            .and_then(|provider| provider.automatic.as_ref())
-        else {
-            return;
-        };
-        loop {
-            if let Err(error) = fill_gaps(&app).await {
-                eprintln!("TMDb scan paused: {}", error.0);
-            }
-            if let Err(error) = add_movie_sets(&app).await {
-                eprintln!("Movie sets were not added: {error}");
-            }
-            signal.notified().await;
-        }
-    });
-}
+pub(crate) use television::fill_gaps as fill_children;
 
 /// Matches arrive after the scan has added the sets it knew, and a failed pass keeps some.
-async fn add_movie_sets(app: &App) -> sqlx::Result<()> {
+pub(crate) async fn add_movie_sets(app: &App) -> sqlx::Result<()> {
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     crate::catalog::add_movie_sets(&mut tx).await?;
     tx.commit().await
 }
 
-async fn fill_gaps(app: &App) -> ApiResult<()> {
+pub(crate) async fn fill_gaps(app: &App, kind: &str, options: MatchOptions) -> ApiResult<()> {
     let mut cursor = 0_i64;
     loop {
         let batch: Vec<(i64, String, String, String, Option<i32>, String)> = sqlx::query_as(
-            "SELECT rowid,id,kind,name,year,coalesce((SELECT details FROM metadata WHERE owner=entries.id),'{}')
-            FROM entries WHERE rowid>? AND kind IN ('Movie','Series')
-            AND id NOT IN (SELECT child FROM extras)
-            AND NOT EXISTS(SELECT 1 FROM metadata WHERE owner=entries.id AND fingerprint NOT LIKE 'path:%') ORDER BY rowid LIMIT 100",
+            "SELECT e.rowid,e.id,e.kind,coalesce(m.fallback,e.name),e.year,coalesce(m.details,'{}')
+            FROM entries e LEFT JOIN metadata m ON m.owner=e.id WHERE e.rowid>? AND e.kind=?
+            AND e.id NOT IN (SELECT child FROM extras)
+            AND (m.owner IS NULL OR m.fingerprint LIKE 'path:%') ORDER BY e.rowid LIMIT 100",
         )
         .bind(cursor)
+        .bind(kind)
         .fetch_all(&app.db)
         .await?;
         if batch.is_empty() {
-            return television::fill_gaps(app).await;
+            return Ok(());
         }
         for (row, id, kind, name, year, details) in batch {
             cursor = row;
@@ -337,7 +351,7 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
             };
             // The path can name the TMDb record.
             if let Some(known) = record.data().ok().as_ref().and_then(tmdb_id) {
-                match identify(app, &record, Some(known), false).await {
+                match match_item(app, &record, Some(known), false, options).await {
                     Err(error)
                         if !matches!(error.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT) =>
                     {
@@ -367,7 +381,7 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
                 // Without a year, take TMDb's best match for the title, as Jellyfin does.
                 && (year.is_none() || matches.next().is_none())
                 && let Some(provider_id) = tmdb_id(hit)
-                && let Err(error) = identify(app, &record, Some(provider_id), false).await
+                && let Err(error) = match_item(app, &record, Some(provider_id), false, options).await
                 && !matches!(error.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT)
             {
                 return Err(error);
