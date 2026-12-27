@@ -774,12 +774,9 @@ impl<'a> Batch<'a> {
         let (show, options) = self.libraries.video(path);
         let episode =
             !audio && !extra && home.is_none() && place.show.file_name().is_some() && show;
+        // As in Jellyfin, the option for extras only counts together with the one for all titles.
         let embedded = tags.title.filter(|_| {
-            if extra {
-                options.enable_embedded_extras_titles
-            } else {
-                options.enable_embedded_titles
-            }
+            options.enable_embedded_titles && (!extra || options.enable_embedded_extras_titles)
         });
         if !episode {
             let role = self.roles.roles.get(path);

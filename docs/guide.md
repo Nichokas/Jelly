@@ -494,7 +494,7 @@ Jelly applies these options from the library form in the dashboard, with Jellyfi
 | Option | Effect |
 | --- | --- |
 | `SeasonZeroDisplayName` | Names season 0. |
-| `EnableEmbeddedTitles`, `EnableEmbeddedExtrasTitles` | Use the title tag of a video or an extra instead of its file name. |
+| `EnableEmbeddedTitles`, `EnableEmbeddedExtrasTitles` | Use the title tag of a video instead of its file name. Extras need both options. |
 | `EnableEmbeddedEpisodeInfos` | Use the season and episode numbers in the file before those in its name. |
 | `EnableAutomaticSeriesGrouping` | Joins folders of the same library that hold one show. An ID in the folder name, such as `[tvdbid=123]`, identifies the show, otherwise its title and year. Enabled by default. |
 | `AllowEmbeddedSubtitles` | Shows all embedded subtitles, only text, only images or none. |

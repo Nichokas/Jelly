@@ -61,9 +61,12 @@ pub fn run(directory: &Path) {
     assert_eq!(movie["MediaStreams"].len(), 2);
     let extras = || client.get(format!("/Items/{}/SpecialFeatures", movie["Id"].str()));
     assert_eq!(extras().only()["Name"], "Clip");
-    save("movies", json!({"EnableEmbeddedExtrasTitles":true}));
-    assert_eq!(extras().only()["Name"], "The crossing");
-    assert_eq!(item("Movie")["Name"], "River");
+    for (titles, extras_too) in [(false, true), (true, false), (true, true), (false, false)] {
+        save("movies", json!({"EnableEmbeddedTitles":titles, "EnableEmbeddedExtrasTitles":extras_too}));
+        let name = |embedded: bool, file: &'static str| if embedded { "The crossing" } else { file };
+        assert_eq!(item("Movie")["Name"], name(titles, "River"));
+        assert_eq!(extras().only()["Name"], name(titles && extras_too, "Clip"));
+    }
     save("tvshows", json!({"AllowEmbeddedSubtitles":"AllowText"}));
     assert_eq!(item("Episode")["MediaStreams"], original["MediaStreams"]);
     assert_eq!(item("Episode")["Name"], original["Name"]);
