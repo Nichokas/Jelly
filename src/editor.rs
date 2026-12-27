@@ -353,6 +353,7 @@ async fn update(
         }
     }
     tx.commit().await?;
+    providers::notify_video(&app);
     providers::notify(&app);
     Ok(StatusCode::NO_CONTENT)
 }

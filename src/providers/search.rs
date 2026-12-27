@@ -261,9 +261,6 @@ pub(super) async fn apply(
         (None, None) => return Err(INVALID),
         (Some(id), _) => {
             tmdb::identify(&app, &item, Some(id), replace).await?;
-            if item.kind == "Series" {
-                tmdb::notify(&app);
-            }
         }
         (None, Some(_)) => (),
     }
@@ -272,6 +269,7 @@ pub(super) async fn apply(
     {
         omdb::apply(&app, remote, &item.id, imdb).await?;
     }
+    super::notify_video(&app);
     super::notify(&app);
     Ok(StatusCode::NO_CONTENT)
 }

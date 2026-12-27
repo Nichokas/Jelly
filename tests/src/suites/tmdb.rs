@@ -41,7 +41,7 @@ fn gateway(pictures: HashMap<&'static str, Vec<u8>>) -> Fake {
     let (title, store) = (film(), store());
     let series = json!({"id": 21, "name": "The Show", "first_air_date": "1999-01-01"});
     let season = json!({"id": 211, "name": "Primavera", "season_number": 1, "air_date": "1999-03-01",
-        "poster_path": "/season.png"});
+        "overview": "Spring arrives", "poster_path": "/season.png"});
     let episode = json!({"id": 212, "name": "Amanecer", "season_number": 1, "episode_number": 1,
         "air_date": "1999-03-09", "still_path": "/still.png", "overview": "The first episode",
         "external_ids": {"tvdb_id": 1234}, "credits": {"guest_stars": [{"name": "Mar", "character": "Eva"}]}});
@@ -320,6 +320,32 @@ pub fn run(directory: &Path) {
     for request in gateway.log() {
         assert!(!request.query().contains("Local") && request.headers.get("Authorization").is_none(), "{request:?}");
     }
+    server.stop();
+    let named = mkdir(directory.join("named"));
+    let folder = named.join("media/Horizon");
+    link(&movie, folder.join("S01E01.mp4"));
+    write(
+        folder.join("tvshow.nfo"),
+        r#"<tvshow><title>Horizon</title><uniqueid type="tmdb">21</uniqueid>
+        <namedseason number="1">Dawn</namedseason></tvshow>"#,
+    );
+    let server = Launch::new(&named, &password)
+        .admin()
+        .set("JFRS_TMDB_GATEWAY", gateway.address())
+        .set("JFRS_TMDB_AUTO", "1")
+        .start();
+    let viewer = server.login("viewer", &password);
+    let seasons = viewer.get("/Items?includeItemTypes=Season");
+    let path = format!("/Items/{}", seasons["Items"].only()["Id"].str());
+    let season = wait_for(secs(10), "the season overview", || {
+        let season = viewer.get(&path);
+        (season.get("Overview").is_some_and(|value| *value == "Spring arrives")).then_some(season)
+    });
+    assert_eq!(season["Name"], "Dawn");
+    assert!(season["PremiereDate"].str().starts_with("1999-03-01"));
+    assert_eq!(viewer.fetch(format!("{path}/Images/Primary")).body, png);
+    viewer.refresh();
+    assert_eq!(viewer.get(&path)["Name"], "Dawn");
     server.stop();
     drop(gateway);
 

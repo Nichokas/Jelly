@@ -257,7 +257,6 @@ async fn scanned(app: App, scan: anyhow::Result<scan::Stats>) -> ApiResult<Statu
     eprintln!("Scan: {stats:?}");
     diagnostics::scan_completed(&app, &stats).await?;
     plugins::intro_skipper::detect::queue_after_scan(&app);
-    tmdb::notify(&app);
     providers::notify(&app);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -812,7 +811,6 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         tasks::after_startup_scan(&scanned).await;
         // These read media too, and would make a hard disk seek back and forth during the scan.
         plugins::intro_skipper::detect::queue_after_scan(&scanned);
-        tmdb::start(&scanned);
         providers::start(&scanned);
         // Whoever waits for this line expects the library to be up to date.
         println!("{address}");

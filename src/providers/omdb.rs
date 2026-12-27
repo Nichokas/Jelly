@@ -1,6 +1,6 @@
 //! The Open Movie Database: critic and community ratings and posters by IMDb id.
 //!
-//! Jellyfin runs OMDb after TMDb and keeps the first provider's value for each field, so OMDb
+//! By default Jellyfin runs OMDb after TMDb and keeps the first provider's value for each field, so OMDb
 //! fills only what other metadata lacks, usually `CriticRating`. Applying an OMDb search result
 //! runs OMDb first instead. OMDb data is not localized, so the title, plot, genres and, for the
 //! United States, the rating apply only when the metadata language is English. Cast and crew
@@ -288,18 +288,24 @@ pub(super) async fn apply(app: &App, remote: &Remote, owner: &str, imdb: &str) -
 
 /// Adds OMDb fields to movies, series and episodes that have an IMDb id, once per id and
 /// metadata version.
-pub(super) async fn fill_gaps(app: &App, remote: &Remote) -> ApiResult<()> {
+pub(super) async fn fill_gaps(
+    app: &App,
+    remote: &Remote,
+    kind: &str,
+    first: bool,
+) -> ApiResult<()> {
     let mut cursor = 0_i64;
     loop {
         let batch: Vec<(i64, String, String, String)> = sqlx::query_as(
             "SELECT e.rowid,m.owner,m.fingerprint,m.details FROM metadata m JOIN entries e ON e.id=m.owner
-             WHERE e.rowid>? AND e.kind IN ('Movie','Series','Episode')
+             WHERE e.rowid>? AND e.kind=?
              AND m.details->>'$.ProviderIds.Imdb' IS NOT NULL
              AND NOT EXISTS(SELECT 1 FROM provider_checks c WHERE c.owner=m.owner AND c.provider=?
                 AND c.fingerprint=m.fingerprint||':'||(m.details->>'$.ProviderIds.Imdb'))
              ORDER BY e.rowid LIMIT 50",
         )
         .bind(cursor)
+        .bind(kind)
         .bind(CHECK)
         .fetch_all(&app.db)
         .await?;
@@ -336,7 +342,8 @@ pub(super) async fn fill_gaps(app: &App, remote: &Remote) -> ApiResult<()> {
             }
             if let Some(data) = found.filter(|_| merged["LockData"] != true) {
                 let rules = Rules::load(&mut tx, &merged).await?;
-                if overlay(&mut merged, &fields(&data, &rules), false) {
+                let prefer = first && (now == "tmdb" || now.starts_with(metadata::PATH));
+                if overlay(&mut merged, &fields(&data, &rules), prefer) {
                     metadata::store(&mut tx, &owner, &fingerprint, &fallback, merged).await?;
                 }
             }

@@ -1,6 +1,6 @@
 //! TMDb addresses TV children by series ID and episode numbering. The child
 //! provider ID returned by the API is independent of the series ID.
-use super::{INVALID, identify, resource, tmdb_id};
+use super::{INVALID, match_item, resource, tmdb_id};
 use crate::{ApiError, ApiResult, App, editor::Record};
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -60,19 +60,20 @@ impl Target {
 
 /// Run after the series pass so a newly identified series can populate its
 /// children in the same scan. Existing local, manual and remote metadata wins.
-pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
+pub(super) async fn fill_gaps(app: &App, kind: &str, images: bool) -> ApiResult<()> {
     let mut cursor = 0_i64;
     loop {
         let batch: Vec<(i64, String, String, String, String)> = sqlx::query_as(
             "SELECT child.rowid,child.id,child.kind,child.name,
                 coalesce((SELECT details FROM metadata WHERE owner=child.id),'{}') FROM entries child
              JOIN metadata parent ON child.series_id=parent.owner
-             WHERE child.rowid>? AND child.kind IN ('Season','Episode')
+             WHERE child.rowid>? AND child.kind=?
              AND parent.details->'ProviderIds'->>'Tmdb' IS NOT NULL
              AND NOT EXISTS(SELECT 1 FROM metadata WHERE owner=child.id AND fingerprint NOT LIKE 'path:%')
              ORDER BY child.rowid LIMIT 100",
         )
         .bind(cursor)
+        .bind(kind)
         .fetch_all(&app.db)
         .await?;
         if batch.is_empty() {
@@ -86,7 +87,7 @@ pub(super) async fn fill_gaps(app: &App) -> ApiResult<()> {
                 fallback,
                 details,
             };
-            match identify(app, &record, None, false).await {
+            match match_item(app, &record, None, false, images).await {
                 Ok(())
                 | Err(ApiError(
                     StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::BAD_REQUEST,
