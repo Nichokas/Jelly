@@ -275,4 +275,19 @@ pub fn run(directory: &Path) {
     let mut expected = appended;
     expected.swap(1, 2);
     assert_eq!(entries(&owner), expected);
+
+    // Insert by position across a gap, then repeat with ordinals that cannot be shifted safely.
+    for ordinal in [50, -1, i64::MAX] {
+        let before = entries(&owner);
+        let position = before.len() - 1;
+        let index = if ordinal < 0 { 0 } else { position };
+        database(directory.join("test.db"))
+            .execute("UPDATE playlist_entries SET ordinal=?1 WHERE entry_id=?2", (ordinal, &before[index].1))
+            .unwrap();
+        owner.call("POST", format!("{items}?ids={missing},{film}&position={position}"), 204);
+        let mut after = entries(&owner);
+        let inserted = after.remove(position);
+        assert_eq!(inserted.0, film);
+        assert_eq!(after, before);
+    }
 }

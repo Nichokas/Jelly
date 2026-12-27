@@ -231,27 +231,67 @@ impl Playlist {
         Ok(())
     }
 
+    async fn make_room(
+        &self,
+        db: &mut SqliteConnection,
+        index: usize,
+        count: usize,
+    ) -> ApiResult<Option<i64>> {
+        // Positions count surviving entries. Rebuild if negative ordinals are in use
+        // or there isn't room to fill the playlist without integer overflow.
+        let (start, first, last): (i64, i64, i64) = sqlx::query_as(
+            "SELECT ordinal,
+                (SELECT min(ordinal) FROM playlist_entries WHERE playlist_id=?1),
+                (SELECT max(ordinal) FROM playlist_entries WHERE playlist_id=?1)
+            FROM playlist_entries WHERE playlist_id=?1 ORDER BY ordinal LIMIT 1 OFFSET ?2",
+        )
+        .bind(&self.id)
+        .bind(index as i64)
+        .fetch_one(&mut *db)
+        .await?;
+        if first < 0 || last > i64::MAX - MAX_ENTRIES as i64 {
+            return Ok(None);
+        }
+
+        // As in move_entry, park the affected rows to avoid transient key collisions.
+        sqlx::query(
+            "UPDATE playlist_entries SET ordinal=~ordinal WHERE playlist_id=? AND ordinal>=?",
+        )
+        .bind(&self.id)
+        .bind(start)
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(
+            "UPDATE playlist_entries SET ordinal=(~ordinal)+? WHERE playlist_id=? AND ordinal<0",
+        )
+        .bind(count as i64)
+        .bind(&self.id)
+        .execute(db)
+        .await?;
+        Ok(Some(start))
+    }
+
     async fn save_entries(&self, db: &mut SqliteConnection, entries: &[Entry]) -> ApiResult<()> {
+        if entries.len() > MAX_ENTRIES {
+            return Err(BAD_REQUEST);
+        }
         sqlx::query("DELETE FROM playlist_entries WHERE playlist_id=?")
             .bind(&self.id)
             .execute(&mut *db)
             .await?;
-        self.append_entries(db, entries, 0).await
+        self.insert_entries(db, entries, Some(0)).await
     }
 
-    async fn append_entries(
+    async fn insert_entries(
         &self,
         db: &mut SqliteConnection,
         entries: &[Entry],
-        kept: usize,
+        start: Option<i64>,
     ) -> ApiResult<()> {
-        if kept + entries.len() > MAX_ENTRIES {
-            return Err(ApiError(StatusCode::BAD_REQUEST));
-        }
         // Deleting media can leave gaps in the ordinals.
         let result = sqlx::query(
             "INSERT INTO playlist_entries(playlist_id,ordinal,entry_id,item_id)
-            SELECT ?1,(SELECT coalesce(max(ordinal)+1,0) FROM playlist_entries WHERE playlist_id=?1)
+            SELECT ?1,coalesce(?3,(SELECT max(ordinal)+1 FROM playlist_entries WHERE playlist_id=?1),0)
                 + e.key,e.value->>'entry_id',i.id FROM json_each(?2) e
             JOIN items i ON i.id=e.value->>'item_id'",
         )
@@ -260,6 +300,7 @@ impl Playlist {
             serde_json::to_string(entries)
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?,
         )
+        .bind(start)
         .execute(db)
         .await?;
         if result.rows_affected() != entries.len() as u64 {
@@ -594,12 +635,19 @@ impl Edit {
                         .await
                         .map_err(ApiError::from)?;
                 let kept = kept as usize;
-                if let Some(index) = position.filter(|&index| index < kept) {
-                    let mut entries = playlist.entries(&mut tx).await?;
-                    entries.splice(index..index, new);
-                    playlist.save_entries(&mut tx, &entries).await?;
+                if kept + new.len() > MAX_ENTRIES {
+                    return Err(BAD_REQUEST.into());
+                }
+                if let Some(index) = position.filter(|&index| index < kept && !new.is_empty()) {
+                    if let Some(start) = playlist.make_room(&mut tx, index, new.len()).await? {
+                        playlist.insert_entries(&mut tx, &new, Some(start)).await?;
+                    } else {
+                        let mut entries = playlist.entries(&mut tx).await?;
+                        entries.splice(index..index, new);
+                        playlist.save_entries(&mut tx, &entries).await?;
+                    }
                 } else {
-                    playlist.append_entries(&mut tx, &new, kept).await?;
+                    playlist.insert_entries(&mut tx, &new, None).await?;
                 }
             }
             Edit::Move(id, index) => playlist.move_entry(&mut tx, &id, index).await?,
