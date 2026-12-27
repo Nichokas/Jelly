@@ -461,7 +461,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let state = provision(address, &media, root);
     let guest = Device::new(address, "import");
     let owner = guest.with(&state.owner);
-    art::provision(&owner, root);
+    let source_images = art::provision(&owner, root);
     let movie = &ids(&owner)["Alpha Prime"];
     assert_eq!(owner.send("GET", &format!("/Items/{movie}/Download"), "", None).status, 200);
     let downloads = "/System/ActivityLog/Entries?type=UserDownloadingContent";
@@ -589,7 +589,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         first.contains("activity log entries:") && second.contains("activity log entries skipped:"),
         "{first} {second}"
     );
-    art::check(&owner, &alpha, root, &first, &second);
+    art::check(&owner, &source_images, &alpha, root, &first, &second);
     // Artwork loads without a token, as native clients request it.
     assert_eq!(guest.send("GET", &format!("/Items/{alpha}/Images/Primary"), "", None).body, state.poster);
     assert_eq!(guest.send("GET", &format!("/UserImage?userId={}", state.admin), "", None).body, state.avatar);

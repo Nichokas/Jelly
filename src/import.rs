@@ -967,62 +967,70 @@ impl Source {
     }
 
     async fn music_pictures(&mut self, app: &App, titles: &HashMap<String, String>) -> Result<()> {
-        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT Id,Type,Name FROM BaseItems WHERE Type IN (
-                'MediaBrowser.Controller.Entities.Audio.Audio',
-                'MediaBrowser.Controller.Entities.Audio.MusicAlbum',
-                'MediaBrowser.Controller.Entities.Audio.MusicArtist')
-             AND EXISTS(SELECT 1 FROM BaseItemImageInfos WHERE ItemId=BaseItems.Id)",
-        )
-        .fetch_all(&self.db)
-        .await?;
-        for (item, kind, name) in rows {
-            let track = kind.ends_with(".Audio");
-            let owner = if track {
-                titles.get(&simple(&item)).cloned()
-            } else if kind.ends_with(".MusicAlbum") {
-                self.album(app, titles, &item).await?
-            } else if let Some(name) = name {
-                let id = metadata::facet_id("MusicArtist", &name);
-                sqlx::query_scalar(
+        let mut cursor = String::new();
+        loop {
+            let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+                "SELECT Id,Type,Name FROM BaseItems WHERE Id>? AND Type IN (
+                    'MediaBrowser.Controller.Entities.Audio.Audio',
+                    'MediaBrowser.Controller.Entities.Audio.MusicAlbum',
+                    'MediaBrowser.Controller.Entities.Audio.MusicArtist')
+                 AND EXISTS(SELECT 1 FROM BaseItemImageInfos WHERE ItemId=BaseItems.Id)
+                 ORDER BY Id LIMIT 128",
+            )
+            .bind(&cursor)
+            .fetch_all(&self.db)
+            .await?;
+            let Some(last) = rows.last() else {
+                return Ok(());
+            };
+            cursor.clone_from(&last.0);
+            for (item, kind, name) in rows {
+                let track = kind.ends_with(".Audio");
+                let owner = if track {
+                    titles.get(&simple(&item)).cloned()
+                } else if kind.ends_with(".MusicAlbum") {
+                    self.album(app, titles, &item).await?
+                } else if let Some(name) = name {
+                    let id = metadata::facet_id("MusicArtist", &name);
+                    sqlx::query_scalar(
                     "SELECT id FROM music_tags WHERE id=? AND role IN ('Artist','AlbumArtist') LIMIT 1",
                 )
                 .bind(id)
                 .fetch_optional(&app.db)
                 .await?
-            } else {
-                None
-            };
-            for image in self.images(&item).await? {
-                let Some(id) = &owner else {
-                    self.report.add("skipped music images", 1);
-                    continue;
+                } else {
+                    None
                 };
-                let exists: bool = sqlx::query_scalar(
+                for image in self.images(&item, false).await? {
+                    let Some(id) = &owner else {
+                        self.report.add("skipped music images", 1);
+                        continue;
+                    };
+                    let exists: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM catalog_images WHERE owner=? AND image_type=? AND downloaded<>4)",
                 )
                 .bind(id)
                 .bind(image.kind)
                 .fetch_one(&app.db)
                 .await?;
-                if exists {
-                    self.report.add("skipped music images", 1);
-                    continue;
+                    if exists {
+                        self.report.add("skipped music images", 1);
+                        continue;
+                    }
+                    let Some(picture) = image.read(self, app).await? else {
+                        self.report.add("skipped music images", 1);
+                        continue;
+                    };
+                    let mut db = app.db.acquire().await?;
+                    if track {
+                        picture.save(&mut db, &app.images, id).await?;
+                    } else {
+                        picture.save_entity(&mut db, &app.images, id).await?;
+                    }
+                    self.report.add("music images", 1);
                 }
-                let Some(picture) = image.read(self, app).await? else {
-                    self.report.add("skipped music images", 1);
-                    continue;
-                };
-                let mut db = app.db.acquire().await?;
-                if track {
-                    picture.save(&mut db, &app.images, id).await?;
-                } else {
-                    picture.save_entity(&mut db, &app.images, id).await?;
-                }
-                self.report.add("music images", 1);
             }
         }
-        Ok(())
     }
 
     /// Adds the pictures a title lacks, including those an earlier run could not read.
@@ -1034,7 +1042,7 @@ impl Source {
                 .await?;
         let mut backdrop = false;
         let mut extras = Vec::new();
-        for image in self.images(item).await? {
+        for image in self.images(item, true).await? {
             if image.kind == "Backdrop" && std::mem::replace(&mut backdrop, true) {
                 extras.push(image);
                 continue;
@@ -1084,7 +1092,7 @@ impl Source {
                 self.report.add("skipped extra backdrops", 1);
                 continue;
             };
-            if let Some(tag) = artwork::import_blob(&mut tx, &app.images, &bytes).await? {
+            if let Some(tag) = artwork::import_blob(&mut tx, &app.images, bytes).await? {
                 if let Some((hash, width, height)) = image.analysis {
                     artwork::save_analysis(&mut *tx, &tag, &hash, width, height).await?;
                 }
@@ -1138,7 +1146,7 @@ impl Source {
             .collect())
     }
 
-    async fn images(&self, item: &str) -> Result<Vec<Image>> {
+    async fn images(&self, item: &str, multiple_backdrops: bool) -> Result<Vec<Image>> {
         let rows: Vec<(i64, String, Option<String>, u32, u32)> = sqlx::query_as(
             "SELECT ImageType,Path,CAST(Blurhash AS TEXT),Width,Height FROM BaseItemImageInfos WHERE ItemId=? ORDER BY ImageType,length(Path),Path",
         )
@@ -1158,7 +1166,8 @@ impl Source {
                 _ => continue,
             };
             if path.starts_with("http")
-                || (kind != "Backdrop" && images.iter().any(|image| image.kind == kind))
+                || ((!multiple_backdrops || kind != "Backdrop")
+                    && images.iter().any(|image| image.kind == kind))
             {
                 continue;
             }
@@ -1455,7 +1464,7 @@ impl Source {
             if let Some(born) = born.as_deref().and_then(premiere) {
                 update["PremiereDate"] = json!(born);
             }
-            let images = self.images(&item).await?;
+            let images = self.images(&item, false).await?;
             for image in images {
                 match image.read(self, app).await? {
                     Some(picture) => {

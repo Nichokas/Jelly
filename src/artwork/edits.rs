@@ -138,6 +138,10 @@ impl Blob {
         if data.len() > MAX_UPLOAD {
             return Err(TOO_LARGE);
         }
+        Self::from_bytes(data)
+    }
+
+    pub fn from_bytes(data: Vec<u8>) -> ApiResult<Self> {
         let format = image::guess_format(&data).map_err(|_| BAD_REQUEST)?;
         let path = match format {
             ImageFormat::Jpeg => "upload.jpg",

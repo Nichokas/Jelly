@@ -1,11 +1,12 @@
 use super::*;
 
-pub(super) fn provision(owner: &Device, root: &Path) {
+pub(super) fn provision(owner: &Device, root: &Path) -> Json {
     let alpha = &ids(owner)["Alpha Prime"];
     for (index, size) in ["160x90", "320x180"].into_iter().enumerate() {
         let image = picture(root.join(format!("backdrop{index}.png")), size);
         owner.upload(&format!("/Items/{alpha}/Images/Backdrop"), &image);
     }
+    let source = owner.get(&format!("/Items/{alpha}/Images"));
     for index in 0..2 {
         let response = owner.send("GET", &format!("/Items/{alpha}/Images/Backdrop/{index}"), "", None);
         assert_eq!(response.status, 200);
@@ -15,9 +16,10 @@ pub(super) fn provision(owner: &Device, root: &Path) {
         let image = picture(root.join(format!("{}.png", item["Type"].str())), size);
         owner.upload(&format!("/Items/{}/Images/Primary", item["Id"].str()), &image);
     }
+    source
 }
 
-pub(super) fn check(owner: &Device, alpha: &str, root: &Path, first: &str, second: &str) {
+pub(super) fn check(owner: &Device, source: &Json, alpha: &str, root: &Path, first: &str, second: &str) {
     let verify = |url: String, name: String| {
         let response = owner.send("GET", &url, "", None);
         assert_eq!(response.status, 200, "{url}");
@@ -28,7 +30,11 @@ pub(super) fn check(owner: &Device, alpha: &str, root: &Path, first: &str, secon
         let info = images.iter().find(|row| row["ImageType"] == "Backdrop" && row["ImageIndex"] == index).unwrap();
         assert_eq!(info["Width"], 160 * (index + 1));
         assert_eq!(info["Height"], 90 * (index + 1));
+        let original = source.iter().find(|row| row["ImageType"] == "Backdrop" && row["ImageIndex"] == index).unwrap();
         assert!(!info["BlurHash"].str().is_empty());
+        if original.get("BlurHash").is_some_and(Json::truthy) {
+            assert_eq!(info["BlurHash"], original["BlurHash"]);
+        }
         verify(format!("/Items/{alpha}/Images/Backdrop/{index}"), format!("source{index}.png"));
     }
     for item in music(owner) {
