@@ -19,6 +19,7 @@ use uuid::Uuid;
 mod sheets;
 mod task;
 
+pub(crate) use task::scan;
 pub use task::{migrate as migrate_images, refresh as refresh_images};
 
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND);

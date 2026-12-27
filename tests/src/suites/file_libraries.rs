@@ -104,7 +104,16 @@ pub fn run(directory: &Path) {
     let server = launch.start();
     let client = server.login("viewer", &password);
     assert_eq!(client.get(&image)["Name"], "Beach");
-    client.refresh();
+    for enabled in [false, true] {
+        client.post(
+            "/Library/VirtualFolders/LibraryOptions",
+            json!({"Id": photos, "LibraryOptions": {"EnablePhotos": enabled}}),
+            204,
+        );
+        client.refresh();
+        client.call("GET", &image, if enabled { 200 } else { 404 });
+        assert_eq!(client.get("/Items/Counts")["BookCount"], 1);
+    }
     let cached = client.get(format!("/Items/{}", volume["Id"].str()));
     assert_eq!(cached["Name"], "The Voyage");
     assert_eq!(cached["Overview"], "A day at sea.");

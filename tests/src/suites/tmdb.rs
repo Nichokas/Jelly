@@ -320,6 +320,24 @@ pub fn run(directory: &Path) {
     for request in gateway.log() {
         assert!(!request.query().contains("Local") && request.headers.get("Authorization").is_none(), "{request:?}");
     }
+    let folders = client.get("/Library/VirtualFolders");
+    let library = &folders.sole("CollectionType", "movies")["ItemId"];
+    let options = json!({"AutomaticRefreshIntervalDays": 7});
+    client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id":library,"LibraryOptions":options}), 204);
+    let db = database(directory.join("test.db"));
+    db.execute("UPDATE metadata SET refreshed=unixepoch('now','-8 days') WHERE owner=?", [item]).unwrap();
+    gateway.clear();
+    client.refresh();
+    wait_for(secs(10), "the stale movie to refresh", || {
+        let fresh: bool = db
+            .query_row("SELECT refreshed>unixepoch('now','-1 day') FROM metadata WHERE owner=?", [item], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        fresh.then_some(())
+    });
+    assert_eq!(gateway.log().iter().filter(|r| r.path() == "/3/movie/123").count(), 1);
+    assert_eq!(client.get(&route)["Name"], "El jardín");
     server.stop();
     let named = mkdir(directory.join("named"));
     let folder = named.join("media/Horizon");

@@ -73,6 +73,14 @@ pub fn run(directory: &Path) {
     client.call("GET", format!("{image}/0"), 404);
 
     extraction(true);
+    client.refresh();
+    assert_eq!(rows(), []);
+    let folders = client.get("/Library/VirtualFolders");
+    let options = json!({"EnableChapterImageExtraction":true,"ExtractChapterImagesDuringLibraryScan":true});
+    let body = json!({"Id": folders.sole("CollectionType", "movies")["ItemId"], "LibraryOptions": options});
+    client.post("/Library/VirtualFolders/LibraryOptions", body, 204);
+    client.refresh();
+    assert!(!rows().is_empty());
     run_task();
     assert_eq!(rows(), [(0, "Red".into(), true), (1, "Chapter 2".into(), true), (2, "Blue".into(), true)]);
     let chapters = client.get(&detail)["Chapters"].clone();

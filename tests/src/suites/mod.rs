@@ -48,6 +48,7 @@ mod latest;
 mod library_access;
 mod library_names;
 mod library_notifications;
+mod library_options;
 mod lifecycle;
 mod live_playback;
 mod livetv;
@@ -156,6 +157,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("latest", latest::run),
     ("library_access", library_access::run),
     ("library_names", library_names::run),
+    ("library_options", library_options::run),
     ("lifecycle", lifecycle::run),
     ("live_playback", live_playback::run),
     ("livetv", livetv::run),

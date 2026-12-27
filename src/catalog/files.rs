@@ -20,7 +20,7 @@ struct Seen {
 
 #[derive(Default)]
 pub(crate) struct Index {
-    roots: Vec<(String, String, String)>,
+    roots: Vec<(String, String, String, bool)>,
     /// Photos and books by path, and the videos that decide which pictures are photos.
     files: BTreeMap<PathBuf, Seen>,
     videos: BTreeMap<PathBuf, HashSet<String>>,
@@ -82,7 +82,7 @@ fn stem(path: &Path) -> String {
 impl Index {
     pub(crate) async fn new(app: &App) -> sqlx::Result<Self> {
         let roots = sqlx::query_as(
-            "SELECT f.id,f.kind,p.value FROM virtual_folders f JOIN json_each(f.paths) p
+            "SELECT f.id,f.kind,p.value,f.options->>'EnablePhotos' IS NOT 0 FROM virtual_folders f JOIN json_each(f.paths) p
              WHERE f.kind IN ('books','homevideos') ORDER BY f.id,p.value",
         )
         .fetch_all(&app.db)
@@ -97,8 +97,10 @@ impl Index {
         let path = Path::new(path);
         let hidden = |part: std::path::Component| part.as_os_str().as_encoded_bytes()[0] == b'.';
         if path.components().any(hidden)
-            || !self.roots.iter().any(|(_, collection, root)| {
-                (collection == "books") == (kind == "Book") && path.starts_with(root)
+            || !self.roots.iter().any(|(_, collection, root, photos)| {
+                (collection == "books") == (kind == "Book")
+                    && (kind != "Image" || *photos)
+                    && path.starts_with(root)
             })
         {
             return;
@@ -153,7 +155,7 @@ impl Index {
 
     fn rows(&self) -> BTreeMap<String, File> {
         let mut rows = BTreeMap::new();
-        for (library, collection, root) in &self.roots {
+        for (library, collection, root, photos) in &self.roots {
             let books = collection == "books";
             if !books {
                 for dir in self.videos.keys().filter(|dir| dir.starts_with(root)) {
@@ -167,7 +169,7 @@ impl Index {
                     .or_default() += 1;
             }
             for (path, seen) in self.files.iter().filter(|(path, _)| path.starts_with(root)) {
-                if !books && !self.is_photo(path) {
+                if !books && (!photos || !self.is_photo(path)) {
                     continue;
                 }
                 let dir = path.parent().unwrap_or(Path::new(""));

@@ -219,10 +219,26 @@ pub fn run(directory: &Path) {
             "Triggers": [], "Description": "Clear Intro Skipper cache of unused rows."})
     );
     client.run_task(CACHE_TASK, secs(20));
+    let folders = client.get("/Library/VirtualFolders");
+    let library = &folders.sole("CollectionType", "tvshows")["ItemId"];
+    let disable = |providers: Json| {
+        let options = json!({"DisabledMediaSegmentProviders": providers});
+        client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id":library,"LibraryOptions":options}), 204);
+    };
+    disable(json!(["Intro Skipper"]));
+    client.run_task(SEGMENT_SCAN, secs(90));
+    let first = client.get("/Items?includeItemTypes=Episode")["Items"][0]["Id"].clone();
+    assert_eq!(evidence(directory, first.str()).1, 0);
+    assert!(client.get(format!("/MediaSegments/{}", first.str())).items().is_empty());
+    disable(json!([]));
     let scan = client.run_task(SEGMENT_SCAN, secs(90));
     assert_eq!(scan["LastExecutionResult"]["Key"], "TaskExtractMediaSegments");
     let segments = |episode: &Json| client.get(format!("/MediaSegments/{}", episode["Id"].str()));
     assert!(!segments(&client.get("/Items?includeItemTypes=Episode")["Items"][0]).items().is_empty());
+    disable(json!([ID]));
+    assert!(client.get(format!("/MediaSegments/{}", first.str())).items().is_empty());
+    disable(json!([]));
+    assert!(!client.get(format!("/MediaSegments/{}", first.str())).items().is_empty());
     let task = client.run_task(TASK, secs(90));
     assert_eq!(task["LastExecutionResult"]["Key"], "IntroSkipperDetectSegmentsTask");
 

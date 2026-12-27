@@ -47,16 +47,24 @@ async fn builtin_enabled(app: &App, library: &str, import: bool) -> sqlx::Result
 /// is drawn, so a cancelled run keeps its finished sheets and the next run continues from them.
 /// A video that cannot be opened or drawn is skipped, as Jellyfin logs it and moves on.
 pub async fn refresh(app: &App) -> ApiResult<()> {
-    run(app, false).await
+    run(app, false, None).await
+}
+
+pub(crate) async fn scan(app: &App, libraries: &crate::scan::options::Libraries) -> ApiResult<()> {
+    run(app, false, Some(libraries)).await
 }
 
 /// Import Jellyfin's adjacent .trickplay sheets when the library requests
 /// internal storage. The original files remain usable by Jellyfin after an alpha trial.
 pub async fn migrate(app: &App) -> ApiResult<()> {
-    run(app, true).await
+    run(app, true, None).await
 }
 
-async fn run(app: &App, import: bool) -> ApiResult<()> {
+async fn run(
+    app: &App,
+    import: bool,
+    scan: Option<&crate::scan::options::Libraries>,
+) -> ApiResult<()> {
     let movies = builtin_enabled(app, library::MOVIES, import).await?;
     let shows = builtin_enabled(app, library::TV, import).await?;
     let mut after = String::new();
@@ -95,7 +103,10 @@ async fn run(app: &App, import: bool) -> ApiResult<()> {
         // Options saved during the run apply from the next video.
         for video in page {
             let (options, _) = app.trickplay.current();
-            if import && !video.enabled {
+            if scan.is_some_and(|libraries| {
+                !libraries.video(video.path.as_ref()).1.trickplay() || !video.enabled
+            }) || import && !video.enabled
+            {
                 continue;
             }
             if let Err(error) = refresh_video(app, &options, &video, import).await {
