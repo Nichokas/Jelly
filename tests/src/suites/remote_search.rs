@@ -536,7 +536,8 @@ pub fn run(directory: &Path) {
     apply(call, kitt, json!({"ProviderIds": {"MusicBrainzArtist": ARTIST}}));
     assert_eq!(get("/Artists/Sam%20Kitt")["ProviderIds"]["MusicBrainzArtist"], ARTIST);
     apply(call, kitt, json!({"ProviderIds": {"MusicBrainzArtist": OTHER}}));
-    client.post(format!("/Items/RemoteSearch/Apply/{}", ids.movie), json!({"ProviderIds": {}}), 400);
+    // A result with nothing to apply changes nothing, as in Jellyfin.
+    apply(call, &ids.movie, json!({"Name": "", "ProviderIds": {}}));
     settle(&ARTIST.into(), || get("/Artists/Sam%20Kit")["ProviderIds"].get("MusicBrainzArtist").cloned().into());
 
     // Each scenario answer matches what Jellyfin 12.4 gave with this fixture.

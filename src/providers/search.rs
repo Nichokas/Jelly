@@ -184,6 +184,9 @@ async fn apply_details(app: &App, target: &Target, mut result: Value) -> ApiResu
                 _ => false,
             }
     });
+    if fields.is_empty() {
+        return Ok(());
+    }
     let mut details = json!({});
     editor::edit(&mut details, result)?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
