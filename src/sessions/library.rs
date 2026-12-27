@@ -102,6 +102,7 @@ impl Changes {
             return Ok(());
         }
         super::send_event(app, session, "LibraryChanged", json!({
+            "IsEmpty":false,
             "ItemsAdded":added,"ItemsUpdated":updated,"ItemsRemoved":removed,
             "FoldersAddedTo":folders,"FoldersRemovedFrom":removed_from,"CollectionFolders":collections
         })).await;
