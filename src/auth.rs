@@ -691,13 +691,20 @@ async fn save_preferences(
     if !data.is_object() {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
-    sqlx::query("INSERT OR REPLACE INTO preferences VALUES (?,?,?,?)")
-        .bind(user.id)
-        .bind(client.client)
-        .bind(id)
-        .bind(data.to_string())
-        .execute(&app.db)
-        .await?;
+    // The account can be removed while the body is still arriving.
+    let saved = sqlx::query(
+        "INSERT OR REPLACE INTO preferences(user_id,client,id,data)
+         SELECT id,?,?,? FROM users WHERE id=?",
+    )
+    .bind(client.client)
+    .bind(id)
+    .bind(data.to_string())
+    .bind(user.id)
+    .execute(&app.db)
+    .await?;
+    if saved.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
