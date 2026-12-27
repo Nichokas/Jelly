@@ -4,6 +4,7 @@
   "timezone": "Europe/Madrid",
   "schedule": ["before 6am on monday"],
   "minimumReleaseAge": "3 days",
+  "automerge": true,
   "platformAutomerge": false,
   "vulnerabilityAlerts": { "enabled": false },
   "packageRules": [
@@ -13,24 +14,21 @@
       "enabled": false
     },
     {
-      "description": "Cargo treats a 0.x minor as breaking, so those get a pull request each and wait for a person",
+      "description": "Cargo treats a 0.x minor as breaking, so those stay out of the group and get a pull request each",
       "matchManagers": ["cargo"],
       "matchUpdateTypes": ["minor"],
       "matchCurrentVersion": "!/^0\\./",
-      "groupName": "Cargo compatible updates",
-      "automerge": true
+      "groupName": "Cargo compatible updates"
     },
     {
       "matchManagers": ["cargo"],
       "matchUpdateTypes": ["patch"],
-      "groupName": "Cargo compatible updates",
-      "automerge": true
+      "groupName": "Cargo compatible updates"
     },
     {
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest"],
-      "groupName": "GitHub Actions updates",
-      "automerge": true
+      "groupName": "GitHub Actions updates"
     }
   ]
 }
