@@ -29,7 +29,7 @@ You need Linux with Python 3.9+ and a running Jellyfin 12.4. Jelly copies its ac
 
 ```bash
 git clone https://github.com/Nichokas/Jelly && cd Jelly && mkdir -p target/release
-curl -fL "https://github.com/Nichokas/Jelly/releases/download/v0.1.0-alpha.3/jelly-0.1.0-alpha.3-linux-$(uname -m).tar.gz" |
+curl -fL "https://github.com/Nichokas/Jelly/releases/download/v0.1.0-alpha.4/jelly-0.1.0-alpha.4-linux-$(uname -m).tar.gz" |
 	tar -xz -C target/release --strip-components=1
 ```
 
