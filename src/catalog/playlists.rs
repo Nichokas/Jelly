@@ -178,16 +178,32 @@ impl Playlist {
         let Some(from) = from else { return Ok(()) };
 
         // Positions count surviving entries, even when deletions have left gaps.
-        let to: i64 = sqlx::query_scalar(
+        let (to, has_negative): (i64, bool) = sqlx::query_as(
             "SELECT coalesce(
                 (SELECT ordinal FROM playlist_entries WHERE playlist_id=?1 ORDER BY ordinal LIMIT 1 OFFSET ?2),
-                (SELECT max(ordinal) FROM playlist_entries WHERE playlist_id=?1))",
+                (SELECT max(ordinal) FROM playlist_entries WHERE playlist_id=?1)),
+                EXISTS(SELECT 1 FROM playlist_entries WHERE playlist_id=?1 AND ordinal<0)",
         )
         .bind(&self.id)
         .bind(i64::try_from(index).unwrap_or(i64::MAX))
         .fetch_one(&mut *db)
         .await?;
         if from == to {
+            return Ok(());
+        }
+
+        // The schema permits negative ordinals. Rebuild those lists in order instead
+        // of using positions that may already be occupied as temporary storage.
+        if has_negative {
+            let mut entries = self.entries(db).await?;
+            if let Some(current) = entries
+                .iter()
+                .position(|e| e.entry_id == id || e.item_id == id)
+            {
+                let entry = entries.remove(current);
+                entries.insert(index.min(entries.len()), entry);
+                self.save_entries(db, &entries).await?;
+            }
             return Ok(());
         }
 

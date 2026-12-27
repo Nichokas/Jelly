@@ -248,4 +248,13 @@ pub fn run(directory: &Path) {
     let appended = entries(&owner);
     assert_eq!(appended.len(), 5);
     assert_eq!(appended[..4], moved);
+
+    // A pre-existing negative ordinal must not be mistaken for a temporary one.
+    database(directory.join("test.db"))
+        .execute("UPDATE playlist_entries SET ordinal=-50 WHERE entry_id=?1", [&appended[0].1])
+        .unwrap();
+    owner.call("POST", format!("{items}/{}/Move/2", appended[1].1), 204);
+    let mut expected = appended;
+    expected.swap(1, 2);
+    assert_eq!(entries(&owner), expected);
 }
