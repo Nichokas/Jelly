@@ -68,6 +68,7 @@ pub fn run(directory: &Path) {
     }
     add(1, "", 400);
     add(1, "&position=0", 400);
+    add(1, "&position=10000", 400);
     assert_eq!(owner.get(format!("{full}/Items?limit=1"))["TotalRecordCount"], 10_000);
     owner.call("DELETE", full.replace("/Playlists/", "/Items/"), 204);
 
@@ -158,6 +159,7 @@ pub fn run(directory: &Path) {
     guest.call("GET", &users, 403);
     guest.post(&member, json!({"CanEdit": true}), 403);
     guest.call("POST", format!("{items}?ids={track}"), 403);
+    guest.call("POST", format!("{items}?ids={track}&position=99"), 403);
     guest.call("POST", format!("{items}/{}/Move/0", first.1), 403);
     guest.call("DELETE", format!("{items}?entryIds={}", last.1), 403);
     guest.post(&path, json!({"Name": "Denied"}), 403);
@@ -247,7 +249,7 @@ pub fn run(directory: &Path) {
     owner.refresh();
     assert_eq!(entries(&owner), [middle.clone(), added.clone()]);
     // Removing the track left gaps between the surviving films.
-    owner.call("POST", format!("{items}?ids={film},{missing},{film}"), 204);
+    owner.call("POST", format!("{items}?ids={film},{missing},{film}&position=2"), 204);
     let [a, b, third, fourth]: [_; 4] = entries(&owner).try_into().unwrap();
     assert_eq!([a, b], [middle.clone(), added.clone()]);
     assert!(third.0 == film && fourth.0 == film && third.1 != fourth.1);
@@ -260,7 +262,7 @@ pub fn run(directory: &Path) {
     assert_eq!(entries(&owner), moved);
     owner.call("POST", format!("{items}/{}/Move/2", moved[2].1), 204);
     assert_eq!(entries(&owner), moved);
-    owner.call("POST", format!("{items}?ids={film}"), 204);
+    owner.call("POST", format!("{items}?ids={film}&position=99"), 204);
     let appended = entries(&owner);
     assert_eq!(appended.len(), 5);
     assert_eq!(appended[..4], moved);
