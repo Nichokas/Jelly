@@ -88,7 +88,9 @@ impl Source {
                 }
             } else {
                 let result = sqlx::query(
-                    "INSERT INTO collections(id,name,is_locked) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",
+                    "INSERT INTO collections(id,name,is_locked)
+                     SELECT ?1,?2,?3 WHERE NOT EXISTS (SELECT 1 FROM collections WHERE name=?2)
+                     ON CONFLICT(id) DO NOTHING",
                 )
                 .bind(&id)
                 .bind(name)

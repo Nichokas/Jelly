@@ -499,10 +499,14 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert_eq!(Device::new(ours, "beside").login("owner", &state.password).status, 200);
     drop(neighbour);
 
+    // Jellyfin updates the database in the background after creating a collection.
+    let source = database(data.join("data/jellyfin.db"));
+    source.execute_batch("BEGIN IMMEDIATE").unwrap();
     let before = database_times();
     assert!(!before.is_empty());
     let first = import();
     let after = database_times();
+    drop(source);
     assert!(before.iter().all(|(path, time)| after.get(path) == Some(time)), "the import wrote to Jellyfin");
     assert!(first.contains("accounts: 4") && first.contains("evenings is disabled"), "{first}");
     // Something watched between the first copy and the switch.
