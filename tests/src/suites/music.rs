@@ -506,4 +506,12 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     client.refresh();
     assert_eq!(song()["Artists"], json!(["Display / Credit"]));
     assert_eq!(names(format!("/Artists?{scope}")), set(&["Blue Sky", "Guest", "Display / Credit"]));
+
+    // People set by an edit replace the ones from the tags, in lists too.
+    let listed = || client.get(format!("/Items?ids={id}&fields=People"))["Items"].only()["People"].clone();
+    assert_eq!(listed().col("Type"), ["AlbumArtist", "Artist", "Composer"]);
+    let people = json!([{"Name": "Jo", "Type": "Director"}]);
+    client.post(format!("/Items/{id}"), json!({"Name": "Duet", "People": people}), 204);
+    assert_eq!(listed().col("Name"), ["Jo"]);
+    assert_eq!(song()["People"].col("Name"), ["Jo"]);
 }

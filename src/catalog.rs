@@ -1193,13 +1193,12 @@ impl Item {
                 {
                     continue;
                 }
+                // As in Jellyfin, people set by an edit replace the ones that the tags name.
+                if key == "People" && dto[key].as_array().is_some_and(|people| !people.is_empty()) {
+                    continue;
+                }
                 dto[key] = value.clone();
             }
-        }
-        if matches!(self.kind.as_str(), "Audio" | "MusicAlbum")
-            && (detailed || contains(fields, "People"))
-        {
-            music::attach_people(&mut dto);
         }
         if self.media_type() == "Video"
             && let (Some(width), Some(height)) = (self.width, self.height)

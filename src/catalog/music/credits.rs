@@ -65,3 +65,32 @@ pub(super) fn of(members: &[String], tracks: &TrackTags, role: &str) -> Vec<Valu
     }
     refs(found)
 }
+
+/// The people of a track or album. Like Jellyfin, an album doesn't list its composers.
+pub(super) fn people(
+    item: &Value,
+    kind: &str,
+    members: &[String],
+    tracks: &TrackTags,
+) -> Vec<Value> {
+    let person = |name: &Value, role: &str| {
+        let id = crate::metadata::facet_id("Person", name.as_str().unwrap_or(""));
+        json!({"Name":name,"Id":id,"Role":"","Type":role})
+    };
+    let mut found: Vec<Value> = [("AlbumArtists", "AlbumArtist"), ("ArtistItems", "Artist")]
+        .into_iter()
+        .flat_map(|(field, role)| {
+            let artists = item[field].as_array().into_iter().flatten();
+            artists.map(move |artist| person(&artist["Name"], role))
+        })
+        .collect();
+    if kind == "Audio" {
+        let composers = of(members, tracks, "Composer");
+        found.extend(
+            composers
+                .iter()
+                .map(|named| person(&named["Name"], "Composer")),
+        );
+    }
+    found
+}

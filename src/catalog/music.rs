@@ -754,17 +754,6 @@ pub(super) async fn attach<'a>(
                 data["AlbumArtist"] = first["Name"].clone();
                 data["AlbumArtists"] = Value::Array(album_artists);
             }
-            if item.kind == "Audio" {
-                let composers = credits::of(&t.members, &tracks, "Composer");
-                data["People"] = composers
-                    .into_iter()
-                    .map(|mut person| {
-                        person["Role"] = json!("");
-                        person["Type"] = json!("Composer");
-                        person
-                    })
-                    .collect();
-            }
         }
         let genres = match item.kind.as_str() {
             GENRE => Vec::new(),
@@ -807,6 +796,12 @@ pub(super) async fn attach<'a>(
             if data.get(&key).is_none() {
                 data[key] = value;
             }
+        }
+        let named = data["People"]
+            .as_array()
+            .is_some_and(|people| !people.is_empty());
+        if matches!(item.kind.as_str(), "Audio" | ALBUM) && !named {
+            data["People"] = Value::Array(credits::people(&data, &item.kind, &t.members, &tracks));
         }
         data["ProviderIds"] = Value::Object(ids);
         item.music = Some(data);
@@ -959,28 +954,6 @@ fn complete_detail(item: &mut Value) {
         }
         _ => {}
     }
-}
-
-/// Jellyfin credits the tagged artists of tracks and albums as people.
-pub(super) fn attach_people(item: &mut Value) {
-    let mut people: Vec<Value> = [("AlbumArtists", "AlbumArtist"), ("ArtistItems", "Artist")]
-        .into_iter()
-        .flat_map(|(field, role)| {
-            item[field]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(move |artist| {
-                    let id =
-                        crate::metadata::facet_id("Person", artist["Name"].as_str().unwrap_or(""));
-                    json!({"Name":artist["Name"],"Id":id,"Role":"","Type":role})
-                })
-        })
-        .collect();
-    if let Some(composers) = item["People"].as_array_mut() {
-        people.append(composers);
-    }
-    item["People"] = Value::Array(people);
 }
 
 pub(super) async fn related(
