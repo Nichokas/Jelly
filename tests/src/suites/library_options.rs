@@ -22,7 +22,7 @@ pub fn run(directory: &Path) {
                 "-metadata",
                 "title=The crossing",
                 "-metadata",
-                "season_number=0",
+                "season_number=3",
                 "-metadata",
                 "episode_id=7",
             ])
@@ -47,15 +47,14 @@ pub fn run(directory: &Path) {
     assert_eq!(original["MediaStreams"].len(), 2);
     save(
         "tvshows",
-        json!({"SeasonZeroDisplayName":"Bonus", "EnableEmbeddedTitles":true,
-        "EnableEmbeddedEpisodeInfos":true, "AllowEmbeddedSubtitles":"AllowImage"}),
+        json!({"EnableEmbeddedTitles":true, "EnableEmbeddedEpisodeInfos":true, "AllowEmbeddedSubtitles":"AllowImage"}),
     );
     let tagged = item("Episode");
     assert_eq!(tagged["Name"], "The crossing");
-    assert_eq!(tagged["ParentIndexNumber"], 0);
+    assert_eq!(tagged["ParentIndexNumber"], 3);
     assert_eq!(tagged["IndexNumber"], 7);
     assert_eq!(tagged["MediaStreams"].len(), 1);
-    assert_eq!(item("Season")["Name"], "Bonus");
+    assert_eq!(item("Season")["IndexNumber"], 3);
     let movie = item("Movie");
     assert_eq!(movie["Name"], "River");
     assert_eq!(movie["MediaStreams"].len(), 2);
@@ -68,6 +67,12 @@ pub fn run(directory: &Path) {
     assert_eq!(item("Episode")["MediaStreams"], original["MediaStreams"]);
     assert_eq!(item("Episode")["Name"], original["Name"]);
     assert_eq!(item("Season")["IndexNumber"], 1);
+    let special = media.join("Shows/North/North S00E01.mkv");
+    link(&episode, &special);
+    save("tvshows", json!({"SeasonZeroDisplayName":"Bonus"}));
+    let seasons = client.get("/Items?includeItemTypes=Season");
+    assert_eq!(seasons.items().iter().find(|season| season["IndexNumber"] == 0).unwrap()["Name"], "Bonus");
+    std::fs::remove_file(special).unwrap();
     link(&episode, media.join("Shows/North Season 2/North S02E01.mkv"));
     save("tvshows", json!({"EnableAutomaticSeriesGrouping":false}));
     let series = || client.get("/Items?includeItemTypes=Series")["Items"].clone();

@@ -204,7 +204,8 @@ impl VideoTags {
             let Some(text) = value.as_str().map(str::trim).filter(|v| !v.is_empty()) else {
                 continue;
             };
-            let number = || text.parse::<u16>().ok().map(i64::from);
+            // As in Jellyfin, a zero says nothing, so the file name decides.
+            let number = || text.parse::<u16>().ok().filter(|n| *n > 0).map(i64::from);
             match key.to_ascii_lowercase().as_str() {
                 "title" => found.title = Some(text.to_owned()),
                 "season" | "season_number" => found.season = number().or(found.season),
@@ -215,5 +216,22 @@ impl VideoTags {
             }
         }
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zero_in_the_tags_leaves_the_numbers_to_the_file_name() {
+        let parse = |season: &str, episode: &str| {
+            let tags = serde_json::json!({"season_number": season, "episode_id": episode});
+            let found = VideoTags::parse(&tags);
+            (found.season, found.episode)
+        };
+        assert_eq!(parse("3", "7"), (Some(3), Some(7)));
+        assert_eq!(parse("0", "7"), (None, Some(7)));
+        assert_eq!(parse("3", "0"), (Some(3), None));
     }
 }
