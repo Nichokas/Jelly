@@ -637,6 +637,7 @@ pub(super) async fn attach<'a>(
     if groups {
         members(&mut sql, user);
     }
+    // A track or album needs the credits of all roles. An artist or genre needs only the genres.
     sql.push(" SELECT member.id,m.album,m.album_id,
         m.track,m.disc,min(m.year) year,min(nullif(m.released,'')) released,count(*) tracks,
         count(iif(NOT ")

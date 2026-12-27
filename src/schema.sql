@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS entity_metadata(
 );
 CREATE INDEX IF NOT EXISTS release_artist_albums ON entity_metadata(entity_id)
     WHERE json_array_length(details,'$.AlbumArtists')>0;
+-- Providers store what they know of an album under its `album_id`.
 CREATE VIEW IF NOT EXISTS release_artists AS
     SELECT e.entity_id AS album_id,e.details->'AlbumArtists' AS credits
     FROM entity_metadata e LEFT JOIN music_files f ON f.owner=e.entity_id
