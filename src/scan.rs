@@ -261,6 +261,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         }
         snapshot.extras.add(relative, kind == "Audio");
         let subtitles = if kind == "Movie" {
+            // Unchanged files count too, or a show would split again on the next scan.
             let (episode, options) = snapshot.libraries.video(relative);
             if episode
                 && !crate::extras::is_candidate(relative, false, false)

@@ -233,7 +233,8 @@ pub fn start(app: &App) {
 async fn video(app: &App) -> ApiResult<()> {
     let mut automatic = tmdb::automatic(app);
     let mut omdb = app.providers.omdb.as_ref();
-    // New items come first. A library can have thousands of old matches to ask for again.
+    // New items come first. A library can have thousands of old matches to ask for again, and these
+    // need OMDb and the movie sets once more, because a refresh replaces what TMDb said.
     for stale in [false, true] {
         for kind in ["Movie", "Series", "Season", "Episode"] {
             let library = options::for_kind(app, kind).await?;

@@ -295,6 +295,8 @@ pub(crate) async fn add_movie_sets(app: &App) -> sqlx::Result<()> {
 // metadata and its refresh time intact for the next scan.
 pub(crate) async fn refresh_stale(app: &App, kind: &str, images: bool) -> ApiResult<()> {
     let libraries = crate::scan::options::Libraries::load(app).await?;
+    // The shortest interval selects every match that can be due. Each one then follows the interval
+    // of its own library.
     let Some(shortest) = libraries
         .all()
         .map(|o| o.automatic_refresh_interval_days)
