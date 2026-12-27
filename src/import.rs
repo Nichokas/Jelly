@@ -31,6 +31,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod groups;
+
 pub struct Source {
     db: SqlitePool,
     /// Jellyfin's `--datadir`, which holds `data/jellyfin.db` and `metadata/`.
@@ -712,6 +714,7 @@ impl Source {
         }
         let titles = self.titles(app).await?;
         self.subtitles(app, &titles).await?;
+        self.groups(app, &titles).await?;
         self.history(app, &titles).await?;
         self.people(app).await?;
         let unknown: i64 = sqlx::query_scalar(
