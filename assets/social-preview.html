@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- Source of social-preview.png, the 1280x640 card uploaded in the GitHub repository settings.
+     Keep text and logo 80 px from every edge, because sites crop the card.
+     Memory figures come from benchmarks/2026-12-27/summary.json (small library, idle_anon_MiB).
+     Nothing copies them here, so change both the label and --mib of each server.
+     Rebuild from the repository root, online, or the Rajdhani font is silently replaced:
+     chromium --headless --hide-scrollbars --window-size=1280,640 --virtual-time-budget=5000 \
+       --screenshot=assets/social-preview.png assets/social-preview.html -->
+<html lang="en">
+<meta charset="utf-8">
+<title>Jelly social preview</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&display=block">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    width: 1280px; height: 640px; padding: 80px; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: space-between;
+    background: #0d1117; color: #e6edf3; font: 600 38px/1 Rajdhani, sans-serif;
+  }
+  img { display: block; height: 176px; align-self: flex-start; }
+  h1 { font-size: 64px; font-weight: 600; line-height: 1; white-space: nowrap; }
+  .chart { display: grid; grid-template-columns: 136px 1fr; row-gap: 14px; align-items: center; }
+  .chart p { grid-column: 1 / -1; font-size: 30px; font-weight: 500; color: #9aa7b4; }
+  .row { display: flex; align-items: center; gap: 18px; white-space: nowrap; }
+  /* Bar widths are to scale: 4.4 px per MiB. */
+  .bar { height: 44px; width: calc(var(--mib) * 4.4px); border: 2px solid #e6edf3; }
+  .jelly { background: #E8743B; border-color: #E8743B; }
+  .jellyfin { background: repeating-linear-gradient(135deg, #e6edf3 0 2px, transparent 2px 14px); }
+</style>
+<img src="logo/banner-dark.svg" alt="Jelly">
+<h1>A Rust media server for Jellyfin clients</h1>
+<div class="chart">
+  <p>Idle memory with 44 movies</p>
+  <span>Jelly</span><div class="row"><div class="bar jelly" style="--mib: 10"></div>10 MiB</div>
+  <span>Jellyfin</span><div class="row"><div class="bar jellyfin" style="--mib: 181"></div>181 MiB</div>
+</div>
+</html>
