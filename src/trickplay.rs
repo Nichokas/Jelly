@@ -552,6 +552,33 @@ mod tests {
     }
 
     #[test]
+    fn av1_sheets_cover_the_video_in_shorter_spans() {
+        let mut video = streams(1920, 1080, 24.0);
+        let o = options(json!({}));
+        let ticks = Some(14_440_000_000);
+        video[0]["Codec"] = json!("h264");
+        let original = Layout::new(&o, 320, ticks, &video).unwrap();
+        assert_eq!(original.span_ms(), 1_000_000);
+
+        video[0]["Codec"] = json!("av1");
+        let l = Layout::new(&o, 320, ticks, &video).unwrap();
+        assert_eq!((l.tile_width, l.tile_height), (10, 2));
+        assert_eq!((l.thumbnails(), l.count()), (145, 8));
+        assert!(l.keyframes_only);
+        let playlist = l.playlist(None);
+        assert_eq!(playlist.matches("LAYOUT=10x2,DURATION=10.000").count(), 8);
+        assert!(playlist.contains("#EXTINF:44.000,"));
+        assert!(playlist.ends_with("7.jpg\n#EXT-X-ENDLIST\n"));
+
+        let wide = options(json!({"TileWidth":100,"Interval":30000}));
+        let l = Layout::new(&wide, 320, ticks, &video).unwrap();
+        assert_eq!((l.tile_width, l.tile_height), (6, 1));
+        let sparse = options(json!({"Interval":300000}));
+        let l = Layout::new(&sparse, 320, ticks, &video).unwrap();
+        assert_eq!((l.tile_width, l.tile_height), (1, 1));
+    }
+
+    #[test]
     fn short_videos_and_long_spans() {
         let o = options(json!({}));
         assert!(Layout::new(&o, 320, Some(99_990_000), &streams(480, 270, 2.0)).is_none());
