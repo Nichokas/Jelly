@@ -240,6 +240,14 @@ impl Playlist {
     }
 
     async fn append_entries(&self, db: &mut SqliteConnection, entries: &[Entry]) -> ApiResult<()> {
+        let kept: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM playlist_entries WHERE playlist_id=?")
+                .bind(&self.id)
+                .fetch_one(&mut *db)
+                .await?;
+        if kept as usize + entries.len() > MAX_ENTRIES {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
         // Deleting media can leave gaps in the ordinals.
         let result = sqlx::query(
             "INSERT INTO playlist_entries(playlist_id,ordinal,entry_id,item_id)
@@ -267,13 +275,19 @@ struct Entry {
     item_id: String,
 }
 
+const MAX_ENTRIES: usize = 10_000;
+
 /// The files `ids` stand for: an album, artist, genre, show or folder adds what is in it.
 /// Jellyfin skips ids that it does not know.
 async fn expand(app: &App, user: &User, ids: &[String]) -> ApiResult<Vec<String>> {
+    if ids.len() > 4096 {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
     let mut files = Vec::new();
     for id in ids {
         match crate::user_data::files(app, user, &uuid(id)?).await {
-            Ok(found) => files.extend(found),
+            Ok(found) if files.len() + found.len() <= MAX_ENTRIES => files.extend(found),
+            Ok(_) => return Err(ApiError(StatusCode::BAD_REQUEST)),
             Err(ApiError(StatusCode::NOT_FOUND)) => {}
             Err(error) => return Err(error),
         }
@@ -491,6 +505,9 @@ async fn update(
     Path(id): Path<String>,
     Json(changes): Json<Changes>,
 ) -> Reply<StatusCode> {
+    if changes.ids.is_some() {
+        check_edit(&app, &user, &id).await?;
+    }
     let ids = match &changes.ids {
         Some(ids) => Some(expand(&app, &user, ids).await?),
         None => None,
@@ -596,12 +613,21 @@ impl Edit {
     }
 }
 
+async fn check_edit(app: &App, user: &User, id: &str) -> Reply<()> {
+    let mut db = app.db.acquire().await.map_err(ApiError::from)?;
+    Playlist::load(&mut db, user, id, Access::Edit)
+        .await
+        .map_err(missing_playlist)?;
+    Ok(())
+}
+
 async fn add(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Path(id): Path<String>,
     query: Options,
 ) -> Reply<StatusCode> {
+    check_edit(&app, &user, &id).await?;
     let files = expand(&app, &user, &query.ids).await?;
     Edit::Add(replace(vec![], files)?, query.position)
         .apply(&app, &user, &id)

@@ -245,25 +245,32 @@ async fn load(app: &App, id: &str, index: u32) -> ApiResult<(Format, String)> {
 /// A text subtitle track as SRT with cue times shifted back by `start_ticks`.
 pub(crate) async fn srt(app: &App, id: &str, index: u32, start_ticks: u64) -> ApiResult<String> {
     let (format, mut text) = load(app, id, index).await?;
-    if matches!(format, Format::Ass | Format::Ssa) {
-        text = plain_cues(&text);
+    if text.len() > embedded::MAX_BYTES {
+        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
     }
-    let format = match format {
-        Format::Vtt => Format::Vtt,
-        _ => Format::Srt,
-    };
-    let window = Window {
-        start: start_ticks as i64,
-        ..Window::default()
-    };
-    Ok(text::convert(&text, format, Format::Srt, window).unwrap_or_default())
+    tokio::task::spawn_blocking(move || {
+        if matches!(format, Format::Ass | Format::Ssa) {
+            text = plain_cues(&text);
+        }
+        let format = match format {
+            Format::Vtt => Format::Vtt,
+            _ => Format::Srt,
+        };
+        let window = Window {
+            start: start_ticks as i64,
+            ..Window::default()
+        };
+        text::convert(&text, format, Format::Srt, window).unwrap_or_default()
+    })
+    .await
+    .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
 /// Reduces an ASS script to SRT cues for burning in: its dialogue in time order, without styles,
 /// drawings or comments.
 fn plain_cues(script: &str) -> String {
     let time = |value: &str| text::clock(value, 10);
-    let mut columns = Vec::new();
+    let mut columns = text::Columns::default();
     let mut events = false;
     let mut cues = Vec::new();
     for line in script.trim_start_matches('\u{feff}').lines() {
@@ -273,18 +280,14 @@ fn plain_cues(script: &str) -> String {
         } else if !events {
             continue;
         } else if let Some(format) = line.strip_prefix("Format:") {
-            columns = format
-                .split(',')
-                .map(|name| name.trim().to_ascii_lowercase())
-                .collect();
+            let Some(parsed) = text::Columns::parse(format) else {
+                return String::new();
+            };
+            columns = parsed;
         } else if let Some(values) = line.strip_prefix("Dialogue:") {
             // The text comes last and may hold commas itself.
-            let values: Vec<&str> = values.splitn(columns.len().max(1), ',').collect();
-            let field = |name: &str| {
-                values
-                    .get(columns.iter().position(|column| column == name)?)
-                    .copied()
-            };
+            let values: Vec<&str> = values.splitn(columns.len.max(1), ',').collect();
+            let field = |name: &str| values.get(*columns.index.get(name)?).copied();
             if let (Some(start), Some(end), Some(text)) = (
                 field("start").and_then(time),
                 field("end").and_then(time),
@@ -407,7 +410,11 @@ pub async fn stream(
     // A track in its own format is sent as it is, whatever part of it was asked for.
     let styled = |format| matches!(format, Format::Ass | Format::Ssa);
     if source != target && !(styled(source) && styled(target)) {
-        let Some(converted) = text::convert(&text, source, target, window) else {
+        let Some(converted) =
+            tokio::task::spawn_blocking(move || text::convert(&text, source, target, window))
+                .await
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
+        else {
             return Ok(bad());
         };
         text = converted;

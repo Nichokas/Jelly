@@ -183,7 +183,13 @@ async fn join(
         session: &user.session_id,
         user: &user.name,
     };
+    let queue = app.syncplay.lock().queue_ids(&id);
+    let allowed = queue.is_empty() || in_library(&app, &user, &queue).await?;
     run(&app, |registry, out, now| {
+        if !allowed || registry.queue_ids(&id) != queue {
+            registry.library_denied(out, &user.session_id);
+            return Ok(());
+        }
         registry.join(out, &caller, &id, now)
     })
     .await?;
@@ -211,17 +217,28 @@ async fn playback(
         Request::SetNewQueue { items, .. } | Request::Queue { items, .. } => Some(items),
         _ => None,
     };
-    if let Some(items) = items
-        && !in_library(&app, &user, items).await?
-    {
-        let mut out = Vec::new();
-        app.syncplay
-            .lock()
-            .library_denied(&mut out, &user.session_id);
-        deliver(&app, out).await;
-        return Ok(StatusCode::NO_CONTENT);
+    let changes_queue = items.is_some();
+    let mut peers = Vec::new();
+    let mut allowed = true;
+    if let Some(items) = items {
+        peers = app.syncplay.lock().peers(&user.session_id);
+        allowed = in_library(&app, &user, items).await?;
+        for session in &peers {
+            let Some(peer) = crate::auth::session_user(&app, session).await? else {
+                allowed = false;
+                break;
+            };
+            if !in_library(&app, &peer, items).await? {
+                allowed = false;
+                break;
+            }
+        }
     }
     run(&app, |registry, out, now| {
+        if !allowed || changes_queue && registry.peers(&user.session_id) != peers {
+            registry.library_denied(out, &user.session_id);
+            return Ok(());
+        }
         registry.handle(out, &user.session_id, request, now)
     })
     .await?;

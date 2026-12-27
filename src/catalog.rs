@@ -308,20 +308,32 @@ async fn list_by_ids(app: &App, user: &User, query: &Browse) -> ApiResult<Option
     let ids: Vec<String> = query
         .ids
         .split(',')
+        .take(4097)
         .map(|id| id.trim().replace('-', "").to_ascii_lowercase())
         .collect();
+    if ids.len() > 4096 {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
+    let mut ranks = std::collections::HashMap::new();
+    for (i, id) in ids.iter().enumerate() {
+        ranks.entry(id.as_str()).or_insert(i);
+    }
     let mut found = root_folders(app, user).await?;
     for view in &mut found {
         as_folder(view);
     }
     found.retain(|view| {
-        ids.iter().any(|id| view["Id"] == *id)
+        view["Id"].as_str().is_some_and(|id| ranks.contains_key(id))
             && query.allows_type(view["Type"].as_str().unwrap_or_default())
     });
     root_rows(&mut found, query);
     let missing = |found: &[Value]| -> Vec<String> {
+        let present: std::collections::HashSet<_> = found
+            .iter()
+            .filter_map(|item| item["Id"].as_str())
+            .collect();
         ids.iter()
-            .filter(|id| !found.iter().any(|item| item["Id"] == **id))
+            .filter(|id| !present.contains(id.as_str()))
             .cloned()
             .collect()
     };
@@ -346,7 +358,7 @@ async fn list_by_ids(app: &App, user: &User, query: &Browse) -> ApiResult<Option
         return Ok(whole.then_some(Json(page)));
     }
     if query.sort_by.is_empty() {
-        found.sort_by_key(|item| ids.iter().position(|id| item["Id"] == *id));
+        found.sort_by_key(|item| item["Id"].as_str().and_then(|id| ranks.get(id).copied()));
     }
     let total = found.len();
     let page: Vec<_> = found
@@ -2248,6 +2260,7 @@ fn filtered(
         sql.push(" WHERE entry.id IN (SELECT value FROM json_each(")
             .push_bind(ids.clone())
             .push("))");
+        crate::access::restrict(&mut sql, user.hidden(), "entry.id");
         name_filters(&mut sql, query);
         return sql;
     }

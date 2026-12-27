@@ -167,6 +167,7 @@ pub(super) struct Source {
     pub container: String,
     pub bitrate: Option<i64>,
     pub tracks: Vec<Track>,
+    pub counts: std::cell::OnceCell<Counts>,
     pub default_audio: Option<i64>,
     pub default_subtitle: Option<i64>,
     pub choice: AudioChoice,
@@ -200,17 +201,19 @@ impl Source {
     }
 
     fn counts(&self) -> Counts {
-        let of = |kind| {
-            self.tracks
-                .iter()
-                .filter(|track| track.kind == kind)
-                .count() as i64
-        };
-        Counts {
-            all: self.tracks.len() as i64,
-            audio: of(TrackKind::Audio),
-            video: of(TrackKind::Video),
-        }
+        *self.counts.get_or_init(|| {
+            let of = |kind| {
+                self.tracks
+                    .iter()
+                    .filter(|track| track.kind == kind)
+                    .count() as i64
+            };
+            Counts {
+                all: self.tracks.len() as i64,
+                audio: of(TrackKind::Audio),
+                video: of(TrackKind::Video),
+            }
+        })
     }
 
     /// Whether an audio track comes after the first one inside the file.

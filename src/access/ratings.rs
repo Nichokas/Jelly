@@ -19,30 +19,35 @@ const UNRATED: [&str; 4] = ["n/a", "unrated", "not rated", "nr"];
 
 /// The score of an `OfficialRating`, or `None` when Jellyfin treats it as unrated.
 pub fn score(rating: &str) -> Option<Score> {
-    let rating = rating.trim();
-    if rating.is_empty() || UNRATED.contains(&rating.to_lowercase().as_str()) {
+    if rating.len() > 256 {
         return None;
     }
-    if let Ok(age) = rating.parse() {
-        return Some((age, None));
+    let mut rating = rating.trim();
+    loop {
+        if rating.is_empty() || UNRATED.contains(&rating.to_lowercase().as_str()) {
+            return None;
+        }
+        if let Ok(age) = rating.parse() {
+            return Some((age, None));
+        }
+        let lower = rating.to_lowercase();
+        let bare = ["rated :", "rated:", "rated "]
+            .iter()
+            .fold(lower.as_str(), |text, prefix| {
+                text.strip_prefix(prefix).unwrap_or(text)
+            })
+            .trim();
+        if let Some(score) = TABLE.get(bare) {
+            return Some(*score);
+        }
+        // "Germany: FSK-18", then a country prefix such as "DE-12".
+        rating = [':', '-']
+            .iter()
+            .find_map(|separator| rating.split_once(*separator))
+            .map(|(_, rest)| rest)
+            .filter(|rest| !rest.trim().is_empty())?
+            .trim();
     }
-    let lower = rating.to_lowercase();
-    let bare = ["rated :", "rated:", "rated "]
-        .iter()
-        .fold(lower.as_str(), |text, prefix| {
-            text.strip_prefix(prefix).unwrap_or(text)
-        })
-        .trim();
-    if let Some(score) = TABLE.get(bare) {
-        return Some(*score);
-    }
-    // "Germany: FSK-18", then a country prefix such as "DE-12".
-    [':', '-']
-        .iter()
-        .find_map(|separator| rating.split_once(*separator))
-        .map(|(_, rest)| rest)
-        .filter(|rest| !rest.trim().is_empty())
-        .and_then(score)
 }
 
 /// Whether a scored item fits under `MaxParentalRating` and `MaxParentalSubRating`.
@@ -57,6 +62,7 @@ mod tests {
     // Each answer was observed on Jellyfin 12.4.0 with US metadata settings.
     #[test]
     fn scores_match_the_reference_server() {
+        assert_eq!(score(&"-".repeat(100_000)), None);
         for (rating, expected) in [
             ("PG-13", Some((13, Some(0)))),
             ("pg", Some((10, Some(0)))),

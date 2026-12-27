@@ -4,7 +4,7 @@ use crate::dates;
 use jiff::civil::DateTime;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Map, Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const PERSON_KINDS: [&str; 25] = [
     "Unknown",
@@ -179,6 +179,8 @@ struct Item {
     fields: Map<String, Value>,
     providers: Map<String, Value>,
     people: Vec<Value>,
+    credits: HashMap<(String, String), Vec<usize>>,
+    provider_names: HashMap<String, String>,
     /// What the lists hold, whatever the case.
     listed: HashSet<(String, String)>,
 }
@@ -211,13 +213,11 @@ impl Item {
             .unwrap_or(name);
         let id = id.unwrap_or_default().trim();
         if !name.is_empty() && !name.contains('=') && !id.is_empty() && valid_id(name, id) {
-            let old = self
-                .providers
-                .keys()
-                .find(|old| old.eq_ignore_ascii_case(name))
-                .cloned();
-            self.providers
-                .insert(old.unwrap_or_else(|| name.into()), json!(id));
+            let key = self
+                .provider_names
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| name.to_owned());
+            self.providers.insert(key.clone(), json!(id));
         }
     }
 
@@ -232,25 +232,32 @@ impl Item {
             kind = named;
         }
         let cast = |kind: &str| matches!(kind, "Actor" | "GuestStar");
+        let key = (
+            name.to_ascii_lowercase(),
+            if cast(kind) { "Actor" } else { kind }.to_owned(),
+        );
+        if self.people.len() >= 4096 && !self.credits.contains_key(&key) {
+            return;
+        }
+        let indices = self.credits.entry(key).or_default();
         let mut matched = None;
-        for person in &mut self.people {
-            let known = person["Type"].as_str().unwrap_or_default();
-            let same_kind = known == kind || cast(known) && cast(kind);
-            let old_name = person["Name"].as_str().unwrap_or_default();
-            if !same_kind || !old_name.eq_ignore_ascii_case(name) {
-                continue;
-            }
+        for &index in indices.iter() {
+            let person = &self.people[index];
             let old_role = person["Role"].as_str().unwrap_or_default();
             if old_role.eq_ignore_ascii_case(given) {
-                matched = Some(person);
+                matched = Some(index);
                 break;
             }
             // A missing role only matches if no later credit has the exact role.
             if given.is_empty() || old_role.is_empty() {
-                matched.get_or_insert(person);
+                matched.get_or_insert(index);
             }
         }
-        let Some(person) = matched else {
+        let Some(index) = matched else {
+            if self.people.len() >= 4096 || indices.len() >= 64 {
+                return;
+            }
+            indices.push(self.people.len());
             let mut person = json!({"Name": name, "Type": kind, "Role": given});
             if let Some(order) = order {
                 person["SortOrder"] = json!(order);
@@ -258,6 +265,7 @@ impl Item {
             self.people.push(person);
             return;
         };
+        let person = &mut self.people[index];
         if !given.is_empty() {
             person["Role"] = json!(given);
         }

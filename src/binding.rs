@@ -51,6 +51,9 @@ enum Kind {
     Enum(&'static str),
 }
 
+/// Most values that one list parameter may hold.
+const MAX_MEMBERS: usize = 4096;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     One,
@@ -474,12 +477,27 @@ fn bind(
                     .value
                     .split(separator)
                     .filter(|member| !member.is_empty())
+                    .take(MAX_MEMBERS + 1)
                     .collect(),
-                many => many.iter().map(|pair| pair.value.as_ref()).collect(),
+                many => many
+                    .iter()
+                    .take(MAX_MEMBERS + 1)
+                    .map(|pair| pair.value.as_ref())
+                    .collect(),
             };
-            let mut kept = Vec::with_capacity(members.len());
+            if members.len() > MAX_MEMBERS {
+                fail("Too many values".to_owned());
+                return;
+            }
+            // Handlers look through these lists for every item, so a name counts once. Sort keys
+            // stay, because each one pairs with the direction at its position.
+            let distinct = matches!(parameter.kind, Kind::Enum(_))
+                && !name.eq_ignore_ascii_case("sortBy")
+                && !name.eq_ignore_ascii_case("sortOrder");
+            let mut kept = Vec::new();
             for member in members {
                 match convert(parameter.kind, true, member) {
+                    Ok(value) if distinct && kept.contains(&value) => {}
                     Ok(value) => kept.push(value),
                     Err(_) if matches!(parameter.kind, Kind::Int) => rejection.thrown = true,
                     Err(_) => {}
@@ -670,6 +688,9 @@ mod tests {
 
     #[test]
     fn lists_keep_the_members_that_convert() {
+        for (name, value) in [("Fields", "Path,"), ("EnableImageTypes", "Primary,")] {
+            assert!(!errors(&format!("/Items?{name}={}", value.repeat(4097))).is_empty());
+        }
         for (sent, read) in [
             (
                 "includeItemTypes=movie,nope,,20",

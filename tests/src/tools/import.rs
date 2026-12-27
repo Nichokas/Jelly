@@ -541,7 +541,8 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     for (name, password, status) in [
         ("owner", state.password.as_str(), 200),
         ("Niño", state.child_password, 200),
-        ("open", "", 200),
+        // Jellyfin lets this account in with an empty password. Jelly asks for a new one.
+        ("open", "", 401),
         ("owner", "wrong", 401),
         ("Niño", "", 401),
         ("evenings", "later", 401),

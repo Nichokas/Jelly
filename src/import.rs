@@ -368,7 +368,21 @@ impl Source {
             }
             self.accounts.insert(source, imported.id);
         }
-        seen.extend(copied.into_iter().flat_map(|Json(copied)| copied));
+        // An account found by its name keeps the id it has in Jelly.
+        seen.extend(self.accounts.values().cloned());
+        if let Some(Json(copied)) = copied {
+            // Each one leaves the list here, so an administrator can enable it again.
+            for id in copied.difference(&seen) {
+                sqlx::query("UPDATE users SET is_disabled=1 WHERE id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM sessions WHERE user_id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('jellyfin_accounts',?)")
             .bind(Json(&seen))
             .execute(&mut *tx)
@@ -1536,6 +1550,25 @@ mod tests {
         let import = async || -> Result<Vec<String>> {
             let mut source = Source::open(folder.clone(), folder.clone()).await?;
             source.accounts(&jelly, &images).await?;
+            if source.last.is_none() {
+                assert!(
+                    source
+                        .report
+                        .warnings
+                        .iter()
+                        .any(|warning| warning.contains("owner needs a new password"))
+                );
+                let hash: String =
+                    sqlx::query_scalar("SELECT password_hash FROM users WHERE name='owner'")
+                        .fetch_one(&jelly)
+                        .await?;
+                use argon2::{Argon2, PasswordHash, PasswordVerifier};
+                assert!(
+                    Argon2::default()
+                        .verify_password(b"", &PasswordHash::new(&hash).unwrap())
+                        .is_err()
+                );
+            }
             Ok(sqlx::query_scalar("SELECT name FROM users ORDER BY name")
                 .fetch_all(&jelly)
                 .await?)
@@ -1558,6 +1591,51 @@ mod tests {
             .fetch_one(&jelly)
             .await?;
         assert_eq!(sessions, 0);
+        sqlx::query("INSERT INTO sessions(token_hash,id,user_id,expires_at) SELECT randomblob(32),'test',id,unixepoch()+3600 FROM users WHERE name='new'").execute(&jelly).await?;
+        sqlx::query("DELETE FROM Users WHERE Id='C3'")
+            .execute(&jellyfin)
+            .await?;
+        assert_eq!(import().await?, ["new", "owner"]);
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT is_disabled FROM users WHERE name='new'")
+                .fetch_one(&jelly)
+                .await?
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions")
+                .fetch_one(&jelly)
+                .await?,
+            0
+        );
+        // Each start of a trial imports again, which must not undo an administrator's choice.
+        let disabled = async |name: &str| {
+            sqlx::query_scalar::<_, bool>("SELECT is_disabled FROM users WHERE name=?")
+                .bind(name.to_owned())
+                .fetch_one(&jelly)
+                .await
+        };
+        sqlx::query("UPDATE users SET is_disabled=0 WHERE name='new'")
+            .execute(&jelly)
+            .await?;
+        import().await?;
+        assert!(!disabled("new").await?);
+        // Made again in Jellyfin under another id, the account is matched by its name.
+        sqlx::raw_sql(
+            "INSERT INTO Users(Id,Username) VALUES ('D4','new');
+             INSERT INTO Permissions VALUES ('D4',14,1);",
+        )
+        .execute(&jellyfin)
+        .await?;
+        sqlx::query("DELETE FROM settings WHERE key='jellyfin_accounts'")
+            .execute(&jelly)
+            .await?;
+        import().await?;
+        assert!(!disabled("new").await?);
+        sqlx::query("DELETE FROM Users WHERE Id='D4'")
+            .execute(&jellyfin)
+            .await?;
+        import().await?;
+        assert!(disabled("new").await?);
         // A database from before the list was kept.
         sqlx::raw_sql("DELETE FROM settings WHERE key='jellyfin_accounts'")
             .execute(&jelly)

@@ -489,7 +489,7 @@ pub fn equal_settings(providers: &Fake, web: &Path) -> Vec<(&'static str, String
     let mut settings: Vec<_> = gateways.map(|name| (name, providers.address())).into();
     settings.extend([
         ("JFRS_PLUGIN_MANIFEST_URLS", providers.url("/manifest.json")),
-        ("JFRS_TUNER_URLS", "1".into()),
+        ("JFRS_TUNER_URLS", "127.0.0.1".into()),
         ("JFRS_NFO_SAVER", "1".into()),
         ("JFRS_WEB", web.to_str().unwrap().into()),
         ("JFRS_CORS_HOSTS", ORIGINS.join(",")),

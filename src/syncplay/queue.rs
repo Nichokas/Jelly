@@ -62,7 +62,7 @@ impl Queue {
         self.sorted.len()
     }
 
-    fn active(&self) -> &[Entry] {
+    pub(super) fn active(&self) -> &[Entry] {
         self.shuffled.as_deref().unwrap_or(&self.sorted)
     }
 

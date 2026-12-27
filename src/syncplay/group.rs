@@ -544,6 +544,23 @@ pub struct Registry {
 }
 
 impl Registry {
+    pub(super) fn queue_ids(&self, id: &str) -> Vec<String> {
+        self.groups
+            .get(id)
+            .into_iter()
+            .flat_map(|g| g.queue.active())
+            .map(|entry| entry.item.clone())
+            .collect()
+    }
+    pub(super) fn peers(&self, session: &str) -> Vec<String> {
+        self.group_of(session)
+            .and_then(|id| self.groups.get(id))
+            .into_iter()
+            .flat_map(|g| &g.members)
+            .filter(|m| m.session != session)
+            .map(|m| m.session.clone())
+            .collect()
+    }
     pub fn list(&self) -> Vec<Value> {
         let mut groups: Vec<&Group> = self.groups.values().collect();
         groups.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));

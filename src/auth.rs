@@ -407,13 +407,11 @@ pub async fn import_account(
         });
     }
     let stored = password.filter(|hash| !hash.is_empty());
-    let usable_password = stored.is_none_or(|hash| JellyfinHash::parse(hash).is_some());
+    let usable_password = stored.is_some_and(|hash| JellyfinHash::parse(hash).is_some());
     let hash = match stored {
         Some(hash) if usable_password => hash.to_owned(),
         // Nobody knows this password, so an administrator has to set a new one.
-        Some(_) => hash_password(&Uuid::new_v4().to_string())?,
-        // Jellyfin signs this account in with an empty password.
-        None => hash_password("")?,
+        _ => hash_password(&Uuid::new_v4().to_string())?,
     };
     users::import(db, id, name, &hash, policy, configuration, last_login).await?;
     Ok(ImportedAccount {
