@@ -17,5 +17,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: Nichokas/SDAT/.github/workflows/review-bot.yml@main
+    # To update, set the full SHA of a commit on SDAT's main. Renovate proposes the same change.
+    # The pin covers the workflow file only: its jobs check out the bot's script from SDAT's main.
+    uses: Nichokas/SDAT/.github/workflows/review-bot.yml@15f9f4479ce58570770d13ecfa0dc265a07fc36a # main
     secrets: inherit
