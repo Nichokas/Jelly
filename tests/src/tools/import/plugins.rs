@@ -1,0 +1,53 @@
+use super::*;
+
+pub(super) fn provision(data: &Path, owner: &Device) {
+    let plugins = data.join("plugins");
+    mkdir(plugins.join("Other Plugin_1.0.0.0"));
+    let intro = mkdir(plugins.join("Intro Skipper_12.0.8.0"));
+    write(intro.join("meta.json"), r#"{"guid":"c83d86bb-a1e0-4c35-a113-e2101cf4ee6b","status":"Active"}"#);
+    write(
+        mkdir(plugins.join("configurations")).join("IntroSkipper.xml"),
+        "<PluginConfiguration>
+            <AutoDetectIntros>false</AutoDetectIntros>
+            <AnalysisPercent>31</AnalysisPercent>
+            <MaximumTimeSkip>2.5</MaximumTimeSkip>
+            <MovieExclusions><string>Beta</string></MovieExclusions>
+            <SeriesExclusions><string>Another show</string></SeriesExclusions>
+            <PathExclusions><string>Extras/</string></PathExclusions>
+        </PluginConfiguration>",
+    );
+    let db = database(mkdir(data.join("data/introskipper")).join("introskipper-v2.db"));
+    db.execute_batch(
+        "CREATE TABLE Segments(ItemId TEXT,Type INTEGER,State INTEGER,StartTicks INTEGER,EndTicks INTEGER);
+         CREATE TABLE DisabledItems(ItemId TEXT PRIMARY KEY);",
+    )
+    .unwrap();
+    let titles = ids(owner);
+    let guid = |name: &str| uuid::Uuid::parse_str(&titles[name]).unwrap().to_string().to_uppercase();
+    db.execute("INSERT INTO DisabledItems VALUES(?)", [guid("Show - S01E03")]).unwrap();
+    db.execute(
+        "INSERT INTO Segments VALUES (?1,0,0,10000000,320000000), (?1,1,0,5000000000,5900000000),
+                                     (?1,0,1,350000000,400000000), (?1,2,0,420000000,540000000)",
+        [guid("Show - S01E01")],
+    )
+    .unwrap();
+}
+
+pub(super) fn check(owner: &Device, report: &str) {
+    assert!(report.contains("Other Plugin") && report.contains("Intro Skipper segments: 2"), "{report}");
+    let config = owner.get("/Plugins/c83d86bba1e04c35a113e2101cf4ee6b/Configuration");
+    assert_eq!(config["AutoDetectIntros"], false);
+    assert_eq!(config["AnalysisPercent"], 31);
+    assert_eq!(config["MaximumTimeSkip"], json!(2.5));
+    assert_eq!(config["MovieExclusions"], json!(["Beta"]));
+    assert_eq!(config["SeriesExclusions"], json!(["Another show"]));
+    assert_eq!(config["PathExclusions"], json!(["Extras/", "TV/Show/Season 1/Show - S01E03.mkv"]));
+    let id = &ids(owner)["Show - S01E01"];
+    let segments = owner.get(&format!("/MediaSegments/{id}"));
+    assert_eq!(segments.items().len(), 2);
+    for (kind, start, end) in [("Intro", 10_000_000_i64, 320_000_000_i64), ("Outro", 5_000_000_000, 5_900_000_000)] {
+        let segment = segments["Items"].sole("Type", kind);
+        assert_eq!(segment["StartTicks"].int(), start);
+        assert_eq!(segment["EndTicks"].int(), end);
+    }
+}

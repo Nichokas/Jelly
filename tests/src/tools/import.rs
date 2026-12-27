@@ -18,6 +18,7 @@ use crate::json;
 
 mod art;
 mod groups;
+mod plugins;
 
 const POLICY: &[&str] = &[
     "IsAdministrator",
@@ -462,6 +463,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let guest = Device::new(address, "import");
     let owner = guest.with(&state.owner);
     let source_images = art::provision(&owner, root);
+    plugins::provision(&data, &owner);
     let movie = &ids(&owner)["Alpha Prime"];
     assert_eq!(owner.send("GET", &format!("/Items/{movie}/Download"), "", None).status, 200);
     let downloads = "/System/ActivityLog/Entries?type=UserDownloadingContent";
@@ -584,6 +586,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 
     let owner = owner.at(ours);
+    plugins::check(&owner, &first);
     let guest = guest.at(ours);
     let phone = guest.with(&phone);
     let me = || phone.send("GET", "/Users/Me", "", None).status;

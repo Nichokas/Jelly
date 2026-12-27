@@ -1,0 +1,178 @@
+use super::*;
+use crate::plugins::intro_skipper as intro;
+use futures_util::TryStreamExt;
+
+impl Source {
+    pub(super) async fn plugins(
+        &mut self,
+        app: &App,
+        titles: &HashMap<String, String>,
+    ) -> Result<()> {
+        let directory = self.data.join("plugins");
+        let mut installed = false;
+        let mut found = false;
+        if directory.is_dir() {
+            for entry in std::fs::read_dir(&directory)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                let folder = entry.file_name();
+                let folder = folder.to_string_lossy();
+                let name = folder
+                    .rsplit_once('_')
+                    .filter(|(_, version)| {
+                        version.split('.').all(|part| part.parse::<u32>().is_ok())
+                    })
+                    .map_or(folder.as_ref(), |(name, _)| name);
+                if name == "configurations" {
+                    continue;
+                }
+                if name != intro::NAME {
+                    self.report.warn(format!("Skipped plugin {name}."));
+                    continue;
+                }
+                found = true;
+                let meta = self
+                    .read(app, &entry.path().join("meta.json"))
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+                installed |= meta.is_some_and(|meta| {
+                    meta["guid"]
+                        .as_str()
+                        .is_some_and(|id| simple(id) == intro::ID)
+                        && meta["status"] == "Active"
+                });
+            }
+        }
+        if !installed {
+            if found {
+                self.report
+                    .warn("Skipped plugin Intro Skipper. No active version was found.");
+            }
+            return Ok(());
+        }
+        if let Err(error) = self.intro_skipper(app, titles, &directory).await {
+            self.report
+                .warn(format!("Skipped plugin Intro Skipper. {error}"));
+        }
+        Ok(())
+    }
+
+    async fn intro_skipper(
+        &mut self,
+        app: &App,
+        titles: &HashMap<String, String>,
+        directory: &Path,
+    ) -> Result<()> {
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key=?)")
+            .bind(intro::installed_key())
+            .fetch_one(&mut *tx)
+            .await?;
+        let imported: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='jellyfin_intro_skipper')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if !active && imported {
+            self.report
+                .warn("Skipped plugin Intro Skipper. It is not installed in Jelly.");
+            return Ok(());
+        }
+        let mut config = intro::defaults();
+        if !active
+            && let Some(bytes) = self.read(
+                app,
+                &directory
+                    .join("configurations")
+                    .join(intro::CONFIGURATION_FILE),
+            )
+        {
+            let text = std::str::from_utf8(&bytes)?;
+            let doc = Document::parse(text.trim_start_matches('\u{feff}'))?;
+            for node in doc.root_element().children().filter(Node::is_element) {
+                let Some(field) = config.get_mut(node.tag_name().name()) else {
+                    continue;
+                };
+                let text = node.text().unwrap_or_default();
+                *field = match field {
+                    Value::Array(_) => Value::Array(
+                        node.children()
+                            .filter(Node::is_element)
+                            .filter_map(|n| n.text())
+                            .map(|s| json!(s))
+                            .collect(),
+                    ),
+                    Value::String(_) => json!(text),
+                    _ => serde_json::from_str(text.trim())?,
+                };
+            }
+        }
+        let mut copied = 0;
+        let file = self.data.join("data/introskipper/introskipper-v2.db");
+        if file.is_file() {
+            let db = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(
+                    SqliteConnectOptions::new()
+                        .filename(&file)
+                        .read_only(true)
+                        .immutable(!file.with_extension("db-wal").exists()),
+                )
+                .await?;
+            if !active {
+                let mut disabled =
+                    sqlx::query_scalar::<_, String>("SELECT ItemId FROM DisabledItems").fetch(&db);
+                while let Some(item) = disabled.try_next().await? {
+                    let Some(id) = titles.get(&simple(&item)) else {
+                        continue;
+                    };
+                    let path: Option<String> =
+                        sqlx::query_scalar("SELECT path FROM items WHERE id=?")
+                            .bind(id)
+                            .fetch_optional(&mut *tx)
+                            .await?;
+                    if let Some(path) = path {
+                        let paths = config["PathExclusions"].as_array_mut().unwrap();
+                        ensure!(paths.len() < 256, "Too many Intro Skipper path exclusions.");
+                        paths.push(json!(path));
+                    }
+                }
+            }
+            let mut segments = sqlx::query_as::<_,(String,String,i64,i64)>(
+                "SELECT ItemId,CASE Type WHEN 0 THEN 'Intro' ELSE 'Outro' END,StartTicks,EndTicks
+                 FROM Segments WHERE Type IN (0,1) AND State=0 AND StartTicks>=0 AND EndTicks>StartTicks")
+                .fetch(&db);
+            while let Some((item, kind, start, end)) = segments.try_next().await? {
+                let Some(id) = titles.get(&simple(&item)) else {
+                    continue;
+                };
+                let result = sqlx::query(
+                    "INSERT OR IGNORE INTO intro_skipper_segments
+                     (item_id,kind,start_ticks,end_ticks,source,size,mtime_ns,duration_ticks,settings_hash)
+                     SELECT id,?,?,?,'Jellyfin',size,mtime_ns,coalesce(duration_ticks,0),'' FROM items WHERE id=?")
+                    .bind(kind).bind(start).bind(end).bind(id).execute(&mut *tx).await?;
+                copied += result.rows_affected() as usize;
+            }
+        }
+        if !active {
+            let config = intro::update(config)
+                .map_err(|_| anyhow::anyhow!("Invalid Intro Skipper settings"))?;
+            sqlx::query("INSERT INTO settings VALUES (?,?),(?,?)")
+                .bind(intro::installed_key())
+                .bind(json!(intro::descriptor()).to_string())
+                .bind(format!("dashboard:{}:config", intro::ID))
+                .bind(config.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        if !imported {
+            sqlx::query("INSERT INTO settings VALUES ('jellyfin_intro_skipper','1')")
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        self.report.add("Intro Skipper segments", copied);
+        Ok(())
+    }
+}
