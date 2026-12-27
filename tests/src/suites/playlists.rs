@@ -235,6 +235,26 @@ pub fn run(directory: &Path) {
     let [a, b, third, fourth]: [_; 4] = entries(&owner).try_into().unwrap();
     assert_eq!([a, b], [middle.clone(), added.clone()]);
     assert!(third.0 == film && fourth.0 == film && third.1 != fourth.1);
-    owner.call("POST", format!("{items}/{}/Move/1", middle.1), 204);
-    assert_eq!(entries(&owner), [added.clone(), middle, third, fourth]);
+    owner.call("POST", format!("{items}/{missing}/Move/0"), 204);
+    owner.call("POST", format!("{items}/{}/Move/1", fourth.1), 204);
+    assert_eq!(entries(&owner), [middle.clone(), fourth.clone(), added.clone(), third.clone()]);
+    // An item id moves only its first copy, even when the destination crosses a gap.
+    owner.call("POST", format!("{items}/{}/Move/2", dashed(film).to_uppercase()), 204);
+    let moved = [fourth, added.clone(), middle, third];
+    assert_eq!(entries(&owner), moved);
+    owner.call("POST", format!("{items}/{}/Move/2", moved[2].1), 204);
+    assert_eq!(entries(&owner), moved);
+    owner.call("POST", format!("{items}?ids={film}"), 204);
+    let appended = entries(&owner);
+    assert_eq!(appended.len(), 5);
+    assert_eq!(appended[..4], moved);
+
+    // A pre-existing negative ordinal must not be mistaken for a temporary one.
+    database(directory.join("test.db"))
+        .execute("UPDATE playlist_entries SET ordinal=-50 WHERE entry_id=?1", [&appended[0].1])
+        .unwrap();
+    owner.call("POST", format!("{items}/{}/Move/2", appended[1].1), 204);
+    let mut expected = appended;
+    expected.swap(1, 2);
+    assert_eq!(entries(&owner), expected);
 }
