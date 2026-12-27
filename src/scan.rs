@@ -131,6 +131,8 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
 
     let mut ignored = ignored::Ignored::default();
     let mut shows = BTreeSet::new();
+    let mut episodes = None;
+    let filters = snapshot.libraries.filters_subtitles();
     let mut with_videos = crate::library::Folders::new();
     let walk = WalkDir::new(root)
         .follow_root_links(false)
@@ -274,16 +276,21 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         snapshot.extras.add(relative, kind == "Audio");
         let subtitles = if kind == "Movie" {
             // Unchanged files count too, or a show would split again on the next scan.
-            if let Some(show) = show_of(&snapshot.libraries, relative)
-                && !shows.contains(show)
+            // The episodes of a folder come one after another and share its show.
+            if relative.parent() != episodes.as_deref()
+                && let Some(show) = show_of(&snapshot.libraries, relative)
             {
-                shows.insert(show.to_owned());
+                if !shows.contains(show) {
+                    shows.insert(show.to_owned());
+                }
+                episodes = relative.parent().map(std::path::Path::to_owned);
             }
-            snapshot
-                .libraries
-                .video(relative)
-                .1
-                .allow_embedded_subtitles
+            if filters {
+                let (_, options) = snapshot.libraries.video(relative);
+                options.allow_embedded_subtitles
+            } else {
+                Subtitles::All
+            }
         } else {
             Subtitles::All
         };
