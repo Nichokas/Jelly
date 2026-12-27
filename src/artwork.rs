@@ -46,17 +46,29 @@ pub async fn import_portrait(
     user: &str,
     bytes: Vec<u8>,
 ) -> sqlx::Result<bool> {
-    let Ok(blob) = edits::Blob::parse(&bytes) else {
+    let Some(tag) = import_blob(db, images, &bytes).await? else {
         return Ok(false);
     };
-    let tag = blob.tag.clone();
-    blob.store(&mut *db, images).await?;
+
     sqlx::query("INSERT OR REPLACE INTO user_images(user_id,tag) VALUES (?,?)")
         .bind(user)
         .bind(tag)
         .execute(db)
         .await?;
     Ok(true)
+}
+
+pub(crate) async fn import_blob(
+    db: &mut sqlx::SqliteConnection,
+    images: &crate::image_store::ImageStore,
+    bytes: &[u8],
+) -> sqlx::Result<Option<String>> {
+    let Ok(blob) = edits::Blob::parse(bytes) else {
+        return Ok(None);
+    };
+    let tag = blob.tag.clone();
+    blob.store(db, images).await?;
+    Ok(Some(tag))
 }
 
 /// Creates the overlay tables, the `item_images` view and the chapter image tables. Run at

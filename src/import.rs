@@ -957,12 +957,72 @@ impl Source {
             "No Jellyfin title is under {}. Set JFRS_MEDIA to the folder that holds its libraries.",
             root.display()
         );
+        self.music_pictures(app, &found).await?;
         self.report.add("matched titles", found.len());
         if lost > 0 {
             self.report
                 .warn(format!("{lost} Jellyfin title(s) have no match in Jelly."));
         }
         Ok(found)
+    }
+
+    async fn music_pictures(&mut self, app: &App, titles: &HashMap<String, String>) -> Result<()> {
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT Id,Type,Name FROM BaseItems WHERE Type IN (
+                'MediaBrowser.Controller.Entities.Audio.Audio',
+                'MediaBrowser.Controller.Entities.Audio.MusicAlbum',
+                'MediaBrowser.Controller.Entities.Audio.MusicArtist')
+             AND EXISTS(SELECT 1 FROM BaseItemImageInfos WHERE ItemId=BaseItems.Id)",
+        )
+        .fetch_all(&self.db)
+        .await?;
+        for (item, kind, name) in rows {
+            let track = kind.ends_with(".Audio");
+            let owner = if track {
+                titles.get(&simple(&item)).cloned()
+            } else if kind.ends_with(".MusicAlbum") {
+                self.album(app, titles, &item).await?
+            } else if let Some(name) = name {
+                let id = metadata::facet_id("MusicArtist", &name);
+                sqlx::query_scalar(
+                    "SELECT id FROM music_tags WHERE id=? AND role IN ('Artist','AlbumArtist') LIMIT 1",
+                )
+                .bind(id)
+                .fetch_optional(&app.db)
+                .await?
+            } else {
+                None
+            };
+            for image in self.images(&item).await? {
+                let Some(id) = &owner else {
+                    self.report.add("skipped music images", 1);
+                    continue;
+                };
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM catalog_images WHERE owner=? AND image_type=? AND downloaded<>4)",
+                )
+                .bind(id)
+                .bind(image.kind)
+                .fetch_one(&app.db)
+                .await?;
+                if exists {
+                    self.report.add("skipped music images", 1);
+                    continue;
+                }
+                let Some(picture) = image.read(self, app).await? else {
+                    self.report.add("skipped music images", 1);
+                    continue;
+                };
+                let mut db = app.db.acquire().await?;
+                if track {
+                    picture.save(&mut db, &app.images, id).await?;
+                } else {
+                    picture.save_entity(&mut db, &app.images, id).await?;
+                }
+                self.report.add("music images", 1);
+            }
+        }
+        Ok(())
     }
 
     /// Adds the pictures a title lacks, including those an earlier run could not read.
@@ -972,7 +1032,13 @@ impl Source {
                 .bind(id)
                 .fetch_all(&app.db)
                 .await?;
+        let mut backdrop = false;
+        let mut extras = Vec::new();
         for image in self.images(item).await? {
+            if image.kind == "Backdrop" && std::mem::replace(&mut backdrop, true) {
+                extras.push(image);
+                continue;
+            }
             // A picture beside the media is already in the catalog.
             if image.path.starts_with(&*app.root) || known.iter().any(|kind| kind == image.kind) {
                 continue;
@@ -987,6 +1053,52 @@ impl Source {
                 None => self.report.add("skipped images", 1),
             }
         }
+        self.extra_backdrops(app, id, extras).await
+    }
+
+    async fn extra_backdrops(&mut self, app: &App, id: &str, images: Vec<Image>) -> Result<()> {
+        if images.is_empty() {
+            return Ok(());
+        }
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        let edited: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM image_edits WHERE owner=? AND image_type='Backdrop')",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if edited {
+            self.report.add("skipped extra backdrops", images.len());
+            return Ok(());
+        }
+        let mut slots: Vec<Value> = sqlx::query_scalar::<_, i64>(
+            "SELECT position FROM catalog_images WHERE owner=? AND image_type='Backdrop' ORDER BY position",
+        ).bind(id).fetch_all(&mut *tx).await?.into_iter().map(Value::from).collect();
+        let original = slots.len();
+        for image in images {
+            if image.path.starts_with(&*app.root) {
+                self.report.add("skipped extra backdrops", 1);
+                continue;
+            }
+            let Some(bytes) = self.read(app, &image.path) else {
+                self.report.add("skipped extra backdrops", 1);
+                continue;
+            };
+            if let Some(tag) = artwork::import_blob(&mut tx, &app.images, &bytes).await? {
+                slots.push(Value::String(tag));
+                self.report.add("extra backdrops", 1);
+            } else {
+                self.report.add("skipped extra backdrops", 1);
+            }
+        }
+        if slots.len() > original {
+            sqlx::query("INSERT INTO image_edits VALUES (?,'Backdrop',?)")
+                .bind(id)
+                .bind(Json(slots))
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1023,10 +1135,9 @@ impl Source {
             .collect())
     }
 
-    /// The first image of each type. Jelly keeps one downloaded picture per type.
     async fn images(&self, item: &str) -> Result<Vec<Image>> {
         let rows: Vec<(i64, String, Option<String>, u32, u32)> = sqlx::query_as(
-            "SELECT ImageType,Path,CAST(Blurhash AS TEXT),Width,Height FROM BaseItemImageInfos WHERE ItemId=? ORDER BY ImageType,Path",
+            "SELECT ImageType,Path,CAST(Blurhash AS TEXT),Width,Height FROM BaseItemImageInfos WHERE ItemId=? ORDER BY ImageType,length(Path),Path",
         )
         .bind(item)
         .fetch_all(&self.db)
@@ -1043,7 +1154,9 @@ impl Source {
                 6 => "Disc",
                 _ => continue,
             };
-            if path.starts_with("http") || images.iter().any(|image| image.kind == kind) {
+            if path.starts_with("http")
+                || (kind != "Backdrop" && images.iter().any(|image| image.kind == kind))
+            {
                 continue;
             }
             images.push(Image {
