@@ -518,9 +518,15 @@ async fn complete(_: Setup, State(app): State<App>) -> ApiResult<StatusCode> {
 }
 
 async fn first_user(_: Setup, State(app): State<App>) -> ApiResult<Json<Value>> {
-    let name: String = sqlx::query_scalar("SELECT name FROM users WHERE environment=1 OR id=(SELECT value FROM settings WHERE key='setup_user') ORDER BY environment LIMIT 1")
-        .fetch_one(&app.db)
-        .await?;
+    // An imported server can have neither a setup account nor an environment account. Its first
+    // account is then the one that Jellyfin created first.
+    let name: String = sqlx::query_scalar(
+        "SELECT name FROM users
+         ORDER BY id=(SELECT value FROM settings WHERE key='setup_user') DESC, environment DESC, rowid
+         LIMIT 1",
+    )
+    .fetch_one(&app.db)
+    .await?;
     Ok(Json(json!({"Name":name})))
 }
 
