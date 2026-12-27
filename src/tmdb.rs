@@ -293,7 +293,7 @@ pub(crate) async fn add_movie_sets(app: &App) -> sqlx::Result<()> {
 
 // Only revisit matches this provider owns. Failed requests leave both the
 // metadata and its refresh time intact for the next scan.
-async fn refresh_stale(app: &App, kind: &str, images: bool) -> ApiResult<()> {
+pub(crate) async fn refresh_stale(app: &App, kind: &str, images: bool) -> ApiResult<()> {
     let libraries = crate::scan::options::Libraries::load(app).await?;
     let Some(shortest) = libraries
         .all()
@@ -362,7 +362,6 @@ async fn refresh_stale(app: &App, kind: &str, images: bool) -> ApiResult<()> {
 
 /// Looks up the items of `kind` that have no metadata of their own.
 pub(crate) async fn fill_gaps(app: &App, kind: &str, images: bool) -> ApiResult<()> {
-    refresh_stale(app, kind, images).await?;
     if matches!(kind, "Season" | "Episode") {
         return television::fill_gaps(app, kind, images).await;
     }
