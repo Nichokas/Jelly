@@ -175,6 +175,11 @@ pub(crate) async fn identify(
         details["SetName"] = json!(name);
     }
     let current = item.data()?;
+    // Jellyfin leaves ImportSeasonName off for automatic matches. An explicit
+    // selection can still replace the season title.
+    if item.kind == "Season" && id.is_none() {
+        details["Name"] = json!(current["Name"].as_str().unwrap_or(&item.fallback));
+    }
     metadata::keep_locked(&current, &mut details);
     if !replace {
         let ids = json!({"ProviderIds": current["ProviderIds"]});
