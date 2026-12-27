@@ -37,7 +37,6 @@ On every push to `main`, [the CI workflow](../.github/workflows/ci.yml) runs all
 - `web` runs in parallel beside `jellyfin` using the same archive for `jellyfin-web`. It uses the Chrome of the runner, enables unprivileged user namespaces, and runs `web-smoke` and `web-e2e --targets jelly`.
 - `zap` starts Jelly with an administrator and a `viewer` account, then runs the [ZAP plan](../.github/zap/plan.yaml) against the pinned schema, minus `/Sessions/Logout`, with the viewer's token. It uploads every alert to code scanning and fails on high-risk ones.
 - `image` runs only on `main`, after the others pass. It calls [the image workflow](../.github/workflows/image.yml), which builds the Docker image for `amd64`, `amd64/v2` and `arm64`, plays a film and opens the web client on each, and publishes them as `alpha` and `sha-<commit>`. Pull requests that change the image run the same workflow without publishing.
-- `nightly` runs after `image`. It takes the binaries out of that image and puts them, with `jellyup`, in the `nightly` prerelease, which `jellyup auto nightly` installs.
 
 To release, set the version in `Cargo.toml`, wait until CI has published the image of that commit, then push the tag `v<version>` on it. [The release workflow](../.github/workflows/release.yml) gives that image the version tag and attaches its binaries and `jellyup` to a GitHub release. Servers that update themselves install it the next night.
 

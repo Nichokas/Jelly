@@ -20,7 +20,7 @@ mod jellyup_live;
 mod lowspec;
 mod parameter_outcomes;
 mod plugin_wasm;
-mod proc;
+pub mod proc;
 mod provider_icons;
 mod response_contract;
 mod route_table;

@@ -115,7 +115,8 @@ impl Options {
     }
 }
 
-async fn read(State(app): State<App>) -> ApiResult<Json<Value>> {
+/// Administrators only, unlike Jellyfin: tuner addresses describe the operator's network.
+async fn read(_: Admin, State(app): State<App>) -> ApiResult<Json<Value>> {
     let options = Options::load(&app).await?;
     let mut dto = json!(options);
     dto["TunerHosts"] = json!(tuners::host_dtos(&app).await?);

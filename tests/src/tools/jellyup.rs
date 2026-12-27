@@ -435,12 +435,12 @@ pub fn main(_arguments: Vec<String>) -> ExitCode {
     install(&rig);
     let installed = Installed::new(&rig);
     update(&installed);
-    channels(&installed);
+    releases(&installed);
     drop(installed);
     beside(&rig);
     docker_beside(&rig);
     println!(
-        "ok: jellyup detect, timed trial, docker, import, failure kinds, Ctrl-C, killed trial, refusals, install, update, channels, beside, wait"
+        "ok: jellyup detect, timed trial, docker, import, failure kinds, Ctrl-C, killed trial, refusals, install, update, releases, beside, wait"
     );
     ExitCode::SUCCESS
 }
@@ -1176,36 +1176,22 @@ impl Published {
         served.clear();
         let mut releases = Vec::new();
         for tag in tags {
-            // The nightly release names the commit in its archives.
-            let version = tag.strip_prefix('v').unwrap_or("nightly-abc1234");
+            let version = tag.strip_prefix('v').unwrap();
             let mut assets = Vec::new();
             for cpu in ["x86_64", "x86_64-v2", "aarch64"] {
                 let name = format!("jelly-{version}-linux-{cpu}.tar.gz");
                 assets.push(format!("/{tag}/{name}"));
                 served.insert(format!("/{tag}/{name}"), archive.clone());
             }
-            let mut assets: Vec<_> = assets
+            let assets: Vec<_> = assets
                 .iter()
                 .map(|path| {
                     let url = format!("http://127.0.0.1:{}{path}", self.server.port);
                     json!({"name": path.rsplit('/').next().unwrap(), "browser_download_url": url, "state": "uploaded",
-                        "digest": format!("sha256:{digest}"), "created_at": "2026-12-26T00:00:00Z"})
+                        "digest": format!("sha256:{digest}")})
                 })
                 .collect();
-            if *tag == "nightly" {
-                // The build before this one is still there.
-                for cpu in ["x86_64", "x86_64-v2", "aarch64"] {
-                    assets.push(
-                        json!({"name": format!("jelly-nightly-0ld0ld0-linux-{cpu}.tar.gz"), "digest": "sha256:0",
-                        "browser_download_url": "http://127.0.0.1:1/", "state": "uploaded",
-                        "created_at": "2026-12-25T00:00:00Z"}),
-                    );
-                }
-            }
             releases.push(json!({"tag_name": *tag, "draft": false, "prerelease": true, "assets": assets}));
-        }
-        if let Some(nightly) = releases.iter().find(|release| release["tag_name"] == "nightly") {
-            served.insert("/tags/nightly".into(), nightly.to_string().into());
         }
         served.insert("/".into(), Json::from(releases).to_string().into());
     }
@@ -1217,7 +1203,7 @@ impl Published {
 }
 
 /// Updates from published builds, and the timer that does it every night.
-fn channels(installed: &Installed) {
+fn releases(installed: &Installed) {
     let rig = installed.rig;
     let published = Published::new(rig);
     let (host, github) = (installed.host.to_str().unwrap(), published.server.url(""));
@@ -1230,7 +1216,7 @@ fn channels(installed: &Installed) {
 
     // Never the same or an older version, and no download to find that out.
     installed.reset(false);
-    published.replace(&["v0.1.0-alpha.2", "v0.1.0-alpha.1", "nightly"], &good());
+    published.replace(&["v0.1.0-alpha.2", "v0.1.0-alpha.1"], &good());
     let (code, text) = update("releases", &[]);
     assert!(code == 0 && text.contains("Nothing to do") && !published.sent("v0.1.0-alpha.2"), "{text}");
     installed.runs("old");
@@ -1249,17 +1235,11 @@ fn channels(installed: &Installed) {
     assert!(code != 0 && text.contains("has no jellyup"), "{text}");
     installed.runs("old");
 
-    published.replace(&["nightly", "v0.1.0-alpha.2"], &good());
-    let (code, text) = update("nightly", &[]);
-    assert!(code == 0 && text.contains("updated"), "{text}");
-    installed.runs("new");
-    let (code, text) = update("nightly", &[]);
-    assert!(code == 0 && text.contains("already"), "{text}");
-
     // A final version is newer than its prereleases.
     published.replace(&["v0.1.0-alpha.11", "v0.1.0", "v0.0.9"], &good());
     let (code, text) = update("releases", &[]);
     assert!(code == 0 && published.sent("v0.1.0") && !published.sent("v0.1.0-alpha.11"), "{text}");
+    installed.runs("new");
 
     // The nightly run leaves a viewer alone.
     installed.reset(true);
@@ -1299,18 +1279,18 @@ fn channels(installed: &Installed) {
     remove(rejected);
     installed.rolled_back();
 
-    // The timer names its channel, and repeating a choice changes nothing.
+    // Repeating a choice changes nothing.
     installed.reset(false);
-    let auto = |channel: &str| {
+    let auto = |choice: &str| {
         rig.reset();
-        let (code, text) = installed.output(installed.jellyup(&["auto", channel, "--root", host], &[]));
+        let (code, text) = installed.output(installed.jellyup(&["auto", choice, "--root", host], &[]));
         assert_eq!(code, 0, "{text}");
     };
     let units = installed.host.join("etc/systemd/system");
     let (service, timer) = (units.join("jelly-update.service"), units.join("jelly-update.timer"));
-    for channel in ["nightly", "nightly", "releases"] {
-        auto(channel);
-        assert!(read_text(&service).contains(&format!("update --from {channel} --unless-in-use\n")));
+    for _ in 0..2 {
+        auto("releases");
+        assert!(read_text(&service).contains("update --from releases --unless-in-use\n"));
         assert!(timer.exists());
         rig.logged(["daemon-reload", "enable --now jelly-update.timer"]);
     }
