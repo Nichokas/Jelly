@@ -144,6 +144,7 @@ pub(crate) async fn add_movie_sets(db: &mut SqliteConnection) -> sqlx::Result<()
          FROM movies WHERE collection IS NOT NULL",
     ] {
         // The library with the closest folder decides, and the built-in one for all other movies.
+        // The `/` after each folder keeps `Movies` from matching `Movies-old`.
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "WITH roots AS MATERIALIZED (
              SELECT p.value || '/' AS path,f.options{ON} AS enabled
