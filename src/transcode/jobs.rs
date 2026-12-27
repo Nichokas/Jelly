@@ -228,6 +228,10 @@ impl Encodings {
     /// Stops all processes before the server exits or restarts.
     pub async fn shutdown(self: &Arc<Self>) {
         self.end(|_| true, None).await;
+        // A restart replaces this process, and FFmpeg would outlive it if a job were still leaving.
+        while self.leaving.load(Ordering::Relaxed) > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// The HLS job for this owner and plan, replacing the owner's earlier conversion.
