@@ -165,6 +165,56 @@ impl Playlist {
         .await?)
     }
 
+    async fn move_entry(&self, db: &mut SqliteConnection, id: &str, index: usize) -> ApiResult<()> {
+        // Clients can send either id. Move the first matching copy in playlist order.
+        let from: Option<i64> = sqlx::query_scalar(
+            "SELECT ordinal FROM playlist_entries WHERE +playlist_id=?1
+            AND (entry_id=?2 OR item_id=?2) ORDER BY ordinal LIMIT 1",
+        )
+        .bind(&self.id)
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?;
+        let Some(from) = from else { return Ok(()) };
+
+        // Positions count surviving entries, even when deletions have left gaps.
+        let to: i64 = sqlx::query_scalar(
+            "SELECT coalesce(
+                (SELECT ordinal FROM playlist_entries WHERE playlist_id=?1 ORDER BY ordinal LIMIT 1 OFFSET ?2),
+                (SELECT max(ordinal) FROM playlist_entries WHERE playlist_id=?1))",
+        )
+        .bind(&self.id)
+        .bind(i64::try_from(index).unwrap_or(i64::MAX))
+        .fetch_one(&mut *db)
+        .await?;
+        if from == to {
+            return Ok(());
+        }
+
+        // SQLite checks uniqueness row by row. Park the range at negative ordinals
+        // so shifting it one slot never collides with a neighbor.
+        sqlx::query(
+            "UPDATE playlist_entries SET ordinal=~ordinal
+            WHERE playlist_id=? AND ordinal BETWEEN ? AND ?",
+        )
+        .bind(&self.id)
+        .bind(from.min(to))
+        .bind(from.max(to))
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(
+            "UPDATE playlist_entries SET ordinal=CASE WHEN ordinal=~?2 THEN ?3 ELSE (~ordinal)+?4 END
+            WHERE playlist_id=?1 AND ordinal<0",
+        )
+        .bind(&self.id)
+        .bind(from)
+        .bind(to)
+        .bind((from - to).signum())
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
     async fn save_entries(&self, db: &mut SqliteConnection, entries: &[Entry]) -> ApiResult<()> {
         sqlx::query("DELETE FROM playlist_entries WHERE playlist_id=?")
             .bind(&self.id)
@@ -199,14 +249,6 @@ impl Playlist {
 struct Entry {
     entry_id: String,
     item_id: String,
-}
-
-impl Entry {
-    /// Jellyfin identifies an entry by its item, so a client may send either id. Jelly gives a
-    /// title that is listed twice two ids, so one of them can be moved or removed.
-    fn is(&self, id: &str) -> bool {
-        self.entry_id == id || self.item_id == id
-    }
 }
 
 /// The files `ids` stand for: an album, artist, genre, show or folder adds what is in it.
@@ -518,15 +560,7 @@ impl Edit {
                 entries.splice(index..index, new);
                 playlist.save_entries(&mut tx, &entries).await?;
             }
-            Edit::Move(id, index) => {
-                let mut entries = playlist.entries(&mut tx).await?;
-                let Some(current) = entries.iter().position(|entry| entry.is(&id)) else {
-                    return Ok(StatusCode::NO_CONTENT);
-                };
-                let entry = entries.remove(current);
-                entries.insert(index.min(entries.len()), entry);
-                playlist.save_entries(&mut tx, &entries).await?;
-            }
+            Edit::Move(id, index) => playlist.move_entry(&mut tx, &id, index).await?,
             Edit::Remove(ids) => {
                 // Unary + keeps SQLite from scanning the playlist instead of using both id indexes.
                 sqlx::query(
