@@ -36,6 +36,8 @@ const MIN_INTERVAL_MS: u64 = 1000;
 /// Decoding every frame of a sheet's span costs about this many source pixels at most,
 /// a few seconds on one core. Larger spans decode only keyframes.
 const FULL_DECODE_PIXELS: f64 = 3e9;
+/// Even keyframe extraction can exceed the 15-second deadline on a default 1,000-second AV1 sheet.
+const AV1_SHEET_MS: u64 = 200_000;
 
 /// Saved `TrickplayOptions` that change sheets. Jelly draws sheets with one ffmpeg thread at
 /// normal priority, so the hardware, scan, priority and thread settings change nothing.
@@ -185,8 +187,7 @@ struct Layout {
 }
 
 /// The source video's size and frame rate, or `None` when it cannot have previews.
-fn source(ticks: Option<i64>, streams: &[Value]) -> Option<(u64, u64, f64, u64)> {
-    let video = streams.iter().find(|s| s["Type"] == "Video")?;
+fn source(ticks: Option<i64>, video: &Value) -> Option<(u64, u64, f64, u64)> {
     let w = video["Width"].as_u64()?;
     let h = video["Height"].as_u64()?;
     let ticks = u64::try_from(ticks?).ok()?;
@@ -214,7 +215,8 @@ impl Layout {
         ticks: Option<i64>,
         streams: &[Value],
     ) -> Option<Self> {
-        let (w, h, rate, duration_ms) = source(ticks, streams)?;
+        let video = streams.iter().find(|s| s["Type"] == "Video")?;
+        let (w, h, rate, duration_ms) = source(ticks, video)?;
         // Jellyfin skips videos shorter than one interval.
         if duration_ms < options.interval_ms {
             return None;
@@ -232,16 +234,22 @@ impl Layout {
         if frame > MAX_PIXELS {
             return None;
         }
-        let tile_width = u64::from(options.tile_width)
+        let mut tile_width = u64::from(options.tile_width)
             .min(MAX_SIDE / width)
             .min(MAX_PIXELS / frame)
             .max(1);
-        let tile_height = u64::from(options.tile_height)
+        let mut tile_height = u64::from(options.tile_height)
             .min(MAX_SIDE / height)
             .min(MAX_PIXELS / (frame * tile_width))
             .max(1);
         let span_ms = options.interval_ms * tile_width * tile_height;
         let decoded = (span_ms.min(duration_ms) as f64 / 1000.0) * rate * (w * h) as f64;
+        // Keep the keyframe decision above so smaller sheets cannot trigger a full decode.
+        if video["Codec"] == "av1" && duration_ms > AV1_SHEET_MS {
+            let tiles = (AV1_SHEET_MS / options.interval_ms).max(1);
+            tile_width = tile_width.min(tiles);
+            tile_height = tile_height.min(tiles / tile_width);
+        }
         Some(Self {
             width: width as u32,
             height: height as u32,
@@ -549,6 +557,33 @@ mod tests {
         assert!(pixels(l) <= MAX_PIXELS);
         assert!(Layout::new(&o, 4096, Some(225_000_000), &streams(4096, 2160, 24.0)).is_none());
         assert!(Layout::new(&o, 2048, Some(225_000_000), &streams(4096, 2160, 24.0)).is_some());
+    }
+
+    #[test]
+    fn av1_sheets_cover_the_video_in_shorter_spans() {
+        let mut video = streams(1920, 1080, 24.0);
+        let o = options(json!({}));
+        let ticks = Some(14_440_000_000);
+        video[0]["Codec"] = json!("h264");
+        let original = Layout::new(&o, 320, ticks, &video).unwrap();
+        assert_eq!(original.span_ms(), 1_000_000);
+
+        video[0]["Codec"] = json!("av1");
+        let l = Layout::new(&o, 320, ticks, &video).unwrap();
+        assert_eq!((l.tile_width, l.tile_height), (10, 2));
+        assert_eq!((l.thumbnails(), l.count()), (145, 8));
+        assert!(l.keyframes_only);
+        let playlist = l.playlist(None);
+        assert_eq!(playlist.matches("LAYOUT=10x2,DURATION=10.000").count(), 8);
+        assert!(playlist.contains("#EXTINF:44.000,"));
+        assert!(playlist.ends_with("7.jpg\n#EXT-X-ENDLIST\n"));
+
+        let wide = options(json!({"TileWidth":100,"Interval":30000}));
+        let l = Layout::new(&wide, 320, ticks, &video).unwrap();
+        assert_eq!((l.tile_width, l.tile_height), (6, 1));
+        let sparse = options(json!({"Interval":300000}));
+        let l = Layout::new(&sparse, 320, ticks, &video).unwrap();
+        assert_eq!((l.tile_width, l.tile_height), (1, 1));
     }
 
     #[test]
