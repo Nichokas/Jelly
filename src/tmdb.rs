@@ -168,6 +168,12 @@ pub(crate) async fn identify(
         return Err(UPSTREAM);
     }
     let mut details = lookup::details(&data)?;
+    if item.kind == "Movie"
+        && let Some(name) = data["belongs_to_collection"]["name"].as_str()
+        && !name.is_empty()
+    {
+        details["SetName"] = json!(name);
+    }
     let current = item.data()?;
     metadata::keep_locked(&current, &mut details);
     if !replace {
@@ -286,9 +292,19 @@ pub fn start(app: &App) {
             if let Err(error) = fill_gaps(&app).await {
                 eprintln!("TMDb scan paused: {}", error.0);
             }
+            if let Err(error) = add_movie_sets(&app).await {
+                eprintln!("Movie sets were not added: {error}");
+            }
             signal.notified().await;
         }
     });
+}
+
+/// Matches arrive after the scan has added the sets it knew, and a failed pass keeps some.
+async fn add_movie_sets(app: &App) -> sqlx::Result<()> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    crate::catalog::add_movie_sets(&mut tx).await?;
+    tx.commit().await
 }
 
 async fn fill_gaps(app: &App) -> ApiResult<()> {

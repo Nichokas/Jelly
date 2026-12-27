@@ -1,5 +1,6 @@
 pub(crate) mod channels;
 mod collections;
+pub(crate) use collections::add_movie_sets;
 mod discovery;
 pub(crate) mod dto;
 mod extras;
@@ -1171,7 +1172,9 @@ impl Item {
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
             // `dto::project` drops what the request did not ask for.
             for (key, value) in values {
-                if key != crate::nfo::NAMED_SEASONS && (detailed || key != "Name") {
+                if !matches!(key.as_str(), crate::nfo::NAMED_SEASONS | "SetName")
+                    && (detailed || key != "Name")
+                {
                     dto[key] = value;
                 }
             }

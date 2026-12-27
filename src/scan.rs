@@ -72,7 +72,7 @@ fn nfo_stamp(metadata: &std::fs::Metadata) -> Option<String> {
         (metadata.ctime() < i64::try_from(now.as_secs()).ok()? - 2).then(|| {
             // Starts anew when the revision itself changes, see `nfo_revision`.
             format!(
-                "2:{}:{}.{}:{}.{}",
+                "3:{}:{}.{}:{}.{}",
                 metadata.size(),
                 metadata.mtime(),
                 metadata.mtime_nsec(),
@@ -96,7 +96,7 @@ fn nfo_revision(app: &App, path: &str) -> Option<String> {
     }
     let mut hash = Sha256::new();
     // Raised when the files are read differently, so that existing libraries follow.
-    hash.update(b"nfo-2");
+    hash.update(b"nfo-3");
     let read = std::io::copy(&mut file.take(MAX_NFO_BYTES + 1), &mut hash).ok()?;
     (read == size).then(|| format!("{:x}", hash.finalize()))
 }
@@ -1221,6 +1221,10 @@ async fn scan_holding(
         && !new_nfos
         && reset_images.is_none()
     {
+        // Library options can change even when every file is unchanged.
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        crate::catalog::add_movie_sets(&mut tx).await?;
+        tx.commit().await?;
         return Ok(stats);
     }
     // One probe per core, as Jellyfin's default `LibraryScanFanoutConcurrency` does.
@@ -1528,6 +1532,7 @@ async fn scan_holding(
             .execute(&mut *tx)
             .await?;
     }
+    crate::catalog::add_movie_sets(&mut tx).await?;
     crate::library::settle_sort_names(&mut tx).await?;
     sqlx::query("DROP TABLE temp.scanned")
         .execute(&mut *tx)

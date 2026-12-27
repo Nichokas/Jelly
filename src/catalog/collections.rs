@@ -117,6 +117,56 @@ async fn insert(
     Ok(())
 }
 
+/// Like Jellyfin, a set needs two movies to become a collection, but one is enough to join an
+/// existing collection of that name. Manual collections can share a name, so the first one is used.
+pub(crate) async fn add_movie_sets(db: &mut SqliteConnection) -> sqlx::Result<()> {
+    const ON: &str = "->>'AutomaticallyAddToCollection' IS 1";
+    let (builtin, any): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT o.enabled,o.enabled OR EXISTS(SELECT 1 FROM virtual_folders
+             WHERE kind IN ('movies','unknown') AND options->>'Enabled'=1 AND options{ON})
+         FROM (SELECT EXISTS(SELECT 1 FROM settings
+             WHERE key='library_options:' || ? AND value{ON}) AS enabled) o"
+    )))
+    .bind(crate::library::MOVIES)
+    .fetch_one(&mut *db)
+    .await?;
+    if !any {
+        return Ok(());
+    }
+
+    for insert in [
+        "INSERT INTO collections(id,name)
+         SELECT lower(hex(randomblob(16))),min(name) FROM movies
+         WHERE NOT EXISTS (SELECT 1 FROM collections c WHERE c.name=movies.name COLLATE NOCASE)
+         GROUP BY name COLLATE NOCASE HAVING count(*)>1",
+        "INSERT OR IGNORE INTO collection_items(collection_id,entry_id)
+         SELECT (SELECT id FROM collections c WHERE c.name=movies.name COLLATE NOCASE ORDER BY rowid LIMIT 1) AS collection,owner
+         FROM movies WHERE collection IS NOT NULL",
+    ] {
+        // The library with the closest folder decides, and the built-in one for all other movies.
+        // The `/` after each folder keeps `Movies` from matching `Movies-old`.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "WITH roots AS MATERIALIZED (
+             SELECT p.value || '/' AS path,f.options{ON} AS enabled
+             FROM virtual_folders f JOIN json_each(f.paths) p
+             WHERE f.kind IN ('movies','unknown') AND f.options->>'Enabled'=1
+             ), movies AS (
+             SELECT m.owner,m.details->>'SetName' AS name
+             FROM metadata m JOIN entries e ON e.id=m.owner JOIN items i ON i.id=m.owner
+             WHERE e.kind='Movie' AND m.details->>'SetName' IS NOT NULL
+               AND e.id NOT IN (SELECT child FROM extras)
+               AND e.id NOT IN (SELECT alternate FROM video_versions)
+               AND coalesce((SELECT enabled FROM roots WHERE instr(i.path,roots.path)=1
+                   ORDER BY length(roots.path) DESC LIMIT 1),?)
+             ) {insert}"
+        )))
+        .bind(builtin)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(())
+}
+
 async fn create(
     State(app): State<App>,
     Extension(user): Extension<User>,

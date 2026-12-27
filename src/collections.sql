@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS collections(
     is_locked BOOLEAN NOT NULL DEFAULT 0,
     created INTEGER NOT NULL DEFAULT (unixepoch())
 );
+CREATE INDEX IF NOT EXISTS collections_by_name ON collections(name);
 CREATE TABLE IF NOT EXISTS collection_items(
     collection_id TEXT NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
     entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
