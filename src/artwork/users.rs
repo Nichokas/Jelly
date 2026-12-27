@@ -11,6 +11,7 @@ use axum::{
     response::Response,
 };
 use serde::Deserialize;
+use sqlx::SqliteExecutor;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -38,16 +39,19 @@ impl Owner {
         if !user.is_admin(app) {
             return Err(ApiError(StatusCode::FORBIDDEN));
         }
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
-            .bind(&id)
-            .fetch_one(&app.db)
-            .await?;
-        if exists {
+        if exists(&app.db, &id).await? {
             Ok(id)
         } else {
             Err(ApiError(StatusCode::NOT_FOUND))
         }
     }
+}
+
+async fn exists(db: impl SqliteExecutor<'_>, id: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
+        .bind(id)
+        .fetch_one(db)
+        .await
 }
 
 pub(super) async fn image(
@@ -86,6 +90,15 @@ pub(super) async fn upload(
     let blob = edits::Blob::read(&headers, body).await?;
     let tag = blob.tag.clone();
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    // The account can be removed while the picture is still arriving. Storing it first would leave
+    // a file that nothing refers to.
+    if !exists(&mut *tx, &id).await? {
+        return Err(ApiError(if id == user.id {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::NOT_FOUND
+        }));
+    }
     blob.store(&mut tx, &app.images).await?;
     sqlx::query("INSERT OR REPLACE INTO user_images(user_id, tag) VALUES(?, ?)")
         .bind(id)
