@@ -34,21 +34,29 @@ pub(super) fn routes() -> Router<App> {
         .route("/Artists/InstantMix", get(mix_by_id))
 }
 
-// One membership per track and entity, even when both artist tags are identical. Artists,
-// albums and genres exist through the songs the account may see.
+// Artists, albums and genres exist through the songs the account may see. An artist can be both the
+// performer and the album artist of a track, so a track can name it twice. SQLite must not build
+// the whole list first, or a page reads every tag of the library.
 fn members(sql: &mut Sql, user: &User) {
+    let visible = |sql: &mut Sql| {
+        sql.push("item_id NOT IN (SELECT child FROM extras)");
+        crate::access::restrict(sql, user.hidden(), "item_id");
+    };
+    sql.push("WITH songs AS (SELECT * FROM music_tracks WHERE ");
+    visible(sql);
     sql.push(
-        "WITH songs AS (SELECT * FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras)",
+        "), members(item_id,id,name,kind,role) AS NOT MATERIALIZED (
+        SELECT item_id,item_id,title,'Audio','' FROM music_tracks WHERE ",
     );
-    crate::access::restrict(sql, user.hidden(), "item_id");
+    visible(sql);
+    sql.push(" UNION ALL SELECT item_id,album_id,album,'MusicAlbum','' FROM music_tracks WHERE album_id IS NOT NULL AND ");
+    visible(sql);
     sql.push(
-        "), members(item_id,id,name,kind) AS (
-        SELECT item_id,item_id,title,'Audio' FROM songs
-        UNION ALL SELECT item_id,album_id,album,'MusicAlbum' FROM songs WHERE album_id IS NOT NULL
-        UNION ALL SELECT item_id,id,min(name),iif(role='Genre','MusicGenre','MusicArtist')
-            FROM music_tags WHERE role!='Composer' AND item_id IN (SELECT item_id FROM songs)
-            GROUP BY item_id,id) ",
+        " UNION ALL SELECT item_id,id,name,iif(role='Genre','MusicGenre','MusicArtist'),role
+            FROM music_tags WHERE role!='Composer' AND ",
     );
+    visible(sql);
+    sql.push(") ");
 }
 
 pub(super) async fn counts(
@@ -412,7 +420,10 @@ fn names(values: &str, delimiter: char) -> Vec<String> {
 }
 
 fn push_in(sql: &mut Sql, column: &str, values: &[String]) {
-    sql.push(column).push(" COLLATE NOCASE IN (");
+    // `guids` already gives lowercase ids, and an index only helps without the collation.
+    let ids = column.ends_with("id");
+    sql.push(column)
+        .push(if ids { " IN (" } else { " COLLATE NOCASE IN (" });
     let mut params = sql.separated(",");
     for value in values {
         params.push_bind(value.clone());
@@ -460,7 +471,7 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         .collect();
     // Songs belong to themselves; artists, albums and genres hold every track they appear on.
     let tracks = if groups {
-        "SELECT member.id FROM members member JOIN songs m ON member.item_id=m.item_id WHERE "
+        "SELECT m.id FROM members m WHERE "
     } else {
         "SELECT m.item_id FROM music_tracks m WHERE m.item_id NOT IN (SELECT child FROM extras) AND "
     };
@@ -500,20 +511,41 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
     if !music_only {
         sql.push("entry.kind NOT IN ('Audio','MusicArtist','MusicAlbum','MusicGenre') OR ");
     }
+    let track = if groups {
+        "member.item_id"
+    } else {
+        "m.item_id"
+    };
     if groups {
-        sql.push("entry.id IN (SELECT member.id FROM members member JOIN songs m ON member.item_id=m.item_id WHERE 1");
+        // An album page needs no artists or genres, and skipping them saves most of the time.
+        sql.push("entry.id IN (SELECT member.id FROM ").push(
+            if q.include_item_types.eq_ignore_ascii_case(ALBUM) {
+                "(SELECT item_id,album_id id,'MusicAlbum' kind,'' role FROM songs WHERE album_id IS NOT NULL) member"
+            } else {
+                "members member"
+            },
+        );
+        // Joining every track is slow, and only these two filters need its columns.
+        if !years.is_empty()
+            || artist_filters
+                .iter()
+                .any(|(role, _, v)| role.is_empty() && !v.is_empty())
+        {
+            sql.push(" JOIN songs m ON m.item_id=member.item_id");
+        }
+        sql.push(" WHERE 1");
         if q.album_artists_only {
-            sql.push(" AND member.id IN (SELECT id FROM music_tags WHERE item_id=m.item_id AND role='AlbumArtist')");
+            sql.push(" AND member.role='AlbumArtist'");
         }
         if q.performers_only {
-            sql.push(" AND member.id IN (SELECT id FROM music_tags WHERE item_id=m.item_id AND role='Artist')");
+            sql.push(" AND member.role='Artist'");
         }
         if scoped {
             sql.push(
-                " AND (member.kind='Audio' OR m.item_id IN (SELECT item_id FROM members WHERE id=",
+                " AND (member.kind='Audio' OR member.item_id IN (SELECT item_id FROM members WHERE id=",
             )
             .push_bind(parent.clone())
-            .push(") OR m.item_id IN (");
+            .push(") OR member.item_id IN (");
             crate::environment::push_tracks(sql, &parent);
             sql.push("))");
         }
@@ -527,11 +559,14 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         sql.push(" AND ");
         if role.is_empty() {
             push_in(sql, column, values);
-            sql.push(" AND m.item_id NOT IN (")
+            sql.push(" AND ")
+                .push(track)
+                .push(" NOT IN (")
                 .push(DISC_TRACKS)
                 .push(")");
         } else {
-            sql.push("m.item_id IN (SELECT item_id FROM music_tags WHERE ")
+            sql.push(track)
+                .push(" IN (SELECT item_id FROM music_tags WHERE ")
                 .push(*role)
                 .push(" AND ");
             push_in(sql, column, values);
@@ -552,26 +587,25 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
         sql.push(")");
     }
     if !q.related.is_empty() {
-        sql.push(" AND m.item_id IN (WITH seed AS MATERIALIZED (
+        sql.push(" AND ").push(track).push(" IN (WITH seed AS MATERIALIZED (
             SELECT item_id,album_id FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras) AND (")
             .push_bind(q.related.clone()).push(" IN (item_id,album_id) OR item_id IN (
                 SELECT item_id FROM music_tags WHERE role!='Composer' AND id=")
-            .push_bind(q.related.clone()).push(")))");
+            .push_bind(q.related.clone()).push("))), shared AS MATERIALIZED (SELECT DISTINCT id FROM music_tags WHERE item_id IN (SELECT item_id FROM seed) AND ");
         // As in Jellyfin, similar artists share a genre. Guests of an album are not alike.
         sql.push(if q.include_item_types == ARTIST {
-            " SELECT item_id FROM music_tags WHERE id IN (
-                SELECT id FROM music_tags WHERE role='Genre' AND item_id IN (SELECT item_id FROM seed)))"
+            "role='Genre')"
         } else {
-            " SELECT item_id FROM music_tracks WHERE item_id IN (SELECT item_id FROM seed)
-                OR album_id IN (SELECT album_id FROM seed)
-            UNION ALL SELECT item_id FROM music_tags WHERE id IN (
-                SELECT id FROM music_tags WHERE role!='Composer' AND item_id IN (SELECT item_id FROM seed)))"
-        });
+            "role!='Composer') SELECT item_id FROM music_tracks WHERE item_id IN (SELECT item_id FROM seed)
+                OR album_id IN (SELECT album_id FROM seed) UNION ALL"
+        })
+        .push(" SELECT item_id FROM music_tags WHERE id IN (SELECT id FROM shared))");
     }
     sql.push("))");
 }
 
-type Credit = (String, String, String);
+/// The id and name of an artist or genre.
+type Named = (String, String);
 
 #[derive(FromRow)]
 struct Tags {
@@ -582,7 +616,10 @@ struct Tags {
     disc: Option<i64>,
     year: Option<i64>,
     released: Option<String>,
-    credits: sqlx::types::Json<Vec<Vec<Credit>>>,
+    /// The genres of an artist's tracks: the first of each track, then its other ones.
+    genres: sqlx::types::Json<Vec<(Option<Named>, Vec<Named>)>>,
+    /// The tracks of an album in playing order, or the track itself.
+    members: sqlx::types::Json<Vec<String>>,
     tracks: i64,
     /// The tracks and albums that count for the artist: in `/Artists` only those it performs.
     songs: i64,
@@ -594,23 +631,60 @@ struct Tags {
     directory: bool,
 }
 
-/// Album performers are ranked by track count. Ties and other roles keep tag order.
-fn credits(tags: &Tags, role: &str) -> Vec<Value> {
-    let mut found = Vec::new();
-    let mut counts = std::collections::HashMap::new();
-    for (kind, id, name) in tags.credits.iter().flatten() {
-        if kind == role {
-            let count = counts.entry(id.as_str()).or_insert(0);
-            if *count == 0 {
-                found.push((id, json!({"Name":name,"Id":id})));
-            }
-            *count += 1;
+type TrackTags = std::collections::HashMap<String, Vec<(String, Named)>>;
+
+/// Every tag of `tracks`, by track and in tag order.
+async fn track_tags(db: &mut SqliteConnection, tracks: &[&String]) -> ApiResult<TrackTags> {
+    let mut found = TrackTags::new();
+    if tracks.is_empty() {
+        return Ok(found);
+    }
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT item_id,role,id,name FROM music_tags
+         WHERE item_id IN (SELECT value FROM json_each(?)) ORDER BY position",
+    )
+    .bind(json!(tracks).to_string())
+    .fetch_all(db)
+    .await?;
+    for (track, role, id, name) in rows {
+        found.entry(track).or_default().push((role, (id, name)));
+    }
+    Ok(found)
+}
+
+/// Each entry once, in the order in which the tracks name them.
+fn distinct<'a>(named: impl Iterator<Item = &'a Named>) -> Vec<(&'a Named, usize)> {
+    let mut found: Vec<(&Named, usize)> = Vec::new();
+    for next in named {
+        match found.iter_mut().find(|((id, _), _)| *id == next.0) {
+            Some((_, uses)) => *uses += 1,
+            None => found.push((next, 1)),
         }
     }
+    found
+}
+
+fn refs(found: Vec<(&Named, usize)>) -> Vec<Value> {
+    found
+        .into_iter()
+        .map(|((id, name), _)| json!({"Name":name,"Id":id}))
+        .collect()
+}
+
+/// Album performers are ranked by track count. Ties and other roles keep the order of the tracks.
+fn credits(tags: &Tags, tracks: &TrackTags, role: &str) -> Vec<Value> {
+    let mut found = distinct(
+        tags.members
+            .iter()
+            .filter_map(|track| tracks.get(track))
+            .flatten()
+            .filter(|(kind, _)| kind == role)
+            .map(|(_, named)| named),
+    );
     if role == "Artist" {
-        found.sort_by_key(|(id, _)| std::cmp::Reverse(counts[id.as_str()]));
+        found.sort_by_key(|(_, uses)| std::cmp::Reverse(*uses));
     }
-    found.into_iter().map(|(_, value)| value).collect()
+    refs(found)
 }
 
 /// The directory that holds the album folder of the track at `i.path`, as `/music/Artist/`.
@@ -636,19 +710,32 @@ pub(super) async fn attach<'a>(
     let mut sql = QueryBuilder::new("");
     if groups {
         members(&mut sql, user);
+        sql.push(
+            ", picked AS MATERIALIZED (
+                SELECT item_id,id,min(name) name,kind,max(role='Artist') performs FROM members
+                WHERE id IN (SELECT value FROM json_each(",
+        );
+    } else {
+        sql.push(
+            "WITH picked AS (SELECT value item_id,value id,'' name,'Audio' kind,0 performs
+                FROM (SELECT value FROM json_each(",
+        );
     }
-    // A track or album needs the credits of all roles. An artist or genre needs only the genres.
-    sql.push(" SELECT member.id,m.album,m.album_id,
+    sql.push_bind(ids)
+        .push(")) GROUP BY item_id,id) SELECT member.id,m.album,m.album_id,
         m.track,m.disc,min(m.year) year,min(nullif(m.released,'')) released,count(*) tracks,
         count(iif(NOT ")
         .push_bind(performers_only)
-        .push(" OR member.id IN (SELECT id FROM music_tags WHERE item_id=m.item_id AND role='Artist'),1,NULL)) songs,
+        .push(" OR member.performs,1,NULL)) songs,
         count(DISTINCT iif(NOT ")
         .push_bind(performers_only)
-        .push(" OR member.id IN (SELECT id FROM music_tags WHERE item_id=m.item_id AND role='Artist'),m.album_id,NULL)) albums,sum(i.duration_ticks) ticks,
-        json_group_array(json((SELECT json_group_array(json_array(role,id,name) ORDER BY position)
-            FROM music_tags WHERE item_id=m.item_id AND (role='Genre' OR member.kind IN ('Audio','MusicAlbum'))))
-            ORDER BY m.disc,m.track,m.rowid) credits,
+        .push(" OR member.performs,m.album_id,NULL)) albums,sum(i.duration_ticks) ticks,
+        json_group_array(DISTINCT json_array(iif(m.genre_id IS NULL,NULL,json_array(m.genre_id,m.genre)),
+            json((SELECT json_group_array(json_array(id,name) ORDER BY position) FROM additional_music_tags
+                WHERE item_id=m.item_id AND role='Genre'))) ORDER BY m.rowid)
+            FILTER(WHERE member.kind='MusicArtist') genres,
+        json_group_array(m.item_id ORDER BY m.disc,m.track,m.rowid)
+            FILTER(WHERE member.kind IN ('Audio','MusicAlbum')) members,
         coalesce(max(m.provider_ids),'{}') track_ids,
         json_object('MusicBrainzArtist',coalesce(
                 max(iif(m.artist_id=member.id,m.provider_ids->>'MusicBrainzArtist',NULL)),
@@ -663,17 +750,10 @@ pub(super) async fn attach<'a>(
     } else {
         sql.push("0 directory FROM ");
     }
-    if groups {
-        sql.push("members member");
-    } else {
-        sql.push("(SELECT DISTINCT value id,value item_id,'Audio' kind FROM json_each(")
-            .push_bind(ids.clone())
-            .push(")) member");
-    }
-    sql.push(" JOIN music_tracks m ON m.item_id=member.item_id JOIN items i ON i.id=m.item_id WHERE member.id IN (SELECT value FROM json_each(")
-        .push_bind(ids)
-        .push(")) GROUP BY member.id");
+    sql.push("picked member CROSS JOIN music_tracks m ON m.item_id=member.item_id CROSS JOIN items i ON i.id=m.item_id GROUP BY member.id");
     let tags: Vec<Tags> = sql.build_query_as().fetch_all(&mut *db).await?;
+    let tracks: Vec<_> = tags.iter().flat_map(|t| t.members.iter()).collect();
+    let tracks = track_tags(&mut *db, &tracks).await?;
     let groups: Vec<&str> = items
         .iter()
         .filter(|item| item.kind != "Audio")
@@ -720,7 +800,7 @@ pub(super) async fn attach<'a>(
             if let Some(day) = &t.released {
                 data["PremiereDate"] = json!(format!("{day}T00:00:00Z"));
             }
-            let artists = credits(t, "Artist");
+            let artists = credits(t, &tracks, "Artist");
             if !artists.is_empty() || item.kind == ALBUM {
                 data["Artists"] = artists
                     .iter()
@@ -728,13 +808,13 @@ pub(super) async fn attach<'a>(
                     .collect();
                 data["ArtistItems"] = Value::Array(artists);
             }
-            let album_artists = credits(t, "AlbumArtist");
+            let album_artists = credits(t, &tracks, "AlbumArtist");
             if let Some(first) = album_artists.first() {
                 data["AlbumArtist"] = first["Name"].clone();
                 data["AlbumArtists"] = Value::Array(album_artists);
             }
             if item.kind == "Audio" {
-                let composers = credits(t, "Composer");
+                let composers = credits(t, &tracks, "Composer");
                 data["People"] = composers
                     .into_iter()
                     .map(|mut person| {
@@ -745,8 +825,16 @@ pub(super) async fn attach<'a>(
                     .collect();
             }
         }
-        let genres = credits(t, "Genre");
-        if !genres.is_empty() && item.kind != GENRE {
+        let genres = match item.kind.as_str() {
+            GENRE => Vec::new(),
+            ARTIST => refs(distinct(
+                t.genres
+                    .iter()
+                    .flat_map(|(first, more)| first.iter().chain(more)),
+            )),
+            _ => credits(t, &tracks, "Genre"),
+        };
+        if !genres.is_empty() {
             data["Genres"] = genres.iter().map(|g| g["Name"].clone()).collect();
             data["GenreItems"] = Value::Array(genres);
         }
