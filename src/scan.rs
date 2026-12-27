@@ -1407,7 +1407,8 @@ async fn scan_holding(
             }
             let album_id = tags.album.as_ref().map(|album| {
                 // The tag as written, so an album keeps its id and favorites when options change.
-                let artist = tags.album_artist.as_deref().or(tags.artist.as_deref());
+                let artist = tags.album_artist.as_ref().or(tags.artist.as_ref());
+                let artist = artist.or(tags.artists.as_ref()).map(String::as_str);
                 let artist = artist.unwrap_or_default();
                 music_id("MusicAlbum", &format!("{artist}\0{album}"))
             });

@@ -542,4 +542,17 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
         assert_eq!(listed().col("Name"), expected);
         assert_eq!(song()["People"].col("Name"), expected);
     }
+
+    // Albums of one name stay apart when only ARTISTS names who made them.
+    for artist in ["Kim", "Lee"] {
+        let mut command = ffmpeg();
+        command.arg("-i").arg(folder.join("a.flac")).args(["-map_metadata", "-1", "-c", "copy", "-metadata"]);
+        command.arg(format!("ARTISTS={artist}")).args(["-metadata", "album=Best of"]);
+        crate::harness::run(command.arg(folder.join(format!("{artist}.flac"))));
+    }
+    client.refresh();
+    let albums = client.get(format!("/Items?{scope}&includeItemTypes=MusicAlbum"));
+    let best = albums.items().iter().filter(|album| album["Name"] == "Best of");
+    let artists: BTreeSet<String> = best.map(|album| album["AlbumArtist"].str().into()).collect();
+    assert_eq!(artists, set(&["Kim", "Lee"]));
 }
