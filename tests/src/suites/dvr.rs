@@ -425,6 +425,8 @@ fn series_rules(dvr: &Dvr, paths: &Paths, server: &Server) {
     let allow = |changes: Json| client.post(format!("{user}/Policy"), policy.merged(changes), 204);
     allow(json!({"EnableLiveTvManagement": true}));
     let manager = server.login("dvr", &password);
+    // The options name tuner addresses and folders, which only administrators may see.
+    manager.call("GET", OPTIONS, 403);
     let victim = format!("/LiveTv/Recordings/{}", kept[1]["Id"].str());
     assert!(!manager.get(&victim)["CanDelete"].truthy());
     manager.call("DELETE", &victim, 403);
