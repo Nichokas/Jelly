@@ -90,6 +90,8 @@ pub(super) async fn collect_garbage(db: &mut SqliteConnection) -> sqlx::Result<(
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Slot {
+    /// Invisible until a later import fills it. A client edit makes the visible list authoritative.
+    Pending { missing: String },
     /// The uploaded blob with this tag.
     Upload(String),
     /// The image `catalog_images` holds at this position for the owner and type.
@@ -280,7 +282,11 @@ async fn change(
                 Slot::Catalog(None) => Slot::Catalog(Some(0)),
                 slot => slot,
             })
-            .filter(|slot| !matches!(slot, Slot::Catalog(_)) || natural.contains(slot))
+            .filter(|slot| match slot {
+                Slot::Pending { .. } => false,
+                Slot::Upload(_) => true,
+                Slot::Catalog(_) => natural.contains(slot),
+            })
             .collect(),
         None => natural.clone(),
     };

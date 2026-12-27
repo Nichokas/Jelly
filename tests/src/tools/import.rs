@@ -509,7 +509,13 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     source.execute_batch("BEGIN IMMEDIATE").unwrap();
     let before = database_times();
     assert!(!before.is_empty());
+    let missing = source_images.iter().find(|row| row["ImageType"] == "Backdrop" && row["ImageIndex"] == 1).unwrap();
+    let path = Path::new(missing["Path"].str());
+    assert!(path.starts_with(&data), "{path:?}");
+    let hidden = root.join("missing.png");
+    rename(path, &hidden);
     let first = import();
+    rename(&hidden, path);
     let after = database_times();
     drop(source);
     assert!(before.iter().all(|(path, time)| after.get(path) == Some(time)), "the import wrote to Jellyfin");

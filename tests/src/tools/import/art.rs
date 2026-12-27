@@ -2,12 +2,12 @@ use super::*;
 
 pub(super) fn provision(owner: &Device, root: &Path) -> Json {
     let alpha = &ids(owner)["Alpha Prime"];
-    for (index, size) in ["160x90", "320x180"].into_iter().enumerate() {
+    for (index, size) in ["160x90", "320x180", "480x270"].into_iter().enumerate() {
         let image = picture(root.join(format!("backdrop{index}.png")), size);
         owner.upload(&format!("/Items/{alpha}/Images/Backdrop"), &image);
     }
     let source = owner.get(&format!("/Items/{alpha}/Images"));
-    for index in 0..2 {
+    for index in 0..3 {
         let response = owner.send("GET", &format!("/Items/{alpha}/Images/Backdrop/{index}"), "", None);
         assert_eq!(response.status, 200);
         write(root.join(format!("source{index}.png")), response.body);
@@ -26,7 +26,7 @@ pub(super) fn check(owner: &Device, source: &Json, alpha: &str, root: &Path, fir
         assert!(response.body == read(root.join(name)), "wrong image at {url}");
     };
     let images = owner.get(&format!("/Items/{alpha}/Images"));
-    for index in 0..2 {
+    for index in 0..3 {
         let info = images.iter().find(|row| row["ImageType"] == "Backdrop" && row["ImageIndex"] == index).unwrap();
         assert_eq!(info["Width"], 160 * (index + 1));
         assert_eq!(info["Height"], 90 * (index + 1));
@@ -40,8 +40,10 @@ pub(super) fn check(owner: &Device, source: &Json, alpha: &str, root: &Path, fir
     for item in music(owner) {
         verify(format!("/Items/{}/Images/Primary", item["Id"].str()), format!("{}.png", item["Type"].str()));
     }
-    for (kind, count) in [("extra backdrops", 1), ("music images", 2)] {
-        assert!(first.contains(&format!("{kind}: {count}")), "{first}");
-        assert!(second.contains(&format!("skipped {kind}: {count}")), "{second}");
+    for report in [first, second] {
+        assert!(report.lines().any(|line| line.trim() == "extra backdrops: 1"), "{report}");
+        assert!(report.contains("skipped extra backdrops: 1"), "{report}");
     }
+    assert!(first.contains("music images: 2"), "{first}");
+    assert!(second.contains("skipped music images: 2"), "{second}");
 }

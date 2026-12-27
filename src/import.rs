@@ -1088,25 +1088,46 @@ impl Source {
             return Ok(());
         }
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-        let edited: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM image_edits WHERE owner=? AND image_type='Backdrop')",
+        let stored: Option<Json<Vec<Value>>> = sqlx::query_scalar(
+            "SELECT slots FROM image_edits WHERE owner=? AND image_type='Backdrop'",
         )
         .bind(id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if edited {
+        let retry = stored.is_some();
+        let mut slots = match stored {
+            Some(Json(slots)) => slots,
+            None => sqlx::query_scalar::<_, i64>(
+                "SELECT position FROM catalog_images WHERE owner=? AND image_type='Backdrop' ORDER BY position",
+            ).bind(id).fetch_all(&mut *tx).await?.into_iter().map(Value::from).collect(),
+        };
+        let mut missing: HashMap<String, usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| Some((slot.get("missing")?.as_str()?.to_owned(), index)))
+            .collect();
+        if retry && missing.is_empty() {
             self.report.add("skipped extra backdrops", images.len());
             return Ok(());
         }
-        let mut slots: Vec<Value> = sqlx::query_scalar::<_, i64>(
-            "SELECT position FROM catalog_images WHERE owner=? AND image_type='Backdrop' ORDER BY position",
-        ).bind(id).fetch_all(&mut *tx).await?.into_iter().map(Value::from).collect();
-        let original = slots.len();
+        let mut changed = false;
         for image in images {
             if image.path.starts_with(&*app.root) {
                 self.report.add("skipped extra backdrops", 1);
                 continue;
             }
+            let path = image.path.strip_prefix(&self.data).unwrap_or(&image.path);
+            let key = providers::tag(path.as_os_str().as_encoded_bytes());
+            let index = if retry {
+                let Some(index) = missing.remove(&key) else {
+                    self.report.add("skipped extra backdrops", 1);
+                    continue;
+                };
+                index
+            } else {
+                slots.push(json!({"missing": key}));
+                slots.len() - 1
+            };
             let Some(bytes) = self.read(app, &image.path) else {
                 self.report.add("skipped extra backdrops", 1);
                 continue;
@@ -1115,14 +1136,15 @@ impl Source {
                 if let Some((hash, width, height)) = image.analysis {
                     artwork::save_analysis(&mut *tx, &tag, &hash, width, height).await?;
                 }
-                slots.push(Value::String(tag));
+                slots[index] = Value::String(tag);
+                changed = true;
                 self.report.add("extra backdrops", 1);
             } else {
                 self.report.add("skipped extra backdrops", 1);
             }
         }
-        if slots.len() > original {
-            sqlx::query("INSERT INTO image_edits VALUES (?,'Backdrop',?)")
+        if changed {
+            sqlx::query("INSERT OR REPLACE INTO image_edits VALUES (?,'Backdrop',?)")
                 .bind(id)
                 .bind(Json(slots))
                 .execute(&mut *tx)
