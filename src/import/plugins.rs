@@ -104,13 +104,20 @@ impl Source {
                 };
                 let text = node.text().unwrap_or_default();
                 *field = match field {
-                    Value::Array(_) => Value::Array(
-                        node.children()
+                    Value::Array(_) => {
+                        let mut entries = node
+                            .children()
                             .filter(Node::is_element)
-                            .filter_map(|n| n.text())
-                            .map(|s| json!(s))
-                            .collect(),
-                    ),
+                            .filter_map(|n| n.text());
+                        let values = entries.by_ref().take(256).map(|s| json!(s)).collect();
+                        if entries.next().is_some() {
+                            self.report.warn(format!(
+                                "Kept the first 256 Intro Skipper {} entries.",
+                                node.tag_name().name()
+                            ));
+                        }
+                        Value::Array(values)
+                    }
                     Value::String(_) => json!(text),
                     _ => serde_json::from_str(text.trim())?,
                 };
@@ -133,13 +140,18 @@ impl Source {
                         .immutable(!file.with_extension("db-wal").exists()),
                 )
                 .await?;
-            if !installed {
+            {
                 let mut disabled =
                     sqlx::query_scalar::<_, String>("SELECT ItemId FROM DisabledItems").fetch(&db);
                 while let Some(item) = disabled.try_next().await? {
                     let Some(id) = titles.get(&simple(&item)) else {
                         continue;
                     };
+                    if installed {
+                        sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND source='Jellyfin'")
+                            .bind(id).execute(&mut *tx).await?;
+                        continue;
+                    }
                     let path: Option<String> =
                         sqlx::query_scalar("SELECT path FROM items WHERE id=?")
                             .bind(id)
@@ -158,21 +170,24 @@ impl Source {
                     }
                 }
             }
-            // Only replace Jellyfin's detections. Local analysis may have superseded them.
-            if imported {
-                sqlx::query("DELETE FROM intro_skipper_segments WHERE source='Jellyfin'")
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            let mut segments = sqlx::query_as::<_,(String,String,i64,i64)>(
-                "SELECT ItemId,CASE Type WHEN 0 THEN 'Intro' ELSE 'Outro' END,StartTicks,EndTicks
+            // A partial source may lack whole episodes or credits while detection is running.
+            let mut previous = None;
+            let mut segments = sqlx::query_as::<_,(String,i64,i64,i64)>(
+                "SELECT ItemId,Type,StartTicks,EndTicks
                  FROM Segments WHERE Type IN (0,1) AND State=0 AND StartTicks>=0 AND EndTicks>StartTicks
-                   AND NOT EXISTS(SELECT 1 FROM DisabledItems d WHERE d.ItemId=Segments.ItemId)")
+                   AND NOT EXISTS(SELECT 1 FROM DisabledItems d WHERE d.ItemId=Segments.ItemId)
+                 ORDER BY ItemId,Type")
                 .fetch(&db);
             while let Some((item, kind, start, end)) = segments.try_next().await? {
                 let Some(id) = titles.get(&simple(&item)) else {
                     continue;
                 };
+                let kind = if kind == 0 { "Intro" } else { "Outro" };
+                if imported && previous != Some((id, kind)) {
+                    sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=? AND source='Jellyfin'")
+                        .bind(id).bind(kind).execute(&mut *tx).await?;
+                    previous = Some((id, kind));
+                }
                 let result = sqlx::query(
                     "INSERT OR IGNORE INTO intro_skipper_segments
                      (item_id,kind,start_ticks,end_ticks,source,size,mtime_ns,duration_ticks,settings_hash)

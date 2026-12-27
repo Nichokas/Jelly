@@ -498,7 +498,17 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let problem = String::from_utf8_lossy(&reused.stderr);
     assert!(reused.status.code() == Some(1) && problem.contains("Jellyfin's server id"), "{problem}");
     let side = root.join("beside.db");
+    let xml = data.join("plugins/configurations/IntroSkipper.xml");
+    let original_xml = read(&xml);
+    let paths: String = (0..257).map(|i| format!("<string>Folder{i}/</string>")).collect();
+    write(&xml, format!("<PluginConfiguration><PathExclusions>{paths}</PathExclusions></PluginConfiguration>"));
     run(beside(&side).arg("import").args([&data, &config]));
+    write(&xml, original_xml);
+    let exclusions: i64 = database(&side).query_row(
+        "SELECT json_array_length(value,'$.PathExclusions') FROM settings WHERE key LIKE 'dashboard:%:config' AND json_type(value,'$.PathExclusions')='array'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(exclusions, 256);
     let neighbour = Process::spawn(beside(&side).stdout(Stdio::null()));
     wait_healthy(ours, secs(60));
     let id = |address| Device::new(address, "import").get("/System/Info/Public")["Id"].clone();
@@ -563,7 +573,9 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         )
         .unwrap();
     database(data.join("data/introskipper/introskipper-v2.db"))
-        .execute("UPDATE Segments SET EndTicks=330000000 WHERE Type=0 AND State=0", [])
+        .execute_batch(
+            "DELETE FROM Segments WHERE Type=1; UPDATE Segments SET EndTicks=330000000 WHERE Type=0 AND State=0",
+        )
         .unwrap();
     let stopped = database_times();
     let second = import();
