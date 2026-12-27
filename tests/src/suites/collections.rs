@@ -267,7 +267,7 @@ fn movie_sets(directory: &Path) {
     let folder = media.join("Classics");
     for (title, set) in [
         ("Alien", " Alien Saga "),
-        ("Aliens", "<name>Alien Saga</name><overview>Two films</overview>"),
+        ("Aliens", "<name>Alien saga</name><overview>Two films</overview>"),
         ("Heat", "Crime"),
         ("Alone", "Single"),
         ("Solo", " "),

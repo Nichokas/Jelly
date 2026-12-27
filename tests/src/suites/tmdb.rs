@@ -299,7 +299,10 @@ pub fn run(directory: &Path) {
         let done = matches.items().len() == 2 && asked && episodes.iter().any(|name| *name == "Noche");
         done.then_some((matches, episodes))
     });
-    let sets = client.get("/Items?includeItemTypes=BoxSet");
+    let sets = wait_for(secs(10), "the movie set", || {
+        let sets = client.get("/Items?includeItemTypes=BoxSet");
+        (!sets.items().is_empty()).then_some(sets)
+    });
     let set = sets["Items"].only();
     assert_eq!(set["Name"], "Garden Collection");
     let members = client.get(format!("/Items?parentId={}", set["Id"].str()));

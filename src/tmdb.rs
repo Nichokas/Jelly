@@ -292,9 +292,19 @@ pub fn start(app: &App) {
             if let Err(error) = fill_gaps(&app).await {
                 eprintln!("TMDb scan paused: {}", error.0);
             }
+            if let Err(error) = add_movie_sets(&app).await {
+                eprintln!("Movie sets were not added: {error}");
+            }
             signal.notified().await;
         }
     });
+}
+
+/// Matches arrive after the scan has added the sets it knew, and a failed pass keeps some.
+async fn add_movie_sets(app: &App) -> sqlx::Result<()> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    crate::catalog::add_movie_sets(&mut tx).await?;
+    tx.commit().await
 }
 
 async fn fill_gaps(app: &App) -> ApiResult<()> {
@@ -310,10 +320,6 @@ async fn fill_gaps(app: &App) -> ApiResult<()> {
         .fetch_all(&app.db)
         .await?;
         if batch.is_empty() {
-            // These matches arrive after the scan has added the sets it knew.
-            let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-            crate::catalog::add_movie_sets(&mut tx).await?;
-            tx.commit().await?;
             return television::fill_gaps(app).await;
         }
         for (row, id, kind, name, year, details) in batch {
