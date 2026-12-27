@@ -510,27 +510,37 @@ impl Edit {
         let playlist = Playlist::load(&mut tx, user, id, Access::Edit)
             .await
             .map_err(missing_playlist)?;
-        if let Edit::Add(new, None) = self {
-            playlist.append_entries(&mut tx, &new).await?;
-            tx.commit().await.map_err(ApiError::from)?;
-            return Ok(StatusCode::NO_CONTENT);
-        }
-        let mut entries = playlist.entries(&mut tx).await?;
         match self {
-            Edit::Add(new, position) => {
-                let index = position.unwrap_or(entries.len()).min(entries.len());
+            Edit::Add(new, None) => playlist.append_entries(&mut tx, &new).await?,
+            Edit::Add(new, Some(position)) => {
+                let mut entries = playlist.entries(&mut tx).await?;
+                let index = position.min(entries.len());
                 entries.splice(index..index, new);
+                playlist.save_entries(&mut tx, &entries).await?;
             }
             Edit::Move(id, index) => {
+                let mut entries = playlist.entries(&mut tx).await?;
                 let Some(current) = entries.iter().position(|entry| entry.is(&id)) else {
                     return Ok(StatusCode::NO_CONTENT);
                 };
                 let entry = entries.remove(current);
                 entries.insert(index.min(entries.len()), entry);
+                playlist.save_entries(&mut tx, &entries).await?;
             }
-            Edit::Remove(ids) => entries.retain(|entry| !ids.iter().any(|id| entry.is(id))),
+            Edit::Remove(ids) => {
+                // Unary + keeps SQLite from scanning the playlist instead of using both id indexes.
+                sqlx::query(
+                    "WITH ids AS (SELECT value FROM json_each(?2))
+                    DELETE FROM playlist_entries WHERE +playlist_id=?1
+                    AND (entry_id IN ids OR item_id IN ids)",
+                )
+                .bind(&playlist.id)
+                .bind(sqlx::types::Json(ids))
+                .execute(&mut *tx)
+                .await
+                .map_err(ApiError::from)?;
+            }
         }
-        playlist.save_entries(&mut tx, &entries).await?;
         tx.commit().await.map_err(ApiError::from)?;
         Ok(StatusCode::NO_CONTENT)
     }
