@@ -320,7 +320,7 @@ fn progress() {
 fn showcase() {
     let load = |name: &str| Json::parse(&read(repository().join("benchmarks").join(name))).unwrap();
     let clients = aggregate(&load("clients.json"));
-    let summary = load("2026-12-24/summary.json");
+    let summary = load("2026-12-27/summary.json");
     let search = |server: &str| {
         let same = |row: &&Json| row["server"] == server && row["op"] == "search" && row["clients"] == 8;
         clients["rows"].iter().find(same).unwrap()["p95"].float()
