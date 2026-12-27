@@ -514,6 +514,24 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     allow(0o644);
     client.refresh();
     assert_eq!(song()["Artists"], json!(["Display / Credit"]));
+
+    // Nor does a failed probe of an unchanged file erase its tags.
+    let file = folder.join("duet.flac");
+    let (bytes, modified) = (std::fs::read(&file).unwrap(), file.metadata().unwrap().modified().unwrap());
+    let fill = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified).unwrap();
+    };
+    fill(&vec![0; bytes.len()]);
+    client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": options}), 204);
+    client.refresh();
+    assert_eq!(song()["Artists"], json!(["Display / Credit"]));
+    fill(&bytes);
+    client.refresh();
+    assert_eq!(song()["Artists"], duet["Artists"]);
+    client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": {}}), 204);
+    client.refresh();
+    assert_eq!(song()["Artists"], json!(["Display / Credit"]));
     assert_eq!(names(format!("/Artists?{scope}")), set(&["Blue Sky", "Guest", "Display / Credit"]));
 
     // People set by an edit replace the ones from the tags, in lists too.

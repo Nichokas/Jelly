@@ -955,8 +955,8 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     })
 }
 
-/// What a file holds. An error names a file that cannot be opened, so the scan leaves out what it
-/// would write for it and tries again next time.
+/// What a file holds. An error names a file that cannot be read for now, so the scan leaves out what
+/// it would write for it and tries again next time.
 type Probed = std::result::Result<(MediaFile, Option<Probe>), String>;
 
 async fn probe(app: &App, file: MediaFile) -> Result<Probed> {
@@ -1271,7 +1271,20 @@ async fn scan_holding(
     let mut chapters = Vec::new();
     while let Some(batch) = files.try_next().await.map_err(|err| err.1)? {
         let mut probed = Vec::with_capacity(batch.len());
-        for result in batch {
+        for mut result in batch {
+            // The same bytes were readable before, so what is known about them still holds.
+            if let Ok((file, None)) = &result
+                && sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM items WHERE id=? AND size=? AND mtime_ns=? AND duration_ticks IS NOT NULL)",
+                )
+                .bind(&file.id)
+                .bind(file.size)
+                .bind(file.mtime_ns)
+                .fetch_one(&mut *connection)
+                .await?
+            {
+                result = Err(file.id.clone());
+            }
             match result {
                 Ok(file) => probed.push(file),
                 Err(id) => {
