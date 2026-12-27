@@ -447,6 +447,7 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
         "album=Together",
         "genre=Rock::Pop",
         "composer=June / May",
+        "lyrics=Side by side",
     ] {
         command.args(["-metadata", tag]);
     }
@@ -509,6 +510,7 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": {}}), 204);
     client.refresh();
     assert_eq!(song()["Artists"], duet["Artists"]);
+    assert_eq!(client.get(format!("/Audio/{id}/Lyrics"))["Lyrics"].only()["Text"], "Side by side");
     allow(0o644);
     client.refresh();
     assert_eq!(song()["Artists"], json!(["Display / Credit"]));

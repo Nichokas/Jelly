@@ -109,6 +109,11 @@ CREATE TABLE IF NOT EXISTS additional_music_tags(
     PRIMARY KEY(item_id,role,position)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS music_tag_id ON additional_music_tags(id);
+-- Tracks that were out of reach when their tag options changed. Reading one replaces its row in
+-- music_tracks, which clears it here.
+CREATE TABLE IF NOT EXISTS unread_tracks(
+    item_id TEXT PRIMARY KEY REFERENCES music_tracks(item_id) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS entity_metadata(
     entity_id TEXT PRIMARY KEY,
     details TEXT NOT NULL CHECK(json_type(details) = 'object'),

@@ -1162,6 +1162,7 @@ async fn scan_holding(
         "SELECT path,size,mtime_ns,kind='Audio',CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM settings WHERE key='replay_gain')
                 AND EXISTS(SELECT 1 FROM music_tracks WHERE item_id=items.id AND tagged_lyrics IS NOT NULL)
+                AND NOT EXISTS(SELECT 1 FROM unread_tracks WHERE item_id=items.id)
             ELSE NOT ? END FROM items",
     )
     .bind(upgrade_video)
@@ -1522,7 +1523,7 @@ async fn scan_holding(
         }
         drop(rows);
         sqlx::query(
-            "UPDATE music_tracks SET tagged_lyrics=NULL WHERE item_id IN (SELECT value FROM json_each(?))",
+            "INSERT OR IGNORE INTO unread_tracks SELECT item_id FROM music_tracks WHERE item_id IN (SELECT value FROM json_each(?))",
         )
         .bind(sqlx::types::Json(unread))
         .execute(&mut *tx)
