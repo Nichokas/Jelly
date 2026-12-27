@@ -2,6 +2,7 @@
 //! conversion of songs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::harness::media::{ffmpeg, fixture, link, picture, probe};
@@ -502,7 +503,13 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     let suggested = suggested["Items"].col("Name");
     assert!(suggested.iter().any(|name| name == "Pop"), "{suggested:?}");
 
+    // A track that cannot be opened keeps its tags until a later scan can read it.
+    let allow = |mode| std::fs::set_permissions(folder.join("duet.flac"), PermissionsExt::from_mode(mode)).unwrap();
+    allow(0o000);
     client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": {}}), 204);
+    client.refresh();
+    assert_eq!(song()["Artists"], duet["Artists"]);
+    allow(0o644);
     client.refresh();
     assert_eq!(song()["Artists"], json!(["Display / Credit"]));
     assert_eq!(names(format!("/Artists?{scope}")), set(&["Blue Sky", "Guest", "Display / Credit"]));

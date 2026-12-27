@@ -1149,10 +1149,15 @@ async fn scan_holding(
     let options = crate::environment::music_options(app)
         .await
         .map_err(|_| anyhow::anyhow!("cannot read music tag options"))?;
-    let previous: Option<sqlx::types::Json<crate::environment::MusicOptions>> =
+    let old_options: Option<sqlx::types::Json<crate::environment::MusicOptions>> =
         sqlx::query_scalar("SELECT value FROM settings WHERE key='music_options'")
             .fetch_optional(&app.db)
             .await?;
+    let same_options = |path: &str| {
+        old_options
+            .as_ref()
+            .is_some_and(|old| old.for_path(path) == options.for_path(path))
+    };
     let mut rows = sqlx::query_as::<_, (String, i64, i64, bool, bool)>(
         "SELECT path,size,mtime_ns,kind='Audio',CASE
             WHEN kind='Audio' THEN EXISTS(SELECT 1 FROM settings WHERE key='replay_gain')
@@ -1162,11 +1167,7 @@ async fn scan_holding(
     .bind(upgrade_video)
     .fetch(&app.db);
     while let Some((path, size, mtime, audio, complete)) = rows.try_next().await? {
-        let complete = complete
-            && (!audio
-                || previous
-                    .as_ref()
-                    .is_some_and(|old| old.for_path(&path) == options.for_path(&path)));
+        let complete = complete && (!audio || same_options(&path));
         snapshot.missing.insert(path, (size, mtime, complete));
     }
     drop(rows);
@@ -1507,10 +1508,30 @@ async fn scan_holding(
     sqlx::query("INSERT INTO additional_music_tags
         SELECT item_id,value->>0,value->>1,value->>2,value->>3 FROM scanned_music JOIN json_each(scanned_music.tags)")
         .execute(&mut *tx).await?;
-    sqlx::query("INSERT OR REPLACE INTO settings VALUES ('music_options',?)")
-        .bind(sqlx::types::Json(&options))
+    if old_options.as_ref().is_none_or(|old| old.0 != options) {
+        // Tracks out of reach keep their old tags, so have the next scan read them again.
+        let mut unread = Vec::new();
+        let mut rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT id,path FROM items WHERE kind='Audio' AND id NOT IN (SELECT item_id FROM scanned_music)",
+        )
+        .fetch(&mut *tx);
+        while let Some((id, path)) = rows.try_next().await? {
+            if !same_options(&path) {
+                unread.push(id);
+            }
+        }
+        drop(rows);
+        sqlx::query(
+            "UPDATE music_tracks SET tagged_lyrics=NULL WHERE item_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(sqlx::types::Json(unread))
         .execute(&mut *tx)
         .await?;
+        sqlx::query("INSERT OR REPLACE INTO settings VALUES ('music_options',?)")
+            .bind(sqlx::types::Json(&options))
+            .execute(&mut *tx)
+            .await?;
+    }
     sqlx::query(
         "INSERT INTO replay_gain(item_id,track_gain)
          SELECT item_id,track_gain FROM scanned_music
