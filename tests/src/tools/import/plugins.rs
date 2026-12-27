@@ -27,8 +27,9 @@ pub(super) fn provision(data: &Path, owner: &Device) {
     db.execute("INSERT INTO DisabledItems VALUES(?), (?)", [guid("Show - S01E02"), guid("Show - S01E03")]).unwrap();
     db.execute(
         "INSERT INTO Segments VALUES (?1,0,0,10000000,320000000), (?1,1,0,5000000000,5900000000),
-                                     (?1,0,1,350000000,400000000), (?1,2,0,420000000,540000000)",
-        [guid("Show - S01E01")],
+                                     (?1,0,1,350000000,400000000), (?1,2,0,420000000,540000000),
+                                     (?2,0,0,10000000,320000000)",
+        [guid("Show - S01E01"), guid("Show - S01E02")],
     )
     .unwrap();
 }
@@ -48,7 +49,7 @@ pub(super) fn check(owner: &Device, report: &str) {
     let id = &ids(owner)["Show - S01E01"];
     let segments = owner.get(&format!("/MediaSegments/{id}"));
     assert_eq!(segments.items().len(), 2);
-    for (kind, start, end) in [("Intro", 10_000_000_i64, 320_000_000_i64), ("Outro", 5_000_000_000, 5_900_000_000)] {
+    for (kind, start, end) in [("Intro", 10_000_000_i64, 330_000_000_i64), ("Outro", 5_000_000_000, 5_900_000_000)] {
         let segment = segments["Items"].sole("Type", kind);
         assert_eq!(segment["StartTicks"].int(), start);
         assert_eq!(segment["EndTicks"].int(), end);

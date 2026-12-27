@@ -150,14 +150,24 @@ impl Source {
                         if paths.iter().any(|value| value == &path) {
                             continue;
                         }
-                        ensure!(paths.len() < 256, "Too many Intro Skipper path exclusions.");
+                        if paths.len() >= 256 {
+                            self.report.warn("Intro Skipper supports only 256 path exclusions. Skipped the remaining disabled items.");
+                            break;
+                        }
                         paths.push(json!(path));
                     }
                 }
             }
+            // Only replace Jellyfin's detections. Local analysis may have superseded them.
+            if imported {
+                sqlx::query("DELETE FROM intro_skipper_segments WHERE source='Jellyfin'")
+                    .execute(&mut *tx)
+                    .await?;
+            }
             let mut segments = sqlx::query_as::<_,(String,String,i64,i64)>(
                 "SELECT ItemId,CASE Type WHEN 0 THEN 'Intro' ELSE 'Outro' END,StartTicks,EndTicks
-                 FROM Segments WHERE Type IN (0,1) AND State=0 AND StartTicks>=0 AND EndTicks>StartTicks")
+                 FROM Segments WHERE Type IN (0,1) AND State=0 AND StartTicks>=0 AND EndTicks>StartTicks
+                   AND NOT EXISTS(SELECT 1 FROM DisabledItems d WHERE d.ItemId=Segments.ItemId)")
                 .fetch(&db);
             while let Some((item, kind, start, end)) = segments.try_next().await? {
                 let Some(id) = titles.get(&simple(&item)) else {

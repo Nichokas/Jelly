@@ -562,6 +562,9 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
           ('Already valid','ImportTest','',datetime('now'),2,1)",
         )
         .unwrap();
+    database(data.join("data/introskipper/introskipper-v2.db"))
+        .execute("UPDATE Segments SET EndTicks=330000000 WHERE Type=0 AND State=0", [])
+        .unwrap();
     let stopped = database_times();
     let second = import();
     assert_eq!(stopped, database_times(), "the import wrote to stopped Jellyfin");
