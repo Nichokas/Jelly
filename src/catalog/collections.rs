@@ -137,10 +137,10 @@ pub(crate) async fn add_movie_sets(db: &mut SqliteConnection) -> sqlx::Result<()
     for insert in [
         "INSERT INTO collections(id,name)
          SELECT lower(hex(randomblob(16))),min(name) FROM movies
-         WHERE NOT EXISTS (SELECT 1 FROM collections c WHERE c.name=movies.name)
+         WHERE NOT EXISTS (SELECT 1 FROM collections c WHERE c.name=movies.name COLLATE NOCASE)
          GROUP BY name COLLATE NOCASE HAVING count(*)>1",
         "INSERT OR IGNORE INTO collection_items(collection_id,entry_id)
-         SELECT (SELECT id FROM collections c WHERE c.name=movies.name ORDER BY rowid LIMIT 1) AS collection,owner
+         SELECT (SELECT id FROM collections c WHERE c.name=movies.name COLLATE NOCASE ORDER BY rowid LIMIT 1) AS collection,owner
          FROM movies WHERE collection IS NOT NULL",
     ] {
         let mut sql = sqlx::QueryBuilder::new(
