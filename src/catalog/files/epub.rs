@@ -93,7 +93,8 @@ pub(super) async fn scan(app: &App, rows: &mut BTreeMap<String, File>) -> sqlx::
         .map_err(|error| sqlx::Error::Io(error.into()))?;
         let mut tx = app.db.begin().await?;
         for (row, book) in batch.iter_mut().zip(books) {
-            // A file that cannot be opened now is tried again by the next scan.
+            // A file that cannot be opened now is tried again by the next scan. A damaged one is kept
+            // as empty, so that scans do not read it from disk again until it changes.
             let Some(book) = book else { continue };
             sqlx::query(
                 "INSERT OR REPLACE INTO epub_metadata(tag,title,author,overview) VALUES (?,?,?,?)",
