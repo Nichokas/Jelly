@@ -1045,28 +1045,23 @@ def architecture():
 
 
 def download(args, original, folder):
-    """Put `jelly` and `jellyup` of the channel in this folder. Returns the archive's SHA-256, or None."""
+    """Put `jelly` and `jellyup` of the newest release in this folder. Returns the archive's SHA-256, or None."""
     listing = folder / 'releases.json'
     try:
-        if args.channel == 'nightly':
-            fetch(args, f'{args.github}/tags/nightly', listing, 4 * MIB)
-            release = json.loads(listing.read_text())
-        else:
-            fetch(args, f'{args.github}?per_page=30', listing, 4 * MIB)
-            found = [r for r in json.loads(listing.read_text()) if not r['draft'] and version_key(r['tag_name'])]
-            if not found:
-                sys.exit('jellyup: there is no release yet')
-            release = max(found, key=lambda r: version_key(r['tag_name']))
-            version = release['tag_name'].removeprefix('v')
-            installed = ask_version(args.root / 'opt/jelly/jelly', original).stdout.strip()
-            # A Jelly too old to know its version is older than every release.
-            if version_key(installed) and version_key(installed) >= version_key(version):
-                print(f'Jelly {installed} is installed and the newest release is {version}. Nothing to do.')
-                return None
-        # Name, address and checksum come in one answer, so they always belong together. Nightly keeps the build before.
+        fetch(args, f'{args.github}?per_page=30', listing, 4 * MIB)
+        found = [r for r in json.loads(listing.read_text()) if not r['draft'] and version_key(r['tag_name'])]
+        if not found:
+            sys.exit('jellyup: there is no release yet')
+        release = max(found, key=lambda r: version_key(r['tag_name']))
+        version = release['tag_name'].removeprefix('v')
+        installed = ask_version(args.root / 'opt/jelly/jelly', original).stdout.strip()
+        # A Jelly too old to know its version is older than every release.
+        if version_key(installed) and version_key(installed) >= version_key(version):
+            print(f'Jelly {installed} is installed and the newest release is {version}. Nothing to do.')
+            return None
+        # Name, address and checksum come in one answer, so they always belong together.
         ending = f'-linux-{architecture()}.tar.gz'
-        asset = max((a for a in release['assets'] if a['name'].endswith(ending) and a['state'] == 'uploaded'),
-                    key=lambda a: a['created_at'])
+        [asset] = [a for a in release['assets'] if a['name'].endswith(ending) and a['state'] == 'uploaded']
         name, digest = asset['name'], asset['digest'].removeprefix('sha256:')
         rejected = args.root / 'opt/jelly/rejected'
         if rejected.exists() and rejected.read_text().strip() == digest:
@@ -1095,15 +1090,15 @@ def unpack(archive, folder):
 
 # In this file, because the installed copy has no scripts/systemd beside it.
 
-UPDATE_SERVICE = '''# Written by jellyup auto, which also names the channel. Change it with jellyup auto.
+UPDATE_SERVICE = '''# Written by jellyup auto. Stop it with: /opt/jelly/jellyup auto off
 [Unit]
-Description=Update Jelly from {channel}
+Description=Update Jelly from its releases
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/jelly/jellyup update --from {channel} --unless-in-use
+ExecStart=/opt/jelly/jellyup update --from releases --unless-in-use
 # Copying the database and going back to the old version can take long on a slow disk.
 TimeoutStartSec=infinity
 TimeoutStopSec=15min
@@ -1136,7 +1131,7 @@ def auto(args):
 
 
 def schedule(root, channel):
-    """Turn the nightly update on for a channel, or off. Safe to repeat."""
+    """Turn the nightly update on or off. Safe to repeat."""
     units = root / 'etc/systemd/system'
     service, timer = units / 'jelly-update.service', units / 'jelly-update.timer'
     if channel == 'off':
@@ -1149,12 +1144,12 @@ def schedule(root, channel):
         step('systemctl', 'daemon-reload')
         print('Jelly no longer updates itself.')
         return 0
-    for unit, text in ((service, UPDATE_SERVICE.format(channel=channel)), (timer, UPDATE_TIMER)):
+    for unit, text in ((service, UPDATE_SERVICE), (timer, UPDATE_TIMER)):
         unit.write_text(text)
         unit.chmod(0o644)
     step('systemctl', 'daemon-reload')
     step('systemctl', 'enable', '--now', timer.name)
-    print(f'Jelly asks GitHub for updates from {channel} every night and installs them unless someone is using Jelly.\n'
+    print('Jelly asks GitHub for a new release every night and installs it unless someone is using Jelly.\n'
           'Stop that with: sudo /opt/jelly/jellyup auto off')
     return 0
 
@@ -2069,13 +2064,13 @@ def main():
     update_command = commands.add_parser('update', help='replace an installed Jelly with the one from this source tree, '
                                          'or from GitHub')
     update_source = update_command.add_mutually_exclusive_group()
-    update_source.add_argument('--from', dest='channel', choices=('releases', 'nightly'),
-                               help='download the newest release, or the newest commit that passed every check')
+    update_source.add_argument('--from', dest='channel', choices=('releases',),
+                               help='download the newest release')
     update_command.add_argument('--unless-in-use', action='store_true',
                                 help='do nothing if an app used Jelly in the last five minutes')
     update_command.add_argument('--github', default=RELEASES, help=argparse.SUPPRESS)
     auto_command = commands.add_parser('auto', help='update an installed Jelly every night, or stop doing it')
-    auto_command.add_argument('channel', choices=('releases', 'nightly', 'off'))
+    auto_command.add_argument('channel', choices=('releases', 'off'))
     for command in (install_command, update_source):
         command.add_argument('--jelly', type=Path, help='path to the Jelly executable',
                              default=Path(__file__).resolve().parent.parent / 'target/release/jelly')

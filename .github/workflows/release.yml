@@ -60,7 +60,4 @@ jobs:
 
           Back up the database before you update. An older Jelly may not read it afterwards.
           EOF
-          # Without a start, the notes could begin at the nightly release, which is this same code.
-          previous=$(gh release list --json tagName --jq 'map(select(.tagName | startswith("v")))[0].tagName // empty')
-          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --generate-notes --notes-file notes.md \
-            ${previous:+--notes-start-tag "$previous"} release/*
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --generate-notes --notes-file notes.md release/*
