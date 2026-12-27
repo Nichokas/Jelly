@@ -36,6 +36,7 @@ pub fn run(directory: &Path) {
     wait_until(secs(40), "the scan notification", || !updates().is_empty());
     let [update] = &updates()[..] else { panic!("one notification, not {:?}", updates()) };
     let update = &update["Data"];
+    assert_eq!(update["IsEmpty"], false);
     assert_eq!(update["ItemsRemoved"], [initial("Audio")]);
     assert!(update["FoldersAddedTo"].truthy() && update["FoldersRemovedFrom"].truthy(), "{update}");
     assert!(!update["ItemsAdded"].arr().contains(&initial("Movie")));
