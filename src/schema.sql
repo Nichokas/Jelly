@@ -289,6 +289,12 @@ DELETE FROM settings WHERE key GLOB 'dashboard:pending:*';
 
 -- Books and photos exist only in explicitly configured libraries. Keeping them
 -- separate from AV items prevents the playback pipeline from probing them.
+CREATE TABLE IF NOT EXISTS epub_metadata(
+    tag TEXT PRIMARY KEY,
+    title TEXT,
+    author TEXT,
+    overview TEXT
+);
 CREATE TABLE IF NOT EXISTS library_files(
     id TEXT PRIMARY KEY,
     library TEXT NOT NULL REFERENCES virtual_folders(id) ON DELETE CASCADE,
