@@ -10,13 +10,15 @@ struct Book {
     overview: Option<String>,
 }
 
-fn read(app: &App, path: &str) -> Option<Book> {
-    let (file, _) = crate::stream::open_media_file(&app.media_dir, path).ok()?;
+fn read(file: std::fs::File) -> Option<Book> {
     let mut archive = ZipIterable::try_new(BufReader::new(file), Default::default()).ok()?;
     let mut xml = |name: &str| {
         let files = archive.files().ok()?;
-        let entry =
-            files.find_map(|entry| entry.ok().filter(|e| e.name_raw() == name.as_bytes()))?;
+        // A damaged archive can claim far more files than any book holds.
+        let entry = files
+            .by_ref()
+            .take(usize::from(u16::MAX))
+            .find_map(|entry| entry.ok().filter(|e| e.name_raw() == name.as_bytes()))?;
         let file = entry
             .with_reader(files.reader_mut(), Default::default())
             .ok()?;
@@ -81,13 +83,18 @@ pub(super) async fn scan(app: &App, rows: &mut BTreeMap<String, File>) -> sqlx::
         let books = tokio::task::spawn_blocking(move || {
             paths
                 .iter()
-                .map(|path| read(&scanner, path).unwrap_or_default())
+                .map(|path| {
+                    let opened = crate::stream::open_media_file(&scanner.media_dir, path);
+                    opened.ok().map(|(file, _)| read(file).unwrap_or_default())
+                })
                 .collect::<Vec<_>>()
         })
         .await
         .map_err(|error| sqlx::Error::Io(error.into()))?;
         let mut tx = app.db.begin().await?;
         for (row, book) in batch.iter_mut().zip(books) {
+            // A file that cannot be opened now is tried again by the next scan.
+            let Some(book) = book else { continue };
             sqlx::query(
                 "INSERT OR REPLACE INTO epub_metadata(tag,title,author,overview) VALUES (?,?,?,?)",
             )

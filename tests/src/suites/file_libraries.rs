@@ -1,5 +1,7 @@
 //! Browses books and photo albums in explicitly configured libraries.
 
+use std::fs::{Permissions, set_permissions};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::harness::media::{epub, picture};
@@ -19,11 +21,17 @@ pub fn run(directory: &Path) {
     let server = launch.start();
     let client = server.login("viewer", &password);
     let get = |path: &str| client.get(path);
+    let allow = |mode| set_permissions(&book, Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
     for (name, kind) in [("Books", "books"), ("Photos", "homevideos")] {
         let path = media.join(name);
         let query = query([("name", name), ("collectionType", kind), ("paths", path.to_str().unwrap())]);
         client.post(format!("/Library/VirtualFolders?{query}"), json!({"LibraryOptions": {}}), 204);
     }
+    client.refresh();
+    assert_eq!(get("/Items?recursive=true&includeItemTypes=Book")["Items"].only()["Name"], "Reading");
+    // The next scan reads a book that could not be opened before.
+    allow(0o644);
     client.refresh();
     let views = get("/UserViews")["Items"].clone();
     let view = |name: &str| views.find("Name", name)["Id"].str();
