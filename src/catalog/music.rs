@@ -647,7 +647,7 @@ pub(super) async fn attach<'a>(
         .push_bind(performers_only)
         .push(" OR member.id IN (SELECT id FROM music_tags WHERE item_id=m.item_id AND role='Artist'),m.album_id,NULL)) albums,sum(i.duration_ticks) ticks,
         json_group_array(json((SELECT json_group_array(json_array(role,id,name) ORDER BY position)
-            FROM music_tags WHERE item_id=m.item_id AND (role='Genre' OR member.id IN (m.item_id,m.album_id))))
+            FROM music_tags WHERE item_id=m.item_id AND (role='Genre' OR member.kind IN ('Audio','MusicAlbum'))))
             ORDER BY m.disc,m.track,m.rowid) credits,
         coalesce(max(m.provider_ids),'{}') track_ids,
         json_object('MusicBrainzArtist',coalesce(
@@ -666,7 +666,7 @@ pub(super) async fn attach<'a>(
     if groups {
         sql.push("members member");
     } else {
-        sql.push("(SELECT DISTINCT value id,value item_id FROM json_each(")
+        sql.push("(SELECT DISTINCT value id,value item_id,'Audio' kind FROM json_each(")
             .push_bind(ids.clone())
             .push(")) member");
     }

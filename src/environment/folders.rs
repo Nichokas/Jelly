@@ -304,7 +304,7 @@ impl MusicOptions {
     pub fn for_path(&self, path: &str) -> &TagOptions {
         self.folders
             .iter()
-            .find(|(root, _)| path.starts_with(root))
+            .find(|(root, _)| Path::new(path).starts_with(root))
             .map_or(&self.builtin, |(_, options)| options)
     }
 }
@@ -316,7 +316,7 @@ pub(crate) async fn music_options(app: &App) -> ApiResult<MusicOptions> {
         if matches!(folder.kind.as_str(), "music" | "unknown") && Options::enabled(&folder.options)
         {
             for path in folder.paths.iter() {
-                folders.push((format!("{path}/"), TagOptions::new(&folder.options)));
+                folders.push((path.clone(), TagOptions::new(&folder.options)));
             }
         }
     }
