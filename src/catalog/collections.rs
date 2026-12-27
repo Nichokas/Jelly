@@ -120,17 +120,17 @@ async fn insert(
 /// Like Jellyfin, a set needs two movies to become a collection, but one is enough to join an
 /// existing collection of that name. Manual collections can share a name, so the first one is used.
 pub(crate) async fn add_movie_sets(db: &mut SqliteConnection) -> sqlx::Result<()> {
-    let (all, paths): (bool, String) = sqlx::query_as(
-        "SELECT (SELECT value->>'AutomaticallyAddToCollection' FROM settings
-                 WHERE key='library_options:' || ?) IS 1, json_group_array(p.value)
-         FROM virtual_folders f JOIN json_each(f.paths) p
-         WHERE f.kind IN ('movies','unknown') AND f.options->>'Enabled'=1
-           AND f.options->>'AutomaticallyAddToCollection'=1",
-    )
+    const ON: &str = "->>'AutomaticallyAddToCollection' IS 1";
+    let (builtin, any): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT o.enabled,o.enabled OR EXISTS(SELECT 1 FROM virtual_folders
+             WHERE kind IN ('movies','unknown') AND options->>'Enabled'=1 AND options{ON})
+         FROM (SELECT EXISTS(SELECT 1 FROM settings
+             WHERE key='library_options:' || ? AND value{ON}) AS enabled) o"
+    )))
     .bind(crate::library::MOVIES)
     .fetch_one(&mut *db)
     .await?;
-    if !all && paths == "[]" {
+    if !any {
         return Ok(());
     }
 
@@ -143,24 +143,25 @@ pub(crate) async fn add_movie_sets(db: &mut SqliteConnection) -> sqlx::Result<()
          SELECT (SELECT id FROM collections c WHERE c.name=movies.name COLLATE NOCASE ORDER BY rowid LIMIT 1) AS collection,owner
          FROM movies WHERE collection IS NOT NULL",
     ] {
-        let mut sql = sqlx::QueryBuilder::new(
-            "WITH movies AS (
+        // The library with the closest folder decides, and the built-in one for all other movies.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "WITH roots AS MATERIALIZED (
+             SELECT p.value || '/' AS path,f.options{ON} AS enabled
+             FROM virtual_folders f JOIN json_each(f.paths) p
+             WHERE f.kind IN ('movies','unknown') AND f.options->>'Enabled'=1
+             ), movies AS (
              SELECT m.owner,m.details->>'SetName' AS name
-             FROM metadata m JOIN entries e ON e.id=m.owner
+             FROM metadata m JOIN entries e ON e.id=m.owner JOIN items i ON i.id=m.owner
              WHERE e.kind='Movie' AND m.details->>'SetName' IS NOT NULL
                AND e.id NOT IN (SELECT child FROM extras)
-               AND e.id NOT IN (SELECT alternate FROM video_versions)",
-        );
-        if !all {
-            sql.push(" AND EXISTS (SELECT 1 FROM items i JOIN json_each(")
-                .push_bind(&paths)
-                .push(") p WHERE i.id=m.owner AND instr(i.path,p.value || '/')=1)");
-        }
-        sql.push(") ")
-            .push(insert)
-            .build()
-            .execute(&mut *db)
-            .await?;
+               AND e.id NOT IN (SELECT alternate FROM video_versions)
+               AND coalesce((SELECT enabled FROM roots WHERE instr(i.path,roots.path)=1
+                   ORDER BY length(roots.path) DESC LIMIT 1),?)
+             ) {insert}"
+        )))
+        .bind(builtin)
+        .execute(&mut *db)
+        .await?;
     }
     Ok(())
 }

@@ -275,6 +275,11 @@ fn movie_sets(directory: &Path) {
         let file = link(&movie, folder.join(format!("{title}.mp4")));
         write(file.with_extension("nfo"), format!("<movie><title>{title}</title><set>{set}</set></movie>"));
     }
+    let quiet = media.join("Quiet");
+    for file in [media.join("Other.mp4"), quiet.join("Hush.mp4"), quiet.join("Whisper.mp4")] {
+        let set = if file.starts_with(&quiet) { "Quiet" } else { "Outside" };
+        write(link(&movie, file).with_extension("nfo"), format!("<movie><set>{set}</set></movie>"));
+    }
     write(movie.with_extension("nfo"), "<movie><set>Outside</set></movie>");
     let password = secret();
     let server = Launch::new(directory, &password).admin().start();
@@ -297,6 +302,19 @@ fn movie_sets(directory: &Path) {
     check_members();
     admin.refresh();
     assert_eq!(admin.get(CATALOG)["Items"].col("Id"), sets["Items"].col("Id"));
+    check_members();
+
+    // The built-in library covers the movies outside other libraries, which keep their own option.
+    let paths = query([("paths", quiet.to_str().unwrap())]);
+    let add = format!("/Library/VirtualFolders?name=Quiet&collectionType=movies&{paths}");
+    admin.post(add, json!({"LibraryOptions": {"AutomaticallyAddToCollection": false}}), 204);
+    let movies = admin.get("/Library/VirtualFolders").sole("Name", "Movies")["ItemId"].clone();
+    let options = json!({"Id": movies, "LibraryOptions": {"AutomaticallyAddToCollection": true}});
+    admin.post("/Library/VirtualFolders/LibraryOptions", options, 204);
+    admin.refresh();
+    let mut names = admin.get(CATALOG)["Items"].col("Name");
+    names.sort_by_key(|name| name.str().to_owned());
+    assert_eq!(names, ["Alien Saga", "Crime", "Outside"]);
     check_members();
 }
 
