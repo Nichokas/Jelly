@@ -1,7 +1,7 @@
 //! `/Items/RemoteSearch`: every enabled provider's results for one item type, merged as
 //! Jellyfin 12.4 merges them, and `/Items/RemoteSearch/Apply`.
 use super::{Target, itunes, music, omdb, people};
-use crate::{ApiError, ApiResult, App, tmdb};
+use crate::{ApiError, ApiResult, App, editor, metadata, tmdb};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -170,6 +170,39 @@ pub(super) struct Apply {
     replace: Option<bool>,
 }
 
+/// Without a provider lookup, apply only the result's catalog fields. Entity names
+/// still come from the tags and credits that define them.
+async fn apply_details(app: &App, target: &Target, mut result: Value) -> ApiResult<()> {
+    let fields = result.as_object_mut().ok_or(INVALID)?;
+    fields.retain(|key, value| {
+        !value.is_null()
+            && value.as_str() != Some("")
+            && match key.as_str() {
+                "Name" => matches!(target, Target::Entry(_)),
+                "Overview" | "ProductionYear" | "PremiereDate" => true,
+                "ProviderIds" => !value.as_object().is_some_and(Map::is_empty),
+                _ => false,
+            }
+    });
+    let mut details = json!({});
+    editor::edit(&mut details, result)?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    match target {
+        Target::Entity(entity) => super::merge_entity(&mut tx, &entity.id, &details, &[]).await?,
+        Target::Entry(item) => {
+            let item = editor::Record::load(&mut tx, &item.id).await?;
+            let current = item.data()?;
+            if current["LockData"] != true {
+                metadata::keep_locked(&current, &mut details);
+                metadata::underlay(&mut details, current);
+                metadata::store(&mut tx, &item.id, "manual", &item.fallback, details).await?;
+            }
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Applies a search result. Its provider's data comes first, and the others fill the gaps.
 pub(super) async fn apply(
     State(app): State<App>,
@@ -180,6 +213,14 @@ pub(super) async fn apply(
     let replace = options.replace.unwrap_or(true);
     // Not inside the `match`, which would keep the connection until the providers have answered.
     let target = Target::load(&mut *app.db.acquire().await?, &id).await?;
+    let ids = &selection["ProviderIds"];
+    let no_ids = ids.is_null() || ids.as_object().is_some_and(Map::is_empty);
+    if matches!(target.kind(), "Studio" | "Genre" | "MusicGenre")
+        || no_ids && matches!(target, Target::Entry(_))
+    {
+        apply_details(&app, &target, selection).await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let item = match target {
         Target::Entity(entity) if entity.kind == "Person" => {
             people::apply(&app, &entity, &selection, replace).await?;
@@ -191,7 +232,6 @@ pub(super) async fn apply(
         }
         Target::Entry(item) => item,
     };
-    let ids = &selection["ProviderIds"];
     let imdb = ids["Imdb"].as_str().filter(|id| !id.is_empty());
     let mut tmdb_id = ids["Tmdb"]
         .as_str()
