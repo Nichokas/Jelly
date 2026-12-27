@@ -1052,12 +1052,18 @@ async fn probe(app: &App, file: MediaFile) -> Result<Probed> {
             "-show_entries",
             "format_tags:stream_tags=replaygain_track_gain,REPLAYGAIN_TRACK_GAIN",
         ]);
+    } else {
+        // Naming tags here also hides all others, which music needs.
+        command.args([
+            "-show_entries",
+            "format_tags=title,season,season_number,episode,episode_number,episode_id,episode_sort",
+        ]);
     }
     command
         .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist",
             DEMUXERS,
             "-threads", "1", "-max_streams", "128", "-show_entries",
-            "format=duration,format_name:format_tags=title,season,season_number,episode,episode_number,episode_id,episode_sort:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data:chapter=start_time:chapter_tags=title",
+            "format=duration,format_name:stream=index,codec_type,codec_name,codec_tag_string,extradata_size,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries,field_order,profile,level,refs,is_avc,sample_aspect_ratio,display_aspect_ratio,time_base,nal_length_size,bit_rate,bits_per_sample,bits_per_raw_sample,avg_frame_rate,r_frame_rate,channels,channel_layout,sample_rate:stream_tags=language,title,name,handler_name,filename,mimetype,comment,BPS,BPS-eng,DURATION,DURATION-eng,NUMBER_OF_BYTES,NUMBER_OF_BYTES-eng:stream_disposition=default,forced,hearing_impaired,attached_pic,original:stream_side_data:chapter=start_time:chapter_tags=title",
             "-of", "json", "-i"])
         .arg(path);
     let result = match timeout(Duration::from_secs(15), probe_output(command)).await {
