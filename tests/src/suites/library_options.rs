@@ -3,6 +3,7 @@
 use crate::harness::media::{ffmpeg, link};
 use crate::harness::*;
 use crate::json;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 pub fn run(directory: &Path) {
@@ -104,4 +105,13 @@ pub fn run(directory: &Path) {
         client.refresh();
         assert_eq!(series().col("Name"), ["North", "South [tmdbid=1]", "South [tmdbid=2]"]);
     }
+
+    // Nor does it split while the folder that names it is out of reach.
+    let allow = |mode| {
+        std::fs::set_permissions(media.join("Shows/North"), PermissionsExt::from_mode(mode)).unwrap();
+        client.refresh();
+        series().sole("Name", "North")["Id"].clone()
+    };
+    assert_eq!(allow(0o000), north);
+    assert_eq!(allow(0o755), north);
 }

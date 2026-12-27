@@ -107,6 +107,13 @@ fn nfo_revision(app: &App, path: &str) -> Option<String> {
     (read == size).then(|| format!("{:x}", hash.finalize()))
 }
 
+/// The folder of the show that a video belongs to.
+fn show_of<'a>(libraries: &Libraries, video: &'a std::path::Path) -> Option<&'a std::path::Path> {
+    let episode = libraries.video(video).0 && !crate::extras::is_candidate(video, false, false);
+    let dir = video.parent().filter(|_| episode)?;
+    Some(crate::library::place(dir).show)
+}
+
 fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
     let root = app.root.as_path();
     let metadata = root.symlink_metadata()?;
@@ -157,9 +164,14 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
                 // Keep what an earlier scan found there. The files may only be out of reach.
                 if let Some(blocked) = error.path().and_then(|p| p.strip_prefix(root).ok()) {
                     eprintln!("Skipping an unreadable directory: {}", blocked.display());
-                    snapshot
-                        .missing
-                        .retain(|path, _| !std::path::Path::new(path).starts_with(blocked));
+                    snapshot.missing.retain(|path, _| {
+                        let path = std::path::Path::new(path);
+                        let kept = path.starts_with(blocked);
+                        if kept && let Some(show) = show_of(&snapshot.libraries, path) {
+                            shows.insert(show.to_owned());
+                        }
+                        !kept
+                    });
                 }
                 continue;
             }
@@ -262,17 +274,16 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         snapshot.extras.add(relative, kind == "Audio");
         let subtitles = if kind == "Movie" {
             // Unchanged files count too, or a show would split again on the next scan.
-            let (episode, options) = snapshot.libraries.video(relative);
-            if episode
-                && !crate::extras::is_candidate(relative, false, false)
-                && let Some(dir) = relative.parent()
+            if let Some(show) = show_of(&snapshot.libraries, relative)
+                && !shows.contains(show)
             {
-                let show = crate::library::place(dir).show;
-                if !shows.contains(show) {
-                    shows.insert(show.to_owned());
-                }
+                shows.insert(show.to_owned());
             }
-            options.allow_embedded_subtitles
+            snapshot
+                .libraries
+                .video(relative)
+                .1
+                .allow_embedded_subtitles
         } else {
             Subtitles::All
         };
@@ -941,6 +952,9 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
             };
         crate::subtitles::embedded::describe(deliverable.then_some(file.id.as_str()), track);
     }
+    if streams.is_empty() {
+        return None;
+    }
     streams.retain(|track| {
         track["Type"] != "Subtitle"
             || match file.subtitles {
@@ -950,9 +964,6 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
                 Subtitles::None => false,
             }
     });
-    if streams.is_empty() {
-        return None;
-    }
     let duration_ticks = data["format"]["duration"]
         .as_str()
         .and_then(|value| value.parse::<f64>().ok())
