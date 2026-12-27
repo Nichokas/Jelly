@@ -222,7 +222,7 @@ pub(super) async fn apply(
     let ids = &selection["ProviderIds"];
     let no_ids = ids.is_null() || ids.as_object().is_some_and(Map::is_empty);
     if matches!(target.kind(), "Studio" | "Genre" | "MusicGenre")
-        || no_ids && matches!(target, Target::Entry(_))
+        || no_ids && target.kind() != "Person"
     {
         apply_details(&app, &target, selection).await?;
         return Ok(StatusCode::NO_CONTENT);
