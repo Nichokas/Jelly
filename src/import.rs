@@ -984,36 +984,54 @@ impl Source {
                 return Ok(());
             };
             cursor.clone_from(&last.0);
+            let mut page = Vec::with_capacity(rows.len());
+            let mut artists = Vec::new();
             for (item, kind, name) in rows {
-                let track = kind.ends_with(".Audio");
-                let owner = if track {
+                let owner = if kind.ends_with(".Audio") {
                     titles.get(&simple(&item)).cloned()
                 } else if kind.ends_with(".MusicAlbum") {
                     self.album(app, titles, &item).await?
-                } else if let Some(name) = name {
-                    let id = metadata::facet_id("MusicArtist", &name);
-                    sqlx::query_scalar(
-                    "SELECT id FROM music_tags WHERE id=? AND role IN ('Artist','AlbumArtist') LIMIT 1",
-                )
-                .bind(id)
-                .fetch_optional(&app.db)
-                .await?
                 } else {
-                    None
+                    name.map(|name| {
+                        let id = metadata::facet_id("MusicArtist", &name);
+                        artists.push(id.clone());
+                        id
+                    })
                 };
+                page.push((item, kind, owner));
+            }
+            let artists: HashSet<String> = sqlx::query_scalar(
+                "SELECT DISTINCT id FROM music_tags WHERE role IN ('Artist','AlbumArtist')
+                 AND id IN (SELECT value FROM json_each(?))",
+            )
+            .bind(Json(artists))
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .collect();
+            let owners: Vec<_> = page
+                .iter()
+                .filter_map(|(_, _, owner)| owner.as_ref())
+                .collect();
+            let mut known: HashSet<(String, String)> = sqlx::query_as(
+                "SELECT DISTINCT owner,image_type FROM catalog_images WHERE downloaded<>4
+                 AND owner IN (SELECT value FROM json_each(?))",
+            )
+            .bind(Json(owners))
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .collect();
+            for (item, kind, owner) in page {
+                let owner =
+                    owner.filter(|id| !kind.ends_with(".MusicArtist") || artists.contains(id));
                 for image in self.images(&item, false).await? {
                     let Some(id) = &owner else {
                         self.report.add("skipped music images", 1);
                         continue;
                     };
-                    let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM catalog_images WHERE owner=? AND image_type=? AND downloaded<>4)",
-                )
-                .bind(id)
-                .bind(image.kind)
-                .fetch_one(&app.db)
-                .await?;
-                    if exists {
+                    let key = (id.clone(), image.kind.to_owned());
+                    if known.contains(&key) {
                         self.report.add("skipped music images", 1);
                         continue;
                     }
@@ -1022,11 +1040,12 @@ impl Source {
                         continue;
                     };
                     let mut db = app.db.acquire().await?;
-                    if track {
+                    if kind.ends_with(".Audio") {
                         picture.save(&mut db, &app.images, id).await?;
                     } else {
                         picture.save_entity(&mut db, &app.images, id).await?;
                     }
+                    known.insert(key);
                     self.report.add("music images", 1);
                 }
             }
