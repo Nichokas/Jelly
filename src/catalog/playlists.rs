@@ -823,9 +823,12 @@ async fn tracks(
             SELECT item_id FROM playlist_entries WHERE playlist_id=?2
             UNION SELECT candidate.item_id FROM playlist_entries p
             JOIN music_tracks seed ON seed.item_id=p.item_id
-            JOIN music_tracks candidate ON candidate.genre_id=seed.genre_id OR candidate.album_id=seed.album_id
-                OR candidate.artist_id=seed.artist_id OR candidate.album_artist_id=seed.album_artist_id
+            JOIN music_tracks candidate ON candidate.album_id=seed.album_id
             WHERE p.playlist_id=?2 AND seed.item_id NOT IN (SELECT child FROM extras)
+            UNION SELECT item_id FROM music_tags WHERE role!='Composer' AND id IN (
+                SELECT id FROM music_tags WHERE role!='Composer' AND item_id IN (
+                    SELECT item_id FROM playlist_entries WHERE playlist_id=?2
+                        AND item_id NOT IN (SELECT child FROM extras)))
             UNION SELECT related.owner FROM playlist_entries seed
             JOIN entries audio ON audio.id=seed.item_id AND audio.kind='Audio'
             JOIN facets f ON f.owner=audio.id AND f.kind IN ('Genre','Tag')

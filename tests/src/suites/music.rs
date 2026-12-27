@@ -487,6 +487,21 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
         }
     }
 
+    // A playlist mix and the suggested genres look at every genre of a track, not only the first.
+    let mut command = ffmpeg();
+    command.arg("-i").arg(folder.join("a.flac")).args(["-map_metadata", "-1", "-c", "copy"]);
+    for tag in ["title=Popular", "artist=Blue Sky", "album=Elsewhere", "genre=Pop"] {
+        command.args(["-metadata", tag]);
+    }
+    crate::harness::run(command.arg(folder.join("popular.flac")));
+    client.refresh();
+    let playlist = client.post("/Playlists", json!({"Name": "Duets", "Ids": [id], "MediaType": "Audio"}), 200).json();
+    let mix = client.get(format!("/Playlists/{}/InstantMix", playlist["Id"].str()));
+    assert!(mix["Items"].col("Name").iter().any(|name| name == "Popular"), "{mix}");
+    let suggested = client.get("/Items/Suggestions?type=Genre&limit=100");
+    let suggested = suggested["Items"].col("Name");
+    assert!(suggested.iter().any(|name| name == "Pop"), "{suggested:?}");
+
     client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": {}}), 204);
     client.refresh();
     assert_eq!(song()["Artists"], json!(["Display / Credit"]));
