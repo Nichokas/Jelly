@@ -206,7 +206,7 @@ In order of concern (assumed).
 - input: pull request code, titles, branch names, comments, dependency updates
 - invariants:
   - I50 A `pull_request_target` workflow never checks out or runs code from the pull request, and event text reaches shell scripts only through `env`. Enforced: `.github/workflows/pr-limit.yml`, `.github/workflows/pr-size.yml`.
-  - I51 Workflows start from read-only or empty permissions, and third-party actions are pinned to a commit. The exception is the review bot of the same owner. It runs from `Nichokas/SDAT` at `@main` with the repository secrets and `pull-requests: write`, so whoever can push there controls both. Enforced: `permissions` and `uses` in `.github/workflows/*.yml`.
+  - I51 Workflows start from read-only or empty permissions, and third-party actions are pinned to a commit. The exception is the review bot of the same owner. Its workflow in `Nichokas/SDAT` is pinned to a commit too, but checks out the bot's script from `main` and runs it with the repository secrets and `pull-requests: write`, so whoever can push there controls both. Enforced: `permissions` and `uses` in `.github/workflows/*.yml`.
   - I52 Crates come only from crates.io, without known advisories. Enforced: `deny.toml`, `.github/workflows/security.yml`.
   - I53 CI publishes an image only for a push to `main` whose checks passed. A release and the `nightly` build take their binaries from that image and compile nothing. Enforced: `.github/workflows/ci.yml` `image` and `nightly`, `.github/workflows/image.yml`, `.github/workflows/release.yml`, `.github/actions/pack/action.yml`.
 - sinks: `GITHUB_TOKEN`, repository secrets, `ghcr.io/nichokas/jelly`, GitHub releases

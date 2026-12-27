@@ -245,6 +245,20 @@ impl Index {
                 Some((child, owner, kind))
             })
             .collect();
+        // A file that the scan could not open has no entry yet.
+        let children: Vec<_> = links.iter().map(|(child, ..)| child).collect();
+        let known: std::collections::HashSet<String> = sqlx::query_scalar(
+            "SELECT id FROM entries WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(serde_json::json!(children).to_string())
+        .fetch_all(&mut *db)
+        .await?
+        .into_iter()
+        .collect();
+        let links: Vec<_> = links
+            .into_iter()
+            .filter(|(child, ..)| known.contains(child))
+            .collect();
         for batch in links.chunks(256) {
             let mut insert = QueryBuilder::new("INSERT INTO extras(child,owner,kind,position) ");
             insert.push_values(batch, |mut row, (child, owner, kind)| {

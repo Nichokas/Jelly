@@ -47,7 +47,7 @@ pub fn routes() -> Router<App> {
 /// both feed `set`, so the two forms of `/LiveTv/Programs` parse identically.
 #[derive(Default)]
 struct Params {
-    channel_ids: Vec<String>,
+    channel_ids: HashSet<String>,
     min_start: Option<Timestamp>,
     max_start: Option<Timestamp>,
     min_end: Option<Timestamp>,
@@ -64,8 +64,8 @@ struct Params {
     is_disliked: Option<bool>,
     radio: Option<bool>,
     add_current_program: Option<bool>,
-    genres: Vec<String>,
-    genre_ids: Vec<String>,
+    genres: HashSet<String>,
+    genre_ids: HashSet<String>,
     library_series_id: Option<String>,
     series_timer_id: Option<String>,
     sort_by: Vec<String>,
@@ -115,19 +115,28 @@ fn list(value: &str, separator: char) -> impl Iterator<Item = &str> {
         .split(separator)
         .map(str::trim)
         .filter(|part| !part.is_empty())
+        .take(257)
 }
 
 impl Params {
     fn set(&mut self, key: &str, value: &str) -> ApiResult<()> {
-        match key.to_ascii_lowercase().as_str() {
+        let key = key.to_ascii_lowercase();
+        if matches!(
+            key.as_str(),
+            "channelids" | "genreids" | "genres" | "sortby" | "sortorder" | "fields"
+        ) && list(value, if key == "genres" { '|' } else { ',' }).count() > 256
+        {
+            return Err(bad());
+        }
+        match key.as_str() {
             "channelids" => {
                 for id in list(value, ',') {
-                    self.channel_ids.push(uuid(id)?);
+                    self.channel_ids.insert(uuid(id)?);
                 }
             }
             "genreids" => {
                 for id in list(value, ',') {
-                    self.genre_ids.push(uuid(id)?);
+                    self.genre_ids.insert(uuid(id)?);
                 }
             }
             "genres" => self.genres.extend(list(value, '|').map(str::to_lowercase)),
@@ -171,6 +180,19 @@ impl Params {
             "startindex" => self.start_index = count(value)?,
             "limit" => self.limit = Some(count(value)?),
             _ => {}
+        }
+        if [
+            self.channel_ids.len(),
+            self.genre_ids.len(),
+            self.genres.len(),
+            self.sort_by.len(),
+            self.sort_order.len(),
+            self.fields.len(),
+        ]
+        .into_iter()
+        .any(|n| n > 256)
+        {
+            return Err(bad());
         }
         Ok(())
     }
@@ -500,6 +522,12 @@ async fn search(app: App, user: User, params: Params, recommended: bool) -> ApiR
     // the programs a series timer covers by title. An unknown series matches nothing.
     let series = match &params.library_series_id {
         Some(id) => {
+            match crate::access::check(&app.db, user.hidden(), id).await {
+                Err(ApiError(StatusCode::NOT_FOUND)) => {
+                    return Ok(result(0, params.start_index, Vec::new()));
+                }
+                other => other?,
+            }
             let name: Option<String> =
                 sqlx::query_scalar("SELECT name FROM entries WHERE id = ? AND kind = 'Series'")
                     .bind(id)
@@ -647,4 +675,12 @@ pub(crate) async fn refresh_guide(app: &App) -> ApiResult<()> {
     let guide = xmltv::load_provider(app, &provider).await;
     timers::sync(app, &guide).await?;
     tuners::refresh_lineups(app).await
+}
+
+#[test]
+fn guide_filters_are_bounded_across_values() {
+    let mut params = Params::default();
+    assert!(params.set("Genres", &"Drama|".repeat(257)).is_err());
+    assert!(params.set("SortBy", &"Name,".repeat(256)).is_ok());
+    assert!(params.set("SortBy", "StartDate").is_err());
 }

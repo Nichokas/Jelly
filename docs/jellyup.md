@@ -104,7 +104,7 @@ Jellyfin's files are opened read-only. `beside` imports once while Jellyfin keep
 
 `JFRS_MEDIA` must be the folder that holds the Jellyfin libraries, at the same path. Do not set `JFRS_PASSWORD`. You sign in with the accounts you already have.
 
-An account is disabled in Jelly, with a warning, if Jellyfin limits it to some devices, to certain hours or to an external sign-in provider. Jelly cannot enforce those rules. If an account can see only one of two libraries of the same type, it sees neither, because Jelly keeps one library per type.
+An account is disabled in Jelly, with a warning, if Jellyfin limits it to some devices, to certain hours or to an external sign-in provider. Jelly cannot enforce those rules. An account without a password gets a random one, with a warning, so an administrator has to set a new password before it can sign in. If you delete an account in Jellyfin after the first copy, the next import disables it in Jelly and ends its sessions. If an account can see only one of two libraries of the same type, it sees neither, because Jelly keeps one library per type.
 
 Collections, playlists, plugins and their data, activity logs, extra backdrops and music artwork are not copied. Nothing is copied back. What people watch in Jelly stays in its state directory after Jellyfin returns, and the next trial with the same `--state` continues from there.
 

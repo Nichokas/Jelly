@@ -1,5 +1,5 @@
 # The pages are the same for every platform, so the build machine makes them once.
-FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS web
 WORKDIR /web
 # Jellyfin Web 12.4, unmodified. The full commit pins the source that its GPL asks us to name.
 ADD https://github.com/jellyfin/jellyfin-web.git#0a580ce8df89282dfd120b6d5efb8e106da23bd5 .
@@ -7,7 +7,7 @@ ADD https://github.com/jellyfin/jellyfin-web.git#0a580ce8df89282dfd120b6d5efb8e1
 ENV USE_SYSTEM_FONTS=1 JELLYFIN_VERSION=12.4
 RUN npm ci --no-audit --no-fund && npm run build:production
 
-FROM rust:1-bookworm AS build
+FROM rust:1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY .cargo/config.toml .cargo/
@@ -22,7 +22,7 @@ RUN if [ "$TARGETARCH/$TARGETVARIANT" = amd64/v2 ]; then \
     fi; \
     cargo build --locked --release --package jelly
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 COPY LICENSE LICENSE-GPL-2.0 /usr/share/doc/jelly/

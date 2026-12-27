@@ -11,6 +11,7 @@ use crate::{
     library::{MOVIES, MUSIC, TV},
     metadata,
     providers::{self, remote::Picture},
+    stream::open_media_file,
     subtitles,
 };
 use anyhow::{Context, Result, ensure};
@@ -24,7 +25,9 @@ use sqlx::{
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::{Path, PathBuf},
+    fs::File,
+    io::Read,
+    path::{Component, Path, PathBuf},
 };
 use uuid::Uuid;
 
@@ -194,8 +197,12 @@ const HOME_SECTIONS: [&str; 10] = [
     "resumebook",
 ];
 
+/// The most bytes read from one picture or subtitle. Real ones are far smaller.
+const MAX_BYTES: u64 = 32 * 1024 * 1024;
+
 impl Source {
     pub async fn open(data: PathBuf, config: PathBuf) -> Result<Self> {
+        let (data, config) = (std::path::absolute(data)?, std::path::absolute(config)?);
         let file = data.join("data/jellyfin.db");
         ensure!(
             file.is_file(),
@@ -361,7 +368,21 @@ impl Source {
             }
             self.accounts.insert(source, imported.id);
         }
-        seen.extend(copied.into_iter().flat_map(|Json(copied)| copied));
+        // An account found by its name keeps the id it has in Jelly.
+        seen.extend(self.accounts.values().cloned());
+        if let Some(Json(copied)) = copied {
+            // Each one leaves the list here, so an administrator can enable it again.
+            for id in copied.difference(&seen) {
+                sqlx::query("UPDATE users SET is_disabled=1 WHERE id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM sessions WHERE user_id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
         sqlx::query("INSERT OR REPLACE INTO settings VALUES ('jellyfin_accounts',?)")
             .bind(Json(&seen))
             .execute(&mut *tx)
@@ -632,9 +653,9 @@ impl Source {
         let Some(path) = path.map(|path| self.expand(&path)) else {
             return Ok(());
         };
-        let saved = match std::fs::read(&path) {
-            Ok(bytes) => artwork::import_portrait(tx, images, to, bytes).await?,
-            Err(_) => false,
+        let saved = match File::open(&path).ok().and_then(bounded) {
+            Some(bytes) => artwork::import_portrait(tx, images, to, bytes).await?,
+            None => false,
         };
         if saved {
             self.report.add("profile pictures", 1);
@@ -652,6 +673,23 @@ impl Source {
             }
         }
         PathBuf::from(path)
+    }
+
+    /// Reads a file that Jellyfin's database names. Jellyfin copies picture paths from NFO files
+    /// unchecked, so whoever made a media file can name any file of the host.
+    fn read(&self, app: &App, path: &Path) -> Option<Vec<u8>> {
+        if let Ok(relative) = path.strip_prefix(&*app.root) {
+            return bounded(open_media_file(&app.media_dir, relative.to_str()?).ok()?.0);
+        }
+        // Jellyfin may know its folder by another name than the one this command was given.
+        let own = [&self.data, &self.config].into_iter().any(|folder| {
+            [Some(folder.clone()), folder.canonicalize().ok()]
+                .into_iter()
+                .flatten()
+                .filter_map(|folder| path.strip_prefix(folder).ok())
+                .any(|rest| !rest.components().any(|part| part == Component::ParentDir))
+        });
+        bounded(own.then(|| File::open(path).ok()).flatten()?)
     }
 
     fn xml(&self, name: &str) -> Option<String> {
@@ -934,7 +972,7 @@ impl Source {
             if image.path.starts_with(&*app.root) || known.iter().any(|kind| kind == image.kind) {
                 continue;
             }
-            match image.read(app).await? {
+            match image.read(self, app).await? {
                 Some(picture) => {
                     picture
                         .save(&mut *app.db.acquire().await?, &app.images, id)
@@ -1049,8 +1087,11 @@ impl Source {
                     continue;
                 }
             };
-            let saved = match std::fs::read_to_string(&path) {
-                Ok(text) => {
+            let text = self
+                .read(app, &path)
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            let saved = match text {
+                Some(text) => {
                     subtitles::import(
                         app,
                         owner,
@@ -1061,7 +1102,7 @@ impl Source {
                     )
                     .await?
                 }
-                Err(_) => None,
+                None => None,
             };
             match saved {
                 Some(true) => self.report.add("downloaded subtitles", 1),
@@ -1295,11 +1336,14 @@ impl Source {
             }
             let images = self.images(&item).await?;
             for image in images {
-                if let Some(picture) = image.read(app).await? {
-                    picture
-                        .save_entity(&mut *app.db.acquire().await?, &app.images, &id)
-                        .await?;
-                    self.report.add("people and studio images", 1);
+                match image.read(self, app).await? {
+                    Some(picture) => {
+                        picture
+                            .save_entity(&mut *app.db.acquire().await?, &app.images, &id)
+                            .await?;
+                        self.report.add("people and studio images", 1);
+                    }
+                    None => self.report.add("skipped images", 1),
                 }
             }
             providers::merge_entity(&mut *app.db.acquire().await?, &id, &update, &[]).await?;
@@ -1317,9 +1361,9 @@ struct Image {
 
 impl Image {
     /// `None` when Jelly cannot use the file.
-    async fn read(self, app: &App) -> Result<Option<Picture>> {
-        let Some(picture) = std::fs::read(&self.path)
-            .ok()
+    async fn read(self, source: &Source, app: &App) -> Result<Option<Picture>> {
+        let Some(picture) = source
+            .read(app, &self.path)
             .and_then(|bytes| Picture::new(self.kind, bytes).ok())
         else {
             return Ok(None);
@@ -1330,6 +1374,15 @@ impl Image {
         }
         Ok(Some(picture))
     }
+}
+
+fn bounded(file: File) -> Option<Vec<u8>> {
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_BYTES).then_some(bytes)
 }
 
 fn series_id(path: &Path) -> Uuid {
@@ -1497,6 +1550,25 @@ mod tests {
         let import = async || -> Result<Vec<String>> {
             let mut source = Source::open(folder.clone(), folder.clone()).await?;
             source.accounts(&jelly, &images).await?;
+            if source.last.is_none() {
+                assert!(
+                    source
+                        .report
+                        .warnings
+                        .iter()
+                        .any(|warning| warning.contains("owner needs a new password"))
+                );
+                let hash: String =
+                    sqlx::query_scalar("SELECT password_hash FROM users WHERE name='owner'")
+                        .fetch_one(&jelly)
+                        .await?;
+                use argon2::{Argon2, PasswordHash, PasswordVerifier};
+                assert!(
+                    Argon2::default()
+                        .verify_password(b"", &PasswordHash::new(&hash).unwrap())
+                        .is_err()
+                );
+            }
             Ok(sqlx::query_scalar("SELECT name FROM users ORDER BY name")
                 .fetch_all(&jelly)
                 .await?)
@@ -1519,6 +1591,51 @@ mod tests {
             .fetch_one(&jelly)
             .await?;
         assert_eq!(sessions, 0);
+        sqlx::query("INSERT INTO sessions(token_hash,id,user_id,expires_at) SELECT randomblob(32),'test',id,unixepoch()+3600 FROM users WHERE name='new'").execute(&jelly).await?;
+        sqlx::query("DELETE FROM Users WHERE Id='C3'")
+            .execute(&jellyfin)
+            .await?;
+        assert_eq!(import().await?, ["new", "owner"]);
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT is_disabled FROM users WHERE name='new'")
+                .fetch_one(&jelly)
+                .await?
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions")
+                .fetch_one(&jelly)
+                .await?,
+            0
+        );
+        // Each start of a trial imports again, which must not undo an administrator's choice.
+        let disabled = async |name: &str| {
+            sqlx::query_scalar::<_, bool>("SELECT is_disabled FROM users WHERE name=?")
+                .bind(name.to_owned())
+                .fetch_one(&jelly)
+                .await
+        };
+        sqlx::query("UPDATE users SET is_disabled=0 WHERE name='new'")
+            .execute(&jelly)
+            .await?;
+        import().await?;
+        assert!(!disabled("new").await?);
+        // Made again in Jellyfin under another id, the account is matched by its name.
+        sqlx::raw_sql(
+            "INSERT INTO Users(Id,Username) VALUES ('D4','new');
+             INSERT INTO Permissions VALUES ('D4',14,1);",
+        )
+        .execute(&jellyfin)
+        .await?;
+        sqlx::query("DELETE FROM settings WHERE key='jellyfin_accounts'")
+            .execute(&jelly)
+            .await?;
+        import().await?;
+        assert!(!disabled("new").await?);
+        sqlx::query("DELETE FROM Users WHERE Id='D4'")
+            .execute(&jellyfin)
+            .await?;
+        import().await?;
+        assert!(disabled("new").await?);
         // A database from before the list was kept.
         sqlx::raw_sql("DELETE FROM settings WHERE key='jellyfin_accounts'")
             .execute(&jelly)

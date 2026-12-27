@@ -451,6 +451,7 @@ async fn negotiate(
         (wish.audio, wish.subtitle) = (None, None);
     }
     let mut source = plan::Source {
+        counts: Default::default(),
         music,
         container: item.container_names().to_owned(),
         bitrate: json["Bitrate"].as_i64(),

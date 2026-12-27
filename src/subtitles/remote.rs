@@ -307,10 +307,21 @@ async fn document(app: &App, source: Source, id: &str) -> ApiResult<Document> {
 async fn preview(
     _: Requires<SubtitleManagement>,
     State(app): State<App>,
+    Extension(user): Extension<crate::auth::User>,
     Extension(source): Extension<Source>,
     Path(id): Path<String>,
 ) -> ApiResult<([(header::HeaderName, &'static str); 1], String)> {
     let doc = document(&app, source, &id).await?;
+    // Only the gateway ties a subtitle to an item, which this account may not see.
+    if let Some(item) = &doc.item_id {
+        let item = item.replace('-', "").to_ascii_lowercase();
+        crate::access::check(&app.db, user.hidden(), &item).await?;
+        sqlx::query_scalar::<_, String>("SELECT id FROM items WHERE id=?")
+            .bind(item)
+            .fetch_optional(&app.db)
+            .await?
+            .ok_or(MISSING)?;
+    }
     let mime = if doc.info.format == "vtt" {
         "text/vtt; charset=utf-8"
     } else {

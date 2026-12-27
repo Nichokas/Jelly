@@ -55,6 +55,22 @@ pub fn run(directory: &Path) {
     assert!(owner.get(format!("{detail}/Similar")).items().is_empty());
     owner.call("GET", format!("/Items/{missing}/Collections"), 404);
 
+    // Adding to the end and adding at a position stop at the same size.
+    let full = owner.post("/Playlists", json!({"Name": "Full", "Ids": vec![track; 4096]}), 200).json();
+    let full = format!("/Playlists/{}", full["Id"].str());
+    let add = |count: usize, place: &str, status| {
+        let ids = vec![track; count].join(",");
+        owner.call("POST", format!("{full}/Items?ids={ids}{place}"), status);
+    };
+    // 4,096 and four times 1,476 make 10,000.
+    for _ in 0..4 {
+        add(1476, "", 204);
+    }
+    add(1, "", 400);
+    add(1, "&position=0", 400);
+    assert_eq!(owner.get(format!("{full}/Items?limit=1"))["TotalRecordCount"], 10_000);
+    owner.call("DELETE", full.replace("/Playlists/", "/Items/"), 204);
+
     let favorite = format!("/UserFavoriteItems/{playlist}");
     let user_data = format!("/UserItems/{playlist}/UserData");
     let mark = |client: &Client, method: &str| client.call(method, &favorite, 200).json()["IsFavorite"].bool();

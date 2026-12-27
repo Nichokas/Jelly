@@ -1,5 +1,6 @@
 //! What a scan has to change when only a sidecar, a folder or a merge of versions did.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -98,6 +99,39 @@ pub fn run(directory: &Path) {
     assert_eq!(versions("Alpha"), 3);
     client.call("DELETE", format!("/Videos/{alpha}/AlternateSources"), 204);
     assert_eq!((versions("Cuts"), versions("Alpha")), (2, 1));
+
+    // A file that cannot be opened keeps what is known about it, and does not stop the scan.
+    let allow = |path: &Path, mode| std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    let film = |name: &str| {
+        let path = media.join(format!("Movies/{name}/{name}.mp4"));
+        mkdir(path.parent().unwrap());
+        copy(&original, &path);
+        path
+    };
+    let known = film("Known");
+    client.refresh();
+    let ticks = || named("Movie", "Known").unwrap()["MediaSources"][0]["RunTimeTicks"].int();
+    let before = ticks();
+    assert!(before > 0);
+    let unread = film("Unread");
+    crate::harness::run(Command::new("touch").args(["-d", "2020-01-01"]).arg(&known));
+    allow(&known, 0o000);
+    allow(&unread, 0o000);
+    let trailer = media.join("Movies/Known/Known-trailer.mp4");
+    copy(&original, &trailer);
+    allow(&trailer, 0o000);
+    film("Readable");
+    client.refresh();
+    assert_eq!(ticks(), before);
+    assert!(named("Movie", "Readable").is_some() && named("Movie", "Unread").is_none());
+    allow(&known, 0o644);
+    allow(&unread, 0o644);
+    allow(&trailer, 0o644);
+    client.refresh();
+    assert_eq!(ticks(), before);
+    assert!(named("Movie", "Unread").is_some());
+    let known = named("Movie", "Known").unwrap();
+    assert_eq!(get(&format!("/Items/{}/LocalTrailers", known["Id"].str())).iter().count(), 1);
 
     // Do this last because the hard links share a modification time.
     let future = add("Movies/Far future/Far future.mp4");

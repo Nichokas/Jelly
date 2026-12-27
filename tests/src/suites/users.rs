@@ -1,6 +1,7 @@
 //! Account management: permissions, persistence, policy, configuration, passwords, disabled
 //! accounts, deletion, the environment account and sessions from older databases.
 
+use std::io::{Read, Write};
 use std::path::Path;
 
 use base64::Engine;
@@ -8,7 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 
 use super::devices::{phone, sign_in};
-use crate::harness::media::poster;
+use crate::harness::media::{picture as draw, poster};
 use crate::harness::*;
 use crate::json;
 
@@ -44,6 +45,24 @@ fn upload_avatar(client: &Client, picture: &[u8], user: &str) {
         .send()
         .unwrap();
     assert_eq!(reply.status, 204, "{}", reply.preview());
+}
+
+/// Starts a request and returns once the server asks for its body, so the caller is signed in.
+fn open_request(client: &Client, path: &str, kind: &str, body: &[u8]) -> Connection {
+    let mut connection = Connection::open(&client.address, secs(20)).unwrap();
+    let authorization = format!(r#"MediaBrowser Token="{}""#, client.token());
+    let length = body.len().to_string();
+    let headers = [
+        ("Authorization", authorization.as_str()),
+        ("Content-Type", kind),
+        ("Content-Length", &length),
+        ("Expect", "100-continue"),
+    ];
+    connection.send("POST", path, &headers, None).unwrap();
+    let mut interim = [0; 25];
+    connection.socket().read_exact(&mut interim).unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    connection
 }
 
 fn me(client: &Client) -> Json {
@@ -301,7 +320,34 @@ pub fn run(directory: &Path) {
     db.pragma_update(None, "foreign_keys", false).unwrap(); // No item is called "gone".
     db.execute("INSERT INTO progress(user_id, item_id, played) VALUES (?, 'gone', 1)", [&doomed_id]).unwrap();
     me(&doomed);
+    let count =
+        |table: &str| -> i64 { db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap() };
+    let files = || {
+        let entries = walkdir::WalkDir::new(directory.join("test.db.images")).into_iter().map(Result::unwrap);
+        entries.filter(|entry| entry.file_type().is_file()).count()
+    };
+    let stored = || (count("preferences"), count("user_images"), count("image_blobs"), files());
+    let before = stored();
+    assert!(before.3 > 0, "{before:?}");
+    // These saves pass the sign-in check, and the account is gone when their bodies arrive.
+    let preferences = json!({"CustomPrefs": {"late": "1"}}).to_string().into_bytes();
+    let avatar = draw(directory.join("late.png"), "red", "64x96");
+    let own_avatar = "/UserImage".to_string();
+    let others_avatar = format!("/UserImage?userId={doomed_id}");
+    let saves = [
+        (&doomed, "/DisplayPreferences/usersettings?client=emby".to_string(), "application/json", &preferences, 401),
+        (&doomed, own_avatar, "image/png", &avatar, 401),
+        (&admin, others_avatar, "image/png", &avatar, 404),
+    ]
+    .map(|(client, path, kind, body, status)| (open_request(client, &path, kind, body), path, body, status));
     admin.call("DELETE", user(&doomed_id), 204);
+    let mut answers = Vec::new();
+    for (mut connection, path, body, expected) in saves {
+        connection.socket().write_all(body).unwrap();
+        answers.push((path, connection.receive("POST").unwrap().0, expected));
+    }
+    assert!(answers.iter().all(|(_, status, expected)| status == expected), "{answers:?}");
+    assert_eq!(stored(), before);
     signed_out(&doomed);
     admin.call("GET", user(&doomed_id), 404);
     admin.call("DELETE", user(&doomed_id), 404);

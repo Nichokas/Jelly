@@ -614,7 +614,7 @@ pub(super) async fn visible(app: &App, user: &User, filter: &Filter) -> ApiResul
     let admin = user.is_admin(app);
     let mut sessions = Vec::new();
     for row in rows {
-        let view = app.sessions.view(&row.id).unwrap_or_else(offline);
+        let mut view = app.sessions.view(&row.id).unwrap_or_else(offline);
         let member =
             |id: &String| row.user_id == *id || view.activity.additional_users.contains(id);
         if !admin && !member(&user.id) {
@@ -626,6 +626,44 @@ pub(super) async fn visible(app: &App, user: &User, filter: &Filter) -> ApiResul
             && !(remote_control && (*controller_admin || member(controller)))
         {
             continue;
+        }
+        if user.hidden().is_some() {
+            let activity = &mut view.activity;
+            if let Some(playing) = &mut activity.playing {
+                if crate::access::check(&app.db, user.hidden(), &playing.item_id)
+                    .await
+                    .is_err()
+                {
+                    activity.playing = None;
+                } else if !playing.queue.is_empty() {
+                    let ids: Vec<_> = playing
+                        .queue
+                        .iter()
+                        .map(|item| item.id.replace('-', "").to_ascii_lowercase())
+                        .collect();
+                    let sql = format!(
+                        "SELECT id FROM items WHERE id IN (SELECT value FROM json_each(?1)){}",
+                        user.visible("id", "?2")
+                    );
+                    let visible: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                        .bind(sqlx::types::Json(&ids))
+                        .bind(user.visibility())
+                        .fetch_all(&app.db)
+                        .await?;
+                    let visible: std::collections::HashSet<_> = visible.into_iter().collect();
+                    let mut ids = ids.into_iter();
+                    playing
+                        .queue
+                        .retain(|_| visible.contains(&ids.next().unwrap()));
+                }
+            }
+            if let Some(id) = &activity.viewing
+                && crate::access::check(&app.db, user.hidden(), id)
+                    .await
+                    .is_err()
+            {
+                activity.viewing = None;
+            }
         }
         sessions.push(dto(app, row, view, capabilities).await?);
     }

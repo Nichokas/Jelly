@@ -54,6 +54,11 @@ pub fn run(directory: &Path) {
         assert_eq!(reply.header("Content-Type"), Some("video/quicktime"));
         assert_eq!(reply.body, original[..64]);
     }
+    // A browser must never treat the bytes of a media file as a page.
+    for target in [".html?static=true", ".svg?static=true", "?container=html&static=true"] {
+        let reply = part("GET", &format!("{stream}{target}"), "0-63");
+        assert_eq!(reply.header("Content-Type"), Some("video/mp4"), "{target}");
+    }
     for target in ["", ".mp4", ".mp4?static=true"] {
         let path = format!("{stream}{target}");
         let whole = client.fetch(&path);

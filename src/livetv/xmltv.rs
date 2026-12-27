@@ -236,9 +236,23 @@ fn id(key: &str) -> String {
 pub fn parse(xml: &str, now: Timestamp) -> Result<Guide, &'static str> {
     // XMLTV files usually reference `xmltv.dtd`, which is never fetched. An internal
     // subset could declare expanding entities, so it is refused.
-    if let Some(start) = xml.find("<!DOCTYPE") {
+    let mut declarations = xml.match_indices("<!DOCTYPE");
+    if let Some((start, _)) = declarations.next() {
+        if declarations.next().is_some() {
+            return Err("multiple DTD declarations");
+        }
         let declaration = &xml[start..];
-        let end = declaration.find('>').unwrap_or(declaration.len());
+        let mut quote = None;
+        let end = declaration
+            .find(|c| {
+                if quote == Some(c) {
+                    quote = None;
+                } else if quote.is_none() && matches!(c, '\'' | '"') {
+                    quote = Some(c);
+                }
+                c == '>' && quote.is_none()
+            })
+            .unwrap_or(declaration.len());
         if declaration[..end].contains('[') {
             return Err("internal DTD subsets are not allowed");
         }
@@ -385,4 +399,24 @@ pub fn parse(xml: &str, now: Timestamp) -> Result<Guide, &'static str> {
         .collect();
     guide.programs.sort_by_key(|p| (p.start, p.channel));
     Ok(guide)
+}
+
+#[test]
+fn external_dtd_cannot_hide_an_internal_subset() {
+    let now = Timestamp::now();
+    assert!(parse(r#"<!DOCTYPE tv SYSTEM "xmltv.dtd"><tv/>"#, now).is_ok());
+    assert!(
+        parse(
+            r#"<!DOCTYPE tv SYSTEM "a>b" [<!ENTITY x "abc">]><tv/>"#,
+            now
+        )
+        .is_err()
+    );
+    assert!(
+        parse(
+            r#"<!-- <!DOCTYPE tv> --><!DOCTYPE tv [<!ENTITY x "abc">]><tv/>"#,
+            now
+        )
+        .is_err()
+    );
 }

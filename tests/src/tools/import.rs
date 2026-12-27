@@ -169,6 +169,28 @@ fn make_media(media: &Path) {
     }
 }
 
+/// Actors whose pictures an NFO names. Jellyfin stores each path unchecked, and only the first one is safe to read.
+const NAMED_PICTURES: [(&str, bool); 4] =
+    [("Inside Actor", true), ("Outside Actor", false), ("Linked Actor", false), ("Huge Actor", false)];
+
+fn name_pictures(media: &Path, root: &Path) {
+    let folder = media.join("Movies/Beta (2021)");
+    let pictures = mkdir(folder.join(".actors"));
+    let (inside, outside) = (pictures.join("inside.png"), root.join("outside.png"));
+    let (linked, huge) = (pictures.join("linked.png"), pictures.join("huge.png"));
+    picture(inside.clone(), "40x60");
+    copy(&inside, &outside);
+    std::os::unix::fs::symlink(&outside, &linked).unwrap();
+    copy(&inside, &huge);
+    std::fs::File::options().write(true).open(&huge).unwrap().set_len(33 << 20).unwrap();
+    let actors: String = NAMED_PICTURES
+        .iter()
+        .zip([inside, outside, linked, huge])
+        .map(|((name, _), path)| format!("<actor><name>{name}</name><thumb>{}</thumb></actor>", path.display()))
+        .collect();
+    write(folder.join("Beta (2021).nfo"), format!("<movie><title>Beta</title><year>2021</year>{actors}</movie>"));
+}
+
 fn picture(path: PathBuf, size: &str) -> Vec<u8> {
     make(&format!("-f lavfi -i testsrc=s={size} -frames:v 1"), &path);
     read(path)
@@ -389,6 +411,9 @@ fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
             "EnableLegacyAuthorization",
         ]),
     );
+    for route in ["/Startup/FirstUser", "/Startup/User"] {
+        note(route.into(), owner.get(route));
+    }
     note("network".into(), owner.get("/System/Configuration/network")["EnableRemoteAccess"].clone());
     note("guard".into(), guest.with(&state.key).send("GET", "/Sessions", "", None).status.into());
     seen
@@ -397,6 +422,7 @@ fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
 fn check(root: &Path, original: &Path, jelly: &Path) {
     let media = mkdir(root.join("media")).canonicalize().unwrap();
     make_media(&media);
+    name_pictures(&media, root);
     let port = free_port();
     let address = &format!("127.0.0.1:{port}");
     let folder = root.join("original");
@@ -416,8 +442,9 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     };
     let (data, config) = (folder.join("data"), folder.join("config"));
     let database_path = home.join("jelly.db");
-    let import =
-        || String::from_utf8(output(configured(&database_path).arg("import").args([&data, &config]), b"")).unwrap();
+    // Relative to Jelly's working directory, as someone may type them.
+    let typed = ["../original/data", "../original/config"];
+    let import = || String::from_utf8(output(configured(&database_path).arg("import").args(typed), b"")).unwrap();
     let replacement = || {
         let process = Process::spawn(configured(&database_path).stdout(Stdio::null()));
         wait_healthy(ours, secs(60));
@@ -514,7 +541,8 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     for (name, password, status) in [
         ("owner", state.password.as_str(), 200),
         ("Niño", state.child_password, 200),
-        ("open", "", 200),
+        // Jellyfin lets this account in with an empty password. Jelly asks for a new one.
+        ("open", "", 401),
         ("owner", "wrong", 401),
         ("Niño", "", 401),
         ("evenings", "later", 401),
@@ -525,6 +553,11 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     // Artwork loads without a token, as native clients request it.
     assert_eq!(guest.send("GET", &format!("/Items/{alpha}/Images/Primary"), "", None).body, state.poster);
     assert_eq!(guest.send("GET", &format!("/UserImage?userId={}", state.admin), "", None).body, state.avatar);
+    for (name, kept) in NAMED_PICTURES {
+        let person = owner.get(&format!("/Persons/{}", name.replace(' ', "%20")));
+        let status = guest.send("GET", &format!("/Items/{}/Images/Primary", person["Id"].str()), "", None).status;
+        assert_eq!(status, if kept { 200 } else { 404 }, "the picture of {name}");
+    }
     let visible = titles(&guest.with(&state.child));
     assert!(visible.iter().all(|item| !item.to_string().contains("Secret")), "{visible:?}");
     process.stop();

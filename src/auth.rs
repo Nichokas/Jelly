@@ -407,13 +407,11 @@ pub async fn import_account(
         });
     }
     let stored = password.filter(|hash| !hash.is_empty());
-    let usable_password = stored.is_none_or(|hash| JellyfinHash::parse(hash).is_some());
+    let usable_password = stored.is_some_and(|hash| JellyfinHash::parse(hash).is_some());
     let hash = match stored {
         Some(hash) if usable_password => hash.to_owned(),
         // Nobody knows this password, so an administrator has to set a new one.
-        Some(_) => hash_password(&Uuid::new_v4().to_string())?,
-        // Jellyfin signs this account in with an empty password.
-        None => hash_password("")?,
+        _ => hash_password(&Uuid::new_v4().to_string())?,
     };
     users::import(db, id, name, &hash, policy, configuration, last_login).await?;
     Ok(ImportedAccount {
@@ -691,13 +689,20 @@ async fn save_preferences(
     if !data.is_object() {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
-    sqlx::query("INSERT OR REPLACE INTO preferences VALUES (?,?,?,?)")
-        .bind(user.id)
-        .bind(client.client)
-        .bind(id)
-        .bind(data.to_string())
-        .execute(&app.db)
-        .await?;
+    // The account can be removed while the body is still arriving.
+    let saved = sqlx::query(
+        "INSERT OR REPLACE INTO preferences(user_id,client,id,data)
+         SELECT id,?,?,? FROM users WHERE id=?",
+    )
+    .bind(client.client)
+    .bind(id)
+    .bind(data.to_string())
+    .bind(user.id)
+    .execute(&app.db)
+    .await?;
+    if saved.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::UNAUTHORIZED));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

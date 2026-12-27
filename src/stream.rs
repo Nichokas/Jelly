@@ -229,8 +229,12 @@ async fn stream(
     };
     let extension = resource.strip_prefix("stream.");
     if original && (resource == "stream" || extension.is_some()) {
-        // The name in the URL only labels the original file.
-        let label = extension.or(params.get("Container")).and_then(known_mime);
+        // The name in the URL only labels the original file. A label that a browser would run,
+        // such as `text/html`, is ignored.
+        let label = extension
+            .or(params.get("Container"))
+            .and_then(known_mime)
+            .filter(|mime| mime.starts_with("video/") || mime.starts_with("audio/"));
         return serve_original(
             &app,
             path,

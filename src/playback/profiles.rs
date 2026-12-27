@@ -83,6 +83,9 @@ impl<'a> Fields<'a> {
     pub(super) fn text(&self, name: &str) -> ApiResult<Option<String>> {
         Ok(match self.find(name) {
             None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.split(',').take(257).count() > 256 => {
+                return Err(BAD);
+            }
             Some(Value::String(text)) => Some(text.clone()),
             Some(Value::Object(_) | Value::Array(_)) => return Err(BAD),
             Some(other) => Some(other.to_string()),
@@ -132,7 +135,7 @@ impl<'a> Fields<'a> {
     fn list<T>(&self, name: &str, read: impl Fn(Fields<'a>) -> ApiResult<T>) -> ApiResult<Vec<T>> {
         match self.find(name) {
             None | Some(Value::Null) => Ok(Vec::new()),
-            Some(Value::Array(rows)) => rows
+            Some(Value::Array(rows)) if rows.len() <= 256 => rows
                 .iter()
                 .filter_map(|row| Fields::of(row).transpose())
                 .map(|row| read(row?))
@@ -367,7 +370,7 @@ impl Device {
             .filter(|id| !id.is_empty())
             .map(|id| uuid::Uuid::parse_str(&id).map_err(|_| BAD))
             .transpose()?;
-        Ok(Self {
+        let device = Self {
             id: id.map(|id| id.simple().to_string()),
             bitrate: limit("MaxStreamingBitrate", 8_000_000)?,
             music_bitrate: limit("MusicStreamingTranscodingBitrate", 128_000)?,
@@ -376,7 +379,18 @@ impl Device {
             containers: row.list("ContainerProfiles", ContainerRule::read)?,
             codecs: row.list("CodecProfiles", CodecRule::read)?,
             subtitles: row.list("SubtitleProfiles", SubtitleRule::read)?,
-        })
+        };
+        let conditions = device
+            .codecs
+            .iter()
+            .map(|r| r.conditions.len() + r.applies.len())
+            .chain(device.containers.iter().map(|r| r.conditions.len()))
+            .chain(device.transcoding.iter().map(|r| r.conditions.len()))
+            .sum::<usize>();
+        if conditions > 2048 {
+            return Err(BAD);
+        }
+        Ok(device)
     }
 }
 
@@ -397,6 +411,8 @@ mod tests {
     #[test]
     fn profiles_bind_like_json_on_the_reference_server() {
         let read = |value: Value| Device::read(Fields::of(&value).unwrap().unwrap());
+        assert!(read(json!({"DirectPlayProfiles":vec![json!({});257]})).is_err());
+        assert!(read(json!({"CodecProfiles":[{"Codec":"aac,".repeat(257)}]})).is_err());
         let device = read(json!({"directPlayProfiles":[{"type":"video","Container":"mkv"}],
             "TranscodingProfiles":[{"Type":1,"Protocol":"HLS","MaxAudioChannels":6,"MinSegments":"2"}]}))
         .unwrap();

@@ -177,7 +177,14 @@ pub fn run(directory: &Path) {
     server.stop();
     assert!(tuner.log().is_empty());
 
-    let launch = launch.set("JFRS_TUNER_URLS", "1");
+    // A host that the operator did not name is skipped too.
+    let server = launch.clone().set("JFRS_TUNER_URLS", "tv.example").start();
+    let client = server.login("viewer", &password);
+    client.post("/LiveTv/TunerHosts", json!({"Type": "m3u", "Url": "dvr.m3u"}), 400);
+    server.stop();
+    assert!(tuner.log().is_empty());
+
+    let launch = launch.set("JFRS_TUNER_URLS", "127.0.0.1");
     let server = launch.start();
     let dvr = Dvr(server.login("viewer", &password));
     settings(&dvr.0);

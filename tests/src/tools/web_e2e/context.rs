@@ -68,7 +68,7 @@ impl Server {
                 .set("JFRS_SETUP", "1")
                 .set("JFRS_WEB", web)
                 .set("JFRS_QUICKCONNECT", "1")
-                .set("JFRS_TUNER_URLS", "1")
+                .set("JFRS_TUNER_URLS", "127.0.0.1")
                 .set("JFRS_PLUGIN_MANIFEST_URLS", format!("http://127.0.0.1:{FAKE_PORT}/manifest.json"))
                 .command(),
             Target::Jellyfin => {

@@ -948,13 +948,19 @@ fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
     })
 }
 
-async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)> {
+/// What a file holds. An error names a file that cannot be opened, so the scan leaves out what it
+/// would write for it and tries again next time.
+type Probed = std::result::Result<(MediaFile, Option<Probe>), String>;
+
+async fn probe(app: &App, file: MediaFile) -> Result<Probed> {
     #[cfg(target_os = "linux")]
     let (file, input) = {
         let dir = app.media_dir.clone();
-        let (file, input, native) = spawn_blocking(move || -> Result<_> {
+        let opened = spawn_blocking(move || {
             use std::io::{Seek, SeekFrom};
-            let mut input = dir.open(&file.path)?;
+            let Ok(mut input) = dir.open(&file.path) else {
+                return Err(file.id);
+            };
             if file.container == "flac" {
                 if let Some(found) = probe_flac(&mut input) {
                     return Ok((file, input, Some(found)));
@@ -963,9 +969,13 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
             }
             Ok((file, input, None))
         })
-        .await??;
+        .await?;
+        let (file, input, native) = match opened {
+            Ok(opened) => opened,
+            Err(id) => return Ok(Err(id)),
+        };
         if let Some(found) = native {
-            return Ok((file, Some(found)));
+            return Ok(Ok((file, Some(found))));
         }
         (file, input)
     };
@@ -980,7 +990,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
             })
             .await
             {
-                return Ok((file, Some(found)));
+                return Ok(Ok((file, Some(found))));
             }
         }
         path
@@ -1013,7 +1023,7 @@ async fn probe(app: &App, file: MediaFile) -> Result<(MediaFile, Option<Probe>)>
         Ok(Some(bytes)) => parse_probe(&bytes, &file),
         _ => None,
     };
-    Ok((file, result))
+    Ok(Ok((file, result)))
 }
 
 async fn probe_output(mut command: Command) -> Option<Vec<u8>> {
@@ -1239,6 +1249,27 @@ async fn scan_holding(
         .execute(&mut *connection).await?;
     let mut chapters = Vec::new();
     while let Some(batch) = files.try_next().await.map_err(|err| err.1)? {
+        let mut probed = Vec::with_capacity(batch.len());
+        for result in batch {
+            match result {
+                Ok(file) => probed.push(file),
+                Err(id) => {
+                    stats.probe_failures += 1;
+                    let added = changes.added.len();
+                    changes.added.retain(|known| *known != id);
+                    changes.updated.retain(|known| *known != id);
+                    if changes.added.len() < added {
+                        stats.added -= 1;
+                    } else {
+                        stats.updated -= 1;
+                    }
+                }
+            }
+        }
+        let batch = probed;
+        if batch.is_empty() {
+            continue;
+        }
         chapters.extend(batch.iter().filter_map(|(file, result)| {
             Some((file.id.clone(), result.as_ref()?.chapters.clone()?))
         }));

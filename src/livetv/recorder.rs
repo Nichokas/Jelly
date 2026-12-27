@@ -175,12 +175,14 @@ async fn pass(app: &App) -> ApiResult<()> {
         "SELECT id, program_id, series_timer_id, channel_id, name, overview, start_at, end_at,
             status, pre_padding, post_padding, pre_required, post_required
          FROM livetv_timers
-         WHERE NOT cancelled AND status IN ('New', 'ConflictedNotOk') AND start_at - pre_padding <= ?
+         WHERE NOT cancelled AND start_at - pre_padding <= ?1
+           AND (status='New' OR (status='ConflictedNotOk' AND end_at+post_padding>?1))
          ORDER BY priority DESC, start_at, id",
     )
     .bind(now.as_second())
     .fetch_all(&app.db)
     .await?;
+    let mut playlists = tuners::Playlists::default();
     for timer in due {
         if timer.deadline() <= now {
             // Missed entirely, for example while the server was stopped. A conflict keeps
@@ -197,7 +199,7 @@ async fn pass(app: &App) -> ApiResult<()> {
             set_status(app, &timer.id, "Error").await?;
             continue;
         };
-        match tuners::tune(app, &guide, index).await {
+        match tuners::tune(app, &guide, index, &mut playlists).await {
             Ok(tuned) => begin(app, &guide, index, timer, tuned).await?,
             Err(ApiError(StatusCode::CONFLICT)) => {
                 yield_optional_padding(now);

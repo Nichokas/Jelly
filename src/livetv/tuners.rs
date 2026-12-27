@@ -3,8 +3,8 @@
 //! An M3U host is a playlist in `<media>/.jelly/LiveTv/`. Each entry names a media
 //! file by a path relative to the playlist or an absolute path under the media root. Only
 //! files the library scan has indexed can play. Entries with a URL scheme are skipped, so
-//! no tuner reaches the network, unless `JFRS_TUNER_URLS=1` admits `http` and `https`
-//! entries, which Jelly then relays. An entry becomes a guide channel through `tvg-id`,
+//! no tuner reaches the network, unless `JFRS_TUNER_URLS` names the hosts of `http` and
+//! `https` entries, which Jelly then relays. An entry becomes a guide channel through `tvg-id`,
 //! which names an XMLTV channel ID, or else through its display name or `tvg-chno` number.
 //!
 //! HDHomeRun lineups are loaded only for manually registered private IPs with
@@ -216,17 +216,35 @@ struct Listed {
     location: Location,
 }
 
-/// Whether `JFRS_TUNER_URLS=1` lets playlist entries name `http` and `https` streams.
-fn urls_allowed() -> bool {
-    static ALLOWED: LazyLock<bool> =
-        LazyLock::new(|| std::env::var("JFRS_TUNER_URLS").as_deref() == Ok("1"));
-    *ALLOWED
+/// `JFRS_TUNER_URLS`: the comma-separated hosts, or `host:port` pairs, that playlist entries
+/// may name. Any value also allows HDHomeRun devices.
+fn trusted_hosts() -> &'static [String] {
+    static HOSTS: LazyLock<Vec<String>> = LazyLock::new(|| {
+        std::env::var("JFRS_TUNER_URLS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|host| host.trim().to_ascii_lowercase())
+            .filter(|host| !host.is_empty() && host != "0")
+            .collect()
+    });
+    &HOSTS
 }
 
-/// An `http` or `https` URL with a host, as written, for relaying.
-fn stream_url(location: &str) -> Option<String> {
+fn urls_allowed() -> bool {
+    !trusted_hosts().is_empty()
+}
+
+/// An `http` or `https` URL for relaying. Whoever can write to the media folder can edit the
+/// playlist, so the operator names the hosts that it may reach.
+fn stream_url(location: &str, trusted: &[String]) -> Option<String> {
     let url = reqwest::Url::parse(location).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.host().is_some()).then(|| url.to_string())
+    let host = url.host_str()?;
+    let with_port = format!("{host}:{}", url.port_or_known_default()?);
+    (matches!(url.scheme(), "http" | "https")
+        && trusted
+            .iter()
+            .any(|name| name == host || *name == with_port))
+    .then(|| url.to_string())
 }
 
 /// The media-root-relative form of `location`, resolved against the playlist folder.
@@ -257,7 +275,7 @@ fn resolve(root: &FsPath, location: &str) -> Option<String> {
 
 /// Entries of an extended M3U playlist, in file order, without out-of-root paths. URLs are
 /// kept only when `urls` is set, and then only `http` and `https` ones.
-fn parse(text: &str, root: &FsPath, urls: bool) -> Vec<Listed> {
+fn parse(text: &str, root: &FsPath, trusted: &[String]) -> Vec<Listed> {
     static ATTRIBUTE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"([A-Za-z0-9_-]+)="([^"]*)""#).unwrap());
     let mut entries = Vec::new();
@@ -290,7 +308,7 @@ fn parse(text: &str, root: &FsPath, urls: bool) -> Vec<Listed> {
         let (mut attributes, title) = info.take().unwrap_or_default();
         let location = match resolve(root, line) {
             Some(path) => Location::Path(path),
-            None => match stream_url(line).filter(|_| urls) {
+            None => match stream_url(line, trusted) {
                 Some(url) => Location::Url(url),
                 None => continue,
             },
@@ -339,7 +357,7 @@ async fn playlist(app: &App, path: &str) -> ApiResult<Vec<Entry>> {
         return Err(INVALID);
     }
     let text = String::from_utf8(bytes).map_err(|_| INVALID)?;
-    let listed = parse(&text, &app.root, urls_allowed());
+    let listed = parse(&text, &app.root, trusted_hosts());
     let paths: Vec<&String> = listed
         .iter()
         .filter_map(|e| match &e.location {
@@ -642,12 +660,14 @@ struct Media {
     streams: String,
 }
 
+#[derive(Default)]
+pub(super) struct Playlists(HashMap<String, Vec<Entry>>);
 async fn candidates(
     app: &App,
     guide: &Guide,
     index: usize,
     selected: Option<&str>,
-    recording: bool,
+    mut recording: Option<&mut Playlists>,
 ) -> ApiResult<Vec<(Host, Source)>> {
     let mut candidates = Vec::new();
     for host in hosts(app).await? {
@@ -656,14 +676,27 @@ async fn candidates(
         }
         let matches = |entry: &Entry| channel_of(guide, entry) == Some(index);
         let source = match host.kind {
-            Kind::M3u => playlist(app, &host.url)
-                .await
-                .ok()
-                .and_then(|entries| entries.into_iter().find(matches))
-                .map(|entry| entry.source),
+            Kind::M3u => {
+                let temporary;
+                let entries = if let Some(cache) = recording.as_deref_mut() {
+                    match cache.0.entry(host.url.clone()) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(playlist(app, &host.url).await.unwrap_or_default())
+                        }
+                    }
+                } else {
+                    temporary = playlist(app, &host.url).await.unwrap_or_default();
+                    &temporary
+                };
+                entries
+                    .iter()
+                    .find(|entry| matches(entry))
+                    .map(|entry| entry.source.clone())
+            }
             // FFmpeg follows redirects when recording HTTP inputs. Only the
             // redirect-free relay may consume device-provided stream URLs.
-            Kind::HdHomeRun if recording => continue,
+            Kind::HdHomeRun if recording.is_some() => continue,
             Kind::HdHomeRun => hdhomerun::lineup(&host, false)
                 .await
                 .ok()
@@ -695,7 +728,7 @@ pub(crate) async fn channel_sources(
         .position(|channel| channel.id == id)
         .ok_or(MISSING)?;
     let mut sources = Vec::new();
-    for (host, source) in candidates(app, &guide, index, selected, false).await? {
+    for (host, source) in candidates(app, &guide, index, selected, None).await? {
         let key = token(&host.id, &id);
         sources.push(json!({
             "Id": key, "OpenToken": key, "Name": guide.channels[index].name,
@@ -719,15 +752,20 @@ async fn open(
         return Err(ApiError(StatusCode::FORBIDDEN).into());
     }
     let body = body.map(|Json(body)| body).unwrap_or_default();
-    if query.user_id.is_none() {
-        user.acting_for(&app, body.user_id.as_deref()).await?;
-    }
-    Ok(open_channel(app, query, body).await?)
+    let user = user
+        .acting_for(&app, query.user_id.as_deref().or(body.user_id.as_deref()))
+        .await?;
+    Ok(open_channel(app, &user, query, body).await?)
 }
 
 /// Opens a guide channel by `ItemId`, or one host's channel by `OpenToken`. Query values
 /// win over the body. Hosts are tried in the order they were added.
-async fn open_channel(app: App, query: OpenRequest, body: OpenRequest) -> ApiResult<Json<Value>> {
+async fn open_channel(
+    app: App,
+    user: &User,
+    query: OpenRequest,
+    body: OpenRequest,
+) -> ApiResult<Json<Value>> {
     let present = |value: Option<String>| value.filter(|v| !v.trim().is_empty());
     let item = present(query.item_id.or(body.item_id))
         .map(|id| uuid(&id))
@@ -750,7 +788,7 @@ async fn open_channel(app: App, query: OpenRequest, body: OpenRequest) -> ApiRes
         .position(|c| c.id == channel_id)
         .ok_or(MISSING)?;
     let selected = wanted.as_ref().map(|(host, channel)| token(host, channel));
-    let candidates = candidates(&app, &guide, index, selected.as_deref(), false).await?;
+    let candidates = candidates(&app, &guide, index, selected.as_deref(), None).await?;
     if candidates.is_empty() {
         return Err(MISSING);
     }
@@ -758,7 +796,13 @@ async fn open_channel(app: App, query: OpenRequest, body: OpenRequest) -> ApiRes
     let looping = host.enable_stream_looping;
     let token = token(&host.id, &channel_id);
     let item = match source {
-        Source::Item(item) => item,
+        Source::Item(item) => {
+            if let Err(error) = crate::access::check(&app.db, user.hidden(), &item).await {
+                release(&stream_id);
+                return Err(error);
+            }
+            item
+        }
         Source::Url(_) => {
             // A relayed stream is MPEG-TS of unknown length whose tracks are not probed.
             return Ok(Json(json!({"MediaSource": {
@@ -879,9 +923,14 @@ impl Drop for Tuned {
 
 /// Claims a tuner for guide channel `index`, as a viewer opening it would. `NOT_FOUND`
 /// when no host plays the channel, `CONFLICT` when every host that does is busy.
-pub(super) async fn tune(app: &App, guide: &Guide, index: usize) -> ApiResult<Tuned> {
+pub(super) async fn tune(
+    app: &App,
+    guide: &Guide,
+    index: usize,
+    cache: &mut Playlists,
+) -> ApiResult<Tuned> {
     let channel = guide.channels[index].id.clone();
-    let candidates = candidates(app, guide, index, None, true).await?;
+    let candidates = candidates(app, guide, index, None, Some(cache)).await?;
     if candidates.is_empty() {
         return Err(MISSING);
     }
@@ -1084,6 +1133,18 @@ mod tests {
 
     #[test]
     fn parses_local_entries_and_skips_urls() {
+        let trusted = ["tv.example".to_owned(), "192.0.2.1:8080".to_owned()];
+        for (url, allowed) in [
+            ("https://TV.example/stream", true),
+            ("http://tv.example:81/stream", true),
+            ("http://192.0.2.1:8080/live.ts", true),
+            ("http://192.0.2.1/live.ts", false),
+            ("http://127.0.0.1/", false),
+            ("http://tv.example@127.0.0.1/", false),
+            ("ftp://tv.example/stream", false),
+        ] {
+            assert_eq!(stream_url(url, &trusted).is_some(), allowed, "{url}");
+        }
         let root = FsPath::new("/media");
         let text = "\u{feff}#EXTM3U\n\
             #EXTINF:-1 tvg-id=\"news.example\" tvg-chno=\"101\" group-title=\"A, B\",News One\n\
@@ -1094,7 +1155,7 @@ mod tests {
             #EXTINF:-1 tvg-name=\"Kids\",\n/media/Kids/a.mkv\n\
             /elsewhere/b.mp4\n\
             Local.mp4\n";
-        let entries = parse(text, root, false);
+        let entries = parse(text, root, &[]);
         let shown: Vec<_> = entries
             .iter()
             .map(|e| {
@@ -1124,7 +1185,7 @@ mod tests {
                 ),
             ]
         );
-        let remote = parse(text, root, true);
+        let remote = parse(text, root, &["192.0.2.1".to_owned()]);
         assert_eq!(
             remote[1].location,
             Location::Url("http://192.0.2.1/live.ts".into())

@@ -233,8 +233,7 @@ async fn next_up(
         )
         .map(|episode| episode.id.as_str())
         .collect();
-    let items = render(&app, &user, &mut tx, &query, &ids).await?;
-    tx.commit().await?;
+    let items = render(&app, &user, tx, &query, &ids).await?;
     Ok(Json(
         json!({"Items":items,"TotalRecordCount":total,"StartIndex":query.start_index}),
     ))
@@ -369,7 +368,7 @@ async fn load(
 async fn render(
     app: &App,
     user: &User,
-    tx: &mut Transaction<'_, Sqlite>,
+    mut tx: Transaction<'_, Sqlite>,
     request: &Browse,
     ids: &[&str],
 ) -> ApiResult<Vec<Value>> {
@@ -383,8 +382,11 @@ async fn render(
     };
     let rows: Vec<Item> = filtered(&query, &Page::Episodes, user, Projection::Items)
         .build_query_as()
-        .fetch_all(&mut **tx)
+        .fetch_all(&mut *tx)
         .await?;
+    // What follows takes connections from the pool. Requests that kept theirs meanwhile could hold
+    // all of them, and then each would wait for another one.
+    tx.commit().await?;
     let mut by_id: HashMap<String, Item> =
         rows.into_iter().map(|row| (row.id.clone(), row)).collect();
     let mut items: Vec<Value> = ids

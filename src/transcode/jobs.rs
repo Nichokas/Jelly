@@ -226,6 +226,7 @@ impl Encodings {
                         && job.media == *media
                         && job.plan == *plan
                         && job.length == length
+                        && job.boundaries == boundaries
                 })
                 .cloned()
         };
@@ -244,7 +245,7 @@ impl Encodings {
             owner: owner.clone(),
             media,
             plan,
-            boundaries,
+            boundaries: boundaries.clone(),
             length,
             dir,
             text,
@@ -260,17 +261,31 @@ impl Encodings {
                 jobs.push(job.clone());
                 let mut evicted = Vec::new();
                 while jobs.len() > self.max_jobs {
-                    // Not the new job, which waiting requests for the others may have outrun.
-                    let oldest = (0..jobs.len() - 1)
-                        .min_by_key(|&i| *jobs[i].touched.lock().unwrap())
+                    // The new job goes last: waiting requests for the others may have outrun it.
+                    let oldest = (0..jobs.len())
+                        .filter(|&i| {
+                            jobs[i].owner.user == owner.user
+                                || jobs[i].touched.lock().unwrap().elapsed().as_secs() >= 10
+                        })
+                        .min_by_key(|&i| {
+                            (
+                                i == jobs.len() - 1,
+                                jobs[i].owner.user != owner.user,
+                                *jobs[i].touched.lock().unwrap(),
+                            )
+                        })
                         .unwrap();
                     evicted.push(jobs.remove(oldest));
                 }
                 (job, evicted)
             }
         };
+        let rejected = evicted.iter().any(|old| Arc::ptr_eq(old, &job));
         for stale in evicted {
             stale.remove().await;
+        }
+        if rejected {
+            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS));
         }
         self.end(|other| *other == owner, Some(&job)).await;
         Ok(job)
@@ -794,6 +809,13 @@ async fn probe(file: std::fs::File, limit: Duration) -> ApiResult<Vec<f64>> {
         .args([
             "-v",
             "error",
+            "-max_alloc",
+            "268435456",
+            // As in the conversion itself, room for 8K DCI frames.
+            "-max_pixels",
+            "35651584",
+            "-max_streams",
+            "128",
             "-protocol_whitelist",
             "file",
             "-format_whitelist",

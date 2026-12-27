@@ -69,8 +69,16 @@ impl Rules {
         let text = text.trim_start_matches('\u{feff}');
         let written = text.lines().map(str::trim).filter(|line| !line.is_empty());
         let comments = written.clone().any(|line| line.starts_with('#'));
-        let lines: Vec<_> = written
-            .filter(|line| !line.starts_with('#'))
+        let rules = written.filter(|line| !line.starts_with('#'));
+        // Truncation could expose files hidden by a later rule.
+        if rules.clone().nth(512).is_some() {
+            return Self {
+                folder: folder.to_owned(),
+                empty: true,
+                lines: Vec::new(),
+            };
+        }
+        let lines: Vec<_> = rules
             .filter_map(|line| {
                 let (shows, line) = match line.strip_prefix('!') {
                     Some(rest) => (true, rest),
@@ -171,6 +179,7 @@ mod tests {
         let hidden = |text: &str, path: &str, is_folder| {
             Rules::parse(folder, text).hide(&folder.join(path), is_folder)
         };
+        assert!(hidden(&"*.mp4\n".repeat(513), "Film.mkv", false));
         for (text, path, is_folder, expected) in [
             ("", "Film.mkv", false, true),
             ("# note\n", "Film.mkv", false, false),

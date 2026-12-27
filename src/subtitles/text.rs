@@ -46,6 +46,9 @@ struct Cue {
 
 /// Converts a track, or answers `None` when no cue can be read from it.
 pub fn convert(text: &str, from: Format, to: Format, window: Window) -> Option<String> {
+    if text.len() > super::embedded::MAX_BYTES {
+        return None;
+    }
     let text = text.trim_start_matches('\u{feff}');
     let mut cues = match from {
         Format::Srt => read_srt(text),
@@ -256,8 +259,31 @@ fn placement(settings: &str) -> &'static str {
     ][row][column]
 }
 
+#[derive(Default)]
+pub(super) struct Columns {
+    pub len: usize,
+    pub index: std::collections::HashMap<String, usize>,
+}
+
+impl Columns {
+    pub fn parse(format: &str) -> Option<Self> {
+        let mut columns = Self::default();
+        for (i, name) in format.split(',').enumerate() {
+            if i >= 32 {
+                return None;
+            }
+            columns
+                .index
+                .entry(name.trim().to_ascii_lowercase())
+                .or_insert(i);
+            columns.len += 1;
+        }
+        Some(columns)
+    }
+}
+
 fn read_ass(text: &str) -> Vec<Cue> {
-    let mut columns: Vec<String> = Vec::new();
+    let mut columns = Columns::default();
     let mut events = false;
     let mut cues = Vec::new();
     for line in text.lines() {
@@ -271,16 +297,16 @@ fn read_ass(text: &str) -> Vec<Cue> {
         };
         match kind.to_ascii_lowercase().as_str() {
             "format" => {
-                columns = values
-                    .split(',')
-                    .map(|name| name.trim().to_ascii_lowercase())
-                    .collect();
+                let Some(parsed) = Columns::parse(values) else {
+                    return Vec::new();
+                };
+                columns = parsed;
             }
             "dialogue" | "dialog" | "comment" => {
                 // The text comes last and may hold commas itself.
-                let values: Vec<&str> = values.splitn(columns.len().max(1), ',').collect();
+                let values: Vec<&str> = values.splitn(columns.len.max(1), ',').collect();
                 let field = |name: &str| {
-                    let column = columns.iter().position(|column| column == name)?;
+                    let column = *columns.index.get(name)?;
                     values.get(column).copied()
                 };
                 if let (Some(start), Some(end), Some(text)) = (
@@ -522,14 +548,35 @@ fn overrides(text: &str) -> String {
             .replace(&format!("<{tag}>"), &format!("{{\\{tag}1}}"))
             .replace(&format!("</{tag}>"), &format!("{{\\{tag}0}}"));
     }
-    while let Some(at) = output.find("<font ")
-        && let Some(length) = output[at..].find('>')
-    {
-        let tag = output[at + 5..at + length].to_owned();
+    let mut rest = output.as_str();
+    let mut styled = String::with_capacity(rest.len());
+    let mut closes: Vec<String> = Vec::new();
+    while let Some((before, tail)) = rest.split_once('<') {
+        styled.push_str(before);
+        rest = tail;
+        if let Some(after) = tail.strip_prefix("/font>")
+            && let Some(close) = closes.pop()
+        {
+            if !after.is_empty() {
+                styled.push_str(&close);
+            }
+            rest = after;
+            continue;
+        }
+        if !tail.starts_with("font ") {
+            styled.push('<');
+            continue;
+        }
+        let Some((tag, after)) = tail.split_once('>') else {
+            styled.push('<');
+            break;
+        };
+        rest = after;
+        let tag = &tag[4..];
         let mut open = String::new();
         let mut close = String::new();
         for (name, code) in [("color", "c"), ("size", "fs"), ("face", "fn")] {
-            let Some(value) = attribute(&tag, name) else {
+            let Some(value) = attribute(tag, name) else {
                 continue;
             };
             close.push_str(&format!("{{\\{code}}}"));
@@ -553,13 +600,11 @@ fn overrides(text: &str) -> String {
         if !open.is_empty() {
             open = format!("{{{open}}}");
         }
-        output.replace_range(at..=at + length, &open);
-        if let Some(end) = output[at..].find("</font>").map(|end| at + end) {
-            let last = end + "</font>".len() == output.len();
-            output.replace_range(end..end + "</font>".len(), if last { "" } else { &close });
-        }
+        styled.push_str(&open);
+        closes.push(close);
     }
-    output
+    styled.push_str(rest);
+    styled
 }
 
 /// An attribute of an HTML start tag, quoted or not.
@@ -602,6 +647,15 @@ mod tests {
     const SRT: &str = "7\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hello</i>\r\nR&D <now>\r\n\r\n\
                        8\r\n00:00:03,004 --> 00:00:04,000\r\n{\\an8}<font color=\"#fff000\">Up</font>\r\n";
 
+    #[test]
+    fn oversized_ass_format_is_rejected() {
+        let ass = format!(
+            "[Events]\nFormat: Start, End, Text,{}\nDialogue: 0:00:01.00,0:00:02.00,hello",
+            "x,".repeat(33)
+        );
+        assert!(read_ass(&ass).is_empty());
+        assert_eq!(overrides("<font size=12>a</font> b"), r"{\fs12}a{\fs} b");
+    }
     fn whole(text: &str, from: Format, to: Format) -> String {
         convert(text, from, to, Window::default()).unwrap()
     }

@@ -264,7 +264,7 @@ Place completed MP4, MKV, TS, M2TS or WebM files directly in `.jelly/LiveTv/Reco
 
 ### Record live TV
 
-Jelly records a channel when a timer starts. It reads the channel through a registered M3U tuner and writes MPEG-TS with FFmpeg, copying the streams. If that writes nothing, Jelly converts the audio to AAC and keeps the video. To record an IPTV stream, start Jelly with `JFRS_TUNER_URLS=1`, which lets playlist entries name `http` and `https` URLs. Jelly then contacts those addresses for playback and recording.
+Jelly records a channel when a timer starts. It reads the channel through a registered M3U tuner and writes MPEG-TS with FFmpeg, copying the streams. If that writes nothing, Jelly converts the audio to AAC and keeps the video. To record an IPTV stream, name its server in `JFRS_TUNER_URLS`, as in `JFRS_TUNER_URLS=tv.example.com,192.168.1.30:8080`. Playlist entries can then use `http` and `https` URLs on those hosts, and Jelly contacts them for playback and recording. Without a port, every port of the host is allowed. Jelly skips entries on other hosts, because anyone who can write to the media folder can edit the playlist. While recording, FFmpeg follows a redirect from an allowed host to any other, so name only hosts you trust. Up to 0.1.0-alpha.2, the value `1` allowed every host.
 
 ```m3u
 #EXTM3U

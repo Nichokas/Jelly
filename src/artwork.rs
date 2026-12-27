@@ -140,8 +140,22 @@ struct ImageAnalysis {
 static IMAGE_ANALYSES: LazyLock<Mutex<HashMap<String, ImageAnalysis>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static DECODE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 fn analyze_image(bytes: &[u8]) -> Option<ImageAnalysis> {
     let format = image::guess_format(bytes).ok()?;
+    let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .ok()?;
+    // A picture too large to decode still has a shape.
+    let shape = ImageAnalysis {
+        hash: String::new(),
+        width: w,
+        height: h,
+    };
+    if u64::from(w) * u64::from(h) > 12_000_000 {
+        return Some(shape);
+    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
@@ -149,14 +163,7 @@ fn analyze_image(bytes: &[u8]) -> Option<ImageAnalysis> {
     limits.max_alloc = Some(96 * 1024 * 1024);
     reader.limits(limits);
     let Ok(image) = reader.decode() else {
-        // A picture too large to decode still has a shape.
-        let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
-        let (width, height) = reader.into_dimensions().ok()?;
-        return Some(ImageAnalysis {
-            hash: String::new(),
-            width,
-            height,
-        });
+        return Some(shape);
     };
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
@@ -235,8 +242,10 @@ async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis
     if is_analyzed(tag) {
         return cached_analysis(tag);
     }
+    let permit = DECODE.acquire().await.ok()?;
     let (media, path) = (app.media_dir.clone(), path.to_owned());
     let analysis = task::spawn_blocking(move || {
+        let _permit = permit;
         let (mut file, size) = open_media_file(&media, &path).ok()?;
         if size > 32 * 1024 * 1024 {
             return None;
@@ -266,6 +275,7 @@ async fn analyze_artwork(
     if is_analyzed(tag) {
         return Ok(cached_analysis(tag));
     }
+    let permit = DECODE.acquire().await.expect("semaphore stays open");
     let bytes: Option<Vec<u8>> = match origin {
         1 | 3 => {
             let query = if origin == 1 {
@@ -301,11 +311,13 @@ async fn analyze_artwork(
     let Ok(bytes) = app.images.load(tag, bytes).await else {
         return Ok(None);
     };
-    let Some(analysis) = task::spawn_blocking(move || analyze_image(&bytes))
-        .await
-        .ok()
-        .flatten()
-    else {
+    let Some(analysis) = task::spawn_blocking(move || {
+        let _permit = permit;
+        analyze_image(&bytes)
+    })
+    .await
+    .ok()
+    .flatten() else {
         return Ok(None);
     };
     remember_analysis(app, tag, analysis.clone()).await;
