@@ -164,6 +164,8 @@ fn saver(directory: &Path, managed: &Launch, password: &str, movie: &Path, nfo: 
     }
     edit_film("Saved film", json!({"Overview": "Second"}));
     assert!(read_text(&saved_nfo).contains("<plot>Second</plot>"));
+    client.post(format!("/Items/RemoteSearch/Apply/{saved}"), json!({"Overview": "Third"}), 204);
+    assert!(read_text(&saved_nfo).contains("<plot>Third</plot>"));
     let episode = edit(&client, "Episode", "Show S01E02", json!({}));
     let text = read_text(&episode_nfo);
     for element in ["<episodedetails>", "<season>1</season>", "<episode>2</episode>"] {

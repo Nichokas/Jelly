@@ -198,11 +198,14 @@ async fn apply_details(app: &App, target: &Target, mut result: Value) -> ApiResu
             if current["LockData"] != true {
                 metadata::keep_locked(&current, &mut details);
                 metadata::underlay(&mut details, current);
-                metadata::store(&mut tx, &item.id, "manual", &item.fallback, details).await?;
+                metadata::store(&mut tx, &item.id, "manual", &item.fallback, details.clone())
+                    .await?;
+                crate::saver::save(app, &mut tx, &item.id, &item.fallback, &details).await;
             }
         }
     }
     tx.commit().await?;
+    super::notify(app);
     Ok(())
 }
 
