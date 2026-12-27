@@ -1389,8 +1389,9 @@ async fn scan_holding(
                 }
             }
             let album_id = tags.album.as_ref().map(|album| {
-                // As the tag wrote them, so an album keeps its id and favorites.
-                let artist = album_artists.join(";");
+                // The tag as written, so an album keeps its id and favorites when options change.
+                let artist = tags.album_artist.as_deref().or(tags.artist.as_deref());
+                let artist = artist.unwrap_or_default();
                 music_id("MusicAlbum", &format!("{artist}\0{album}"))
             });
             row.push_bind(&file.id)

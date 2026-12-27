@@ -318,24 +318,28 @@ async fn musicbrainz_album(
     if let Some(id) = &group {
         update["ProviderIds"]["MusicBrainzReleaseGroup"] = json!(id);
     }
-    // One credited artist says no more than the file tags. Several split a tag such as "A & B".
-    let credits: Vec<Value> = [&found_release, &found_group]
+    let credits = [&found_release, &found_group]
         .into_iter()
         .flatten()
-        .find_map(|found| found["artist-credit"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|credit| {
-            let artist = &credit["artist"];
-            let name = text(artist, "name").or_else(|| text(credit, "name"))?;
-            Some(
-                json!({"Id":crate::scan::music_id("MusicArtist", &name),"Name":name,
-                "MusicBrainzArtist":artist["id"]}),
-            )
-        })
-        .collect();
-    if credits.len() > 1 {
-        update["AlbumArtists"] = json!(credits);
+        .find_map(|found| found["artist-credit"].as_array());
+    if let Some(credits) = credits {
+        let mut artists: Vec<Value> = credits
+            .iter()
+            .filter_map(|credit| {
+                let artist = &credit["artist"];
+                let name = text(artist, "name").or_else(|| text(credit, "name"))?;
+                Some(
+                    json!({"Id":crate::scan::music_id("MusicArtist", &name),"Name":name,
+                    "MusicBrainzArtist":artist["id"]}),
+                )
+            })
+            .collect();
+        // One credited artist says no more than the file tags. Several split a tag such as
+        // "A & B". An empty list replaces the credits of an earlier match.
+        if artists.len() < 2 {
+            artists.clear();
+        }
+        update["AlbumArtists"] = json!(artists);
     }
     let first = found_group
         .as_ref()

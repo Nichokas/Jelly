@@ -441,7 +441,7 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     for tag in [
         "title=Duet",
         "artist=Display / Credit",
-        "ARTISTS=Zoe / AC/DC / Ann",
+        "ARTISTS=Zoe / The ac/dc / Ä/Ö / Ann",
         "album_artist=Zoe / Ann",
         "album=Together",
         "genre=Rock::Pop",
@@ -454,14 +454,16 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     let id = items(&client, "/Items?includeItemTypes=Audio", "Audio")["Duet"].clone();
     let song = || client.get(format!("/Items/{id}"));
     assert_eq!(song()["Artists"], json!(["Display / Credit"]));
+    let album = song()["AlbumId"].clone();
 
     let library = &libraries.sole("Name", "Tunes")["ItemId"];
     let options = json!({"Enabled": true, "UseCustomTagDelimiters": true, "CustomTagDelimiters": ["/", "::"],
-        "DelimiterWhitelist": ["AC/DC"], "PreferNonstandardArtistsTag": true});
+        "DelimiterWhitelist": ["AC/DC", "ä/ö"], "PreferNonstandardArtistsTag": true});
     client.post("/Library/VirtualFolders/LibraryOptions", json!({"Id": library,"LibraryOptions": options}), 204);
     client.refresh();
     let duet = song();
-    assert_eq!(duet["Artists"], json!(["Zoe", "AC/DC", "Ann"]));
+    assert_eq!(duet["AlbumId"], album);
+    assert_eq!(duet["Artists"], json!(["Zoe", "The ac/dc", "Ä/Ö", "Ann"]));
     assert_eq!(duet["AlbumArtists"].col("Name"), ["Zoe", "Ann"]);
     assert_eq!(duet["Genres"], json!(["Rock", "Pop"]));
     assert_eq!(duet["People"].sole("Type", "Composer")["Name"], "June");
@@ -473,9 +475,10 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     for (field, route, filter) in [
         ("ArtistItems", "Artists", "artistIds"),
         ("AlbumArtists", "Artists/AlbumArtists", "albumArtistIds"),
-        ("GenreItems", "MusicGenres", "genreIds"),
+        ("GenreItems", "Items", "genreIds"),
     ] {
-        let groups = client.get(format!("/{route}?{scope}"));
+        let kind = if route == "Items" { "&includeItemTypes=MusicGenre" } else { "" };
+        let groups = client.get(format!("/{route}?{scope}{kind}"));
         for credit in duet[field].iter() {
             let group = credit["Id"].str();
             assert_eq!(groups["Items"].sole("Id", group)["Name"], credit["Name"]);

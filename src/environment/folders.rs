@@ -248,43 +248,49 @@ impl TagOptions {
         }
     }
 
-    pub fn split<'a>(&self, mut text: &'a str) -> Vec<&'a str> {
-        if text.is_empty() {
-            return Vec::new();
-        }
+    pub fn split<'a>(&self, text: &'a str) -> Vec<&'a str> {
         if !self.delimiters.iter().any(|d| text.contains(d)) {
-            return vec![text];
+            return if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![text]
+            };
         }
-        let mut names = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        while !text.is_empty() {
-            text = text.trim_start();
-            let protected = self
-                .whitelist
-                .iter()
-                .filter_map(|name| {
-                    let prefix = text.get(..name.len())?;
-                    prefix.eq_ignore_ascii_case(name).then_some(name.len())
-                })
-                .max()
-                .unwrap_or(0);
-            let (end, len) = text[protected..]
-                .char_indices()
-                .find_map(|(i, _)| {
-                    let at = protected + i;
-                    self.delimiters
-                        .iter()
-                        .find(|d| text[at..].starts_with(*d))
-                        .map(|d| (at, d.len()))
-                })
-                .unwrap_or((text.len(), 0));
-            let name = text[..end].trim();
-            if !name.is_empty() && seen.insert(name.to_lowercase()) {
-                names.push(name);
+        let (mut parts, mut start, mut at) = (Vec::new(), 0, 0);
+        while let Some(next) = text[at..].chars().next() {
+            let rest = &text[at..];
+            if let Some(length) = self.whitelisted(rest) {
+                at += length;
+            } else if let Some(delimiter) = self.delimiters.iter().find(|d| rest.starts_with(*d)) {
+                parts.push(&text[start..at]);
+                at += delimiter.len();
+                start = at;
+            } else {
+                at += next.len_utf8();
             }
-            text = &text[end + len..];
         }
-        names
+        parts.push(&text[start..]);
+        let mut seen = std::collections::HashSet::new();
+        parts
+            .into_iter()
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+            .collect()
+    }
+
+    /// The bytes of the longest whitelisted name that `text` starts with, in any case.
+    fn whitelisted(&self, text: &str) -> Option<usize> {
+        let length = |name: &String| {
+            let mut rest = text.chars();
+            name.chars().try_fold(0, |length, wanted| {
+                let found = rest.next()?;
+                found
+                    .to_lowercase()
+                    .eq(wanted.to_lowercase())
+                    .then_some(length + found.len_utf8())
+            })
+        };
+        self.whitelist.iter().filter_map(length).max()
     }
 }
 

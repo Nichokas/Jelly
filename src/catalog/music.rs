@@ -556,11 +556,17 @@ pub(super) fn restrict(sql: &mut Sql, q: &Browse, groups: bool) {
             SELECT item_id,album_id FROM music_tracks WHERE item_id NOT IN (SELECT child FROM extras) AND (")
             .push_bind(q.related.clone()).push(" IN (item_id,album_id) OR item_id IN (
                 SELECT item_id FROM music_tags WHERE role!='Composer' AND id=")
-            .push_bind(q.related.clone()).push(")))
-            SELECT item_id FROM music_tracks WHERE item_id IN (SELECT item_id FROM seed)
+            .push_bind(q.related.clone()).push(")))");
+        // As in Jellyfin, similar artists share a genre. Guests of an album are not alike.
+        sql.push(if q.include_item_types == ARTIST {
+            " SELECT item_id FROM music_tags WHERE id IN (
+                SELECT id FROM music_tags WHERE role='Genre' AND item_id IN (SELECT item_id FROM seed)))"
+        } else {
+            " SELECT item_id FROM music_tracks WHERE item_id IN (SELECT item_id FROM seed)
                 OR album_id IN (SELECT album_id FROM seed)
             UNION ALL SELECT item_id FROM music_tags WHERE id IN (
-                SELECT id FROM music_tags WHERE role!='Composer' AND item_id IN (SELECT item_id FROM seed)))");
+                SELECT id FROM music_tags WHERE role!='Composer' AND item_id IN (SELECT item_id FROM seed)))"
+        });
     }
     sql.push("))");
 }
