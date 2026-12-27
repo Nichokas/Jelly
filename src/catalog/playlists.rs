@@ -236,16 +236,16 @@ impl Playlist {
             .bind(&self.id)
             .execute(&mut *db)
             .await?;
-        self.append_entries(db, entries).await
+        self.append_entries(db, entries, 0).await
     }
 
-    async fn append_entries(&self, db: &mut SqliteConnection, entries: &[Entry]) -> ApiResult<()> {
-        let kept: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM playlist_entries WHERE playlist_id=?")
-                .bind(&self.id)
-                .fetch_one(&mut *db)
-                .await?;
-        if kept as usize + entries.len() > MAX_ENTRIES {
+    async fn append_entries(
+        &self,
+        db: &mut SqliteConnection,
+        entries: &[Entry],
+        kept: usize,
+    ) -> ApiResult<()> {
+        if kept + entries.len() > MAX_ENTRIES {
             return Err(ApiError(StatusCode::BAD_REQUEST));
         }
         // Deleting media can leave gaps in the ordinals.
@@ -586,12 +586,21 @@ impl Edit {
             .await
             .map_err(missing_playlist)?;
         match self {
-            Edit::Add(new, None) => playlist.append_entries(&mut tx, &new).await?,
-            Edit::Add(new, Some(position)) => {
-                let mut entries = playlist.entries(&mut tx).await?;
-                let index = position.min(entries.len());
-                entries.splice(index..index, new);
-                playlist.save_entries(&mut tx, &entries).await?;
+            Edit::Add(new, position) => {
+                let kept: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM playlist_entries WHERE playlist_id=?")
+                        .bind(&playlist.id)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(ApiError::from)?;
+                let kept = kept as usize;
+                if let Some(index) = position.filter(|&index| index < kept) {
+                    let mut entries = playlist.entries(&mut tx).await?;
+                    entries.splice(index..index, new);
+                    playlist.save_entries(&mut tx, &entries).await?;
+                } else {
+                    playlist.append_entries(&mut tx, &new, kept).await?;
+                }
             }
             Edit::Move(id, index) => playlist.move_entry(&mut tx, &id, index).await?,
             Edit::Remove(ids) => {
