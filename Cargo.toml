@@ -66,6 +66,7 @@ jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-sys
 libc = "0.2"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 wat = "1"
 
 [profile.release]

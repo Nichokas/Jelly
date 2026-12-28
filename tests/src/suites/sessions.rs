@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::harness::media::fixture;
 use crate::harness::*;
 use crate::json;
+use crate::tools::proc::status;
 
 fn sign_in_as(server: &Server, device: &str, username: &str, password: &str) -> (Client, String, String) {
     let header =
@@ -310,4 +311,27 @@ pub fn run(directory: &Path) {
     let restricted = (0..8).any(|_| ids(&envelope(&mut watcher, "Sessions")) == set([&guest_session]));
     assert!(restricted, "the demoted account kept receiving other sessions");
     watcher.close();
+
+    // Clients that stall in the middle of a large body share a few slots, and small reports pass them.
+    let large = json!({"Padding": "x".repeat(4_100_000)}).to_string();
+    let length = (large.len() + 1).to_string();
+    let headers =
+        [("X-Emby-Token", guest_token.as_str()), ("Content-Type", "application/json"), ("Content-Length", &length)];
+    let before = status(server.pid(), "VmHWM").unwrap();
+    let stalled: Vec<_> = std::thread::scope(|scope| {
+        let send = || {
+            let mut connection = Connection::open(&server.address, secs(3)).unwrap();
+            // Without a slot the server does not read the body, so the write times out.
+            let _ = connection.send("POST", "/Sessions/Playing", &headers, Some(large.as_bytes()));
+            connection
+        };
+        let threads: Vec<_> = (0..32).map(|_| scope.spawn(send)).collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    let growth = status(server.pid(), "VmHWM").unwrap() - before;
+    let report = guest.request("POST", "/Sessions/Playing").json(json!({})).timeout(secs(5));
+    report.expect(204);
+    drop(stalled);
+    guest.post("/Sessions/Playing", json!({"Padding": "x".repeat(4_100_000)}), 204);
+    assert!(growth < 64 * 1024, "32 stalled bodies took {growth} KiB");
 }

@@ -109,7 +109,7 @@ In order of concern (assumed).
   - I12 `User::passes` accepts any policy name it does not know. A new name needs an arm there or a check in the handler. Enforced: review only.
   - I13 The middleware and the handler read the same item ID from the path, whatever its encoding. Enforced: `src/paths.rs` `canonical`, `src/access.rs` `path_item`.
   - I14 Only an administrator can name another account in `userId`. Enforced: `src/auth.rs` `User::acting_for`.
-  - I15 A bound JSON body stops at 4 MiB, an uploaded subtitle at 30 MB, and request headers at 30 seconds. Enforced: `src/body.rs` `bind`, `src/lib.rs` `serve`.
+  - I15 A bound JSON body stops at 4 MiB with four above 64 KiB in memory at a time, an uploaded subtitle at 30 MB with one upload in memory at a time, and request headers at 30 seconds. Enforced: `src/body.rs` `bind`, `src/lib.rs` `serve`.
   - I16 No origin gets CORS access unless `JFRS_CORS_HOSTS` names it exactly. Enforced: `src/cors.rs` `normalize`, `allowed_origin`.
 - sinks: every handler
 

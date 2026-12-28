@@ -9,6 +9,7 @@ use super::playback::subtitle_url;
 use crate::harness::media::fixture;
 use crate::harness::*;
 use crate::json;
+use crate::tools::proc::status;
 
 pub fn run(directory: &Path) {
     let (movie, _) = fixture(directory.join("media"));
@@ -88,4 +89,22 @@ pub fn run(directory: &Path) {
     client.call("DELETE", format!("{endpoint}/2"), 404);
     client.call("DELETE", format!("{endpoint}/1"), 204);
     assert_eq!(tracks(&client), [local]);
+    server.stop();
+
+    // Uploads at the size limit take turns, so together they need little more memory than one.
+    let server = admin.start();
+    let client = server.login("viewer", &password);
+    // Jelly parses the padding before it drops it. A song takes no subtitle, so nothing is stored.
+    let large = upload.merged(json!({"Padding": "x".repeat(29_000_000)}));
+    let songs = client.get("/Items?includeItemTypes=Audio");
+    let song = format!("/Videos/{}/Subtitles", songs["Items"].only()["Id"].str());
+    client.post(&song, &large, 404);
+    let one = status(server.pid(), "VmHWM").unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| client.post(&song, &large, 404));
+        }
+    });
+    let peak = status(server.pid(), "VmHWM").unwrap();
+    assert!(peak < one * 3 / 2, "one upload used {one} KiB and eight used {peak} KiB");
 }
