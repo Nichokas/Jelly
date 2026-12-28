@@ -1,9 +1,9 @@
 use super::*;
+use sqlx::Row;
 
 #[derive(FromRow)]
 #[sqlx(rename_all = "PascalCase")]
 struct Event {
-    id: i64,
     name: String,
     overview: Option<String>,
     short_overview: Option<String>,
@@ -25,10 +25,9 @@ impl Source {
         let total: i64 = sqlx::query_scalar("SELECT count(*) FROM ActivityLogs")
             .fetch_one(&mut *source)
             .await?;
-        let events =
-            sqlx::query_as::<_, Event>("SELECT * FROM ActivityLogs ORDER BY Id DESC LIMIT 500")
-                .fetch_all(&mut *source)
-                .await?;
+        let events = sqlx::query("SELECT * FROM ActivityLogs ORDER BY Id DESC LIMIT 500")
+            .fetch_all(&mut *source)
+            .await?;
         source.commit().await?;
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
         // A restored Jellyfin database can reuse IDs. Remember only the latest source window,
@@ -40,7 +39,17 @@ impl Source {
                 .unwrap_or_default();
         let mut current = BTreeMap::new();
         let mut copied = 0;
-        for event in events.iter().rev() {
+        for row in events.iter().rev() {
+            let id: i64 = row.try_get("Id")?;
+            // A temporary decoding or validation failure must not erase a successful import.
+            if let Some(&created) = previous.get(&id) {
+                current.insert(id, created);
+            }
+            let event = match Event::from_row(row) {
+                Ok(event) => event,
+                Err(sqlx::Error::ColumnDecode { .. }) => continue,
+                Err(error) => return Err(error.into()),
+            };
             let Some(time) = date(&event.date_created) else {
                 continue;
             };
@@ -57,8 +66,7 @@ impl Source {
                 continue;
             };
             let created = time.as_millisecond();
-            current.insert(event.id, created);
-            if previous.get(&event.id) == Some(&created) {
+            if current.insert(id, created) == Some(created) {
                 continue;
             }
             let item = event

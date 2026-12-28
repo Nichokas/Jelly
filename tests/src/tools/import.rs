@@ -533,6 +533,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
             "INSERT INTO ActivityLogs(Name,Type,UserId,DateCreated,LogSeverity,RowVersion) VALUES
           ('Repair date','ImportTest','','invalid',2,1),
           ('Repair severity','ImportTest','',datetime('now'),99,1),
+          ('Repair type','ImportTest','',datetime('now'),'invalid',1),
           ('Already valid','ImportTest','',datetime('now'),2,1)",
         )
         .unwrap();
@@ -608,13 +609,22 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         .execute_batch("UPDATE ActivityLogs SET DateCreated=datetime('now'),LogSeverity=2 WHERE Type='ImportTest' AND (LogSeverity<>2 OR DateCreated='invalid')")
         .unwrap();
     let third = import();
-    assert!(!third.contains("accounts") && third.lines().any(|line| line == "activity log entries: 2"), "{third}");
+    assert!(!third.contains("accounts") && third.lines().any(|line| line == "activity log entries: 3"), "{third}");
+    for severity in ["'invalid'", "2"] {
+        database(&log)
+            .execute_batch(&format!(
+                "UPDATE ActivityLogs SET LogSeverity={severity} WHERE Type='ImportTest' AND Name='Already valid'"
+            ))
+            .unwrap();
+        let retry = import();
+        assert!(!retry.contains("activity log entries:"), "{retry}");
+    }
     let counts: (i64, i64) = database(&database_path)
         .query_row("SELECT count(*),count(DISTINCT name) FROM activity_log WHERE kind='ImportTest'", [], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap();
-    assert_eq!(counts, (3, 3));
+    assert_eq!(counts, (4, 4));
     database(&log)
         .execute_batch(
             "DELETE FROM ActivityLogs;
