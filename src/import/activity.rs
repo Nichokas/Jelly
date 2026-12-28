@@ -1,7 +1,8 @@
 use super::*;
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 
-#[derive(FromRow)]
+#[derive(FromRow, serde::Serialize)]
 #[sqlx(rename_all = "PascalCase")]
 struct Event {
     name: String,
@@ -30,9 +31,9 @@ impl Source {
             .await?;
         source.commit().await?;
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-        // A restored Jellyfin database can reuse IDs. Remember only the latest source window,
-        // including creation times, so repaired rows can be retried without a growing cursor log.
-        let Json(previous): Json<BTreeMap<i64, i64>> =
+        // A restore can reuse both IDs and timestamps. Fingerprint the source fields
+        // before mapping local IDs, and retain only the latest 500 entries.
+        let Json(previous): Json<BTreeMap<i64, String>> =
             sqlx::query_scalar("SELECT value FROM settings WHERE key='jellyfin_activity_events'")
                 .fetch_optional(&mut *tx)
                 .await?
@@ -42,8 +43,8 @@ impl Source {
         for row in events.iter().rev() {
             let id: i64 = row.try_get("Id")?;
             // A temporary decoding or validation failure must not erase a successful import.
-            if let Some(&created) = previous.get(&id) {
-                current.insert(id, created);
+            if let Some(saved) = previous.get(&id) {
+                current.insert(id, saved.clone());
             }
             let event = match Event::from_row(row) {
                 Ok(event) => event,
@@ -65,10 +66,14 @@ impl Source {
             .get(event.log_severity as usize) else {
                 continue;
             };
-            let created = time.as_millisecond();
-            if current.insert(id, created) == Some(created) {
+            let mut digest = Sha256::new();
+            serde_json::to_writer(&mut digest, &event)?;
+            let fingerprint = format!("{:x}", digest.finalize());
+            if current.get(&id) == Some(&fingerprint) {
                 continue;
             }
+            current.insert(id, fingerprint);
+            let created = time.as_millisecond();
             let item = event
                 .item_id
                 .as_deref()

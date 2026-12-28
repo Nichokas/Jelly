@@ -643,6 +643,15 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         !repeated.contains("activity log entries:") && repeated.contains("activity log entries skipped: 501"),
         "{repeated}"
     );
+    // A restored server can reuse both the primary key and the full creation timestamp.
+    database(&log).execute_batch("UPDATE ActivityLogs SET Name='Different event' WHERE Id=501").unwrap();
+    let replaced = import();
+    assert!(replaced.lines().any(|line| line == "activity log entries: 1"), "{replaced}");
+    assert!(!import().contains("activity log entries:"));
+    let count: i64 = database(&database_path)
+        .query_row("SELECT count(*) FROM activity_log WHERE name='Different event'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
     assert_eq!(watched(), changed);
     assert_eq!(me(), 401, "the import revived a session that signed out");
     println!("{} client views match Jellyfin after the import, with the same tokens and passwords", theirs.len());
