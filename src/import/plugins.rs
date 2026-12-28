@@ -1,6 +1,7 @@
 use super::*;
 use crate::plugins::intro_skipper as intro;
 use futures_util::TryStreamExt;
+use sqlx::{ConnectOptions, Connection};
 
 impl Source {
     pub(super) async fn plugins(
@@ -118,7 +119,53 @@ impl Source {
         titles: &HashMap<String, String>,
         root: &Path,
     ) -> Result<()> {
-        let mut tx = app.db.begin().await?;
+        // Stage on a private connection so large plugin databases can spill to disk
+        // without holding Jelly's writer or changing the pool's temporary storage.
+        let mut conn = app.db.connect_options().connect().await?;
+        sqlx::raw_sql("PRAGMA temp_store=FILE;
+            CREATE TEMP TABLE detections(item_id TEXT, kind TEXT, start_ticks INTEGER, end_ticks INTEGER)")
+            .execute(&mut conn).await?;
+        let file = root.join("data/introskipper/introskipper-v2.db");
+        if file.is_file() {
+            let file = file.canonicalize()?;
+            ensure!(
+                file.starts_with(root),
+                "Unexpected Intro Skipper database location."
+            );
+            let db = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(
+                    SqliteConnectOptions::new()
+                        .filename(&file)
+                        .read_only(true)
+                        .immutable(!file.with_extension("db-wal").exists()),
+                )
+                .await?;
+            let mut staging = conn.begin().await?;
+            let mut rows = sqlx::query_as::<_,(String,Option<i64>,i64,i64)>(
+                "SELECT ItemId,NULL,0,0 FROM DisabledItems
+                 UNION ALL
+                 SELECT ItemId,Type,StartTicks,EndTicks
+                 FROM Segments WHERE Type IN (0,1) AND State=0 AND StartTicks>=0 AND EndTicks>StartTicks
+                   AND NOT EXISTS(SELECT 1 FROM DisabledItems d WHERE d.ItemId=Segments.ItemId)")
+                .fetch(&db);
+            while let Some((item, kind, start, end)) = rows.try_next().await? {
+                let Some(id) = titles.get(&simple(&item)) else {
+                    continue;
+                };
+                let kind = kind.map(|k| if k == 0 { "Intro" } else { "Outro" });
+                sqlx::query("INSERT INTO temp.detections VALUES (?,?,?,?)")
+                    .bind(id)
+                    .bind(kind)
+                    .bind(start)
+                    .bind(end)
+                    .execute(&mut *staging)
+                    .await?;
+            }
+            staging.commit().await?;
+        }
+
+        let mut tx = conn.begin().await?;
         let installed: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM settings WHERE key=?)")
                 .bind(intro::installed_key())
@@ -152,79 +199,41 @@ impl Source {
                 defaults
             });
         }
-        let mut copied = 0;
-        let file = root.join("data/introskipper/introskipper-v2.db");
-        if file.is_file() {
-            let file = file.canonicalize()?;
-            ensure!(
-                file.starts_with(root),
-                "Unexpected Intro Skipper database location."
-            );
-            let db = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect_with(
-                    SqliteConnectOptions::new()
-                        .filename(&file)
-                        .read_only(true)
-                        .immutable(!file.with_extension("db-wal").exists()),
-                )
-                .await?;
-            {
-                let mut disabled =
-                    sqlx::query_scalar::<_, String>("SELECT ItemId FROM DisabledItems").fetch(&db);
-                while let Some(item) = disabled.try_next().await? {
-                    let Some(id) = titles.get(&simple(&item)) else {
-                        continue;
-                    };
-                    if installed {
-                        sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND source='Jellyfin'")
-                            .bind(id).execute(&mut *tx).await?;
-                        continue;
-                    }
-                    let path: Option<String> =
-                        sqlx::query_scalar("SELECT path FROM items WHERE id=?")
-                            .bind(id)
-                            .fetch_optional(&mut *tx)
-                            .await?;
-                    if let Some(path) = path {
-                        let paths = config["PathExclusions"].as_array_mut().unwrap();
-                        if paths.iter().any(|value| value == &path) {
-                            continue;
-                        }
-                        if paths.len() >= 256 {
-                            self.report.warn("Intro Skipper supports only 256 path exclusions. Skipped the remaining disabled items.");
-                            break;
-                        }
-                        paths.push(json!(path));
-                    }
-                }
-            }
-            // A partial source may lack whole episodes or credits while detection is running.
-            let mut previous = None;
-            let mut segments = sqlx::query_as::<_,(String,i64,i64,i64)>(
-                "SELECT ItemId,Type,StartTicks,EndTicks
-                 FROM Segments WHERE Type IN (0,1) AND State=0 AND StartTicks>=0 AND EndTicks>StartTicks
-                   AND NOT EXISTS(SELECT 1 FROM DisabledItems d WHERE d.ItemId=Segments.ItemId)
-                 ORDER BY ItemId,Type")
-                .fetch(&db);
-            while let Some((item, kind, start, end)) = segments.try_next().await? {
-                let Some(id) = titles.get(&simple(&item)) else {
+        if !installed {
+            let mut disabled = sqlx::query_scalar::<_, String>(
+                "SELECT i.path FROM temp.detections d JOIN items i ON i.id=d.item_id WHERE d.kind IS NULL")
+                .fetch(&mut *tx);
+            let paths = config["PathExclusions"].as_array_mut().unwrap();
+            while let Some(path) = disabled.try_next().await? {
+                if paths.iter().any(|value| value == &path) {
                     continue;
-                };
-                let kind = if kind == 0 { "Intro" } else { "Outro" };
-                if imported && previous != Some((id, kind)) {
-                    sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=? AND source='Jellyfin'")
-                        .bind(id).bind(kind).execute(&mut *tx).await?;
-                    previous = Some((id, kind));
                 }
-                let result = sqlx::query(
-                    "INSERT OR IGNORE INTO intro_skipper_segments
-                     (item_id,kind,start_ticks,end_ticks,source,size,mtime_ns,duration_ticks,settings_hash)
-                     SELECT id,?,?,?,'Jellyfin',size,mtime_ns,coalesce(duration_ticks,0),'' FROM items WHERE id=?")
-                    .bind(kind).bind(start).bind(end).bind(id).execute(&mut *tx).await?;
-                copied += result.rows_affected() as usize;
+                if paths.len() >= 256 {
+                    self.report.warn("Intro Skipper supports only 256 path exclusions. Skipped the remaining disabled items.");
+                    break;
+                }
+                paths.push(json!(path));
             }
+        } else {
+            sqlx::query(
+                "DELETE FROM intro_skipper_segments WHERE source='Jellyfin'
+                AND item_id IN (SELECT item_id FROM temp.detections WHERE kind IS NULL)",
+            )
+            .execute(&mut *tx)
+            .await?;
         }
+        // A partial source may lack whole episodes or credits while detection is running.
+        if imported {
+            sqlx::query("DELETE FROM intro_skipper_segments WHERE source='Jellyfin'
+                AND (item_id,kind) IN (SELECT item_id,kind FROM temp.detections WHERE kind IS NOT NULL)")
+                .execute(&mut *tx).await?;
+        }
+        let copied = sqlx::query(
+            "INSERT OR IGNORE INTO intro_skipper_segments
+             (item_id,kind,start_ticks,end_ticks,source,size,mtime_ns,duration_ticks,settings_hash)
+             SELECT i.id,d.kind,d.start_ticks,d.end_ticks,'Jellyfin',i.size,i.mtime_ns,coalesce(i.duration_ticks,0),''
+             FROM temp.detections d JOIN items i ON i.id=d.item_id WHERE d.kind IS NOT NULL")
+            .execute(&mut *tx).await?.rows_affected() as usize;
         if !installed {
             sqlx::query("INSERT INTO settings VALUES (?,?),(?,?)")
                 .bind(intro::installed_key())
