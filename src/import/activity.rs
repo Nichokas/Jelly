@@ -21,33 +21,27 @@ impl Source {
         app: &App,
         titles: &HashMap<String, String>,
     ) -> Result<()> {
-        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-        // Jellyfin assigns increasing ids even when it prunes the log. Save the cursor
-        // with the events so a failed import can resume without duplicating them.
-        let last: i64 = sqlx::query_scalar(
-            "SELECT coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key='jellyfin_activity'),0)",
-        ).fetch_one(&mut *tx).await?;
-        let retry: String = sqlx::query_scalar(
-            "SELECT coalesce((SELECT value FROM settings WHERE key='jellyfin_activity_retry'),'[]')",
-        ).fetch_one(&mut *tx).await?;
         let mut source = self.db.begin().await?;
         let total: i64 = sqlx::query_scalar("SELECT count(*) FROM ActivityLogs")
             .fetch_one(&mut *source)
             .await?;
-        let events = sqlx::query_as::<_, Event>(
-            "SELECT * FROM ActivityLogs WHERE Id>?1
-             UNION ALL SELECT * FROM ActivityLogs WHERE Id<=?1 AND Id IN (SELECT value FROM json_each(?2))
-             ORDER BY Id DESC LIMIT 500",
-        )
-        .bind(last)
-        .bind(&retry)
-        .fetch_all(&mut *source)
-        .await?;
+        let events =
+            sqlx::query_as::<_, Event>("SELECT * FROM ActivityLogs ORDER BY Id DESC LIMIT 500")
+                .fetch_all(&mut *source)
+                .await?;
         source.commit().await?;
-        let mut skipped = Vec::new();
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        // A restored Jellyfin database can reuse IDs. Remember only the latest source window,
+        // including creation times, so repaired rows can be retried without a growing cursor log.
+        let Json(previous): Json<BTreeMap<i64, i64>> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key='jellyfin_activity_events'")
+                .fetch_optional(&mut *tx)
+                .await?
+                .unwrap_or_default();
+        let mut current = BTreeMap::new();
+        let mut copied = 0;
         for event in events.iter().rev() {
             let Some(time) = date(&event.date_created) else {
-                skipped.push(event.id);
                 continue;
             };
             let Some(severity) = [
@@ -60,30 +54,28 @@ impl Source {
                 "None",
             ]
             .get(event.log_severity as usize) else {
-                skipped.push(event.id);
                 continue;
             };
+            let created = time.as_millisecond();
+            current.insert(event.id, created);
+            if previous.get(&event.id) == Some(&created) {
+                continue;
+            }
             let item = event
                 .item_id
                 .as_deref()
                 .and_then(|id| titles.get(&simple(id)));
             sqlx::query("INSERT INTO activity_log(created_ms,kind,name,overview,severity,user_id,short_overview,item_id)
                 VALUES (?,?,?,coalesce(?,''),?,?,?,?)")
-                .bind(time.as_millisecond()).bind(&event.kind).bind(&event.name)
+                .bind(created).bind(&event.kind).bind(&event.name)
                 .bind(&event.overview).bind(*severity).bind(self.accounts.get(&simple(&event.user_id)))
                 .bind(&event.short_overview).bind(item)
                 .execute(&mut *tx).await?;
+            copied += 1;
         }
-        let copied = events.len() - skipped.len();
-        if !skipped.is_empty() || retry != "[]" {
-            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('jellyfin_activity_retry',?)")
-                .bind(Json(skipped))
-                .execute(&mut *tx)
-                .await?;
-        }
-        if let Some(latest) = events.first().filter(|event| event.id > last) {
-            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('jellyfin_activity',?)")
-                .bind(latest.id.to_string())
+        if current != previous {
+            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('jellyfin_activity_events',?)")
+                .bind(Json(current))
                 .execute(&mut *tx)
                 .await?;
         }

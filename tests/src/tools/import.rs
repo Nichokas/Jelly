@@ -605,7 +605,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let changed = watched();
     phone.call("POST", "/Sessions/Logout");
     database(&log)
-        .execute_batch("UPDATE ActivityLogs SET DateCreated=datetime('now'),LogSeverity=2 WHERE Type='ImportTest'")
+        .execute_batch("UPDATE ActivityLogs SET DateCreated=datetime('now'),LogSeverity=2 WHERE Type='ImportTest' AND (LogSeverity<>2 OR DateCreated='invalid')")
         .unwrap();
     let third = import();
     assert!(!third.contains("accounts") && third.lines().any(|line| line == "activity log entries: 2"), "{third}");
@@ -615,6 +615,24 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         })
         .unwrap();
     assert_eq!(counts, (3, 3));
+    database(&log)
+        .execute_batch(
+            "DELETE FROM ActivityLogs;
+         WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<501)
+         INSERT INTO ActivityLogs(Id,Name,Type,UserId,DateCreated,LogSeverity,RowVersion)
+         SELECT n,'Restored '||n,'Restored','',datetime('now','+1 day','+'||n||' seconds'),2,1 FROM ids",
+        )
+        .unwrap();
+    let restored = import();
+    assert!(
+        restored.contains("activity log entries: 500") && restored.contains("activity log entries skipped: 1"),
+        "{restored}"
+    );
+    let repeated = import();
+    assert!(
+        !repeated.contains("activity log entries:") && repeated.contains("activity log entries skipped: 501"),
+        "{repeated}"
+    );
     assert_eq!(watched(), changed);
     assert_eq!(me(), 401, "the import revived a session that signed out");
     println!("{} client views match Jellyfin after the import, with the same tokens and passwords", theirs.len());
