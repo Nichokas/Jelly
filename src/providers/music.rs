@@ -947,10 +947,7 @@ pub(super) async fn apply(
     metadata::keep_locked(&current, &mut details);
     super::store_entity(&mut tx, &entity.id, &details).await?;
     if replace_images {
-        sqlx::query("DELETE FROM entity_backdrops WHERE owner=?")
-            .bind(&entity.id)
-            .execute(&mut *tx)
-            .await?;
+        crate::artwork::reset_entity_backdrops(&mut tx, &entity.id).await?;
         sqlx::query("DELETE FROM entity_images WHERE entity_id=?")
             .bind(&entity.id)
             .execute(&mut *tx)

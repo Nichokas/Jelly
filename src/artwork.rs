@@ -37,7 +37,7 @@ pub(crate) mod local;
 mod users;
 pub(crate) mod variants;
 
-pub use edits::reset;
+pub use edits::{reset, reset_entity_backdrops};
 
 /// Saves a profile picture from another server. False when Jelly cannot use the image.
 pub async fn import_portrait(

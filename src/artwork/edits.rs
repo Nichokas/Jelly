@@ -323,6 +323,17 @@ async fn change(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn reset_entity_backdrops(db: &mut SqliteConnection, owner: &str) -> sqlx::Result<()> {
+    let removed = sqlx::query("DELETE FROM entity_backdrops WHERE owner=?")
+        .bind(owner)
+        .execute(&mut *db)
+        .await?;
+    if removed.rows_affected() != 0 {
+        collect_garbage(db).await?;
+    }
+    Ok(())
+}
+
 /// Removes an owner's edits, for a refresh that replaces all images.
 pub async fn reset(db: &mut SqliteConnection, owner: &str) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM image_edits WHERE owner = ?")
@@ -425,6 +436,25 @@ pub(super) async fn reorder(
 #[cfg(test)]
 mod tests {
     use super::base64;
+
+    #[tokio::test]
+    async fn refreshing_music_keeps_shared_backdrops() -> sqlx::Result<()> {
+        use sqlx::Connection;
+        let mut db = sqlx::SqliteConnection::connect(":memory:").await?;
+        super::migrate(&mut db).await?;
+        sqlx::raw_sql(
+            r#"INSERT INTO image_blobs VALUES ('a','a',1,X'01'),('b','b',1,X'02');
+            INSERT INTO entity_backdrops VALUES ('artist','["a","b"]'),('album','["b"]');"#,
+        )
+        .execute(&mut db)
+        .await?;
+        super::reset_entity_backdrops(&mut db, "artist").await?;
+        let tags: Vec<String> = sqlx::query_scalar("SELECT tag FROM image_blobs")
+            .fetch_all(&mut db)
+            .await?;
+        assert_eq!(tags, ["b"]);
+        Ok(())
+    }
 
     #[test]
     fn decodes_base64() {
