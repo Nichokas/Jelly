@@ -1,7 +1,5 @@
 //! Database snapshots only. Media and sidecars remain on the media mount.
 mod restore;
-pub use restore::apply_pending;
-
 use crate::{ApiError, ApiResult, App, diagnostics::Admin};
 use axum::{
     Json, Router,
@@ -11,6 +9,7 @@ use axum::{
     routing::{get, post},
 };
 use jiff::Timestamp;
+pub use restore::apply_pending;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{ConnectOptions, Connection, sqlite::SqliteConnectOptions};

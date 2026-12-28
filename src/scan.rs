@@ -1,10 +1,9 @@
 mod ignored;
 pub(crate) mod options;
-use options::{Libraries, Subtitles, VideoTags};
-
 use crate::App;
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
+use options::{Libraries, Subtitles, VideoTags};
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, SqliteConnection};
 use std::{

@@ -9,9 +9,6 @@ mod hub;
 pub(crate) mod library;
 mod socket;
 
-pub use hub::Hub;
-use hub::{Activity, PlayState, PlaybackOrder, Playing, QueueItem, RepeatMode, View};
-
 use crate::{ApiError, ApiResult, App, auth::User};
 use axum::{
     Extension, Json, Router,
@@ -20,6 +17,8 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
+pub use hub::Hub;
+use hub::{Activity, PlayState, PlaybackOrder, Playing, QueueItem, RepeatMode, View};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;

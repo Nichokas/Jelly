@@ -1,6 +1,10 @@
 [alias]
 # The end-to-end tests in tests/. They use the release build of Jelly.
 e2e = "run --quiet --package jelly-tests --"
+# cargo fmt with one import style each for Jelly and its tests. Add --check to only look.
+# Stable rustfmt takes these options here but ignores them in rustfmt.toml.
+fmt-src = "fmt --package jelly --package intro-skipper -- --config imports_granularity=Crate,group_imports=One"
+fmt-tests = "fmt --package jelly-tests -- --config imports_granularity=Module,group_imports=StdExternalCrate"
 
 [env]
 # sqlx clears a statement's parameters after each use. SQLite 3.54 then compiles the statement again

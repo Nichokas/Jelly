@@ -167,9 +167,8 @@ impl Binder {
     }
 
     fn object(&mut self, object: &Object, value: Value, path: &str) -> Bound {
-        let map = match value {
-            Value::Object(map) => map,
-            _ => return Err(Failure::convert(path, &object.name)),
+        let Value::Object(map) = value else {
+            return Err(Failure::convert(path, &object.name));
         };
         let mut bound = Map::new();
         let mut nulls = Vec::new();

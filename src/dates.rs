@@ -112,7 +112,7 @@ pub fn parse_rfc3339(text: &str) -> Option<(DateTime, Offset)> {
         Some(digits) if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) => {
             return None;
         }
-        Some(digits) => number(&format!("{:0<9.9}", digits))?,
+        Some(digits) => number(&format!("{digits:0<9.9}"))?,
         None => 0,
     };
     let (date, time) = (date.as_bytes(), time.as_bytes());

@@ -3,8 +3,7 @@ mod keys;
 mod quick_connect;
 mod users;
 
-use crate::diagnostics::activity;
-use crate::{ApiError, ApiResult, App, routes::Route};
+use crate::{ApiError, ApiResult, App, diagnostics::activity, routes::Route};
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{Error, SaltString},
@@ -22,10 +21,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
-use std::collections::HashMap;
-use std::net::SocketAddr;
-use std::sync::{Arc, LazyLock, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, LazyLock, RwLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 

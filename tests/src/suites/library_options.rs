@@ -1,10 +1,11 @@
 //! Library options applied to existing files on the next scan.
 
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
 use crate::harness::media::{ffmpeg, link};
 use crate::harness::*;
 use crate::json;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 
 pub fn run(directory: &Path) {
     let media = directory.join("media");

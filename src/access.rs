@@ -19,11 +19,10 @@ use crate::{
     library::{MOVIES, MUSIC, TV},
 };
 use axum::http::StatusCode;
+pub use ratings::score;
 use serde_json::json;
 use sqlx::{QueryBuilder, Sqlite, SqliteExecutor};
 use std::sync::{Arc, LazyLock};
-
-pub use ratings::score;
 
 /// `BlockUnratedItems` values Jelly can enforce.
 pub const UNRATED_KINDS: [&str; 6] = ["Movie", "Trailer", "Series", "Music", "Book", "Other"];

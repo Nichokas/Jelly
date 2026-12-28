@@ -1,6 +1,4 @@
 mod remote;
-pub(crate) use remote::download_missing;
-
 use crate::{ApiError, ApiResult, App, auth::User, stream::open_media};
 use axum::{
     Extension, Json, Router,
@@ -9,6 +7,7 @@ use axum::{
     routing::get,
 };
 use regex_lite::{Captures, Regex};
+pub(crate) use remote::download_missing;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;

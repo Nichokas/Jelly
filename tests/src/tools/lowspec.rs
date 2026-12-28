@@ -466,7 +466,7 @@ fn measure(slot: &Slot, binary: &Path) -> Json {
             for path in ["/Users/Me", "/UserItems/Resume?limit=12", "/Shows/NextUp?limit=24"] {
                 note(visitor.get(path));
             }
-            for view in views["Items"].iter() {
+            for view in &views["Items"] {
                 let id = view["Id"].str();
                 note(visitor.get(&format!("/Items/Latest?parentId={id}&limit=16&fields=PrimaryImageAspectRatio")));
             }

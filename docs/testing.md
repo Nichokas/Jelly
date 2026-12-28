@@ -5,7 +5,8 @@ All 364 operations in the [operation inventory](operations.tsv) now run in the s
 ## Verify a build
 
 ```bash
-cargo fmt --all --check
+cargo fmt-src --check
+cargo fmt-tests --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo e2e jellyup

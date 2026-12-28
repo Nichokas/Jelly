@@ -23,8 +23,9 @@ use crate::json;
 mod cases;
 mod probes;
 
-use super::proc::{rss, tree_rss};
 use cases::{Case, Context};
+
+use super::proc::{rss, tree_rss};
 
 const SEED: u64 = 20261214;
 const ZERO: &str = "00000000000000000000000000000000";

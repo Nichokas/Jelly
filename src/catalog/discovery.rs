@@ -1,6 +1,6 @@
 //! Movie recommendations and upcoming episodes, built from the caller's own history.
 use super::{Browse, Item, Page, Projection, filtered};
-use crate::{ApiResult, App, artwork, dates};
+use crate::{ApiResult, App, artwork, auth::User, dates};
 use axum::{
     Extension, Json, Router,
     extract::{Query, State},
@@ -11,8 +11,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Sqlite, Transaction};
 use std::collections::{HashSet, VecDeque};
-
-use crate::auth::User;
 
 pub(super) fn routes() -> Router<App> {
     Router::new()
