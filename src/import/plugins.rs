@@ -19,16 +19,7 @@ impl Source {
                 let folder = entry.file_name();
                 let folder = folder.to_string_lossy();
                 let kind = entry.file_type()?;
-                if kind.is_symlink() {
-                    if !entry
-                        .path()
-                        .canonicalize()
-                        .is_ok_and(|path| path.starts_with(&root) && path.is_dir())
-                    {
-                        self.report.warn(format!("Skipped plugin link {folder}."));
-                        continue;
-                    }
-                } else if !kind.is_dir() {
+                if !kind.is_dir() && !kind.is_symlink() {
                     continue;
                 }
                 if folder == "configurations" {
@@ -46,12 +37,20 @@ impl Source {
                     continue;
                 }
                 found = true;
-                let meta = entry
+                let Some(plugin) = entry
                     .path()
+                    .canonicalize()
+                    .ok()
+                    .filter(|path| path.starts_with(&root) && path.is_dir())
+                else {
+                    self.report.warn(format!("Skipped plugin link {folder}."));
+                    continue;
+                };
+                let meta = plugin
                     .join("meta.json")
                     .canonicalize()
                     .ok()
-                    .filter(|path| path.starts_with(&root))
+                    .filter(|path| path.parent() == Some(plugin.as_path()))
                     .and_then(|path| self.read(app, &path))
                     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
                 installed |= meta.is_some_and(|meta| {
@@ -141,28 +140,42 @@ impl Source {
                         .immutable(!file.with_extension("db-wal").exists()),
                 )
                 .await?;
-            let mut staging = conn.begin().await?;
-            let mut rows = sqlx::query_as::<_,(String,Option<i64>,i64,i64)>(
-                "SELECT ItemId,NULL,0,0 FROM DisabledItems
-                 UNION ALL
-                 SELECT ItemId,Type,StartTicks,EndTicks
-                 FROM Segments WHERE Type IN (0,1) AND State=0 AND StartTicks>=0 AND EndTicks>StartTicks
-                   AND NOT EXISTS(SELECT 1 FROM DisabledItems d WHERE d.ItemId=Segments.ItemId)")
+            // Without DisabledItems we cannot tell which detections to exclude.
+            let complete: bool = sqlx::query_scalar(
+                "SELECT count(*)=2 FROM sqlite_schema WHERE type='table'
+                 AND name COLLATE NOCASE IN ('DisabledItems','Segments')",
+            )
+            .fetch_one(&db)
+            .await?;
+            if !complete {
+                self.report.warn(
+                    "Skipped Intro Skipper detections. Missing DisabledItems or Segments table.",
+                );
+            } else {
+                let mut staging = conn.begin().await?;
+                let mut rows = sqlx::query_as::<_, (String, Option<i64>, i64, i64)>(
+                    "SELECT ItemId,NULL,0,0 FROM DisabledItems
+                     UNION ALL
+                     SELECT ItemId,Type,StartTicks,EndTicks
+                     FROM Segments WHERE Type IN (0,1) AND State=0 AND StartTicks>=0 AND EndTicks>StartTicks
+                       AND NOT EXISTS(SELECT 1 FROM DisabledItems d WHERE d.ItemId=Segments.ItemId)",
+                )
                 .fetch(&db);
-            while let Some((item, kind, start, end)) = rows.try_next().await? {
-                let Some(id) = titles.get(&simple(&item)) else {
-                    continue;
-                };
-                let kind = kind.map(|k| if k == 0 { "Intro" } else { "Outro" });
-                sqlx::query("INSERT INTO temp.detections VALUES (?,?,?,?)")
-                    .bind(id)
-                    .bind(kind)
-                    .bind(start)
-                    .bind(end)
-                    .execute(&mut *staging)
-                    .await?;
+                while let Some((item, kind, start, end)) = rows.try_next().await? {
+                    let Some(id) = titles.get(&simple(&item)) else {
+                        continue;
+                    };
+                    let kind = kind.map(|k| if k == 0 { "Intro" } else { "Outro" });
+                    sqlx::query("INSERT INTO temp.detections VALUES (?,?,?,?)")
+                        .bind(id)
+                        .bind(kind)
+                        .bind(start)
+                        .bind(end)
+                        .execute(&mut *staging)
+                        .await?;
+                }
+                staging.commit().await?;
             }
-            staging.commit().await?;
         }
 
         let mut tx = conn.begin().await?;

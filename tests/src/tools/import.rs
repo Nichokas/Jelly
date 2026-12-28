@@ -507,7 +507,14 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let side = root.join("beside.db");
     let paths: String = (0..257).map(|i| format!("<string>Folder{i}/</string>")).collect();
     write(&xml, format!("<PluginConfiguration><PathExclusions>{paths}</PathExclusions></PluginConfiguration>"));
-    run(beside(&side).arg("import").args([&data, &config]));
+    let plugin_db = data.join("data/introskipper/introskipper-v2.db");
+    database(&plugin_db).execute_batch("ALTER TABLE DisabledItems RENAME TO Unavailable").unwrap();
+    let partial = String::from_utf8(output(beside(&side).arg("import").args([&data, &config]), b"")).unwrap();
+    database(&plugin_db).execute_batch("ALTER TABLE Unavailable RENAME TO DisabledItems").unwrap();
+    assert!(
+        partial.contains("Skipped Intro Skipper detections") && !partial.contains("Intro Skipper segments:"),
+        "{partial}"
+    );
     write(&xml, original_xml);
     let exclusions: i64 = database(&side).query_row(
         "SELECT json_array_length(value,'$.PathExclusions') FROM settings WHERE key LIKE 'dashboard:%:config' AND json_type(value,'$.PathExclusions')='array'",
@@ -656,6 +663,8 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         .execute_batch("UPDATE ActivityLogs SET DateCreated=datetime('now'),LogSeverity=2 WHERE Type='ImportTest' AND (LogSeverity<>2 OR DateCreated='invalid')")
         .unwrap();
     std::fs::remove_file(data.join("plugins/Intro Skipper_12.0.8.0")).unwrap();
+    let inactive = mkdir(data.join("plugins/Intro Skipper_11.0.0.0"));
+    symlink(data.join("active-intro/meta.json"), inactive.join("meta.json"));
     let third = import();
     assert!(third.contains("Skipped plugin Intro Skipper. No active version was found."), "{third}");
     assert!(!third.contains("accounts") && third.lines().any(|line| line == "activity log entries: 3"), "{third}");
