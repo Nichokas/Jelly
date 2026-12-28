@@ -6,7 +6,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
-const PERSON_KINDS: [&str; 25] = [
+pub(crate) const PERSON_KINDS: [&str; 26] = [
     "Unknown",
     "Actor",
     "Director",
@@ -32,6 +32,7 @@ const PERSON_KINDS: [&str; 25] = [
     "CoverArtist",
     "Editor",
     "Translator",
+    "Narrator",
 ];
 
 /// Provider names Jellyfin spells its own way, whatever the file writes.

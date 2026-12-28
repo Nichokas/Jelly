@@ -265,19 +265,7 @@ pub(crate) fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
                         let mut record = json!({"Name":entry["Name"]});
                         if key == "People" {
                             let kind = entry["Type"].as_str().unwrap_or("Actor");
-                            if !matches!(
-                                kind,
-                                "Actor"
-                                    | "Director"
-                                    | "Writer"
-                                    | "Producer"
-                                    | "Composer"
-                                    | "GuestStar"
-                                    | "Creator"
-                                    | "Artist"
-                                    | "Author"
-                                    | "Unknown"
-                            ) {
+                            if !crate::nfo::PERSON_KINDS.contains(&kind) {
                                 return Err(invalid());
                             }
                             record["Type"] = json!(kind);
