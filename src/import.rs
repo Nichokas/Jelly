@@ -957,12 +957,116 @@ impl Source {
             "No Jellyfin title is under {}. Set JFRS_MEDIA to the folder that holds its libraries.",
             root.display()
         );
+        self.music_pictures(app, &found).await?;
         self.report.add("matched titles", found.len());
         if lost > 0 {
             self.report
                 .warn(format!("{lost} Jellyfin title(s) have no match in Jelly."));
         }
         Ok(found)
+    }
+
+    async fn music_pictures(&mut self, app: &App, titles: &HashMap<String, String>) -> Result<()> {
+        let mut cursor = String::new();
+        loop {
+            let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+                "SELECT Id,Type,Name FROM BaseItems WHERE Id>? AND Type IN (
+                    'MediaBrowser.Controller.Entities.Audio.Audio',
+                    'MediaBrowser.Controller.Entities.Audio.MusicAlbum',
+                    'MediaBrowser.Controller.Entities.Audio.MusicArtist')
+                 AND EXISTS(SELECT 1 FROM BaseItemImageInfos WHERE ItemId=BaseItems.Id)
+                 ORDER BY Id LIMIT 128",
+            )
+            .bind(&cursor)
+            .fetch_all(&self.db)
+            .await?;
+            let Some(last) = rows.last() else {
+                return Ok(());
+            };
+            cursor.clone_from(&last.0);
+            let mut page = Vec::with_capacity(rows.len());
+            let mut artists = Vec::new();
+            for (item, kind, name) in rows {
+                let owner = if kind.ends_with(".Audio") {
+                    titles.get(&simple(&item)).cloned()
+                } else if kind.ends_with(".MusicAlbum") {
+                    self.album(app, titles, &item).await?
+                } else {
+                    name.map(|name| {
+                        let id = metadata::facet_id("MusicArtist", &name);
+                        artists.push(id.clone());
+                        id
+                    })
+                };
+                page.push((item, kind, owner));
+            }
+            let artists: HashSet<String> = sqlx::query_scalar(
+                "SELECT DISTINCT id FROM music_tags WHERE role IN ('Artist','AlbumArtist')
+                 AND id IN (SELECT value FROM json_each(?))",
+            )
+            .bind(Json(artists))
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .collect();
+            let owners: Vec<_> = page
+                .iter()
+                .filter_map(|(_, _, owner)| owner.as_ref())
+                .collect();
+            // An imported track list can reserve catalog position zero before the
+            // first backdrop is readable. A client edit drops that empty position.
+            let mut known: HashSet<(String, String)> = sqlx::query_as(
+                "WITH owners AS (SELECT value FROM json_each(?))
+                 SELECT owner,image_type FROM catalog_images WHERE downloaded<>4 AND owner IN owners
+                 UNION SELECT owner,image_type FROM image_edits WHERE owner IN owners
+                   AND (image_type<>'Backdrop' OR slots->>0 IS NOT 0)",
+            )
+            .bind(Json(owners))
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .collect();
+            for (item, kind, owner) in page {
+                let owner =
+                    owner.filter(|id| !kind.ends_with(".MusicArtist") || artists.contains(id));
+                let images = self.images(&item).await?;
+                for image in images.first {
+                    let Some(id) = &owner else {
+                        self.report.add("skipped music images", 1);
+                        continue;
+                    };
+                    let key = (id.clone(), image.kind.to_owned());
+                    if known.contains(&key) {
+                        self.report.add("skipped music images", 1);
+                        continue;
+                    }
+                    let Some(picture) = image.read(self, app).await? else {
+                        self.report.add("skipped music images", 1);
+                        continue;
+                    };
+                    let mut db = app.db.acquire().await?;
+                    if kind.ends_with(".Audio") {
+                        picture.save(&mut db, &app.images, id).await?;
+                    } else {
+                        picture.save_entity(&mut db, &app.images, id).await?;
+                    }
+                    known.insert(key);
+                    self.report.add("music images", 1);
+                }
+                if let Some(id) = owner {
+                    let target = if kind.ends_with(".Audio") {
+                        Backdrops::Entry
+                    } else {
+                        Backdrops::Entity
+                    };
+                    self.extra_backdrops(app, &id, images.extra_backdrops, target)
+                        .await?;
+                } else {
+                    self.report
+                        .add("skipped extra backdrops", images.extra_backdrops.len());
+                }
+            }
+        }
     }
 
     /// Adds the pictures a title lacks, including those an earlier run could not read.
@@ -972,7 +1076,8 @@ impl Source {
                 .bind(id)
                 .fetch_all(&app.db)
                 .await?;
-        for image in self.images(item).await? {
+        let images = self.images(item).await?;
+        for image in images.first {
             // A picture beside the media is already in the catalog.
             if image.path.starts_with(&*app.root) || known.iter().any(|kind| kind == image.kind) {
                 continue;
@@ -987,6 +1092,92 @@ impl Source {
                 None => self.report.add("skipped images", 1),
             }
         }
+        self.extra_backdrops(app, id, images.extra_backdrops, Backdrops::Entry)
+            .await
+    }
+
+    async fn extra_backdrops(
+        &mut self,
+        app: &App,
+        id: &str,
+        images: Vec<Image>,
+        target: Backdrops,
+    ) -> Result<()> {
+        if images.is_empty() {
+            return Ok(());
+        }
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+        let stored: Option<Json<Vec<Value>>> = sqlx::query_scalar(
+            "SELECT slots FROM ordered_images WHERE owner=? AND image_type='Backdrop'",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let retry = stored.is_some();
+        let mut slots = match stored {
+            Some(Json(slots)) => slots,
+            None => sqlx::query_scalar::<_, i64>(
+                "SELECT position FROM catalog_images WHERE owner=? AND image_type='Backdrop' ORDER BY position",
+            ).bind(id).fetch_all(&mut *tx).await?.into_iter().map(Value::from).collect(),
+        };
+        // Position zero may become available on a later import if the first file was unreadable.
+        if !retry && slots.is_empty() {
+            slots.push(json!(0));
+        }
+        let mut missing: HashMap<String, usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| Some((slot.get("missing")?.as_str()?.to_owned(), index)))
+            .collect();
+        if retry && missing.is_empty() {
+            self.report.add("skipped extra backdrops", images.len());
+            return Ok(());
+        }
+        let mut changed = false;
+        for image in images {
+            if image.path.starts_with(&*app.root) {
+                self.report.add("skipped extra backdrops", 1);
+                continue;
+            }
+            let path = image.path.strip_prefix(&self.data).unwrap_or(&image.path);
+            let key = providers::tag(path.as_os_str().as_encoded_bytes());
+            let index = if retry {
+                let Some(index) = missing.remove(&key) else {
+                    self.report.add("skipped extra backdrops", 1);
+                    continue;
+                };
+                index
+            } else {
+                slots.push(json!({"missing": key}));
+                slots.len() - 1
+            };
+            let Some(bytes) = self.read(app, &image.path) else {
+                self.report.add("skipped extra backdrops", 1);
+                continue;
+            };
+            if let Some(tag) = artwork::import_blob(&mut tx, &app.images, bytes).await? {
+                if let Some((hash, width, height)) = image.analysis {
+                    artwork::save_analysis(&mut *tx, &tag, &hash, width, height).await?;
+                }
+                slots[index] = Value::String(tag);
+                changed = true;
+                self.report.add("extra backdrops", 1);
+            } else {
+                self.report.add("skipped extra backdrops", 1);
+            }
+        }
+        if changed {
+            let sql = match target {
+                Backdrops::Entry => "INSERT OR REPLACE INTO image_edits VALUES (?,'Backdrop',?)",
+                Backdrops::Entity => "INSERT OR REPLACE INTO entity_backdrops VALUES (?,?)",
+            };
+            sqlx::query(sql)
+                .bind(id)
+                .bind(Json(slots))
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1023,15 +1214,14 @@ impl Source {
             .collect())
     }
 
-    /// The first image of each type. Jelly keeps one downloaded picture per type.
-    async fn images(&self, item: &str) -> Result<Vec<Image>> {
+    async fn images(&self, item: &str) -> Result<Images> {
         let rows: Vec<(i64, String, Option<String>, u32, u32)> = sqlx::query_as(
-            "SELECT ImageType,Path,CAST(Blurhash AS TEXT),Width,Height FROM BaseItemImageInfos WHERE ItemId=? ORDER BY ImageType,Path",
+            "SELECT ImageType,Path,CAST(Blurhash AS TEXT),Width,Height FROM BaseItemImageInfos WHERE ItemId=? ORDER BY ImageType,length(Path),Path",
         )
         .bind(item)
         .fetch_all(&self.db)
         .await?;
-        let mut images: Vec<Image> = Vec::new();
+        let mut images = Images::default();
         for (kind, path, hash, width, height) in rows {
             let kind = match kind {
                 0 => "Primary",
@@ -1043,10 +1233,17 @@ impl Source {
                 6 => "Disc",
                 _ => continue,
             };
-            if path.starts_with("http") || images.iter().any(|image| image.kind == kind) {
+            if path.starts_with("http") {
                 continue;
             }
-            images.push(Image {
+            let target = if !images.first.iter().any(|image| image.kind == kind) {
+                &mut images.first
+            } else if kind == "Backdrop" {
+                &mut images.extra_backdrops
+            } else {
+                continue;
+            };
+            target.push(Image {
                 kind,
                 path: self.expand(&path),
                 analysis: hash
@@ -1340,7 +1537,7 @@ impl Source {
                 update["PremiereDate"] = json!(born);
             }
             let images = self.images(&item).await?;
-            for image in images {
+            for image in images.first {
                 match image.read(self, app).await? {
                     Some(picture) => {
                         picture
@@ -1355,6 +1552,17 @@ impl Source {
         }
         Ok(())
     }
+}
+
+enum Backdrops {
+    Entry,
+    Entity,
+}
+
+#[derive(Default)]
+struct Images {
+    first: Vec<Image>,
+    extra_backdrops: Vec<Image>,
 }
 
 struct Image {

@@ -37,7 +37,7 @@ pub(crate) mod local;
 mod users;
 pub(crate) mod variants;
 
-pub use edits::reset;
+pub use edits::{reset, reset_entity_backdrops};
 
 /// Saves a profile picture from another server. False when Jelly cannot use the image.
 pub async fn import_portrait(
@@ -57,6 +57,19 @@ pub async fn import_portrait(
         .execute(db)
         .await?;
     Ok(true)
+}
+
+pub(crate) async fn import_blob(
+    db: &mut sqlx::SqliteConnection,
+    images: &crate::image_store::ImageStore,
+    bytes: Vec<u8>,
+) -> sqlx::Result<Option<String>> {
+    let Ok(blob) = edits::Blob::from_bytes(bytes) else {
+        return Ok(None);
+    };
+    let tag = blob.tag.clone();
+    blob.store(db, images).await?;
+    Ok(Some(tag))
 }
 
 /// Creates the overlay tables, the `item_images` view and the chapter image tables. Run at
@@ -403,11 +416,11 @@ async fn view_image(app: &App, user: &User, view: &str) -> ApiResult<Option<View
         }
         _ => return Ok(None),
     };
-    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM image_edits)")
+    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ordered_images)")
         .fetch_one(&app.db)
         .await?;
     for library in libraries {
-        // When `image_edits` is empty, query `catalog_images` directly so SQLite avoids
+        // When `ordered_images` is empty, query `catalog_images` directly so SQLite avoids
         // materializing the window-function branch of `item_images`.
         let sql = if has_edits {
             format!(
@@ -635,7 +648,7 @@ pub(crate) async fn attach_selected(
         return Ok(());
     }
 
-    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM image_edits)")
+    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ordered_images)")
         .fetch_one(&app.db)
         .await?;
     let rows = if has_edits {
@@ -652,7 +665,7 @@ pub(crate) async fn attach_selected(
             .fetch_all(&app.db)
             .await?
     } else {
-        // Without `image_edits`, `catalog_images` lets SQLite push `owner IN (...)` down into
+        // Without `ordered_images`, `catalog_images` lets SQLite push `owner IN (...)` down into
         // each indexed artwork table instead of materializing every artwork row in the database.
         let mut query = QueryBuilder::new(
             "SELECT owner, image_type, tag, path, downloaded FROM catalog_images WHERE owner IN (",
@@ -1066,7 +1079,7 @@ pub(crate) async fn owner_name(app: &App, owner: &str) -> ApiResult<Option<Strin
 /// The catalog, downloaded or uploaded image an owner holds at a type and index.
 async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> ApiResult<Picture> {
     let edited: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM image_edits WHERE owner = ? AND image_type = ?)",
+        "SELECT EXISTS(SELECT 1 FROM ordered_images WHERE owner = ? AND image_type = ?)",
     )
     .bind(&owner)
     .bind(kind)

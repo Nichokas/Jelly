@@ -16,6 +16,7 @@ use crate::harness::upstream::{self, wait_healthy};
 use crate::harness::*;
 use crate::json;
 
+mod art;
 mod groups;
 
 const POLICY: &[&str] = &[
@@ -460,6 +461,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let state = provision(address, &media, root);
     let guest = Device::new(address, "import");
     let owner = guest.with(&state.owner);
+    let source_images = art::provision(&owner, root);
     let movie = &ids(&owner)["Alpha Prime"];
     assert_eq!(owner.send("GET", &format!("/Items/{movie}/Download"), "", None).status, 200);
     let downloads = "/System/ActivityLog/Entries?type=UserDownloadingContent";
@@ -502,12 +504,33 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert_eq!(Device::new(ours, "beside").login("owner", &state.password).status, 200);
     drop(neighbour);
 
+    let music_backdrops = art::first_music_backdrops(&owner);
     // Jellyfin updates the database in the background after creating a collection.
     let source = database(data.join("data/jellyfin.db"));
     source.execute_batch("BEGIN IMMEDIATE").unwrap();
     let before = database_times();
     assert!(!before.is_empty());
+    let missing: Vec<_> = source_images
+        .iter()
+        .take(2)
+        .map(|row| PathBuf::from(row["Path"].str()))
+        .chain(music_backdrops)
+        .enumerate()
+        .map(|(index, path)| {
+            assert!(path.starts_with(&data), "{path:?}");
+            let hidden = root.join(format!("missing{index}.png"));
+            rename(&path, &hidden);
+            (path, hidden)
+        })
+        .collect();
     let first = import();
+    for (path, hidden) in missing {
+        rename(hidden, path);
+    }
+    let visible: i64 = database(&database_path)
+        .query_row("SELECT count(*) FROM item_images WHERE image_type='Backdrop' AND origin=2 AND owner IN (SELECT id FROM entries WHERE kind='Movie')", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(visible, 1);
     let after = database_times();
     drop(source);
     assert!(before.iter().all(|(path, time)| after.get(path) == Some(time)), "the import wrote to Jellyfin");
@@ -587,6 +610,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         first.contains("activity log entries:") && second.contains("activity log entries skipped:"),
         "{first} {second}"
     );
+    art::check(&owner, &source_images, &alpha, root, &first, &second);
     // Artwork loads without a token, as native clients request it.
     assert_eq!(guest.send("GET", &format!("/Items/{alpha}/Images/Primary"), "", None).body, state.poster);
     assert_eq!(guest.send("GET", &format!("/UserImage?userId={}", state.admin), "", None).body, state.avatar);
