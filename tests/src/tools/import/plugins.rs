@@ -3,7 +3,8 @@ use super::*;
 pub(super) fn provision(data: &Path, owner: &Device) {
     let plugins = data.join("plugins");
     mkdir(plugins.join("Other Plugin_2_1.0.0.0"));
-    let intro = mkdir(plugins.join("Intro Skipper_12.0.8.0"));
+    let intro = mkdir(data.join("active-intro"));
+    symlink(&intro, plugins.join("Intro Skipper_12.0.8.0"));
     write(intro.join("meta.json"), r#"{"guid":"c83d86bb-a1e0-4c35-a113-e2101cf4ee6b","status":"Active"}"#);
     write(
         mkdir(plugins.join("configurations")).join("IntroSkipper.xml"),

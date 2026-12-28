@@ -15,11 +15,21 @@ impl Source {
         if directory.is_dir() && directory.canonicalize()?.starts_with(&root) {
             for entry in std::fs::read_dir(&directory)? {
                 let entry = entry?;
-                if !entry.file_type()?.is_dir() {
-                    continue;
-                }
                 let folder = entry.file_name();
                 let folder = folder.to_string_lossy();
+                let kind = entry.file_type()?;
+                if kind.is_symlink() {
+                    if !entry
+                        .path()
+                        .canonicalize()
+                        .is_ok_and(|path| path.starts_with(&root) && path.is_dir())
+                    {
+                        self.report.warn(format!("Skipped plugin link {folder}."));
+                        continue;
+                    }
+                } else if !kind.is_dir() {
+                    continue;
+                }
                 if folder == "configurations" {
                     continue;
                 }
@@ -65,6 +75,37 @@ impl Source {
         Ok(())
     }
 
+    fn intro_settings(&mut self, bytes: &[u8]) -> Result<Value> {
+        let mut config = intro::defaults();
+        let text = std::str::from_utf8(bytes)?;
+        let doc = Document::parse(text.trim_start_matches('\u{feff}'))?;
+        for node in doc.root_element().children().filter(Node::is_element) {
+            let Some(field) = config.get_mut(node.tag_name().name()) else {
+                continue;
+            };
+            let text = node.text().unwrap_or_default();
+            *field = match field {
+                Value::Array(_) => {
+                    let mut entries = node
+                        .children()
+                        .filter(Node::is_element)
+                        .filter_map(|n| n.text());
+                    let values = entries.by_ref().take(256).map(|s| json!(s)).collect();
+                    if entries.next().is_some() {
+                        self.report.warn(format!(
+                            "Kept the first 256 Intro Skipper {} entries.",
+                            node.tag_name().name()
+                        ));
+                    }
+                    Value::Array(values)
+                }
+                Value::String(_) => json!(text),
+                _ => serde_json::from_str(text.trim())?,
+            };
+        }
+        intro::update(config).map_err(|_| anyhow::anyhow!("Invalid Intro Skipper settings"))
+    }
+
     async fn intro_skipper(
         &mut self,
         app: &App,
@@ -96,32 +137,14 @@ impl Source {
             && path.starts_with(root)
             && let Some(bytes) = self.read(app, &path)
         {
-            let text = std::str::from_utf8(&bytes)?;
-            let doc = Document::parse(text.trim_start_matches('\u{feff}'))?;
-            for node in doc.root_element().children().filter(Node::is_element) {
-                let Some(field) = config.get_mut(node.tag_name().name()) else {
-                    continue;
-                };
-                let text = node.text().unwrap_or_default();
-                *field = match field {
-                    Value::Array(_) => {
-                        let mut entries = node
-                            .children()
-                            .filter(Node::is_element)
-                            .filter_map(|n| n.text());
-                        let values = entries.by_ref().take(256).map(|s| json!(s)).collect();
-                        if entries.next().is_some() {
-                            self.report.warn(format!(
-                                "Kept the first 256 Intro Skipper {} entries.",
-                                node.tag_name().name()
-                            ));
-                        }
-                        Value::Array(values)
-                    }
-                    Value::String(_) => json!(text),
-                    _ => serde_json::from_str(text.trim())?,
-                };
-            }
+            config = self.intro_settings(&bytes).unwrap_or_else(|_| {
+                self.report.warn(
+                    "Invalid Intro Skipper settings. Used defaults with automatic detection off.",
+                );
+                let mut defaults = intro::defaults();
+                defaults["AutoDetectIntros"] = json!(false);
+                defaults
+            });
         }
         let mut copied = 0;
         let file = root.join("data/introskipper/introskipper-v2.db");
@@ -197,8 +220,6 @@ impl Source {
             }
         }
         if !installed {
-            let config = intro::update(config)
-                .map_err(|_| anyhow::anyhow!("Invalid Intro Skipper settings"))?;
             sqlx::query("INSERT INTO settings VALUES (?,?),(?,?)")
                 .bind(intro::installed_key())
                 .bind(json!(intro::descriptor()).to_string())

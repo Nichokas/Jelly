@@ -481,7 +481,14 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let failed = configured(&retry).arg("import").args([&data, &damaged]).output().unwrap();
     let problem = String::from_utf8_lossy(&failed.stderr);
     assert!(failed.status.code() == Some(1) && problem.contains("Invalid system.xml"), "{problem}");
-    run(configured(&retry).arg("import").args([&data, &config]));
+    let xml = data.join("plugins/configurations/IntroSkipper.xml");
+    let original_xml = read(&xml);
+    write(&xml, "<PluginConfiguration>");
+    let report = String::from_utf8(output(configured(&retry).arg("import").args([&data, &config]), b"")).unwrap();
+    assert!(
+        report.contains("Invalid Intro Skipper settings") && report.contains("Intro Skipper segments: 2"),
+        "{report}"
+    );
     let name =
         database(&retry).query_row("SELECT value->>'ServerName' FROM settings WHERE key='configuration'", [], |row| {
             row.get::<_, String>(0)
@@ -498,8 +505,6 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let problem = String::from_utf8_lossy(&reused.stderr);
     assert!(reused.status.code() == Some(1) && problem.contains("Jellyfin's server id"), "{problem}");
     let side = root.join("beside.db");
-    let xml = data.join("plugins/configurations/IntroSkipper.xml");
-    let original_xml = read(&xml);
     let paths: String = (0..257).map(|i| format!("<string>Folder{i}/</string>")).collect();
     write(&xml, format!("<PluginConfiguration><PathExclusions>{paths}</PathExclusions></PluginConfiguration>"));
     run(beside(&side).arg("import").args([&data, &config]));
