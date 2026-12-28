@@ -6,8 +6,8 @@ use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 use std::{
-    collections::{HashMap, HashSet},
     process::{Output, Stdio},
     time::Duration,
 };
@@ -42,7 +42,9 @@ struct Media {
     mtime_ns: i64,
     duration_ticks: i64,
     entry_kind: String,
-    season_id: Option<String>,
+    season_id: String,
+    sort_name: String,
+    signature: Option<String>,
     season_number: Option<i64>,
     episode_number: Option<i64>,
     entry_name: String,
@@ -60,10 +62,11 @@ impl Media {
 
     /// The season, or the item itself, that the plugin decides as a whole.
     fn group(&self) -> &str {
-        self.season_id
-            .as_deref()
-            .filter(|_| !self.movie())
-            .unwrap_or(&self.id)
+        if self.movie() {
+            &self.id
+        } else {
+            &self.season_id
+        }
     }
 }
 
@@ -123,7 +126,7 @@ async fn configuration(app: &App) -> ApiResult<(Value, AnalysisSettings, String)
     ))
 }
 
-async fn invalidate_changed_files(app: &App) -> ApiResult<()> {
+async fn invalidate_changed_files(db: &SqlitePool) -> ApiResult<()> {
     for table in [
         "intro_skipper_fingerprints",
         "intro_skipper_evidence",
@@ -135,7 +138,7 @@ async fn invalidate_changed_files(app: &App) -> ApiResult<()> {
                     items.size<>{table}.size OR items.mtime_ns<>{table}.mtime_ns
                     OR coalesce(items.duration_ticks,0)<>{table}.duration_ticks))"
         )))
-        .execute(&app.db)
+        .execute(db)
         .await?;
     }
     Ok(())
@@ -179,29 +182,25 @@ fn excluded(media: &Media, settings: &AnalysisSettings) -> bool {
     false
 }
 
-async fn media(app: &App, settings: &AnalysisSettings) -> ApiResult<Vec<Media>> {
-    let libraries = crate::scan::options::Libraries::load(app).await?;
-    let rows = sqlx::query_as::<_, Media>(
+// Page in entry_parent order so a long probe never holds a SQLite read transaction open.
+async fn media(db: &SqlitePool, after: &(String, String, String, String)) -> ApiResult<Vec<Media>> {
+    Ok(sqlx::query_as::<_, Media>(
         "SELECT i.id,i.path,i.size,i.mtime_ns,i.duration_ticks,
             e.kind entry_kind,e.parent_id season_id,e.season_number,e.episode_number,
-            e.name entry_name,(SELECT name FROM entries series WHERE series.id=e.series_id) series_name
-         FROM items i JOIN entries e ON e.id=i.id
-         WHERE e.kind IN ('Episode','Movie') AND i.duration_ticks IS NOT NULL AND i.duration_ticks>0
-         ORDER BY e.series_id,e.season_number,e.episode_number,i.path",
+            e.sort_name,d.signature,e.name entry_name,
+            (SELECT name FROM entries series WHERE series.id=e.series_id) series_name
+         FROM entries e INDEXED BY entry_parent JOIN items i ON i.id=e.id
+         LEFT JOIN intro_skipper_decided d ON d.item_id=i.id
+         WHERE e.kind IN ('Episode','Movie') AND i.duration_ticks>0
+           AND (e.parent_id,e.sort_name,e.name,e.id) > (?,?,?,?)
+         ORDER BY e.parent_id,e.sort_name,e.name,e.id LIMIT 256",
     )
-    .fetch_all(&app.db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .filter(|media| media.duration() >= settings.minimum_credits_duration.max(5.0))
-        .filter(|media| !excluded(media, settings))
-        .filter(|media| {
-            libraries
-                .for_kind(media.path.as_ref(), !media.movie())
-                .1
-                .intro_skipper()
-        })
-        .collect())
+    .bind(&after.0)
+    .bind(&after.1)
+    .bind(&after.2)
+    .bind(&after.3)
+    .fetch_all(db)
+    .await?)
 }
 
 fn decode_fingerprint(bytes: &[u8], frames: i64) -> Option<Vec<u32>> {
@@ -498,17 +497,18 @@ async fn probe_media(
     }
 }
 
-async fn evidence(
-    app: &App,
-    media: Media,
-    settings: &AnalysisSettings,
-    hash: &str,
-    fingerprint_needed: bool,
-) -> Evidence {
+async fn evidence(analysis: &Analysis<'_>, media: Media, fingerprint_needed: bool) -> Evidence {
+    let Analysis {
+        app,
+        db,
+        settings,
+        hash,
+        ..
+    } = analysis;
     let cached_fingerprint: Option<(Vec<u8>, i64)> =
         sqlx::query_as("SELECT fingerprint,frames FROM intro_skipper_fingerprints WHERE item_id=?")
             .bind(&media.id)
-            .fetch_optional(&app.db)
+            .fetch_optional(db)
             .await
             .unwrap_or(None);
     let mut fingerprint =
@@ -519,7 +519,7 @@ async fn evidence(
     )
     .bind(&media.id)
     .bind(hash)
-    .fetch_optional(&app.db)
+    .fetch_optional(db)
     .await
     .unwrap_or(None);
     let mut visual = cached.and_then(|(blackframes, chapters)| {
@@ -549,7 +549,7 @@ async fn evidence(
             .bind(media.duration_ticks)
             .bind(bytes)
             .bind(new_fingerprint.len() as i64)
-            .execute(&app.db)
+            .execute(db)
             .await
             {
                 eprintln!(
@@ -577,7 +577,7 @@ async fn evidence(
                 .bind(hash)
                 .bind(black_json)
                 .bind(chapter_json)
-                .execute(&app.db)
+                .execute(db)
                 .await
             {
                 eprintln!(
@@ -600,27 +600,6 @@ async fn evidence(
         chapters,
         error,
     }
-}
-
-/// What the decisions about each group depend on: the plugin, its settings and the files.
-fn signatures(media: &[Media], hash: &str) -> HashMap<String, String> {
-    let shared = Sha256::new()
-        .chain_update(Sha256::digest(PLUGIN))
-        .chain_update(hash);
-    let mut groups = HashMap::<String, Sha256>::new();
-    for item in media {
-        let group = groups
-            .entry(item.group().to_owned())
-            .or_insert_with(|| shared.clone());
-        group.update(format!(
-            "{} {} {} {} {:?};",
-            item.id, item.size, item.mtime_ns, item.duration_ticks, item.episode_number
-        ));
-    }
-    groups
-        .into_iter()
-        .map(|(group, digest)| (group, format!("{:x}", digest.finalize())))
-        .collect()
 }
 
 /// Asks the plugin about one season or one item.
@@ -677,73 +656,72 @@ async fn decide(
 }
 
 async fn persist(
-    app: &App,
-    decided: &[(Vec<Evidence>, Vec<Segment>)],
-    signatures: &HashMap<String, String>,
-    settings: &AnalysisSettings,
-    hash: &str,
+    analysis: &Analysis<'_>,
+    group: &[Evidence],
+    segments: &[Segment],
+    signature: &str,
 ) -> ApiResult<()> {
-    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    for (group, segments) in decided {
-        let retry = group
-            .iter()
-            .flat_map(|item| &item.error)
-            .any(|error| error.retry);
-        // Without a signature the group is decided again in the next pass. Until then, segments that
-        // are missing only because a file could not be read stay.
-        for item in group {
-            sqlx::query("DELETE FROM intro_skipper_decided WHERE item_id=?")
-                .bind(&item.media.id)
-                .execute(&mut *tx)
-                .await?;
-            for (kind, wanted) in [
-                (Kind::Intro, settings.scan_introduction),
-                (Kind::Outro, settings.scan_credits),
-            ] {
-                if !(retry && wanted) {
-                    sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=?")
-                        .bind(&item.media.id)
-                        .bind(kind)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-            }
-        }
-        if retry {
-            for segment in segments {
+    let Analysis {
+        db, settings, hash, ..
+    } = analysis;
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let retry = group
+        .iter()
+        .flat_map(|item| &item.error)
+        .any(|error| error.retry);
+    // Without a signature the group is decided again in the next pass. Until then, segments that
+    // are missing only because a file could not be read stay.
+    for item in group {
+        sqlx::query("DELETE FROM intro_skipper_decided WHERE item_id=?")
+            .bind(&item.media.id)
+            .execute(&mut *tx)
+            .await?;
+        for (kind, wanted) in [
+            (Kind::Intro, settings.scan_introduction),
+            (Kind::Outro, settings.scan_credits),
+        ] {
+            if !(retry && wanted) {
                 sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=?")
-                    .bind(&group[segment.item].media.id)
-                    .bind(&segment.kind)
+                    .bind(&item.media.id)
+                    .bind(kind)
                     .execute(&mut *tx)
                     .await?;
             }
         }
+    }
+    if retry {
         for segment in segments {
-            let media = &group[segment.item].media;
-            sqlx::query(
-                "INSERT OR REPLACE INTO intro_skipper_segments
-                 (item_id,kind,start_ticks,end_ticks,source,size,mtime_ns,duration_ticks,settings_hash)
-                 VALUES(?,?,?,?,?,?,?,?,?)",
-            )
-            .bind(&media.id)
-            .bind(&segment.kind)
-            .bind((segment.start * TICKS_PER_SECOND).round() as i64)
-            .bind((segment.end * TICKS_PER_SECOND).round() as i64)
-            .bind(&segment.source)
-            .bind(media.size)
-            .bind(media.mtime_ns)
-            .bind(media.duration_ticks)
-            .bind(hash)
-            .execute(&mut *tx)
-            .await?;
+            sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=?")
+                .bind(&group[segment.item].media.id)
+                .bind(&segment.kind)
+                .execute(&mut *tx)
+                .await?;
         }
-        if retry {
-            continue;
-        }
+    }
+    for segment in segments {
+        let media = &group[segment.item].media;
+        sqlx::query(
+            "INSERT OR REPLACE INTO intro_skipper_segments
+             (item_id,kind,start_ticks,end_ticks,source,size,mtime_ns,duration_ticks,settings_hash)
+             VALUES(?,?,?,?,?,?,?,?,?)",
+        )
+        .bind(&media.id)
+        .bind(&segment.kind)
+        .bind((segment.start * TICKS_PER_SECOND).round() as i64)
+        .bind((segment.end * TICKS_PER_SECOND).round() as i64)
+        .bind(&segment.source)
+        .bind(media.size)
+        .bind(media.mtime_ns)
+        .bind(media.duration_ticks)
+        .bind(hash)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if !retry {
         for item in group {
             sqlx::query("INSERT INTO intro_skipper_decided(item_id,signature) VALUES(?,?)")
                 .bind(&item.media.id)
-                .bind(&signatures[item.media.group()])
+                .bind(signature)
                 .execute(&mut *tx)
                 .await?;
         }
@@ -752,101 +730,132 @@ async fn persist(
     Ok(())
 }
 
-async fn analyze(app: &App) -> ApiResult<RunStats> {
-    let (configuration, settings, hash) = configuration(app).await?;
-    invalidate_changed_files(app).await?;
-    let mut media = media(app, &settings).await?;
-    // Reading and comparing every fingerprint after each scan would keep a small server busy for
-    // minutes, so groups that are the same as in the last pass are left alone.
-    let signatures = signatures(&media, &hash);
-    let decided: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
-        "SELECT item_id,signature FROM intro_skipper_decided",
-    )
-    .fetch_all(&app.db)
-    .await?
-    .into_iter()
-    .collect();
-    let changed: HashSet<String> = media
-        .iter()
-        .filter(|item| decided.get(&item.id) != signatures.get(item.group()))
-        .map(|item| item.group().to_owned())
-        .collect();
-    media.retain(|item| changed.contains(item.group()));
-    let mut stats = RunStats {
-        media: media.len(),
-        ..RunStats::default()
-    };
-    let mut seasons = HashMap::<String, HashSet<String>>::new();
-    for item in &media {
-        if item.entry_kind == "Episode"
-            && let Some(season) = &item.season_id
-        {
-            seasons
-                .entry(season.clone())
-                .or_default()
-                .insert(item.id.clone());
-        }
-    }
-    let fingerprinted: HashSet<String> = seasons
-        .into_values()
-        .filter(|season| season.len() >= 2)
-        .flatten()
-        .collect();
-    let parallelism = settings.max_parallelism.max(1);
-    let evidence: Vec<Evidence> = stream::iter(media.into_iter().map(|item| {
-        let fingerprint_needed = fingerprinted.contains(&item.id)
-            && (settings.scan_introduction || settings.scan_credits);
-        evidence(app, item, &settings, &hash, fingerprint_needed)
-    }))
-    .buffer_unordered(parallelism)
-    .collect()
-    .await;
-    stats.errors = evidence.iter().filter(|item| item.error.is_some()).count();
-    stats.fingerprints = evidence
-        .iter()
-        .filter(|item| !item.fingerprint.is_empty())
-        .count();
-    for item in &evidence {
-        if let Some(error) = &item.error {
-            eprintln!("Intro Skipper: {}: {}", item.media.path, error.message);
-        }
-    }
+struct Analysis<'a> {
+    app: &'a App,
+    db: SqlitePool,
+    configuration: Value,
+    settings: AnalysisSettings,
+    hash: String,
+    signature_prefix: Sha256,
+    stats: RunStats,
+}
 
-    let mut groups = HashMap::<String, Vec<Evidence>>::new();
-    for item in evidence {
-        let group = item.media.group().to_owned();
-        groups.entry(group).or_default().push(item);
-    }
-    let results: Vec<_> = stream::iter(groups.into_values().map(|mut group| {
-        let (configuration, settings) = (&configuration, &settings);
-        async move {
-            group.sort_by_key(|item| item.media.episode_number.unwrap_or(i64::MAX));
-            let result = decide(configuration, settings, &mut group).await;
-            (group, result)
+impl Analysis<'_> {
+    async fn analyze_group(&mut self, mut media: Vec<Media>) -> ApiResult<()> {
+        media.sort_by(|a, b| (a.episode_number, &a.path).cmp(&(b.episode_number, &b.path)));
+        let mut digest = self.signature_prefix.clone();
+        for item in &media {
+            digest.update(format!(
+                "{} {} {} {} {:?};",
+                item.id, item.size, item.mtime_ns, item.duration_ticks, item.episode_number
+            ));
         }
-    }))
-    .buffer_unordered(parallelism)
-    .collect()
-    .await;
-    let mut decided = Vec::new();
-    for (group, result) in results {
-        match result {
-            Ok(segments) => {
-                stats.segments += segments.len();
-                decided.push((group, segments));
+        let signature = format!("{:x}", digest.finalize());
+        if media
+            .iter()
+            .all(|item| item.signature.as_deref() == Some(&signature))
+        {
+            return Ok(());
+        }
+
+        self.stats.media += media.len();
+        let fingerprint_needed =
+            media.len() >= 2 && (self.settings.scan_introduction || self.settings.scan_credits);
+        let mut group: Vec<_> = stream::iter(
+            media
+                .into_iter()
+                .map(|item| evidence(self, item, fingerprint_needed)),
+        )
+        .buffer_unordered(self.settings.max_parallelism.max(1))
+        .collect()
+        .await;
+        for item in &group {
+            if !item.fingerprint.is_empty() {
+                self.stats.fingerprints += 1;
             }
-            // The segments of an earlier pass stay.
+            if let Some(error) = &item.error {
+                self.stats.errors += 1;
+                eprintln!("Intro Skipper: {}: {}", item.media.path, error.message);
+            }
+        }
+        group.sort_by_key(|item| item.media.episode_number.unwrap_or(i64::MAX));
+        match decide(&self.configuration, &self.settings, &mut group).await {
+            Ok(segments) => {
+                self.stats.segments += segments.len();
+                if self.settings.update_media_segments {
+                    persist(self, &group, &segments, &signature).await?;
+                }
+            }
             Err(error) => {
-                stats.errors += 1;
+                self.stats.errors += 1;
                 let path = &group[0].media.path;
                 eprintln!("Intro Skipper: the plugin failed on the group of {path}: {error:#}");
             }
         }
+        Ok(())
     }
-    if settings.update_media_segments {
-        persist(app, &decided, &signatures, &settings, &hash).await?;
+}
+
+async fn analyze(app: &App) -> ApiResult<RunStats> {
+    let (configuration, settings, hash) = configuration(app).await?;
+    let libraries = crate::scan::options::Libraries::load(app).await?;
+    // The shared pool can map 256 MiB of fingerprint pages per connection.
+    let options = app
+        .db
+        .connect_options()
+        .as_ref()
+        .clone()
+        .pragma("mmap_size", "0");
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    invalidate_changed_files(&db).await?;
+    let mut analysis = Analysis {
+        app,
+        db,
+        configuration,
+        settings,
+        signature_prefix: Sha256::new()
+            .chain_update(Sha256::digest(PLUGIN))
+            .chain_update(&hash),
+        hash,
+        stats: RunStats::default(),
+    };
+    let mut after = Default::default();
+    let mut group = Vec::<Media>::new();
+    loop {
+        let page = media(&analysis.db, &after).await?;
+        let Some(last) = page.last() else { break };
+        after = (
+            last.season_id.clone(),
+            last.sort_name.clone(),
+            last.entry_name.clone(),
+            last.id.clone(),
+        );
+        for item in page {
+            if item.duration() < analysis.settings.minimum_credits_duration.max(5.0)
+                || excluded(&item, &analysis.settings)
+                || !libraries
+                    .for_kind(item.path.as_ref(), !item.movie())
+                    .1
+                    .intro_skipper()
+            {
+                continue;
+            }
+            if group
+                .first()
+                .is_some_and(|first| first.group() != item.group())
+            {
+                analysis.analyze_group(std::mem::take(&mut group)).await?;
+            }
+            group.push(item);
+        }
     }
-    Ok(stats)
+    if !group.is_empty() {
+        analysis.analyze_group(group).await?;
+    }
+    Ok(analysis.stats)
 }
 
 /// Removes cache rows left behind by catalog or file changes.
@@ -858,7 +867,7 @@ pub async fn clean_cache(app: &App) -> ApiResult<()> {
         .execute(&app.db)
         .await?;
     }
-    invalidate_changed_files(app).await
+    invalidate_changed_files(&app.db).await
 }
 
 /// Runs one analysis pass, after the one that is running, so that a task never reports success

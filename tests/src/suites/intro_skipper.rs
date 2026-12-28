@@ -425,4 +425,17 @@ pub fn run(directory: &Path) {
         WHERE source='chapter' AND item_id IN (SELECT id FROM items WHERE path LIKE '%Loud Tags%')";
     let found = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, i64>(0)).unwrap();
     assert_eq!(found, 2);
+
+    // All four episodes share audio, but the fourth has no match in its own season.
+    for (season, episode) in [(2, 2), (2, 3), (3, 4)] {
+        let folder = mkdir(directory.join(format!("media/Show/Season {season:02}")));
+        let path = folder.join(format!("Show - S{season:02}E{episode:02}.mp4"));
+        std::fs::rename(&expected[episode - 1].file, path).unwrap();
+    }
+    untouched("DELETE FROM intro_skipper_decided");
+    let query = "SELECT group_concat(episode_number, ',') FROM (
+        SELECT episode_number FROM entries JOIN intro_skipper_segments ON entries.id=item_id
+        WHERE entries.kind='Episode' AND intro_skipper_segments.kind='Intro' ORDER BY episode_number)";
+    let intros = database(directory.join("test.db")).query_row(query, [], |row| row.get::<_, String>(0)).unwrap();
+    assert_eq!(intros, "1,2,3");
 }
