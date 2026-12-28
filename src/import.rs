@@ -1014,8 +1014,9 @@ impl Source {
                 .filter_map(|(_, _, owner)| owner.as_ref())
                 .collect();
             let mut known: HashSet<(String, String)> = sqlx::query_as(
-                "SELECT DISTINCT owner,image_type FROM catalog_images WHERE downloaded<>4
-                 AND owner IN (SELECT value FROM json_each(?))",
+                "WITH owners AS (SELECT value FROM json_each(?))
+                 SELECT owner,image_type FROM catalog_images WHERE downloaded<>4 AND owner IN owners
+                 UNION SELECT owner,image_type FROM image_edits WHERE owner IN owners",
             )
             .bind(Json(owners))
             .fetch_all(&app.db)
@@ -1025,7 +1026,7 @@ impl Source {
             for (item, kind, owner) in page {
                 let owner =
                     owner.filter(|id| !kind.ends_with(".MusicArtist") || artists.contains(id));
-                for image in self.images(&item, false).await? {
+                for image in self.images(&item).await?.first {
                     let Some(id) = &owner else {
                         self.report.add("skipped music images", 1);
                         continue;
@@ -1059,13 +1060,8 @@ impl Source {
                 .bind(id)
                 .fetch_all(&app.db)
                 .await?;
-        let mut backdrop = false;
-        let mut extras = Vec::new();
-        for image in self.images(item, true).await? {
-            if image.kind == "Backdrop" && std::mem::replace(&mut backdrop, true) {
-                extras.push(image);
-                continue;
-            }
+        let images = self.images(item).await?;
+        for image in images.first {
             // A picture beside the media is already in the catalog.
             if image.path.starts_with(&*app.root) || known.iter().any(|kind| kind == image.kind) {
                 continue;
@@ -1080,7 +1076,7 @@ impl Source {
                 None => self.report.add("skipped images", 1),
             }
         }
-        self.extra_backdrops(app, id, extras).await
+        self.extra_backdrops(app, id, images.extra_backdrops).await
     }
 
     async fn extra_backdrops(&mut self, app: &App, id: &str, images: Vec<Image>) -> Result<()> {
@@ -1191,14 +1187,14 @@ impl Source {
             .collect())
     }
 
-    async fn images(&self, item: &str, multiple_backdrops: bool) -> Result<Vec<Image>> {
+    async fn images(&self, item: &str) -> Result<Images> {
         let rows: Vec<(i64, String, Option<String>, u32, u32)> = sqlx::query_as(
             "SELECT ImageType,Path,CAST(Blurhash AS TEXT),Width,Height FROM BaseItemImageInfos WHERE ItemId=? ORDER BY ImageType,length(Path),Path",
         )
         .bind(item)
         .fetch_all(&self.db)
         .await?;
-        let mut images: Vec<Image> = Vec::new();
+        let mut images = Images::default();
         for (kind, path, hash, width, height) in rows {
             let kind = match kind {
                 0 => "Primary",
@@ -1210,13 +1206,17 @@ impl Source {
                 6 => "Disc",
                 _ => continue,
             };
-            if path.starts_with("http")
-                || ((!multiple_backdrops || kind != "Backdrop")
-                    && images.iter().any(|image| image.kind == kind))
-            {
+            if path.starts_with("http") {
                 continue;
             }
-            images.push(Image {
+            let target = if !images.first.iter().any(|image| image.kind == kind) {
+                &mut images.first
+            } else if kind == "Backdrop" {
+                &mut images.extra_backdrops
+            } else {
+                continue;
+            };
+            target.push(Image {
                 kind,
                 path: self.expand(&path),
                 analysis: hash
@@ -1509,8 +1509,8 @@ impl Source {
             if let Some(born) = born.as_deref().and_then(premiere) {
                 update["PremiereDate"] = json!(born);
             }
-            let images = self.images(&item, false).await?;
-            for image in images {
+            let images = self.images(&item).await?;
+            for image in images.first {
                 match image.read(self, app).await? {
                     Some(picture) => {
                         picture
@@ -1525,6 +1525,12 @@ impl Source {
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct Images {
+    first: Vec<Image>,
+    extra_backdrops: Vec<Image>,
 }
 
 struct Image {

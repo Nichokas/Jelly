@@ -520,6 +520,10 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     for (path, hidden) in missing {
         rename(hidden, path);
     }
+    let visible: i64 = database(&database_path)
+        .query_row("SELECT count(*) FROM item_images WHERE image_type='Backdrop' AND origin=2", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(visible, 1);
     let after = database_times();
     drop(source);
     assert!(before.iter().all(|(path, time)| after.get(path) == Some(time)), "the import wrote to Jellyfin");
