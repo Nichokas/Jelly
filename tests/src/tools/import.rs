@@ -521,7 +521,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         rename(hidden, path);
     }
     let visible: i64 = database(&database_path)
-        .query_row("SELECT count(*) FROM item_images WHERE image_type='Backdrop' AND origin=2", [], |row| row.get(0))
+        .query_row("SELECT count(*) FROM item_images WHERE image_type='Backdrop' AND origin=2 AND owner IN (SELECT id FROM entries WHERE kind='Movie')", [], |row| row.get(0))
         .unwrap();
     assert_eq!(visible, 1);
     let after = database_times();

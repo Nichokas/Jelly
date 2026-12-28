@@ -1026,7 +1026,8 @@ impl Source {
             for (item, kind, owner) in page {
                 let owner =
                     owner.filter(|id| !kind.ends_with(".MusicArtist") || artists.contains(id));
-                for image in self.images(&item).await?.first {
+                let images = self.images(&item).await?;
+                for image in images.first {
                     let Some(id) = &owner else {
                         self.report.add("skipped music images", 1);
                         continue;
@@ -1048,6 +1049,18 @@ impl Source {
                     }
                     known.insert(key);
                     self.report.add("music images", 1);
+                }
+                if let Some(id) = owner {
+                    let target = if kind.ends_with(".Audio") {
+                        Backdrops::Entry
+                    } else {
+                        Backdrops::Entity
+                    };
+                    self.extra_backdrops(app, &id, images.extra_backdrops, target)
+                        .await?;
+                } else {
+                    self.report
+                        .add("skipped extra backdrops", images.extra_backdrops.len());
                 }
             }
         }
@@ -1076,16 +1089,23 @@ impl Source {
                 None => self.report.add("skipped images", 1),
             }
         }
-        self.extra_backdrops(app, id, images.extra_backdrops).await
+        self.extra_backdrops(app, id, images.extra_backdrops, Backdrops::Entry)
+            .await
     }
 
-    async fn extra_backdrops(&mut self, app: &App, id: &str, images: Vec<Image>) -> Result<()> {
+    async fn extra_backdrops(
+        &mut self,
+        app: &App,
+        id: &str,
+        images: Vec<Image>,
+        target: Backdrops,
+    ) -> Result<()> {
         if images.is_empty() {
             return Ok(());
         }
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
         let stored: Option<Json<Vec<Value>>> = sqlx::query_scalar(
-            "SELECT slots FROM image_edits WHERE owner=? AND image_type='Backdrop'",
+            "SELECT slots FROM ordered_images WHERE owner=? AND image_type='Backdrop'",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -1144,7 +1164,11 @@ impl Source {
             }
         }
         if changed {
-            sqlx::query("INSERT OR REPLACE INTO image_edits VALUES (?,'Backdrop',?)")
+            let sql = match target {
+                Backdrops::Entry => "INSERT OR REPLACE INTO image_edits VALUES (?,'Backdrop',?)",
+                Backdrops::Entity => "INSERT OR REPLACE INTO entity_backdrops VALUES (?,?)",
+            };
+            sqlx::query(sql)
                 .bind(id)
                 .bind(Json(slots))
                 .execute(&mut *tx)
@@ -1525,6 +1549,11 @@ impl Source {
         }
         Ok(())
     }
+}
+
+enum Backdrops {
+    Entry,
+    Entity,
 }
 
 #[derive(Default)]

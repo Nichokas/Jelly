@@ -15,7 +15,20 @@ pub(super) fn provision(owner: &Device, root: &Path) -> Vec<Json> {
         let image = picture(root.join(format!("{}.png", item["Type"].str())), size);
         owner.upload(&format!("/Items/{}/Images/Primary", item["Id"].str()), &image);
     }
+    for item in music_with_track(owner) {
+        for (index, size) in ["192x108", "256x144"].into_iter().enumerate() {
+            let image = picture(root.join(format!("music{index}.png")), size);
+            owner.upload(&format!("/Items/{}/Images/Backdrop", item["Id"].str()), &image);
+        }
+    }
     backdrops
+}
+
+fn music_with_track(owner: &Device) -> [Json; 3] {
+    let [album, artist] = music(owner);
+    let tracks = owner.get("/Items?recursive=true&includeItemTypes=Audio&Fields=Path");
+    let track = tracks.items().iter().find(|item| item["Path"].str().contains("/CD1/")).unwrap().clone();
+    [album, artist, track]
 }
 
 pub(super) fn check(owner: &Device, source: &[Json], alpha: &str, root: &Path, first: &str, second: &str) {
@@ -39,10 +52,15 @@ pub(super) fn check(owner: &Device, source: &[Json], alpha: &str, root: &Path, f
     for item in music(owner) {
         verify(format!("/Items/{}/Images/Primary", item["Id"].str()), format!("{}.png", item["Type"].str()));
     }
-    for report in [first, second] {
-        assert!(report.lines().any(|line| line.trim() == "extra backdrops: 1"), "{report}");
-        assert!(report.contains("skipped extra backdrops: 1"), "{report}");
+    for item in music_with_track(owner) {
+        for index in 0..2 {
+            verify(format!("/Items/{}/Images/Backdrop/{index}", item["Id"].str()), format!("music{index}.png"));
+        }
     }
-    assert!(first.contains("music images: 2"), "{first}");
-    assert!(second.contains("skipped music images: 2"), "{second}");
+    for (report, copied, skipped) in [(first, 4, 1), (second, 1, 4)] {
+        assert!(report.lines().any(|line| line == format!("extra backdrops: {copied}")), "{report}");
+        assert!(report.contains(&format!("skipped extra backdrops: {skipped}")), "{report}");
+    }
+    assert!(first.contains("music images: 5"), "{first}");
+    assert!(second.contains("skipped music images: 5"), "{second}");
 }
