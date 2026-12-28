@@ -504,18 +504,25 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert_eq!(Device::new(ours, "beside").login("owner", &state.password).status, 200);
     drop(neighbour);
 
+    let music_backdrops = art::first_music_backdrops(&owner);
     // Jellyfin updates the database in the background after creating a collection.
     let source = database(data.join("data/jellyfin.db"));
     source.execute_batch("BEGIN IMMEDIATE").unwrap();
     let before = database_times();
     assert!(!before.is_empty());
-    let missing = [0, 1].map(|index| {
-        let path = Path::new(source_images[index]["Path"].str());
-        assert!(path.starts_with(&data), "{path:?}");
-        let hidden = root.join(format!("missing{index}.png"));
-        rename(path, &hidden);
-        (path, hidden)
-    });
+    let missing: Vec<_> = source_images
+        .iter()
+        .take(2)
+        .map(|row| PathBuf::from(row["Path"].str()))
+        .chain(music_backdrops)
+        .enumerate()
+        .map(|(index, path)| {
+            assert!(path.starts_with(&data), "{path:?}");
+            let hidden = root.join(format!("missing{index}.png"));
+            rename(&path, &hidden);
+            (path, hidden)
+        })
+        .collect();
     let first = import();
     for (path, hidden) in missing {
         rename(hidden, path);

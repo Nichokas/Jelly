@@ -1013,10 +1013,13 @@ impl Source {
                 .iter()
                 .filter_map(|(_, _, owner)| owner.as_ref())
                 .collect();
+            // An imported track list can reserve catalog position zero before the
+            // first backdrop is readable. A client edit drops that empty position.
             let mut known: HashSet<(String, String)> = sqlx::query_as(
                 "WITH owners AS (SELECT value FROM json_each(?))
                  SELECT owner,image_type FROM catalog_images WHERE downloaded<>4 AND owner IN owners
-                 UNION SELECT owner,image_type FROM image_edits WHERE owner IN owners",
+                 UNION SELECT owner,image_type FROM image_edits WHERE owner IN owners
+                   AND (image_type<>'Backdrop' OR slots->>0 IS NOT 0)",
             )
             .bind(Json(owners))
             .fetch_all(&app.db)

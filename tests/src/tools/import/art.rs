@@ -31,6 +31,14 @@ fn music_with_track(owner: &Device) -> [Json; 3] {
     [album, artist, track]
 }
 
+pub(super) fn first_music_backdrops(owner: &Device) -> [PathBuf; 3] {
+    music_with_track(owner).map(|item| {
+        let images = owner.get(&format!("/Items/{}/Images", item["Id"].str()));
+        let first = images.iter().find(|row| row["ImageType"] == "Backdrop" && row["Width"] == 192).unwrap();
+        PathBuf::from(first["Path"].str())
+    })
+}
+
 pub(super) fn check(owner: &Device, source: &[Json], alpha: &str, root: &Path, first: &str, second: &str) {
     let verify = |url: String, name: String| {
         let response = owner.send("GET", &url, "", None);
@@ -61,6 +69,7 @@ pub(super) fn check(owner: &Device, source: &[Json], alpha: &str, root: &Path, f
         assert!(report.lines().any(|line| line == format!("extra backdrops: {copied}")), "{report}");
         assert!(report.contains(&format!("skipped extra backdrops: {skipped}")), "{report}");
     }
-    assert!(first.contains("music images: 5"), "{first}");
-    assert!(second.contains("skipped music images: 5"), "{second}");
+    assert!(first.lines().any(|line| line == "music images: 2"), "{first}");
+    assert!(second.lines().any(|line| line == "music images: 3"), "{second}");
+    assert!(second.contains("skipped music images: 2"), "{second}");
 }
