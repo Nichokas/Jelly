@@ -246,7 +246,9 @@ impl Source {
             "INSERT OR IGNORE INTO intro_skipper_segments
              (item_id,kind,start_ticks,end_ticks,source,size,mtime_ns,duration_ticks,settings_hash)
              SELECT i.id,d.kind,d.start_ticks,d.end_ticks,'Jellyfin',i.size,i.mtime_ns,coalesce(i.duration_ticks,0),''
-             FROM temp.detections d JOIN items i ON i.id=d.item_id WHERE d.kind IS NOT NULL")
+             FROM temp.detections d JOIN items i ON i.id=d.item_id WHERE d.kind IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM intro_skipper_segments local
+                   WHERE local.item_id=d.item_id AND local.kind=d.kind AND local.source<>'Jellyfin')")
             .execute(&mut *tx).await?.rows_affected() as usize;
         if !installed {
             sqlx::query("INSERT INTO settings VALUES (?,?),(?,?)")

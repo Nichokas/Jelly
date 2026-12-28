@@ -653,6 +653,18 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert!(visible.iter().all(|item| !item.to_string().contains("Secret")), "{visible:?}");
     process.stop();
 
+    // A native analysis can pick a different start for the same episode and segment type.
+    database(&database_path)
+        .execute_batch("UPDATE intro_skipper_segments SET source='chapter',start_ticks=20000000 WHERE kind='Intro' AND source='Jellyfin'")
+        .unwrap();
+    import();
+    let intros: (i64, i64) = database(&database_path)
+        .query_row("SELECT count(*),min(start_ticks) FROM intro_skipper_segments WHERE kind='Intro'", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(intros, (1, 20_000_000));
+
     // Newer Jelly state survives another import.
     let _process = replacement();
     owner.call("POST", &format!("/UserPlayedItems/{alpha}"));
