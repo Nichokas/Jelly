@@ -655,7 +655,9 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     database(&log)
         .execute_batch("UPDATE ActivityLogs SET DateCreated=datetime('now'),LogSeverity=2 WHERE Type='ImportTest' AND (LogSeverity<>2 OR DateCreated='invalid')")
         .unwrap();
+    std::fs::remove_file(data.join("plugins/Intro Skipper_12.0.8.0")).unwrap();
     let third = import();
+    assert!(third.contains("Skipped plugin Intro Skipper. No active version was found."), "{third}");
     assert!(!third.contains("accounts") && third.lines().any(|line| line == "activity log entries: 3"), "{third}");
     for severity in ["'invalid'", "2"] {
         database(&log)

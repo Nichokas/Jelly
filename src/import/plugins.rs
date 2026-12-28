@@ -62,7 +62,13 @@ impl Source {
             }
         }
         if !installed {
-            if found {
+            if found
+                || root.join("data/introskipper/introskipper-v2.db").is_file()
+                || directory
+                    .join("configurations")
+                    .join(intro::CONFIGURATION_FILE)
+                    .is_file()
+            {
                 self.report
                     .warn("Skipped plugin Intro Skipper. No active version was found.");
             }
