@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn provision(data: &Path, owner: &Device) {
     let plugins = data.join("plugins");
     mkdir(plugins.join("Other Plugin_2_1.0.0.0"));
-    let intro = mkdir(data.join("active-intro"));
+    let intro = mkdir(plugins.join("versions/active-intro"));
     symlink(&intro, plugins.join("Intro Skipper_12.0.8.0"));
     write(intro.join("meta.json"), r#"{"guid":"c83d86bb-a1e0-4c35-a113-e2101cf4ee6b","status":"Active"}"#);
     write(
@@ -48,11 +48,21 @@ pub(super) fn check(owner: &Device, report: &str) {
         json!(["Extras/", "TV/Show/Season 1/Show - S01E02.mkv", "TV/Show/Season 1/Show - S01E03.mkv"])
     );
     let id = &ids(owner)["Show - S01E01"];
-    let segments = owner.get(&format!("/MediaSegments/{id}"));
+    let route = format!("/MediaSegments/{id}");
+    let segments = owner.get(&route);
     assert_eq!(segments.items().len(), 2);
     for (kind, start, end) in [("Intro", 10_000_000_i64, 330_000_000_i64), ("Outro", 5_000_000_000, 5_900_000_000)] {
         let segment = segments["Items"].sole("Type", kind);
         assert_eq!(segment["StartTicks"].int(), start);
         assert_eq!(segment["EndTicks"].int(), end);
     }
+    let tasks = owner.get("/ScheduledTasks");
+    let task = tasks.sole("Key", "IntroSkipperDetectSegmentsTask")["Id"].str();
+    owner.call("POST", &format!("/ScheduledTasks/Running/{task}"));
+    let result = wait_for(secs(90), "Intro Skipper analysis", || {
+        let status = owner.get(&format!("/ScheduledTasks/{task}"));
+        (status["State"] == "Idle" && status.get("LastExecutionResult").is_some_and(Json::truthy)).then_some(status)
+    });
+    assert_eq!(result["LastExecutionResult"]["Status"], "Completed", "{result}");
+    assert_eq!(owner.get(&route), segments, "an empty analysis erased the imported ranges");
 }

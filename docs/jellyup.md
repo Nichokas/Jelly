@@ -100,7 +100,7 @@ Keep the `beside` state apart from any trial or install. Jelly refuses a databas
 | Metadata and artwork | Titles, descriptions, cast, backdrops, music artwork, one picture per other type, downloaded SRT and VTT subtitles |
 | Playlists and collections | Matched titles, playlist order and sharing, and collection locks. Jelly keeps groups it already has. |
 | Activity log | The latest 500 events. The skipped count includes older events, invalid entries and events already copied. A later import retries corrected entries still among the latest 500. |
-| Intro Skipper | Jelly copies settings and up to 256 path exclusions on first install. Later imports keep local settings and replace each intro or credits range when the active plugin supplies a new one. Disabled episodes lose their imported detections. |
+| Intro Skipper | Jelly copies settings and up to 256 path exclusions on first install. Later imports keep local settings and replace each intro or credits range when the active plugin supplies a new one. Disabled episodes lose their imported detections. If a local scan finds no replacement for an enabled segment type, Jelly keeps the imported range until the media file changes. |
 | Server settings | Name, language, resume limits, Quick Connect, trickplay, x264 settings and branding |
 
 Jellyfin's files are opened read-only. `beside` imports once while Jellyfin keeps serving. Only a replacement runs a second import after stopping Jellyfin. An account that Jelly already has keeps its password and permissions, and gains the sign-ins made in Jellyfin since the last copy. Sessions that ended in Jelly stay ended. A watch state that nobody changed in Jelly follows Jellyfin. If both changed, the later watch date wins.

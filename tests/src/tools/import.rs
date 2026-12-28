@@ -664,7 +664,10 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         .unwrap();
     std::fs::remove_file(data.join("plugins/Intro Skipper_12.0.8.0")).unwrap();
     let inactive = mkdir(data.join("plugins/Intro Skipper_11.0.0.0"));
-    symlink(data.join("active-intro/meta.json"), inactive.join("meta.json"));
+    symlink(data.join("plugins/versions/active-intro/meta.json"), inactive.join("meta.json"));
+    let unrelated = mkdir(data.join("unrelated"));
+    copy(data.join("plugins/versions/active-intro/meta.json"), unrelated.join("meta.json"));
+    symlink(unrelated, data.join("plugins/Intro Skipper_10.0.0.0"));
     let third = import();
     assert!(third.contains("Skipped plugin Intro Skipper. No active version was found."), "{third}");
     assert!(!third.contains("accounts") && third.lines().any(|line| line == "activity log entries: 3"), "{third}");

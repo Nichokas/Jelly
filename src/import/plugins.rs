@@ -10,10 +10,21 @@ impl Source {
         titles: &HashMap<String, String>,
     ) -> Result<()> {
         let root = self.data.canonicalize()?;
-        let directory = root.join("plugins");
+        let directory = root
+            .join("plugins")
+            .canonicalize()
+            .ok()
+            .filter(|dir| dir.starts_with(&root) && dir.is_dir());
+        let config_file = directory.as_ref().and_then(|dir| {
+            dir.join("configurations")
+                .join(intro::CONFIGURATION_FILE)
+                .canonicalize()
+                .ok()
+                .filter(|path| path.starts_with(dir) && path.is_file())
+        });
         let mut installed = false;
         let mut found = false;
-        if directory.is_dir() && directory.canonicalize()?.starts_with(&root) {
+        if let Some(directory) = directory {
             for entry in std::fs::read_dir(&directory)? {
                 let entry = entry?;
                 let folder = entry.file_name();
@@ -37,12 +48,9 @@ impl Source {
                     continue;
                 }
                 found = true;
-                let Some(plugin) = entry
-                    .path()
-                    .canonicalize()
-                    .ok()
-                    .filter(|path| path.starts_with(&root) && path.is_dir())
-                else {
+                let Some(plugin) = entry.path().canonicalize().ok().filter(|path| {
+                    path.starts_with(&directory) && path != &directory && path.is_dir()
+                }) else {
                     self.report.warn(format!("Skipped plugin link {folder}."));
                     continue;
                 };
@@ -61,20 +69,22 @@ impl Source {
                 });
             }
         }
+        let database = root
+            .join("data/introskipper/introskipper-v2.db")
+            .canonicalize()
+            .ok()
+            .filter(|path| path.starts_with(&root) && path.is_file());
         if !installed {
-            if found
-                || root.join("data/introskipper/introskipper-v2.db").is_file()
-                || directory
-                    .join("configurations")
-                    .join(intro::CONFIGURATION_FILE)
-                    .is_file()
-            {
+            if found || database.is_some() || config_file.is_some() {
                 self.report
                     .warn("Skipped plugin Intro Skipper. No active version was found.");
             }
             return Ok(());
         }
-        if let Err(error) = self.intro_skipper(app, titles, &root).await {
+        if let Err(error) = self
+            .intro_skipper(app, titles, config_file.as_deref(), database.as_deref())
+            .await
+        {
             self.report
                 .warn(format!("Skipped plugin Intro Skipper. {error}"));
         }
@@ -116,7 +126,8 @@ impl Source {
         &mut self,
         app: &App,
         titles: &HashMap<String, String>,
-        root: &Path,
+        config_file: Option<&Path>,
+        database: Option<&Path>,
     ) -> Result<()> {
         // Stage on a private connection so large plugin databases can spill to disk
         // without holding Jelly's writer or changing the pool's temporary storage.
@@ -124,18 +135,12 @@ impl Source {
         sqlx::raw_sql("PRAGMA temp_store=FILE;
             CREATE TEMP TABLE detections(item_id TEXT, kind TEXT, start_ticks INTEGER, end_ticks INTEGER)")
             .execute(&mut conn).await?;
-        let file = root.join("data/introskipper/introskipper-v2.db");
-        if file.is_file() {
-            let file = file.canonicalize()?;
-            ensure!(
-                file.starts_with(root),
-                "Unexpected Intro Skipper database location."
-            );
+        if let Some(file) = database {
             let db = SqlitePoolOptions::new()
                 .max_connections(1)
                 .connect_with(
                     SqliteConnectOptions::new()
-                        .filename(&file)
+                        .filename(file)
                         .read_only(true)
                         .immutable(!file.with_extension("db-wal").exists()),
                 )
@@ -196,12 +201,8 @@ impl Source {
         }
         let mut config = intro::defaults();
         if !installed
-            && let Ok(path) = root
-                .join("plugins/configurations")
-                .join(intro::CONFIGURATION_FILE)
-                .canonicalize()
-            && path.starts_with(root)
-            && let Some(bytes) = self.read(app, &path)
+            && let Some(path) = config_file
+            && let Some(bytes) = self.read(app, path)
         {
             config = self.intro_settings(&bytes).unwrap_or_else(|_| {
                 self.report.warn(

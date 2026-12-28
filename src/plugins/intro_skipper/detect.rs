@@ -89,7 +89,7 @@ struct Evidence {
     error: Option<Failure>,
 }
 
-#[derive(Deserialize, sqlx::Type)]
+#[derive(Deserialize, sqlx::Type, PartialEq, Eq, Hash)]
 enum Kind {
     Intro,
     Outro,
@@ -689,9 +689,8 @@ async fn persist(
             .iter()
             .flat_map(|item| &item.error)
             .any(|error| error.retry);
-        // Without a signature the group is decided again in the next pass. Until then, segments that
-        // are missing only because a file could not be read stay.
-        for item in group {
+        let replacements: HashSet<_> = segments.iter().map(|s| (s.item, &s.kind)).collect();
+        for (index, item) in group.iter().enumerate() {
             sqlx::query("DELETE FROM intro_skipper_decided WHERE item_id=?")
                 .bind(&item.media.id)
                 .execute(&mut *tx)
@@ -700,20 +699,16 @@ async fn persist(
                 (Kind::Intro, settings.scan_introduction),
                 (Kind::Outro, settings.scan_credits),
             ] {
-                if !(retry && wanted) {
-                    sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=?")
-                        .bind(&item.media.id)
-                        .bind(kind)
-                        .execute(&mut *tx)
-                        .await?;
+                let replace = !wanted || replacements.contains(&(index, &kind));
+                // A failed probe keeps all prior ranges. An empty analysis keeps imported
+                // ranges until the detector finds a replacement or the file changes.
+                if retry && !replace {
+                    continue;
                 }
-            }
-        }
-        if retry {
-            for segment in segments {
-                sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=?")
-                    .bind(&group[segment.item].media.id)
-                    .bind(&segment.kind)
+                sqlx::query("DELETE FROM intro_skipper_segments WHERE item_id=? AND kind=? AND (source<>'Jellyfin' OR ?)")
+                    .bind(&item.media.id)
+                    .bind(kind)
+                    .bind(replace)
                     .execute(&mut *tx)
                     .await?;
             }
