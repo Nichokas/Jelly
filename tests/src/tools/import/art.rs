@@ -11,12 +11,6 @@ pub(super) fn provision(owner: &Device, root: &Path) -> Vec<Json> {
     let mut backdrops: Vec<_> = source.iter().filter(|row| row["ImageType"] == "Backdrop").cloned().collect();
     backdrops.sort_by_key(|row| row["Width"].int());
     assert_eq!(backdrops.len(), 3);
-    for (index, row) in backdrops.iter().enumerate() {
-        let position = row["ImageIndex"].int();
-        let response = owner.send("GET", &format!("/Items/{alpha}/Images/Backdrop/{position}"), "", None);
-        assert_eq!(response.status, 200);
-        write(root.join(format!("source{index}.png")), response.body);
-    }
     for (item, size) in music(owner).into_iter().zip(["128x128", "96x128"]) {
         let image = picture(root.join(format!("{}.png", item["Type"].str())), size);
         owner.upload(&format!("/Items/{}/Images/Primary", item["Id"].str()), &image);
@@ -40,7 +34,7 @@ pub(super) fn check(owner: &Device, source: &[Json], alpha: &str, root: &Path, f
         if original.get("BlurHash").is_some_and(Json::truthy) {
             assert_eq!(info["BlurHash"], original["BlurHash"]);
         }
-        verify(format!("/Items/{alpha}/Images/Backdrop/{index}"), format!("source{index}.png"));
+        verify(format!("/Items/{alpha}/Images/Backdrop/{index}"), format!("backdrop{index}.png"));
     }
     for item in music(owner) {
         verify(format!("/Items/{}/Images/Primary", item["Id"].str()), format!("{}.png", item["Type"].str()));
