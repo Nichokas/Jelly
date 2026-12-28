@@ -248,7 +248,7 @@ async fn refresh_video(app: &App, settings: &Settings, video: &Video) -> ApiResu
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            let data = app.images.keep(&tag, bytes.to_vec()).await;
+            let data = app.images.keep(&tag, bytes.clone()).await;
             sqlx::query(
                 "UPDATE chapter_images SET data=?, tag=?, modified=?
                  WHERE item_id=? AND idx=? AND size=? AND mtime_ns=?",

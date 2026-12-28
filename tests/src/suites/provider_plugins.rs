@@ -1,7 +1,8 @@
 //! Subtitle providers that are installed from a repository and run as WebAssembly modules.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};

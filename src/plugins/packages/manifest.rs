@@ -2,8 +2,7 @@
 //! `targetAbi` is `jelly-1`, `sourceUrl` names a WebAssembly module next to or below the manifest,
 //! and `checksum` is its SHA-256. The others are for browsing.
 use super::{Repository, number};
-use crate::plugins::runtime::reach;
-use crate::{ApiError, ApiResult, tmdb::Http};
+use crate::{ApiError, ApiResult, plugins::runtime::reach, tmdb::Http};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

@@ -118,7 +118,7 @@ fn item_fields(client: &Client, show: &Json, season: &Json, episodes: &Json) {
     let series_key = dashed(show["Id"].str());
     assert_eq!(item(show, "")["UserData"]["Key"], series_key);
     assert_eq!(item(season, "")["UserData"]["Key"], format!("{series_key}001"));
-    for row in episodes.iter() {
+    for row in episodes {
         assert_eq!(row["UserData"]["Key"], format!("{series_key}001{:03}", row["IndexNumber"].int()));
     }
     // Artwork comes from the season and the series, as far as the request wants images.

@@ -3,9 +3,8 @@
 use std::fmt::Write;
 use std::process::ExitCode;
 
-use crate::harness::{Json, read, read_text, repository, write};
-
 use super::client_report::{LOADS, OPERATIONS, aggregate, milliseconds, percentile, rounds};
+use crate::harness::{Json, read, read_text, repository, write};
 
 const ORANGE: &str = "#D9581F";
 

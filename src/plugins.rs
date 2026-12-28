@@ -7,10 +7,6 @@ mod modules;
 mod packages;
 mod runtime;
 pub(crate) mod subtitles;
-pub(crate) use packages::{
-    check_repositories, save_repositories, stored_repositories, update_installed,
-};
-
 use crate::{ApiError, ApiResult, App, diagnostics::Admin, stream::open_media};
 use axum::{
     Json, Router,
@@ -18,6 +14,9 @@ use axum::{
     http::{StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
+};
+pub(crate) use packages::{
+    check_repositories, save_repositories, stored_repositories, update_installed,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

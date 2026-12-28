@@ -45,3 +45,12 @@ harness = false
 [lints.cargo]
 # `cargo test` does not build the benchmarks, and so takes their dependencies for unused.
 unused_dependencies = "allow"
+
+[lints.clippy]
+# The list in ../Cargo.toml. Cargo cannot inherit it next to the exception above.
+enum_glob_use = "warn"
+explicit_iter_loop = "warn"
+implicit_clone = "warn"
+manual_let_else = "warn"
+uninlined_format_args = "warn"
+unnested_or_patterns = "warn"

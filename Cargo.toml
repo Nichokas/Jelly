@@ -10,6 +10,18 @@ autotests = false
 [workspace]
 members = ["plugins/intro-skipper", "tests"]
 
+[workspace.lints.clippy]
+# Where Rust has two spellings for one thing, these keep the one Jelly already uses.
+enum_glob_use = "warn"
+explicit_iter_loop = "warn"
+implicit_clone = "warn"
+manual_let_else = "warn"
+uninlined_format_args = "warn"
+unnested_or_patterns = "warn"
+
+[lints]
+workspace = true
+
 [dependencies]
 any_ascii = "0.3.3"
 anyhow = "1"

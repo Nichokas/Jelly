@@ -5,9 +5,7 @@
 //! would otherwise repeat. Routes of Jelly's own have no entry.
 use crate::binding::Parameter;
 use axum::http::Method;
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::{borrow::Cow, collections::HashMap, sync::LazyLock};
 
 pub struct Route {
     pub method: &'static str,

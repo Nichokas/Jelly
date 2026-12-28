@@ -54,7 +54,7 @@ GitHub runs no CI and no review bots in those private forks.
 
 CI runs the full suite on every PR, so run the focused checks for what you changed instead of everything:
 
-- `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace`
+- `cargo fmt-src --check`, `cargo fmt-tests --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `cargo test --locked --workspace`
 - `cargo build --release --locked`, then `cargo e2e suites <suite>` for the HTTP suites you touched (`--list` prints their names)
 - `cargo e2e jellyup` when you change `scripts/jellyup`; run it as a normal user, not root
 
@@ -62,6 +62,7 @@ CI runs the full suite on every PR, so run the focused checks for what you chang
 
 ## Working habits
 
+- **Leave style to the tools.** Run `cargo fmt-src` and `cargo fmt-tests`, which also order imports, and fix what Clippy reports. Where they accept two styles, follow the file you are in, and don't restyle lines your change doesn't need. Every such line is one more to review and to conflict with other PRs.
 - **Stop only the processes you started**, by their PID. Other processes may be someone's running server.
 - **Don't leave long-running processes detached.** A forgotten server holds ports that the suites need.
 - **Don't commit plans, research notes or scratch files.** The repository holds code, tests and the docs users need.

@@ -21,10 +21,9 @@ use clap::Parser;
 use rand::{Rng, SeedableRng};
 use sha2::{Digest, Sha256};
 
+use super::stress::{parallel, unix_time};
 use crate::harness::*;
 use crate::json;
-
-use super::stress::{parallel, unix_time};
 
 struct Size {
     name: &'static str,

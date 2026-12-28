@@ -481,7 +481,7 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     ] {
         let kind = if route == "Items" { "&includeItemTypes=MusicGenre" } else { "" };
         let groups = client.get(format!("/{route}?{scope}{kind}"));
-        for credit in duet[field].iter() {
+        for credit in &duet[field] {
             let group = credit["Id"].str();
             assert_eq!(groups["Items"].sole("Id", group)["Name"], credit["Name"]);
             let tracks = client.get(format!("/Items?includeItemTypes=Audio&{filter}={group}"));

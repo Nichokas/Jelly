@@ -279,7 +279,7 @@ impl<'a> Flow<'a> {
             // The server keeps one of the tokens that the client asked for at once.
             let mut statuses = Vec::new();
             let mut answers = Vec::new();
-            for token in self.var("_tokens").iter() {
+            for token in &self.var("_tokens") {
                 self.vars.insert("token".into(), token.clone());
                 let response = self.send(method, step)?;
                 statuses.push(response.status);
@@ -698,9 +698,7 @@ fn summarize_source(source: &Json) -> Json {
 fn describe(kind: &str, response: &Response) -> Json {
     let data = &response.body;
     let signature = match data.as_slice() {
-        [_, _, _, _, b'f', b't', b'y', b'p', ..]
-        | [_, _, _, _, b's', b't', b'y', b'p', ..]
-        | [_, _, _, _, b'm', b'o', b'o', b'f', ..] => "mp4",
+        [_, _, _, _, b'f' | b's', b't', b'y', b'p', ..] | [_, _, _, _, b'm', b'o', b'o', b'f', ..] => "mp4",
         [0x1a, b'E', 0xdf, 0xa3, ..] => "matroska",
         [b'G', ..] => "mpegts",
         [b'#', b'E', b'X', b'T', b'M', b'3', b'U', ..] => "m3u8",

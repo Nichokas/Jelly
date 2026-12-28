@@ -1,8 +1,7 @@
 //! What the folders of a music library add to its tags: the name of an album whose tracks carry
 //! none, and the pictures beside albums and artists.
 use super::{search_key, subject};
-use crate::artwork::local::Pictures;
-use crate::scan::music_id;
+use crate::{artwork::local::Pictures, scan::music_id};
 use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},

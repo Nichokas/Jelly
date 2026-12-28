@@ -1073,7 +1073,7 @@ async fn series_timers(
     };
     let by_priority = value("sortBy").is_some_and(|key| key == "priority");
     let descending = match value("sortOrder").as_deref() {
-        None | Some("") | Some("ascending") => false,
+        None | Some("" | "ascending") => false,
         Some("descending") => true,
         Some(_) => return Err(bad()),
     };

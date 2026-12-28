@@ -24,7 +24,7 @@ enum Step {
     Delete(&'static [usize]),
     Restart,
 }
-use Step::*;
+use Step::{Add, Delete, Move, Restart};
 
 struct Playlist<'a> {
     client: Client,

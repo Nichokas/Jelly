@@ -218,6 +218,7 @@ pub fn link(movie: &Path, path: impl AsRef<Path>) -> PathBuf {
 #[track_caller]
 pub fn epub(path: impl AsRef<Path>, title: &str) {
     use std::io::Write;
+
     use zip::write::SimpleFileOptions;
     let mut book = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     // Readers identify the format by an uncompressed first entry.

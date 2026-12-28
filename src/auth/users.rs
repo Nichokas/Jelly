@@ -17,6 +17,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
+pub(super) use policy::{AUTHENTICATION_PROVIDER, COLUMNS, Grants};
 use policy::{Context, Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,8 +25,6 @@ use sqlx::{SqliteConnection, SqliteExecutor, types::Json as DbJson};
 use std::sync::LazyLock;
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
-
-pub(super) use policy::{AUTHENTICATION_PROVIDER, COLUMNS, Grants};
 
 const MAX_NAME: usize = 128;
 const MAX_PASSWORD: usize = 1024;

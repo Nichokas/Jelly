@@ -12,13 +12,12 @@ use std::process::ExitCode;
 use std::sync::Barrier;
 use std::time::Instant;
 
-use crate::harness::upstream::{self, Jellyfin};
-use crate::harness::*;
-use crate::json;
-
 use super::benchmark::{AUTHORIZATION, profile};
 use super::client_report::{LOADS, OPERATIONS};
 use super::stress::parallel;
+use crate::harness::upstream::{self, Jellyfin};
+use crate::harness::*;
+use crate::json;
 
 const TERMS: [&str; 6] = ["River", "Garden", "Moon", "Ocean", "Desert", "Forest"];
 const REQUESTS: usize = 48;
