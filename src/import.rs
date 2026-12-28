@@ -1101,6 +1101,10 @@ impl Source {
                 "SELECT position FROM catalog_images WHERE owner=? AND image_type='Backdrop' ORDER BY position",
             ).bind(id).fetch_all(&mut *tx).await?.into_iter().map(Value::from).collect(),
         };
+        // Position zero may become available on a later import if the first file was unreadable.
+        if !retry && slots.is_empty() {
+            slots.push(json!(0));
+        }
         let mut missing: HashMap<String, usize> = slots
             .iter()
             .enumerate()
