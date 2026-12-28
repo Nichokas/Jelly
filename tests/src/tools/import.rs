@@ -527,6 +527,15 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let download = owner.get(downloads)["Items"].only().clone();
     let theirs = snapshot(address, &state);
     server.stop();
+    let log = data.join("data/jellyfin.db");
+    database(&log)
+        .execute_batch(
+            "INSERT INTO ActivityLogs(Name,Type,UserId,DateCreated,LogSeverity,RowVersion) VALUES
+          ('Repair date','ImportTest','','invalid',2,1),
+          ('Repair severity','ImportTest','',datetime('now'),99,1),
+          ('Already valid','ImportTest','',datetime('now'),2,1)",
+        )
+        .unwrap();
     let stopped = database_times();
     let second = import();
     assert_eq!(stopped, database_times(), "the import wrote to stopped Jellyfin");
@@ -595,7 +604,17 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let watched = || owner.get(&format!("/Items/{alpha}"))["UserData"].clone();
     let changed = watched();
     phone.call("POST", "/Sessions/Logout");
-    assert!(!import().contains("accounts"));
+    database(&log)
+        .execute_batch("UPDATE ActivityLogs SET DateCreated=datetime('now'),LogSeverity=2 WHERE Type='ImportTest'")
+        .unwrap();
+    let third = import();
+    assert!(!third.contains("accounts") && third.lines().any(|line| line == "activity log entries: 2"), "{third}");
+    let counts: (i64, i64) = database(&database_path)
+        .query_row("SELECT count(*),count(DISTINCT name) FROM activity_log WHERE kind='ImportTest'", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(counts, (3, 3));
     assert_eq!(watched(), changed);
     assert_eq!(me(), 401, "the import revived a session that signed out");
     println!("{} client views match Jellyfin after the import, with the same tokens and passwords", theirs.len());
