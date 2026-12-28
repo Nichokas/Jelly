@@ -16,6 +16,8 @@ use crate::harness::upstream::{self, wait_healthy};
 use crate::harness::*;
 use crate::json;
 
+mod groups;
+
 const POLICY: &[&str] = &[
     "IsAdministrator",
     "IsHidden",
@@ -323,6 +325,7 @@ fn provision(address: &str, media: &Path, root: &Path) -> State {
             .get("/System/Configuration")
             .merged(json!({"ServerName": "Casa", "QuickConnectAvailable": false, "MinResumePct": 3})),
     );
+    groups::provision(&owner, admin, child_id, &ids);
     State {
         owner: token.into(),
         child: tablet.token.unwrap(),
@@ -416,6 +419,7 @@ fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
     }
     note("network".into(), owner.get("/System/Configuration/network")["EnableRemoteAccess"].clone());
     note("guard".into(), guest.with(&state.key).send("GET", "/Sessions", "", None).status.into());
+    note("groups".into(), groups::snapshot(&owner));
     seen
 }
 
@@ -462,8 +466,6 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
             .filter(|entry| entry.file_type().is_file() && entry.file_name().to_string_lossy().contains("jellyfin.db"));
         files.map(|entry| (entry.path().to_path_buf(), modified(entry.path()))).collect::<BTreeMap<_, _>>()
     };
-    let before = database_times();
-    assert!(!before.is_empty());
 
     // A run that fails after the accounts still brings the settings when it is repeated.
     let damaged = mkdir(root.join("damaged"));
@@ -497,8 +499,14 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert_eq!(Device::new(ours, "beside").login("owner", &state.password).status, 200);
     drop(neighbour);
 
+    // Jellyfin updates the database in the background after creating a collection.
+    let source = database(data.join("data/jellyfin.db"));
+    source.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let before = database_times();
+    assert!(!before.is_empty());
     let first = import();
     let after = database_times();
+    drop(source);
     assert!(before.iter().all(|(path, time)| after.get(path) == Some(time)), "the import wrote to Jellyfin");
     assert!(first.contains("accounts: 4") && first.contains("evenings is disabled"), "{first}");
     // Something watched between the first copy and the switch.
@@ -515,12 +523,18 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         Device::new(address, "owner-phone").login("owner", &state.password).json()["AccessToken"].str().to_string();
     let theirs = snapshot(address, &state);
     server.stop();
+    let stopped = database_times();
     let second = import();
+    assert_eq!(stopped, database_times(), "the import wrote to stopped Jellyfin");
     assert!(
         !second.contains("accounts") && second.contains("watch states: 4") && second.contains("sign-ins: 1"),
         "{second}"
     );
 
+    for kind in ["playlists", "collections"] {
+        assert!(first.contains(&format!("{kind}: 1")), "{first}");
+        assert!(second.contains(&format!("skipped {kind}: 1")), "{second}");
+    }
     let mut process = replacement();
     let actual = snapshot(ours, &state);
     let keys: BTreeSet<_> = theirs.keys().chain(actual.keys()).collect();
