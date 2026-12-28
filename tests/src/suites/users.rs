@@ -205,15 +205,26 @@ pub fn run(directory: &Path) {
     set_policy(json!({"MaxActiveSessions": 2}), 204);
     assert_eq!(me(&alice)["Policy"]["MaxActiveSessions"], 2);
     sign_in(&server, "tablet", "alice", &alice_password, 403);
-    sign_in(&server, "phone", "alice", &alice_password, 403);
+    let renewed = login(&server, "alice", &alice_password, "phone");
+    signed_out(&alice);
+    let alice = renewed;
     assert_eq!(me(&alice)["Id"], alice_id);
     set_policy(json!({"MaxActiveSessions": 1_i64 << 31}), 400);
     redeem(&server, approved_television(&server, &alice), 403);
+    // Jellyfin imports can start above the limit. Each device can still replace its own session.
+    set_policy(json!({"MaxActiveSessions": 1}), 204);
+    login(&server, "alice", &alice_password, "laptop");
+    signed_out(&server.client(laptop["AccessToken"].str()));
+    sign_in(&server, "tablet", "alice", &alice_password, 403);
+    assert_eq!(me(&alice)["Id"], alice_id);
+    set_policy(json!({"MaxActiveSessions": 2}), 204);
     let sessions = admin.get("/Sessions");
     assert!(sessions.iter().any(|row| row["DeviceId"] == "laptop" && row["UserId"] == alice_id));
     admin.call("DELETE", "/Devices?id=laptop", 204);
     login(&server, "alice", &alice_password, "tablet").call("POST", "/Sessions/Logout", 204);
-    sign_in(&server, "laptop", "alice", &alice_password, 200);
+    let tv = login(&server, "alice", &alice_password, "tv");
+    redeem(&server, approved_television(&server, &alice), 200);
+    signed_out(&tv);
     set_policy(json!({"PasswordResetProviderId": "Default"}), 400);
     // Jellyfin Web saves the first provider listed, and Jellyfin 12.4 refuses an empty one.
     let reset_providers = admin.get("/Auth/PasswordResetProviders");
