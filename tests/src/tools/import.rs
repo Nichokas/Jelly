@@ -460,6 +460,9 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let state = provision(address, &media, root);
     let guest = Device::new(address, "import");
     let owner = guest.with(&state.owner);
+    let movie = &ids(&owner)["Alpha Prime"];
+    assert_eq!(owner.send("GET", &format!("/Items/{movie}/Download"), "", None).status, 200);
+    let downloads = "/System/ActivityLog/Entries?type=UserDownloadingContent";
     let database_times = || {
         let files = walkdir::WalkDir::new(&data).into_iter().flatten();
         let files = files
@@ -521,8 +524,19 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     owner.call("DELETE", &format!("/UserPlayedItems/{}", ids["Show - S01E01"]));
     let phone =
         Device::new(address, "owner-phone").login("owner", &state.password).json()["AccessToken"].str().to_string();
+    let download = owner.get(downloads)["Items"].only().clone();
     let theirs = snapshot(address, &state);
     server.stop();
+    let log = data.join("data/jellyfin.db");
+    database(&log)
+        .execute_batch(
+            "INSERT INTO ActivityLogs(Name,Type,UserId,DateCreated,LogSeverity,RowVersion) VALUES
+          ('Repair date','ImportTest','','invalid',2,1),
+          ('Repair severity','ImportTest','',datetime('now'),99,1),
+          ('Repair type','ImportTest','',datetime('now'),'invalid',1),
+          ('Already valid','ImportTest','',datetime('now'),2,1)",
+        )
+        .unwrap();
     let stopped = database_times();
     let second = import();
     assert_eq!(stopped, database_times(), "the import wrote to stopped Jellyfin");
@@ -564,6 +578,15 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         assert_eq!(new_device.login(name, password).status, status, "{name}");
     }
     let alpha = Json::Arr(titles(&owner)).find("Name", "Alpha Prime")["Id"].str().to_string();
+    let events = owner.get(downloads);
+    let event = events["Items"].only();
+    let details = ["Name", "Type", "UserId", "Severity", "Overview", "ShortOverview"];
+    assert_eq!(fields(event, &details), fields(&download, &details));
+    assert_eq!(event["ItemId"], alpha);
+    assert!(
+        first.contains("activity log entries:") && second.contains("activity log entries skipped:"),
+        "{first} {second}"
+    );
     // Artwork loads without a token, as native clients request it.
     assert_eq!(guest.send("GET", &format!("/Items/{alpha}/Images/Primary"), "", None).body, state.poster);
     assert_eq!(guest.send("GET", &format!("/UserImage?userId={}", state.admin), "", None).body, state.avatar);
@@ -582,7 +605,53 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let watched = || owner.get(&format!("/Items/{alpha}"))["UserData"].clone();
     let changed = watched();
     phone.call("POST", "/Sessions/Logout");
-    assert!(!import().contains("accounts"));
+    database(&log)
+        .execute_batch("UPDATE ActivityLogs SET DateCreated=datetime('now'),LogSeverity=2 WHERE Type='ImportTest' AND (LogSeverity<>2 OR DateCreated='invalid')")
+        .unwrap();
+    let third = import();
+    assert!(!third.contains("accounts") && third.lines().any(|line| line == "activity log entries: 3"), "{third}");
+    for severity in ["'invalid'", "2"] {
+        database(&log)
+            .execute_batch(&format!(
+                "UPDATE ActivityLogs SET LogSeverity={severity} WHERE Type='ImportTest' AND Name='Already valid'"
+            ))
+            .unwrap();
+        let retry = import();
+        assert!(!retry.contains("activity log entries:"), "{retry}");
+    }
+    let counts: (i64, i64) = database(&database_path)
+        .query_row("SELECT count(*),count(DISTINCT name) FROM activity_log WHERE kind='ImportTest'", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(counts, (4, 4));
+    database(&log)
+        .execute_batch(
+            "DELETE FROM ActivityLogs;
+         WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<501)
+         INSERT INTO ActivityLogs(Id,Name,Type,UserId,DateCreated,LogSeverity,RowVersion)
+         SELECT n,'Restored '||n,'Restored','',datetime('now','+1 day','+'||n||' seconds'),2,1 FROM ids",
+        )
+        .unwrap();
+    let restored = import();
+    assert!(
+        restored.contains("activity log entries: 500") && restored.contains("activity log entries skipped: 1"),
+        "{restored}"
+    );
+    let repeated = import();
+    assert!(
+        !repeated.contains("activity log entries:") && repeated.contains("activity log entries skipped: 501"),
+        "{repeated}"
+    );
+    // A restored server can reuse both the primary key and the full creation timestamp.
+    database(&log).execute_batch("UPDATE ActivityLogs SET Name='Different event' WHERE Id=501").unwrap();
+    let replaced = import();
+    assert!(replaced.lines().any(|line| line == "activity log entries: 1"), "{replaced}");
+    assert!(!import().contains("activity log entries:"));
+    let count: i64 = database(&database_path)
+        .query_row("SELECT count(*) FROM activity_log WHERE name='Different event'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
     assert_eq!(watched(), changed);
     assert_eq!(me(), 401, "the import revived a session that signed out");
     println!("{} client views match Jellyfin after the import, with the same tokens and passwords", theirs.len());

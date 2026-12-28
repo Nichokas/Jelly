@@ -99,6 +99,7 @@ Keep the `beside` state apart from any trial or install. Jelly refuses a databas
 | Watch history | Played titles, positions, favorites, ratings and chosen tracks |
 | Metadata and artwork | Titles, descriptions, cast, one picture per type, downloaded SRT and VTT subtitles |
 | Playlists and collections | Matched titles, playlist order and sharing, and collection locks. Jelly keeps groups it already has. |
+| Activity log | The latest 500 events. The skipped count includes older events, invalid entries and events already copied. A later import retries corrected entries still among the latest 500. |
 | Server settings | Name, language, resume limits, Quick Connect, trickplay, x264 settings and branding |
 
 Jellyfin's files are opened read-only. `beside` imports once while Jellyfin keeps serving. Only a replacement runs a second import after stopping Jellyfin. An account that Jelly already has keeps its password and permissions, and gains the sign-ins made in Jellyfin since the last copy. Sessions that ended in Jelly stay ended. A watch state that nobody changed in Jelly follows Jellyfin. If both changed, the later watch date wins.
@@ -107,7 +108,7 @@ Jellyfin's files are opened read-only. `beside` imports once while Jellyfin keep
 
 An account is disabled in Jelly, with a warning, if Jellyfin limits it to some devices, to certain hours or to an external sign-in provider. Jelly cannot enforce those rules. An account without a password gets a random one, with a warning, so an administrator has to set a new password before it can sign in. If you delete an account in Jellyfin after the first copy, the next import disables it in Jelly and ends its sessions. If an account can see only one of two libraries of the same type, it sees neither, because Jelly keeps one library per type.
 
-Plugins and their data, activity logs, extra backdrops and music artwork are not copied. Nothing is copied back. What people watch in Jelly stays in its state directory after Jellyfin returns, and the next trial with the same `--state` continues from there.
+Plugins and their data, extra backdrops and music artwork are not copied. Nothing is copied back. What people watch in Jelly stays in its state directory after Jellyfin returns, and the next trial with the same `--state` continues from there.
 
 To copy without a trial, run `jelly import DATA CONFIG` with `JFRS_MEDIA` and `JFRS_DB` set.
 
