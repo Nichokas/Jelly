@@ -555,8 +555,10 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
             jo_id = first["Id"].str().to_string();
         }
     }
+    let mut dora_id = String::new();
     for (people, expected_names, expected_types) in [
         (json!([{"Name": "Jo", "Type": "Producer", "Role": "Executive"}]), vec!["Jo"], vec!["Producer"]),
+        (json!([{"Name": "Dora", "Type": "Producer", "Role": "Executive"}]), vec!["Dora"], vec!["Producer"]),
         (json!([]), vec![], vec![]),
     ] {
         client.post(format!("/Items/{album_id}"), json!({"People": people}), 204);
@@ -566,10 +568,55 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
         assert_eq!(album_listed.col("Type"), expected_types);
         assert_eq!(album_shown, album_listed);
         if let Some(first) = album_shown.arr().first() {
-            assert_eq!(first["Id"], jo_id);
             assert_eq!(first["Role"], "Executive");
+            if first["Name"] == "Jo" {
+                assert_eq!(first["Id"], jo_id);
+                assert_eq!(client.get(format!("/Items/{jo_id}"))["Name"], "Jo");
+            } else {
+                // Replacing Jo removes Jo; album-only Dora resolves across lookup and list routes.
+                client.call("GET", format!("/Items/{jo_id}"), 404);
+                client.call("GET", "/Persons/Jo", 404);
+                dora_id = first["Id"].str().to_string();
+                let person = client.get(format!("/Items/{dora_id}"));
+                assert_eq!(person["Type"], "Person");
+                assert_eq!(person["Name"], "Dora");
+                assert_eq!(person["AlbumCount"], 1);
+                assert_eq!(person["SongCount"], 0);
+                assert_eq!(client.get("/Persons/Dora")["Id"], dora_id);
+                assert!(client.get("/Persons")["Items"].col("Name").iter().any(|name| name == "Dora"));
+                assert!(
+                    client.get("/Persons?personTypes=Producer")["Items"].col("Name").iter().any(|name| name == "Dora")
+                );
+                assert!(
+                    !client.get("/Persons?personTypes=Actor")["Items"].col("Name").iter().any(|name| name == "Dora")
+                );
+                assert!(
+                    client.get("/Items?includeItemTypes=Person")["Items"].col("Name").iter().any(|name| name == "Dora")
+                );
+                assert_eq!(client.get(format!("/Persons?appearsInItemId={album_id}"))["Items"].col("Name"), ["Dora"]);
+                assert!(
+                    !client.get(format!("/Persons?appearsInItemId={id}"))["Items"]
+                        .col("Name")
+                        .iter()
+                        .any(|name| name == "Dora")
+                );
+                assert_eq!(
+                    client.get(format!("/Items?personIds={dora_id}&includeItemTypes=MusicAlbum"))["Items"].only()["Id"],
+                    album_id
+                );
+                assert_eq!(
+                    client.get("/Items?person=Dora&personTypes=Producer&includeItemTypes=MusicAlbum")["Items"].only()["Id"],
+                    album_id
+                );
+                assert!(client.get(format!("/Items/{dora_id}/Images")).arr().is_empty());
+            }
         }
     }
+    // Clearing album people removes the album-only person from lookup, lists, and filters.
+    client.call("GET", format!("/Items/{dora_id}"), 404);
+    client.call("GET", "/Persons/Dora", 404);
+    assert!(!client.get("/Persons")["Items"].col("Name").iter().any(|name| name == "Dora"));
+    assert!(client.get(format!("/Items?personIds={dora_id}&includeItemTypes=MusicAlbum"))["Items"].arr().is_empty());
 
     // Albums of one name stay apart when only ARTISTS names who made them.
     for artist in ["Kim", "Lee"] {
