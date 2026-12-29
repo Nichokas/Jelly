@@ -83,6 +83,7 @@ fn launch(directory: &Path, password: &str, gateway: &Fake) -> Launch {
     ["TMDB", "OMDB", "MUSICBRAINZ", "AUDIODB", "STUDIO_ARTWORK", "LISTENBRAINZ"]
         .iter()
         .fold(offline, |launch, name| launch.set(&format!("JFRS_{name}_GATEWAY"), gateway.address()))
+        .set("JFRS_TMDB_AUTO", "0")
 }
 
 fn call_jelly(client: &Client, path: &str, body: Option<Json>, status: u16) -> Json {
