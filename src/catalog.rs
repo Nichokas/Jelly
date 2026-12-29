@@ -255,11 +255,7 @@ async fn view_dto(app: &App, user: &User, (id, name, collection): Library) -> Ap
             .fetch_one(&app.db)
             .await?
         }
-        collections::FOLDER => {
-            sqlx::query_scalar("SELECT count(*) FROM collections")
-                .fetch_one(&app.db)
-                .await?
-        }
+        collections::FOLDER => collections::count(app, user, None).await?,
         _ => library_children(app, user, id).await?,
     };
     let playlists = id == playlists::FOLDER;
@@ -691,14 +687,7 @@ async fn catalog_counts(app: &App, user: &User, favorite: Option<bool>) -> ApiRe
         sql.build_query_as().fetch_one(&app.db).await?;
     let (artists, albums) = music::counts(app, user, favorite).await?;
     let box_sets: i64 = if user.sees_folder(collections::FOLDER) {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM collections c WHERE ?2 IS NULL OR ?2=EXISTS(
-            SELECT 1 FROM entity_favorites WHERE user_id=?1 AND entity_id=c.id)",
-        )
-        .bind(&user.id)
-        .bind(favorite)
-        .fetch_one(&app.db)
-        .await?
+        collections::count(app, user, favorite).await?
     } else {
         0
     };
@@ -1996,9 +1985,7 @@ const COLUMNS: &str = concat!(
     "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
-    CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries child WHERE child.parent_id=entry.id
-            AND child.id NOT IN (SELECT alternate FROM video_versions))
-    WHEN entry.kind IN ('Playlist','ManualPlaylistsFolder','UserView','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
+    CASE WHEN entry.kind IN ('Season','Series','Playlist','ManualPlaylistsFolder','UserView','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
     items.mtime_ns,
     (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
     (SELECT json_extract(own.details,'$.ProviderIds') FROM metadata own WHERE own.owner=entry.id) own_ids,
@@ -2542,6 +2529,25 @@ fn name_filters(sql: &mut QueryBuilder<Sqlite>, query: &Browse) {
     }
 }
 
+async fn child_counts<'a>(
+    db: &mut SqliteConnection,
+    user: &User,
+    ids: impl Iterator<Item = &'a str>,
+) -> ApiResult<std::collections::HashMap<String, i64>> {
+    let ids: Vec<_> = ids.collect();
+    let counts = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
+        "SELECT parent_id,count(*) FROM entries WHERE parent_id IN (SELECT value FROM json_each(?1))
+            AND +kind IN ('Episode','Season') AND id NOT IN (SELECT child FROM extras)
+            AND id NOT IN (SELECT alternate FROM video_versions){} GROUP BY parent_id",
+        user.visible("id", "?2")
+    )))
+    .bind(json!(ids).to_string())
+    .bind(user.visibility())
+    .fetch_all(db)
+    .await?;
+    Ok(counts.into_iter().collect())
+}
+
 async fn episode_counts(
     db: &mut SqliteConnection,
     user: &User,
@@ -2559,6 +2565,7 @@ async fn episode_counts(
     if series_ids.is_empty() && season_ids.is_empty() {
         return Ok(());
     }
+    let children = child_counts(db, user, series_ids.iter().chain(&season_ids).copied()).await?;
     let mut counts = std::collections::HashMap::<String, (i64, i64)>::new();
     for (col, ep_kind, ids) in [
         ("ep.series_id", "ep.kind", &series_ids),
@@ -2592,6 +2599,9 @@ async fn episode_counts(
         }
     }
     for row in rows {
+        if let Some(&count) = children.get(&row.id) {
+            row.child_count = Some(count);
+        }
         if let Some(&(total, played)) = counts.get(&row.id) {
             row.episode_counts = Some((total, played));
             row.played = total == played;
@@ -3049,7 +3059,7 @@ async fn render(
         crate::playback::catalog_tracks(app, user, &mut items).await?;
     }
     // The number of parts is always sent, so this is not limited to the count fields.
-    extras::counts(app, &mut items).await?;
+    extras::counts(app, user, &mut items).await?;
     artwork::attach_selected(app, &mut items, query.images()).await?;
     if query.hierarchy.files.is_some() {
         let mut db = app.db.acquire().await?;
@@ -3409,12 +3419,15 @@ async fn episodes(
             .then(|| id.to_ascii_lowercase())
             .ok_or_else(|| (StatusCode::NOT_FOUND, Json("Series not found")).into_response())?
     } else {
-        let series: Option<String> =
-            sqlx::query_scalar("SELECT series_id FROM entries WHERE id=? AND kind='Season'")
-                .bind(query.season_id.replace('-', "").to_ascii_lowercase())
-                .fetch_optional(&app.db)
-                .await
-                .map_err(ApiError::from)?;
+        let series: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT series_id FROM entries WHERE id=?1 AND kind='Season'{}",
+            user.visible("id", "?2")
+        )))
+        .bind(query.season_id.replace('-', "").to_ascii_lowercase())
+        .bind(user.visibility())
+        .fetch_optional(&app.db)
+        .await
+        .map_err(ApiError::from)?;
         let Some(series) = series else {
             let season = uuid::Uuid::parse_str(&query.season_id)
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
@@ -3795,7 +3808,7 @@ async fn stored_detail(app: App, user: User, id: String) -> ApiResult<Json<Value
     };
     crate::versions::attach(&app, &user, std::slice::from_mut(&mut item)).await?;
     crate::playback::catalog_tracks(&app, &user, std::slice::from_mut(&mut item)).await?;
-    extras::counts(&app, std::slice::from_mut(&mut item)).await?;
+    extras::counts(&app, &user, std::slice::from_mut(&mut item)).await?;
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
     hierarchy::physical_parents(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))

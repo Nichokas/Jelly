@@ -534,13 +534,20 @@ async fn playlist(
     let playlist = Playlist::load(&mut tx, &user, &id, Access::Read)
         .await
         .map_err(missing_playlist)?;
-    let shares = playlist.shares(&mut tx).await?;
-    let ids: Vec<_> = playlist
-        .entries(&mut tx)
-        .await?
-        .into_iter()
-        .map(|entry| entry.item_id)
-        .collect();
+    let shares = if playlist.owner_id == user.id {
+        playlist.shares(&mut tx).await?
+    } else {
+        Vec::new()
+    };
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT item_id FROM playlist_entries WHERE playlist_id=?1{} ORDER BY ordinal",
+        user.visible("item_id", "?2")
+    )))
+    .bind(&playlist.id)
+    .bind(user.visibility())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::from)?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         json!({"OpenAccess":playlist.is_public,"Shares":shares,"ItemIds":ids}),
@@ -1005,19 +1012,27 @@ impl Summary {
     }
 }
 
-const SUMMARY: &str =
-    "SELECT visible.*,count(pe.entry_id) child_count,coalesce(sum(i.duration_ticks),0) ticks
-    FROM visible LEFT JOIN playlist_entries pe ON pe.playlist_id=visible.id
-    LEFT JOIN items i ON i.id=pe.item_id GROUP BY visible.id";
+fn summary(user: &User, parameter: &str) -> String {
+    format!(
+        "SELECT visible.*,count(pe.entry_id) child_count,coalesce(sum(i.duration_ticks),0) ticks
+    FROM visible LEFT JOIN playlist_entries pe ON pe.playlist_id=visible.id{}
+    LEFT JOIN items i ON i.id=pe.item_id GROUP BY visible.id",
+        user.visible("pe.item_id", parameter)
+    )
+}
 
 pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Json<Value>>> {
     if !user.sees_folder(FOLDER) {
         return Ok(None);
     }
-    let sql = format!("WITH visible AS ({VISIBLE} AND p.id=?2) {SUMMARY}");
+    let sql = format!(
+        "WITH visible AS ({VISIBLE} AND p.id=?2) {}",
+        summary(user, "?3")
+    );
     let row = sqlx::query_as::<_, Summary>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(id.replace('-', "").to_ascii_lowercase())
+        .bind(user.visibility())
         .fetch_optional(&app.db)
         .await?;
     let Some(row) = row else { return Ok(None) };
@@ -1073,14 +1088,17 @@ pub(super) async fn similar(
         "WITH shared AS (SELECT other.playlist_id id,count(DISTINCT other.item_id) score
             FROM playlist_entries mine JOIN playlist_entries other
             ON other.item_id=mine.item_id AND other.playlist_id<>mine.playlist_id
-            WHERE mine.playlist_id=?2 GROUP BY other.playlist_id),
+            WHERE mine.playlist_id=?2{} GROUP BY other.playlist_id),
         visible AS ({VISIBLE} AND p.id IN (SELECT id FROM shared))
-        {SUMMARY} ORDER BY (SELECT score FROM shared WHERE shared.id=visible.id) DESC,
-            visible.name,visible.id"
+        {} ORDER BY (SELECT score FROM shared WHERE shared.id=visible.id) DESC,
+            visible.name,visible.id",
+        user.visible("mine.item_id", "?3"),
+        summary(user, "?3")
     );
     let rows = sqlx::query_as::<_, Summary>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(&id)
+        .bind(user.visibility())
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -1107,10 +1125,12 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
         "ASC"
     };
     let sql = format!(
-        "WITH visible AS ({VISIBLE}) {SUMMARY} ORDER BY visible.{sort} {direction}, visible.id"
+        "WITH visible AS ({VISIBLE}) {} ORDER BY visible.{sort} {direction}, visible.id",
+        summary(user, "?2")
     );
     let mut rows = sqlx::query_as::<_, Summary>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
+        .bind(user.visibility())
         .fetch_all(&app.db)
         .await?;
     let term = search_key(&query.search_term);

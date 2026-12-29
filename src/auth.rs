@@ -1347,6 +1347,18 @@ impl User {
         if !self.is_admin(app) {
             return Err(crate::exception(StatusCode::FORBIDDEN));
         }
+        let target = Self::by_id(app, &id).await?;
+        let Some(mut user) = target else {
+            return Ok(Self {
+                unknown: true,
+                ..self
+            });
+        };
+        user.session_id = self.session_id;
+        Ok(user)
+    }
+
+    pub(crate) async fn by_id(app: &App, id: &str) -> ApiResult<Option<Self>> {
         let target = sqlx::query_as::<_, Self>(sqlx::AssertSqlSafe(format!(
             "SELECT id, name, '' AS session_id, 0 AS stale,
                     is_admin AS admin, environment AS operator, allow_downloads AS downloads,
@@ -1356,21 +1368,12 @@ impl User {
         )))
         .bind(id)
         .fetch_optional(&app.db)
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
         let Some(mut user) = target else {
-            return Ok(Self {
-                unknown: true,
-                ..self
-            });
+            return Ok(None);
         };
-        user.hidden = user
-            .limits
-            .document(&app.db)
-            .await
-            .map_err(ApiError::from)?;
-        user.session_id = self.session_id;
-        Ok(user)
+        user.hidden = user.limits.document(&app.db).await?;
+        Ok(Some(user))
     }
 
     pub async fn configuration(&self, app: &App) -> ApiResult<Value> {

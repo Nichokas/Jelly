@@ -91,15 +91,17 @@ pub(super) fn describe(dto: &mut Value, kind: &str) {
 }
 
 /// Adds the trailers, special features and further parts of every item, in one query.
-pub(super) async fn counts(app: &App, items: &mut [Value]) -> ApiResult<()> {
+pub(super) async fn counts(app: &App, user: &User, items: &mut [Value]) -> ApiResult<()> {
     let ids: Vec<&Value> = items.iter().map(|item| &item["Id"]).collect();
     let sql = format!(
         "SELECT owner,count(*) FILTER (WHERE kind='Trailer'),count(*) FILTER (WHERE {FEATURE}),
             count(*) FILTER (WHERE kind='Part')
-         FROM extras WHERE owner IN (SELECT value FROM json_each(?)) GROUP BY owner"
+         FROM extras WHERE owner IN (SELECT value FROM json_each(?1)){} GROUP BY owner",
+        user.visible("child", "?2")
     );
     let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(json!(ids).to_string())
+        .bind(user.visibility())
         .fetch_all(&app.db)
         .await?;
     for item in items {

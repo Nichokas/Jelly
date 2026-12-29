@@ -200,7 +200,7 @@ pub fn restrict(sql: &mut QueryBuilder<Sqlite>, hidden: Option<&Arc<str>>, colum
     }
 }
 
-/// 404 when `id` is an entry the account may not see. Other ids pass.
+/// Hidden entries and collections with no visible members answer 404.
 pub async fn check(
     db: impl SqliteExecutor<'_>,
     hidden: Option<&Arc<str>>,
@@ -210,7 +210,11 @@ pub async fn check(
         return Ok(());
     };
     let found: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS({HEAD}?{} AND x.id=?)",
+        "WITH hidden AS NOT MATERIALIZED ({HEAD}?1{})
+         SELECT EXISTS(SELECT 1 FROM hidden WHERE id=?2)
+             OR EXISTS(SELECT 1 FROM collections c WHERE c.id=?2 AND NOT EXISTS(
+                 SELECT 1 FROM collection_items m WHERE m.collection_id=c.id
+                 AND NOT EXISTS(SELECT 1 FROM hidden WHERE id=m.entry_id)))",
         TAIL.as_str()
     )))
     .bind(document.to_string())
