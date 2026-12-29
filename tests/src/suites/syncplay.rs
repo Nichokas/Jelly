@@ -115,7 +115,9 @@ pub fn run(directory: &Path) {
     assert!(group["GroupName"] == "Movie night" && group["State"] == "Idle" && group["Participants"] == ["viewer"]);
     a.expect(["GroupJoined", "Stop"]);
     assert_eq!(get("/SyncPlay/List").only()["GroupId"], gid);
-    let summary = json!({"GroupId": gid, "GroupName": "Movie night"});
+    // Others can find the group, but not who watches or since when.
+    let summary = json!({"GroupId": gid, "GroupName": "Movie night", "State": "Idle", "Participants": [],
+        "LastUpdatedAt": "1970-01-01T00:00:00.000Z"});
     assert_eq!(b.client.get("/SyncPlay/List").only(), &summary);
     assert_eq!(b.client.get(format!("/SyncPlay/{gid}")), summary);
     b.act("Join", json!({"GroupId": dashed(gid)}));
