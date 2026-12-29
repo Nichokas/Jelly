@@ -1,0 +1,57 @@
+name: Bencher
+
+on:
+  workflow_run:
+    workflows: [Bencher build]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  measure:
+    if: >-
+      github.repository == 'Nichokas/Jelly' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BENCHER_PROJECT: jelly
+      COMMIT: ${{ github.event.workflow_run.head_sha }}
+      IMAGE: registry.bencher.dev/jelly:${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+    steps:
+      # The publishing job uses the default branch Dockerfile and never runs the PR binary.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bencher-requests
+          path: ${{ runner.temp }}/image
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Package the benchmark
+        run: |
+          docker build --provenance=false -t "$IMAGE" -f tests/benches/bencher/Dockerfile "$RUNNER_TEMP/image"
+          curl -fsSL https://github.com/bencherdev/bencher/releases/download/v0.6.24/bencher-v0.6.24-linux-x86-64 -o bencher
+          echo '115cedcb1f1591c9e39fa7b723ffd5036a97a58ecf69993be19fb99888a26c7d  bencher' | sha256sum -c -
+          chmod +x bencher
+      - name: Measure median latency on Bencher Bare Metal
+        env:
+          BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          SOURCE: ${{ github.event.workflow_run.head_repository.id }}/${{ github.event.workflow_run.head_branch }}
+        run: |
+          printf '%s' "$BENCHER_API_KEY" | docker login registry.bencher.dev -u "$BENCHER_PROJECT" --password-stdin
+          docker push "$IMAGE"
+          if [[ "$EVENT" == pull_request ]]; then
+            args=(--branch "pr/$SOURCE" --start-point main --start-point-reset
+                  --threshold-test percentage --threshold-max-sample-size 1 --threshold-upper-boundary 0.20)
+          else
+            args=(--branch main --threshold-test changepoint --threshold-max-sample-size 64
+                  --threshold-upper-boundary 0.05 --threshold-significance 0.001)
+          fi
+          ./bencher run --hash "$COMMIT" --adapter rust_divan --image "${IMAGE#*/}" --spec intel-v1 \
+            --job-timeout 300 --threshold-measure latency --threshold-metric median "${args[@]}"
