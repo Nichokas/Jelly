@@ -282,6 +282,8 @@ mod tests {
         );
         assert_eq!(title(&[first, other, second]), None);
         assert_eq!(title(&[other, first]), None);
+        assert_eq!(title(&["S03E01.mkv", second]), None);
+        assert_eq!(title(&[second, "S03E01.mkv"]), None);
         assert_eq!(title(&["JoJo'sExtra Stuff S03E01.mkv"]), None);
         assert_eq!(title(&["JoJo's S03E01 - Episode Title.mkv"]), None);
     }
