@@ -645,7 +645,7 @@ impl Job {
                     Some((start, None, ahead)) if start <= wanted && ahead <= GAP => true,
                     Some((start, Some(_), _)) if start == restart => {
                         state.halt().await;
-                        return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR));
+                        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE));
                     }
                     _ => self.start(&mut state, encodings, app, restart).await?,
                 }

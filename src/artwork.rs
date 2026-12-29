@@ -251,6 +251,16 @@ pub async fn save_analysis(
     Ok(())
 }
 
+fn read_picture(mut file: impl Read, size: u64) -> Option<Vec<u8>> {
+    if size > 32 * 1024 * 1024 {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
+    file.read_exact(&mut bytes).ok()?;
+    // Only cache an analysis for the size we opened.
+    (file.read(&mut [0]).ok()? == 0).then_some(bytes)
+}
+
 async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis> {
     if is_analyzed(tag) {
         return cached_analysis(tag);
@@ -259,12 +269,8 @@ async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis
     let (media, path) = (app.media_dir.clone(), path.to_owned());
     let analysis = task::spawn_blocking(move || {
         let _permit = permit;
-        let (mut file, size) = open_media_file(&media, &path).ok()?;
-        if size > 32 * 1024 * 1024 {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).ok()?;
+        let (file, size) = open_media_file(&media, &path).ok()?;
+        let bytes = read_picture(file, size)?;
         Some(analyze_image(&bytes).unwrap_or(UNREADABLE))
     })
     .await
@@ -1318,6 +1324,15 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_must_still_match_the_opened_size() {
+        assert_eq!(read_picture(&b"abc"[..], 3).unwrap(), b"abc");
+        assert!(read_picture(&b"ab"[..], 3).is_none());
+        let mut larger = &b"abcde"[..];
+        assert!(read_picture(&mut larger, 3).is_none());
+        assert_eq!(larger, b"e");
+    }
 
     #[test]
     fn a_picture_is_what_its_content_says() {

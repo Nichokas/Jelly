@@ -242,6 +242,17 @@ pub fn run(directory: &Path) {
     let pid = server.pid();
     server.stop();
     assert!(encoders(pid).is_empty());
+    // A converter can exit successfully without delivering the requested segment.
+    let tools = mkdir(directory.join("empty-encoder"));
+    write_executable(tools.join("ffmpeg"), "#!/bin/sh\nexit 0\n");
+    let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+    let server = Launch::new(directory, &password).admin().transcode().set("PATH", path).start();
+    let client = server.login("viewer", &password);
+    let (_, url) = convert(&client, movie, "transcode");
+    let playlist = Playlist::open(&client, &url);
+    call(&client, "GET", &playlist.urls[0], 503);
+    server.stop();
+
     sidecars::run(directory, &password);
     hdr(&directory.join("hdr"));
 }

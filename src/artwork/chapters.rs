@@ -17,6 +17,7 @@ const PAGE: i64 = 100;
 /// Chapters kept per video. Jellyfin has no limit, but a tiny dummy interval over a 12 hour
 /// video would otherwise ask for tens of thousands of images.
 const MAX_CHAPTERS: usize = 1024;
+const VIDEO_BYTES: i64 = 32 * 1024 * 1024;
 /// Longest one image or probe may take.
 const LIMIT: Duration = Duration::from_secs(60);
 /// Largest image or probe output accepted.
@@ -109,7 +110,7 @@ struct Chapter {
 /// The server settings that shape chapters and their images.
 struct Settings {
     dummy_seconds: i64,
-    resolution: Option<(u32, u32)>,
+    resolution: (u32, u32),
 }
 
 async fn settings(app: &App) -> ApiResult<Settings> {
@@ -121,24 +122,22 @@ async fn settings(app: &App) -> ApiResult<Settings> {
     .await?;
     Ok(Settings {
         dummy_seconds: dummy.unwrap_or(0),
-        resolution: resolution.as_deref().and_then(bounds),
+        resolution: bounds(resolution.as_deref().unwrap_or_default()),
     })
 }
 
-/// The largest size an image may have at Jellyfin's `ImageResolution`. `MatchSource` keeps the
-/// source size.
-fn bounds(name: &str) -> Option<(u32, u32)> {
-    Some(match name {
+// The server default is MatchSource. Keep thumbnails small unless a size was requested.
+fn bounds(name: &str) -> (u32, u32) {
+    match name {
         "P144" => (256, 144),
         "P240" => (426, 240),
-        "P360" => (640, 360),
         "P480" => (854, 480),
         "P720" => (1280, 720),
         "P1080" => (1920, 1080),
         "P1440" => (2560, 1440),
         "P2160" => (3840, 2160),
-        _ => return None,
-    })
+        _ => (640, 360),
+    }
 }
 
 /// Draws the missing chapter images of every video in an enabled library and drops the
@@ -234,7 +233,18 @@ async fn refresh_video(app: &App, settings: &Settings, video: &Video) -> ApiResu
     .fetch_all(&app.db)
     .await?;
     let mut failed = false;
-    if extract {
+    if extract && !missing.is_empty() {
+        // A cancelled run can leave images in either the store or the database.
+        let kept: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT tag,length(data) FROM chapter_images WHERE item_id=? AND data IS NOT NULL",
+        )
+        .bind(&video.id)
+        .fetch_all(&app.db)
+        .await?;
+        let mut remaining = VIDEO_BYTES;
+        for (tag, stored) in kept {
+            remaining = (remaining - app.images.size(&tag, stored).await).max(0);
+        }
         for (index, start) in missing {
             let input = file.try_clone().map_err(|_| BUSY)?;
             let at = image_time(start, runtime);
@@ -244,11 +254,16 @@ async fn refresh_video(app: &App, settings: &Settings, video: &Video) -> ApiResu
                 failed = true;
                 break;
             };
+            if bytes.len() as i64 > remaining {
+                failed = true;
+                break;
+            }
+            remaining -= bytes.len() as i64;
             let tag: String = Sha256::digest(&bytes)[..16]
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            let data = app.images.keep(&tag, bytes.clone()).await;
+            let data = app.images.keep(&tag, bytes).await;
             sqlx::query(
                 "UPDATE chapter_images SET data=?, tag=?, modified=?
                  WHERE item_id=? AND idx=? AND size=? AND mtime_ns=?",
@@ -461,7 +476,8 @@ fn parse_chapters(probe: &Value) -> Vec<Chapter> {
             let ticks = seconds * TICKS_PER_SECOND as f64;
             (ticks.is_finite() && ticks >= 0.0 && ticks < i64::MAX as f64).then(|| Chapter {
                 start: ticks as i64,
-                name: c["tags"]["title"].as_str().unwrap_or_default().to_owned(),
+                name: crate::scan::tag_text(c["tags"]["title"].as_str().unwrap_or_default(), 256)
+                    .to_owned(),
             })
         })
         .take(MAX_CHAPTERS)
@@ -472,26 +488,20 @@ fn parse_chapters(probe: &Value) -> Vec<Chapter> {
 
 /// One bounded primary image from a probed stream, using the same limits as chapter images.
 pub(crate) async fn primary(file: std::fs::File, index: u32, at: i64) -> ApiResult<Vec<u8>> {
-    timeout(
-        LIMIT,
-        render(file, at, Some((1920, 1080)), &format!("0:{index}")),
-    )
-    .await
-    .map_err(|_| BUSY)?
+    timeout(LIMIT, render(file, at, (1920, 1080), &format!("0:{index}")))
+        .await
+        .map_err(|_| BUSY)?
 }
 
 async fn render(
     file: std::fs::File,
     at: i64,
-    bounds: Option<(u32, u32)>,
+    (w, h): (u32, u32),
     stream: &str,
 ) -> ApiResult<Vec<u8>> {
-    let mut filter = "scale=round(iw*sar/2)*2:round(ih/2)*2,setsar=1".to_owned();
-    if let Some((w, h)) = bounds {
-        filter.push_str(&format!(
-            ",scale='min({w},iw)':'min({h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
-        ));
-    }
+    let filter = format!(
+        "scale=round(iw*sar/2)*2:round(ih/2)*2,setsar=1,scale='min({w},iw)':'min({h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    );
     let mut command = command("ffmpeg", file);
     command.args([
         "-nostdin",
@@ -725,8 +735,8 @@ mod tests {
         assert_eq!(image_time(0, 600 * TICKS_PER_SECOND), FIRST_OFFSET);
         assert_eq!(image_time(0, 6 * TICKS_PER_SECOND), 6 * TICKS_PER_SECOND);
         assert_eq!(image_time(42, 600), 42);
-        assert_eq!(bounds("P144"), Some((256, 144)));
-        assert_eq!(bounds("MatchSource"), None);
+        assert_eq!(bounds("P144"), (256, 144));
+        assert_eq!(bounds("MatchSource"), (640, 360));
         assert!(needs_name("  ") && needs_name("5") && needs_name("01:02:03.5"));
         assert!(!needs_name("Act 1") && !needs_name(":5"));
     }

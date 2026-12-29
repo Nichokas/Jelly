@@ -212,7 +212,7 @@ impl VideoTags {
             // As in Jellyfin, a zero says nothing, so the file name decides.
             let number = || text.parse::<u16>().ok().filter(|n| *n > 0).map(i64::from);
             match key.to_ascii_lowercase().as_str() {
-                "title" => found.title = Some(text.to_owned()),
+                "title" => found.title = Some(super::tag_text(text, 4096).to_owned()),
                 "season" | "season_number" => found.season = number().or(found.season),
                 "episode" | "episode_id" | "episode_sort" | "episode_number" => {
                     found.episode = number().or(found.episode)
