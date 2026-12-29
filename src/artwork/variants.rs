@@ -6,7 +6,10 @@ use image::{
     imageops::FilterType,
 };
 use std::{collections::VecDeque, io::Cursor, sync::Arc};
-use tokio::{sync::Mutex, task};
+use tokio::{
+    sync::{Mutex, Semaphore},
+    task,
+};
 
 const MAX_INPUT: u64 = 16 * 1024 * 1024;
 const MAX_EDGE: u32 = 8192;
@@ -178,10 +181,21 @@ impl Variant {
 /// cached variant is served while another variant renders. Renders take the
 /// `render` lock, so only one image is decoded and resized at a time, and a
 /// request that waited for it finds the variant if the render before it made one.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct Cache {
     entries: Arc<std::sync::Mutex<VecDeque<(Variant, Bytes)>>>,
     render: Arc<Mutex<()>>,
+    waiters: Arc<Semaphore>,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            entries: Arc::default(),
+            render: Arc::default(),
+            waiters: Arc::new(Semaphore::new(8)),
+        }
+    }
 }
 
 impl Cache {
@@ -206,7 +220,12 @@ impl Cache {
         if let Some(bytes) = self.get(&variant) {
             return Ok(bytes);
         }
+        let waiting = self
+            .waiters
+            .try_acquire()
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
         let turn = self.render.clone().lock_owned().await;
+        drop(waiting);
         if let Some(bytes) = self.get(&variant) {
             return Ok(bytes);
         }
@@ -296,6 +315,25 @@ mod tests {
         ));
         tokio::task::yield_now().await;
 
+        let mut queued = Vec::new();
+        for width in 10..18 {
+            let mut request = Box::pin(cache.clone().render(
+                variant(width),
+                ImageFormat::Png,
+                std::future::pending(),
+                length,
+            ));
+            assert!(futures_util::poll!(&mut request).is_pending());
+            queued.push(request);
+        }
+        let busy = cache
+            .clone()
+            .render(variant(3), ImageFormat::Png, async { Ok(png()) }, length);
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), busy).await,
+            Ok(Err(ApiError(StatusCode::SERVICE_UNAVAILABLE)))
+        ));
+
         let hit = tokio::time::timeout(
             Duration::from_secs(5),
             cache
@@ -307,6 +345,7 @@ mod tests {
         .unwrap();
         assert_eq!(hit, first);
 
+        drop(queued);
         release.send(()).unwrap();
         slow.await.unwrap().unwrap();
     }

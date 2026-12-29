@@ -803,7 +803,8 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
     // A layer on the outer router runs before the inner router matches the path.
     let routes = Router::new()
         .fallback_service(routes)
-        .layer(middleware::map_request(paths::canonical));
+        .layer(middleware::map_request(paths::canonical))
+        .layer(middleware::from_fn(body::deadline));
     let scan = if known {
         let app = scanned.clone();
         let scan = async move {
@@ -827,7 +828,7 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         // Whoever waits for this line expects the library to be up to date.
         println!("{address}");
     });
-    serve(listener, routes, async move {
+    serve(listener, routes, 128, async move {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => (),
             _ = signal.changed() => (),
@@ -856,14 +857,19 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
 async fn serve(
     listener: tokio::net::TcpListener,
     routes: Router,
+    max_connections: usize,
     shutdown: impl std::future::Future<Output = ()>,
 ) {
     use hyper_util::{
         rt::{TokioIo, TokioTimer},
         service::TowerToHyperService,
     };
-    use std::time::Duration;
+    use std::{collections::HashMap, time::Duration};
+    use tokio::sync::Semaphore;
     use tower_service::Service;
+    let connections = Arc::new(Semaphore::new(max_connections));
+    let per_ip = max_connections.div_ceil(2);
+    let mut peers = HashMap::<_, Arc<Semaphore>>::new();
     let mut make = routes.into_make_service_with_connect_info::<SocketAddr>();
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -873,6 +879,10 @@ async fn serve(
     let (stopping, stop) = tokio::sync::watch::channel(false);
     tokio::pin!(shutdown);
     loop {
+        let slot = tokio::select! {
+            slot = connections.clone().acquire_owned() => slot.expect("connection pool stays open"),
+            () = &mut shutdown => break,
+        };
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(pair) => pair,
@@ -884,6 +894,15 @@ async fn serve(
             },
             () = &mut shutdown => break,
         };
+        if peers.len() >= max_connections {
+            peers.retain(|_, pool| pool.available_permits() < per_ip);
+        }
+        let pool = peers
+            .entry(peer.ip().to_canonical())
+            .or_insert_with(|| Arc::new(Semaphore::new(per_ip)));
+        let Ok(peer_slot) = pool.clone().try_acquire_owned() else {
+            continue;
+        };
         let _ = stream.set_nodelay(true);
         let Ok(service) = make.call(peer).await;
         let connection = builder
@@ -891,6 +910,7 @@ async fn serve(
             .with_upgrades();
         let mut stop = stop.clone();
         tokio::spawn(async move {
+            let _slots = (peer_slot, slot);
             tokio::pin!(connection);
             tokio::select! {
                 _ = connection.as_mut() => return,
@@ -903,4 +923,89 @@ async fn serve(
     drop(stop);
     let _ = stopping.send(true);
     stopping.closed().await;
+}
+
+#[tokio::test]
+async fn connection_limit_holds_through_keep_alive() {
+    use std::time::Duration;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        time::timeout,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let routes = Router::new().route("/", get(|| async { "ok" }));
+    let (stop, done) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(serve(listener, routes, 1, async { done.await.unwrap() }));
+    let request = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let mut first = TcpStream::connect(address).await.unwrap();
+    first.write_all(request).await.unwrap();
+    let mut status = [0; 12];
+    first.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+
+    let mut second = TcpStream::connect(address).await.unwrap();
+    second.write_all(request).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(50), second.readable())
+            .await
+            .is_err()
+    );
+    drop(first);
+    timeout(Duration::from_secs(5), second.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+    stop.send(()).unwrap();
+    timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn connection_limit_leaves_room_for_another_peer() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpSocket, TcpStream},
+        time::{Duration, timeout},
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let routes = Router::new().route("/", get(|| async { "ok" }));
+    let (stop, done) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(serve(listener, routes, 2, async { done.await.unwrap() }));
+    let request = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let mut first = TcpStream::connect(address).await.unwrap();
+    first.write_all(request).await.unwrap();
+    let mut status = [0; 12];
+    first.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+
+    let mut extra = TcpStream::connect(address).await.unwrap();
+    let mut byte = [0];
+    assert_eq!(
+        timeout(Duration::from_secs(2), extra.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+
+    let other = TcpSocket::new_v4().unwrap();
+    other.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+    let mut other = other.connect(address).await.unwrap();
+    other.write_all(request).await.unwrap();
+    timeout(Duration::from_secs(2), other.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+    stop.send(()).unwrap();
+    server.await.unwrap();
 }
