@@ -377,7 +377,6 @@ fn router(
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
     let public = auth::public_routes()
         .merge(branding::public_routes())
-        .merge(plugins::public_routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), body::bind));
     Router::new()
         .merge(public)

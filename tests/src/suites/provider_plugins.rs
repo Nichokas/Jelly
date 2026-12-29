@@ -169,7 +169,7 @@ pub fn run(directory: &Path) {
     let shown = settings.merged(json!({"Secret": "********", "Status": ""}));
     assert_eq!(client.get(&configuration), shown);
     client.post(&configuration, &shown, 204);
-    let reply = server.anonymous().fetch(&page);
+    let reply = client.fetch(&page);
     let html = reply.text();
     assert!(html.contains("User &lt;name&gt;") && html.contains("api.example.org"), "{html}");
     assert!(!html.contains("hunter2"));
@@ -290,7 +290,7 @@ pub fn run(directory: &Path) {
     let client = server.login("viewer", &password);
     assert_eq!(client.get("/Plugins").only()["Name"], "Sample subtitles");
     assert_eq!(client.get(&configuration)["Secret"], "********");
-    assert!(server.anonymous().fetch(&page).text().contains("api.example.org"));
+    assert!(client.fetch(&page).text().contains("api.example.org"));
     assert_eq!(client.get(remote("spa")).len(), 2);
     client.call("POST", format!("{plugin}/1.0/Disable"), 204);
     client.call("GET", remote("spa"), 502);

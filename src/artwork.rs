@@ -891,7 +891,7 @@ async fn infos(
         if matches!(kind, "Backdrop" | "Screenshot") {
             info["ImageIndex"] = json!(image.image_index);
         }
-        if image.origin == 0 {
+        if image.origin == 0 && user.is_admin(&app) {
             info["Path"] = json!(app.root.join(&image.path));
         }
         if let Some(analysis) =

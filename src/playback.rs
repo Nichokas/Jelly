@@ -419,7 +419,7 @@ async fn negotiate(
     config: &Value,
     client: &Client,
 ) -> ApiResult<Value> {
-    let (mut json, order) = item.source_with_order(app)?;
+    let (mut json, order) = item.source_with_order(app, user)?;
     let music = item.media_type() == "Audio";
     let choice = if music {
         AudioChoice::default()

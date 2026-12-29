@@ -55,7 +55,7 @@ fn subtitles(client: &Client, movie: &Path, item: &str, password: &str) {
     assert_eq!(tracks.col("Index"), [0, 1, 2].map(Json::from));
     assert_eq!(tracks.col("Codec"), ["webvtt", "subrip", "h264"].map(Json::from));
     assert!(tracks[1]["IsForced"] == true && tracks[1]["Language"] == "spa");
-    assert!(tracks[0]["Path"] == vtt.canonicalize().unwrap().to_str().unwrap() && !tracks[2].has("Path"));
+    assert!(tracks[0]["Path"] == vtt.file_name().unwrap().to_str().unwrap() && !tracks[2].has("Path"));
     assert_eq!(client.fetch(subtitle_url(item, &tracks[0])).body, read(&vtt));
     let url = subtitle_url(item, &tracks[1]);
     assert!(guest.fetch(&url).body.starts_with(b"WEBVTT"));

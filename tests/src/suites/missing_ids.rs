@@ -103,4 +103,14 @@ pub fn run(directory: &Path) {
     assert!(get(&format!("/Shows/{series}/Episodes?season=999")).items().is_empty());
     let season = get(&format!("/Shows/{series}/Episodes?seasonId={}", id("Season 1")));
     assert_eq!(season["TotalRecordCount"], 2);
+
+    let folder = format!("/Items/{}", movies["Id"].str());
+    assert_eq!(get(&folder)["Path"], movies["Path"]);
+    client.post("/Users/New", json!({"Name": "reader", "Password": password}), 200);
+    let reader = server.login("reader", &password);
+    assert_eq!(reader.get(&folder)["Path"], "");
+    let film = reader.get(format!("/Items/{movie}"));
+    assert_eq!(film["Path"], "movies/Alpha River (2024).mp4");
+    assert_eq!(film["MediaSources"].only()["Path"], film["Path"]);
+    assert_eq!(film["MediaStreams"].sole("Type", "Subtitle")["Path"], "movies/Alpha River (2024).eng.srt");
 }

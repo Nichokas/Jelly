@@ -102,7 +102,7 @@ pub fn run(directory: &Path) {
     let password = secret();
     let server = Launch::new(directory, &password).start();
     let page = server.login("viewer", &password).get(QUERY);
-    let found: BTreeSet<_> = rows(&page["Items"], &media).iter().map(line).collect();
+    let found: BTreeSet<_> = page["Items"].iter().map(line).collect();
     let wanted = expected();
     let list = |lines: &BTreeSet<String>, others: &BTreeSet<String>| {
         lines.difference(others).cloned().collect::<Vec<_>>().join("\n")

@@ -190,7 +190,9 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
         // Jelly keeps collections in SQLite, so this folder has no path.
         folder["ChildCount"] = json!(collections::count(app, user, None).await?);
     } else {
-        folder["Path"] = json!(app.root.join(node["name"].as_str().unwrap_or_default()));
+        if user.is_admin(app) {
+            folder["Path"] = json!(app.root.join(node["name"].as_str().unwrap_or_default()));
+        }
         let library = node["parent"].as_str().unwrap_or_default();
         folder["ChildCount"] = json!(super::library_children(app, user, library).await?);
     }

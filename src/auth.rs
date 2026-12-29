@@ -283,7 +283,7 @@ async fn authentication(
         Some(&remote),
     )
     .await?;
-    let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
+    let cookies = axum::response::AppendHeaders(["Videos", "Items", "Plugins"].map(|prefix| {
         (
             header::SET_COOKIE,
             format!(
@@ -923,6 +923,7 @@ fn asset_key(request: &Request) -> Option<Credential> {
     let path: Vec<&str> = request.uri().path().split('/').skip(1).collect();
     match path.as_slice() {
         ["Items", _, "Images", rest @ ..] if matches!(rest.len(), 1 | 2 | 8) => {}
+        ["Plugins", _, _, "Image"] => {}
         ["Videos", _, _, "Subtitles", rest @ ..] if matches!(rest.len(), 2 | 3) => {}
         _ => return None,
     }

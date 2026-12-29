@@ -40,12 +40,6 @@ pub fn routes() -> Router<App> {
         .route("/Plugins/{id}/{version}/Enable", post(enable))
         .route("/Plugins/{id}/{version}/Disable", post(disable))
         .route("/web/ConfigurationPages", get(pages))
-}
-
-/// Jellyfin 12.4 serves plugin images without credentials, since Jellyfin Web shows them with
-/// plain `<img>` elements.
-pub fn public_routes() -> Router<App> {
-    Router::new()
         .route("/web/ConfigurationPage", get(page))
         .route("/Plugins/{id}/{version}/Image", get(image))
 }

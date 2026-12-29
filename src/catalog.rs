@@ -784,6 +784,15 @@ pub struct Item {
 
 pub(crate) const MP4_ALIASES: &str = "mov,mp4,m4a,3gp,3g2,mj2";
 
+/// Kodi expects Path even when the viewer may only see media-relative names.
+fn path_root<'a>(app: &'a App, user: &User) -> &'a std::path::Path {
+    if user.is_admin(app) {
+        app.root.as_path()
+    } else {
+        std::path::Path::new("")
+    }
+}
+
 impl Item {
     // FFmpeg identifies a format by its demuxer names. Playback selects a single alias.
     pub fn container_names(&self) -> &str {
@@ -869,14 +878,16 @@ impl Item {
         data
     }
 
-    pub fn source(&self, app: &App) -> ApiResult<Value> {
-        self.source_with_order(app).map(|(source, _)| source)
+    pub fn source(&self, app: &App, user: &User) -> ApiResult<Value> {
+        self.source_with_order(app, user).map(|(source, _)| source)
     }
 
     pub(crate) fn source_with_order(
         &self,
         app: &App,
+        user: &User,
     ) -> ApiResult<(Value, crate::streams::StreamOrder)> {
+        let root = path_root(app, user);
         if self.child_count.is_some() || (self.kind == "Episode" && self.path.is_none()) {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
@@ -893,7 +904,7 @@ impl Item {
             order.project(&mut streams);
         }
         for track in &mut streams {
-            self.describe_subtitle(app, track);
+            self.describe_subtitle(root, track);
         }
         crate::streams::label(&mut streams);
         streams.iter_mut().for_each(complete_stream);
@@ -917,14 +928,14 @@ impl Item {
             crate::streams::fill_bitrates(&mut streams, bitrate.map(i64::from));
         }
         if self.has_lyrics
-            && let Some(path) = self.absolute_path(app)
+            && let Some(path) = self.display_path(root)
         {
             let index = streams
                 .iter()
                 .filter_map(|stream| stream["Index"].as_i64())
                 .max();
             let file = match &self.lyrics_path {
-                Some(file) => app.root.join(file),
+                Some(file) => root.join(file),
                 None => std::path::Path::new(&path).with_extension("lrc"),
             };
             let mut lyrics = json!({"Type":"Lyric", "Index":index.map_or(0, |index| index + 1),
@@ -950,7 +961,7 @@ impl Item {
             "RequiresClosing":false, "RequiresLooping":false, "SupportsProbing":true,
             "HasSegments":false, "DefaultAudioStreamIndex":audio, "MediaStreams":streams,
             "MediaAttachments":attachments, "RequiredHttpHeaders":{}, "Formats":[],
-            "ETag":self.etag(), "Path":self.absolute_path(app)});
+            "ETag":self.etag(), "Path":self.display_path(root)});
         if self.media_type() == "Video" {
             source["VideoType"] = json!("VideoFile");
             if let Some(format) = self.path.as_deref().and_then(crate::naming::format_3d) {
@@ -962,7 +973,7 @@ impl Item {
 
     /// Jellyfin reports where a sidecar is stored, and how to fetch a subtitle only once playback
     /// negotiation has a device profile to answer. Uploads live in the database and have no file.
-    fn describe_subtitle(&self, app: &App, track: &mut Value) {
+    fn describe_subtitle(&self, root: &std::path::Path, track: &mut Value) {
         let Some(fields) = track.as_object_mut() else {
             return;
         };
@@ -981,7 +992,7 @@ impl Item {
         if let Some(path) = fields.remove("Path").as_ref().and_then(Value::as_str)
             && !path.starts_with('/')
         {
-            fields.insert("Path".to_owned(), json!(app.root.join(path)));
+            fields.insert("Path".to_owned(), json!(root.join(path)));
         }
     }
 
@@ -1007,13 +1018,13 @@ impl Item {
 
     /// The file, or for a season and series the folder the scan took it from, as Jellyfin
     /// reports `Path`.
-    fn absolute_path(&self, app: &App) -> Option<String> {
-        let file = app.root.join(self.path.as_ref()?);
+    fn display_path(&self, root: &std::path::Path) -> Option<String> {
+        let file = root.join(self.path.as_ref()?);
         let path = match self.kind.as_str() {
-            "Season" => app.root.join(
+            "Season" => root.join(
                 crate::library::place(std::path::Path::new(self.path.as_ref()?).parent()?).season?,
             ),
-            "Series" => app.root.join(
+            "Series" => root.join(
                 crate::library::place(std::path::Path::new(self.path.as_ref()?).parent()?).show,
             ),
             _ => file,
@@ -1042,10 +1053,10 @@ impl Item {
 
     /// `Fields` values Jellyfin answers for every item, with an empty list or object when the
     /// item has no such metadata. Kodi reads `Path` and `Etag` with `dict[...]`.
-    fn requested_fields(&self, app: &App, fields: &str, dto: &mut Value) {
+    fn requested_fields(&self, root: &std::path::Path, fields: &str, dto: &mut Value) {
         let wants = |field| fields == "*" || contains(fields, field);
         if wants("Path") {
-            dto["Path"] = json!(self.absolute_path(app).unwrap_or_default());
+            dto["Path"] = json!(self.display_path(root).unwrap_or_default());
         }
         if wants("DateCreated") {
             dto["DateCreated"] = self.date_created();
@@ -1227,7 +1238,7 @@ impl Item {
                 fields.remove(key);
             }
         }
-        self.requested_fields(app, fields, &mut dto);
+        self.requested_fields(path_root(app, user), fields, &mut dto);
         if matches!(self.kind.as_str(), "Season" | "Episode") && self.series_id.is_some() {
             // The stored studios of a series without any are one empty name in Jellyfin.
             dto["SeriesStudio"] = json!(self.series_studio.as_deref().unwrap_or_default());
@@ -1371,7 +1382,7 @@ impl Item {
                     || contains(fields, "MediaStreams")
                     || contains(fields, "MediaSources"))
         {
-            let source = self.source(app)?;
+            let source = self.source(app, user)?;
             if previews && let Some(streams) = source["MediaStreams"].as_array() {
                 let manifest =
                     crate::trickplay::manifest(app, &self.id, self.duration_ticks, streams);
@@ -3695,7 +3706,9 @@ async fn ancestors(
             let name = node["name"].as_str().unwrap();
             let mut folder = folder_dto(&app, node["id"].as_str().unwrap(), name);
             folder["Type"] = json!("Folder");
-            folder["Path"] = json!(app.root.join(name));
+            if user.is_admin(&app) {
+                folder["Path"] = json!(app.root.join(name));
+            }
             folder["ParentId"] = json!(AGGREGATE.as_str());
             folder["CanDelete"] = json!(user.is_admin(&app));
             ancestors.push(folder);
