@@ -16,8 +16,9 @@ COPY tests/src/main.rs tests/src/main.rs
 COPY plugins/intro-skipper/ plugins/intro-skipper/
 COPY docs/routes.tsv docs/enums.tsv docs/
 COPY src/ src/
-ARG TARGETARCH TARGETVARIANT JELLY_PUBLIC_TMDB_TOKEN
-RUN if [ "$TARGETARCH/$TARGETVARIANT" = amd64/v2 ]; then \
+ARG TARGETARCH TARGETVARIANT
+RUN --mount=type=secret,id=tmdb,env=JELLY_PUBLIC_TMDB_TOKEN \
+    if [ "$TARGETARCH/$TARGETVARIANT" = amd64/v2 ]; then \
         export RUSTFLAGS=-Ctarget-cpu=x86-64-v2 CFLAGS=-march=x86-64-v2 CXXFLAGS=-march=x86-64-v2; \
     fi; \
     cargo build --locked --release --package jelly

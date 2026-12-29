@@ -4,6 +4,9 @@ name: Docker image
 
 on:
   workflow_call:
+    secrets:
+      JELLY_PUBLIC_TMDB_TOKEN:
+        required: false
   pull_request:
     paths: [Dockerfile, .dockerignore, .github/workflows/image.yml]
 
@@ -39,7 +42,7 @@ jobs:
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          build-args: JELLY_PUBLIC_TMDB_TOKEN=${{ vars.JELLY_PUBLIC_TMDB_TOKEN }}
+          secrets: ${{ github.event_name == 'push' && secrets.JELLY_PUBLIC_TMDB_TOKEN && format('tmdb={0}', secrets.JELLY_PUBLIC_TMDB_TOKEN) || '' }}
           platforms: ${{ matrix.platform }}
           tags: jelly:test
           load: true
@@ -72,7 +75,7 @@ jobs:
         id: push
         with:
           context: .
-          build-args: JELLY_PUBLIC_TMDB_TOKEN=${{ vars.JELLY_PUBLIC_TMDB_TOKEN }}
+          secrets: ${{ github.event_name == 'push' && secrets.JELLY_PUBLIC_TMDB_TOKEN && format('tmdb={0}', secrets.JELLY_PUBLIC_TMDB_TOKEN) || '' }}
           platforms: ${{ matrix.platform }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
