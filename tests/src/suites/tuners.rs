@@ -194,6 +194,20 @@ pub fn run(directory: &Path) {
     let mut start = vec![0; raw_movie.len() + 100];
     body.read_exact(&mut start).unwrap();
     assert!(start.starts_with(&raw_movie) && start[raw_movie.len()..] == raw_movie[..100]);
+    // Logging out one viewer must leave the other viewer's response open.
+    let second = server.login("viewer", &password);
+    let mut peer = Connection::open(&server.address, secs(20)).unwrap();
+    peer.send("GET", path, &[("X-Emby-Token", second.token())], None).unwrap();
+    let (status, _, mut stream) = peer.receive("GET").unwrap();
+    assert_eq!(status, 200);
+    stream.read_exact(&mut start).unwrap();
+    second.call("POST", "/Sessions/Logout", 204);
+    // Drain bytes already buffered by TCP, with a bound if the stream keeps looping.
+    let limit = 16 * 1024 * 1024;
+    let drained = std::io::copy(&mut stream.take(limit), &mut std::io::sink()).unwrap();
+    assert!(drained < limit, "logged-out viewer kept receiving the loop");
+    body.read_exact(&mut start).unwrap();
+
     call("POST", &format!("/LiveTv/Tuners/{host_id}/Reset"), 204);
     let cut = std::io::copy(&mut body, &mut std::io::sink());
     assert!(cut.is_err(), "reset must abort the open response");

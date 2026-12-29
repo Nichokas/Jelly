@@ -107,6 +107,8 @@ pub fn run(directory: &Path) {
     mkdir(directory.join("media"));
     let db_path = directory.join("test.db");
     let [(legacy_id, legacy), (doomed_id, doomed)] = legacy_database(&db_path);
+    let imported = "$PBKDF2$iterations=1000$00112233445566778899AABBCCDDEEFF$0D985941FB3BF05981850CB50A0F90BC366809C915C965A50581CD5038FF6D7D";
+    database(&db_path).execute("UPDATE users SET password_hash=? WHERE name='legacy'", [imported]).unwrap();
     let picture = poster(directory.join("avatar.png"));
     let admin_password = secret();
     let alice_password = secret();
@@ -139,6 +141,15 @@ pub fn run(directory: &Path) {
     assert_eq!(ids(legacy.get("/Users")), [&legacy_id]);
     guest.call("GET", "/Users", 401);
     assert_eq!(admin.get(user(&doomed_id))["Name"], "doomed");
+
+    let authenticate = |id: &str| guest.call("POST", format!("/Users/{id}/Authenticate?pw=wrong"), 401);
+    assert_eq!(authenticate(&random_id()).body, authenticate(&legacy_id).body);
+    login(&server, "legacy", "contraseña", "reader").call("POST", "/Sessions/Logout", 204);
+    let stored: String = database(&db_path)
+        .query_row("SELECT password_hash FROM users WHERE name='legacy'", [], |row| row.get(0))
+        .unwrap();
+    assert!(stored.starts_with("$argon2id$"));
+    login(&server, "legacy", "contraseña", "reader").call("POST", "/Sessions/Logout", 204);
 
     // Ordinary accounts cannot manage others.
     legacy.post("/Users/New", json!({"Name": "x", "Password": "y"}), 403);
@@ -264,6 +275,30 @@ pub fn run(directory: &Path) {
     signed_out(&alice);
     let alice = login(&server, "alice", &alice_password, "phone");
     me(&admin);
+
+    // The phone is shared by Alice and the administrator.
+    admin.call("DELETE", "/Devices?id=phone", 409);
+    me(&alice);
+    admin.call("DELETE", "/Devices?id=phone&userId=invalid", 400);
+    admin.call("DELETE", format!("/Devices?id=phone&userId={legacy_id}"), 404);
+    admin.call("DELETE", format!("/Devices?id=phone&userId={}", dashed(alice_id)), 204);
+    signed_out(&alice);
+    me(&admin);
+    let alice = login(&server, "alice", &alice_password, "phone");
+
+    set_policy(json!({"LoginAttemptsBeforeLockout": 2, "SyncPlayAccess": "CreateAndJoinGroups"}), 204);
+    let mut socket = Socket::connect(&server.address, alice.token(), &[]);
+    alice.post("/SyncPlay/New", json!({"GroupName": "watch"}), 200);
+    assert_eq!(admin.get("/SyncPlay/List").len(), 1);
+    alice.post("/Users/Password", json!({"CurrentPw": "wrong", "NewPw": "new"}), 403);
+    assert_eq!(me(&alice)["Policy"]["InvalidLoginAttemptCount"], 1);
+    sign_in(&server, "phone", "alice", "wrong", 401);
+    assert_eq!(admin.get(&alice_path)["Policy"]["IsDisabled"], true);
+    assert_eq!(socket.closed(), Some(1008));
+    assert_eq!(admin.get("/SyncPlay/List"), json!([]));
+    set_policy(json!({"IsDisabled": false, "LoginAttemptsBeforeLockout": -1}), 204);
+    signed_out(&alice);
+    let alice = login(&server, "alice", &alice_password, "phone");
 
     // Configuration is replaced as a whole and validated.
     let view = dashed(&random_id());
