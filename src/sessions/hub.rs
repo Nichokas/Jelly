@@ -263,6 +263,13 @@ impl Hub {
         delivered
     }
 
+    pub fn remove_user(&self, user: &str) {
+        self.state().sessions.retain(|_, live| {
+            live.activity.additional_users.retain(|id| id != user);
+            !live.idle()
+        });
+    }
+
     /// Sessions with live WebSockets or activity.
     pub fn live(&self) -> Vec<String> {
         self.state().sessions.keys().cloned().collect()
@@ -270,10 +277,13 @@ impl Hub {
 
     /// Forgets `session` and closes its WebSockets. Call after its database row is deleted.
     pub fn revoke(&self, session: &str) {
-        let state = &mut *self.state();
-        if let Some(live) = state.sessions.remove(session) {
-            state.sockets -= live.sockets.len();
+        {
+            let mut state = self.state();
+            if let Some(live) = state.sessions.remove(session) {
+                state.sockets -= live.sockets.len();
+            }
         }
+        crate::livetv::session_ended(session);
     }
 
     pub(super) fn update<R>(&self, session: &str, change: impl FnOnce(&mut Activity) -> R) -> R {

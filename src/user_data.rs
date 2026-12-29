@@ -548,7 +548,8 @@ async fn save_report(
                 WHERE child=i.id AND kind IN ('Sample','ThemeVideo','Trailer')) AS resumable,
             coalesce(i.duration_ticks,0) AS duration, coalesce(p.position,0) AS position,
             coalesce(p.played,0) AS played, coalesce(p.play_count,0) AS play_count, p.last_played
-        FROM items i LEFT JOIN progress p ON p.item_id=i.id AND p.user_id=?2 WHERE i.id=?1",
+        FROM items i JOIN users u ON u.id=?2 AND NOT u.is_disabled
+        LEFT JOIN progress p ON p.item_id=i.id AND p.user_id=u.id WHERE i.id=?1",
     )
     .bind(file)
     .bind(&account.id)

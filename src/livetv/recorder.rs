@@ -103,6 +103,7 @@ pub fn start(app: &App) {
     let app = app.clone();
     tokio::spawn(async move {
         loop {
+            tuners::expire_idle(std::time::Instant::now());
             if let Err(ApiError(status)) = pass(&app).await {
                 eprintln!("Live TV scheduler: {status}");
             }

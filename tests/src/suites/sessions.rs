@@ -212,6 +212,13 @@ pub fn run(directory: &Path) {
     phone.call("POST", format!("{base}/User/{}", dashed(&guest_id)), 204);
     let shared = sessions(&guest);
     assert_eq!(ids(&shared), set([&guest_session, &tv_session]));
+    assert!(!shared.find("Id", &tv_session).has("RemoteEndPoint"));
+    let mut watcher = Socket::connect(address, guest.token(), &[]);
+    watcher.send(json!({"MessageType": "SessionsStart", "Data": "0,1000"}));
+    let pushed = envelope(&mut watcher, "Sessions");
+    assert!(!pushed.find("Id", &tv_session).has("RemoteEndPoint"));
+    watcher.close();
+    assert_eq!(sessions(&phone).find("Id", &tv_session)["RemoteEndPoint"], "127.0.0.1");
     let additional = &shared.find("Id", &tv_session)["AdditionalUsers"];
     assert_eq!(*additional, json!([{"UserId": guest_id, "UserName": "guest"}]));
     guest.call("POST", format!("{base}/Command/Select"), 204);
@@ -334,4 +341,28 @@ pub fn run(directory: &Path) {
     drop(stalled);
     guest.post("/Sessions/Playing", json!({"Padding": "x".repeat(4_100_000)}), 204);
     assert!(growth < 64 * 1024, "32 stalled bodies took {growth} KiB");
+
+    let tv = server.client(tv.token());
+    let report = || tv.post("/Sessions/Playing/Stopped", json!({"ItemId": movie, "PositionTicks": 3}), 204);
+    let progress = || {
+        let db = rusqlite::Connection::open(directory.join("test.db")).unwrap();
+        db.query_row("SELECT count(*) FROM progress WHERE user_id = ?", [&guest_id], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let shared_users = || sessions(&admin).find("Id", &tv_session)["AdditionalUsers"].clone();
+    admin.call("POST", &share, 204);
+    assert_eq!(shared_users().only()["UserId"], guest_id);
+    super::users::policy(&admin, &guest_id, json!({"IsDisabled": true}), 204);
+    assert_eq!(shared_users(), json!([]));
+    report();
+    assert_eq!(progress(), 0);
+    admin.call("POST", &share, 404);
+    super::users::policy(&admin, &guest_id, json!({"IsDisabled": false}), 204);
+    admin.call("POST", &share, 204);
+    report();
+    assert_eq!(progress(), 1);
+    admin.call("DELETE", format!("/Users/{guest_id}"), 204);
+    assert_eq!(shared_users(), json!([]));
+    report();
+    assert_eq!(progress(), 0);
 }

@@ -799,7 +799,7 @@ async fn remove_user(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(ApiError::from)?;
-    let playlist = Playlist::load(&mut tx, &user, &id, Access::Edit)
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner)
         .await
         .map_err(missing_playlist)?;
     let result = sqlx::query("DELETE FROM playlist_users WHERE playlist_id=? AND user_id=?")

@@ -76,7 +76,7 @@ fn signed_out(client: &Client) {
 
 /// Saves the account's current policy with `changes`.
 #[track_caller]
-fn policy(client: &Client, user: &str, changes: Json, status: u16) {
+pub(super) fn policy(client: &Client, user: &str, changes: Json, status: u16) {
     let current = client.get(format!("/Users/{user}"))["Policy"].merged(changes);
     client.post(format!("/Users/{user}/Policy"), current, status);
 }

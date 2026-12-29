@@ -180,6 +180,14 @@ struct Group {
 }
 
 impl Group {
+    fn visible_to(&self, session: &str) -> Value {
+        if self.members.iter().any(|member| member.session == session) {
+            self.info()
+        } else {
+            json!({"GroupId": self.id, "GroupName": self.name})
+        }
+    }
+
     fn info(&self) -> Value {
         let mut names: Vec<&str> = Vec::new();
         for member in &self.members {
@@ -561,14 +569,17 @@ impl Registry {
             .map(|m| m.session.clone())
             .collect()
     }
-    pub fn list(&self) -> Vec<Value> {
+    pub fn list(&self, session: &str) -> Vec<Value> {
         let mut groups: Vec<&Group> = self.groups.values().collect();
         groups.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-        groups.into_iter().map(Group::info).collect()
+        groups
+            .into_iter()
+            .map(|group| group.visible_to(session))
+            .collect()
     }
 
-    pub fn info(&self, id: &str) -> Option<Value> {
-        self.groups.get(id).map(Group::info)
+    pub fn info(&self, id: &str, session: &str) -> Option<Value> {
+        self.groups.get(id).map(|group| group.visible_to(session))
     }
 
     pub fn sessions(&self) -> Vec<String> {
@@ -822,7 +833,7 @@ mod tests {
         }
 
         fn state(&self, id: &str) -> String {
-            self.registry.info(id).unwrap()["State"]
+            self.registry.info(id, A.session).unwrap()["State"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -890,7 +901,7 @@ mod tests {
         assert_eq!(updates(&events, "sb"), ["GroupJoined"]);
         assert_eq!(updates(&events, "sa"), ["UserJoined"]);
         assert_eq!(of(&events, "sa")[0].data["Data"], "bob");
-        let info = world.registry.info(&id).unwrap();
+        let info = world.registry.info(&id, A.session).unwrap();
         assert_eq!(info["Participants"], json!(["alice", "bob"]));
         assert_eq!(info["State"], "Idle");
     }
@@ -1118,7 +1129,7 @@ mod tests {
             .unwrap();
         assert_eq!(updates(&world.take(), "sb"), ["GroupDoesNotExist"]);
         assert_eq!(
-            world.registry.info(&id).unwrap()["Participants"],
+            world.registry.info(&id, A.session).unwrap()["Participants"],
             json!(["alice"])
         );
     }
@@ -1129,12 +1140,12 @@ mod tests {
         let first = world.create(&A, 0);
         let second = world.create(&B, 0);
         world.join(&A, &second, 1);
-        assert!(world.registry.info(&first).is_none());
-        assert_eq!(world.registry.list().len(), 1);
+        assert!(world.registry.info(&first, A.session).is_none());
+        assert_eq!(world.registry.list(A.session).len(), 1);
         assert_eq!(world.registry.group_of("sa"), Some(second.as_str()));
         world.registry.leave(&mut world.out, "sa", at(2)).unwrap();
         world.registry.leave(&mut world.out, "sb", at(2)).unwrap();
-        assert!(world.registry.list().is_empty());
+        assert!(world.registry.list(A.session).is_empty());
         assert!(world.registry.sessions().is_empty());
     }
 
@@ -1153,14 +1164,14 @@ mod tests {
             .registry
             .sweep(&mut world.out, &ended, at(16 * minute));
         assert_eq!(
-            world.registry.info(&id).unwrap()["Participants"],
+            world.registry.info(&id, A.session).unwrap()["Participants"],
             json!(["alice"])
         );
         assert_eq!(updates(&world.take(), "sa"), ["UserLeft", "UserLeft"]);
         world
             .registry
             .sweep(&mut world.out, &HashSet::new(), at(30 * minute));
-        assert!(world.registry.info(&id).is_none());
+        assert!(world.registry.info(&id, A.session).is_none());
     }
 
     #[test]

@@ -117,7 +117,7 @@ async fn list(
     Extension(user): Extension<User>,
 ) -> ApiResult<Json<Vec<Value>>> {
     permitted(&app, &user, false)?;
-    run(&app, |registry, _, _| Ok(registry.list()))
+    run(&app, |registry, _, _| Ok(registry.list(&user.session_id)))
         .await
         .map(Json)
 }
@@ -133,7 +133,11 @@ async fn group(
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let id = id.simple().to_string();
-    let Some(info) = run(&app, |registry, _, _| Ok(registry.info(&id))).await? else {
+    let Some(info) = run(&app, |registry, _, _| {
+        Ok(registry.info(&id, &user.session_id))
+    })
+    .await?
+    else {
         return Err(ApiError(StatusCode::NOT_FOUND));
     };
     Ok(Json(info).into_response())

@@ -596,7 +596,7 @@ pub async fn sign_in_info(
     if row.capabilities.is_none() {
         capabilities.playable_media_types = vec!["Video", "Audio"];
     }
-    dto(app, row, offline(), capabilities).await
+    dto(app, row, offline(), capabilities, true).await
 }
 
 /// Sessions `user` may see, newest activity first, as `SessionInfoDto`.
@@ -664,12 +664,19 @@ pub(super) async fn visible(app: &App, user: &User, filter: &Filter) -> ApiResul
                 activity.viewing = None;
             }
         }
-        sessions.push(dto(app, row, view, capabilities).await?);
+        let show_address = admin || row.user_id == user.id;
+        sessions.push(dto(app, row, view, capabilities, show_address).await?);
     }
     Ok(sessions)
 }
 
-async fn dto(app: &App, row: Row, view: View, capabilities: Capabilities) -> ApiResult<Value> {
+async fn dto(
+    app: &App,
+    row: Row,
+    view: View,
+    capabilities: Capabilities,
+    show_address: bool,
+) -> ApiResult<Value> {
     let activity = view.activity;
     let mut additional = Vec::new();
     for id in &activity.additional_users {
@@ -700,7 +707,7 @@ async fn dto(app: &App, row: Row, view: View, capabilities: Capabilities) -> Api
         "DeviceId": row.device_id, "HasCustomDeviceName": row.custom_name.is_some(),
         "DeviceName": row.custom_name.or(row.device_name),
         "ApplicationVersion": row.version,
-        "RemoteEndPoint": activity.remote.map(|ip| ip.to_string()).or(row.remote_ip),
+        "RemoteEndPoint": show_address.then(|| activity.remote.map(|ip| ip.to_string()).or(row.remote_ip)),
         "LastActivityDate": timestamp(row.last_activity.or(Some(0))),
         "LastPlaybackCheckIn": timestamp(activity.last_playback_check_in.or(Some(0))),
         "LastPausedDate": timestamp(activity.last_paused),
@@ -981,10 +988,13 @@ async fn add_user(
     if added == target.owner {
         return Err(bad());
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
-        .bind(&added)
-        .fetch_one(&app.db)
-        .await?;
+    // Serialize the membership change with account deletion and disablement.
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND NOT is_disabled)")
+            .bind(&added)
+            .fetch_one(&mut *tx)
+            .await?;
     if !exists {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
@@ -1118,6 +1128,7 @@ pub async fn report(app: &App, user: &User, kind: Report, info: PlaybackInfo) ->
 /// Call after a change commits that deletes sessions, so revoked clients disconnect at once.
 pub async fn reconcile(app: &App) {
     app.auth_cache.invalidate();
+    crate::livetv::reconcile_viewers(app).await;
     let live = app.sessions.live();
     if live.is_empty() {
         return;

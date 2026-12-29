@@ -179,6 +179,8 @@ pub fn run(directory: &Path) {
     // Unlike in Jellyfin 12.4, only the owner decides who sees a playlist.
     guest.post(&path, json!({"IsPublic": true}), 403);
     guest.post(&path, json!({"Users": []}), 403);
+    guest.call("DELETE", &member, 403);
+    assert_eq!(owner.get(&member)["CanEdit"], true);
     // Clients send the visibility along with a new name.
     guest.post(&path, json!({"Name": "Renamed by guest", "IsPublic": false}), 204);
     assert_eq!(owner.get(&detail)["Name"], "Renamed by guest");

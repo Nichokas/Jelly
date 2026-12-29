@@ -120,6 +120,7 @@ pub(super) async fn failed_login(app: &App, id: &str) -> sqlx::Result<()> {
     }
     tx.commit().await?;
     if locked == Some(true) {
+        app.sessions.remove_user(id);
         crate::sessions::reconcile(app).await;
     } else {
         app.auth_cache.invalidate();
@@ -454,6 +455,7 @@ async fn remove(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.sessions.remove_user(&id);
     crate::sessions::reconcile(&app).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -690,6 +692,9 @@ async fn update_policy(
         revoke(&mut tx, &id, None).await?;
     }
     tx.commit().await?;
+    if stored.disabled {
+        app.sessions.remove_user(&id);
+    }
     crate::sessions::reconcile(&app).await;
     Ok(StatusCode::NO_CONTENT)
 }
