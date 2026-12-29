@@ -28,17 +28,19 @@ fn main() {
 struct Client {
     stream: BufReader<TcpStream>,
     token: String,
+    // Reuse the warmup buffer so client allocations do not inflate Jelly's peak.
+    answer: Vec<u8>,
 }
 
 impl Client {
     fn connect() -> Client {
         let stream = TcpStream::connect(SERVER.address.as_str()).unwrap();
         stream.set_nodelay(true).unwrap();
-        Client { stream: BufReader::new(stream), token: SERVER.token.clone() }
+        Client { stream: BufReader::new(stream), token: SERVER.token.clone(), answer: Vec::new() }
     }
 
     /// Sends a request on the open connection and returns the body as it arrived.
-    fn send(&mut self, method: &str, path: &str, headers: &str, body: &str) -> Vec<u8> {
+    fn send(&mut self, method: &str, path: &str, headers: &str, body: &str) -> &[u8] {
         let head = format!(
             "{method} {path} HTTP/1.1\r\nHost: localhost\r\nX-Emby-Token: {}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\n{headers}\r\n{body}",
@@ -63,7 +65,8 @@ impl Client {
                 None => break,
             }
         }
-        let mut answer = Vec::new();
+        let answer = &mut self.answer;
+        answer.clear();
         loop {
             if chunked {
                 length = usize::from_str_radix(&line(&mut self.stream), 16).unwrap();
@@ -81,12 +84,12 @@ impl Client {
     }
 
     /// Asks like a browser, which takes compressed answers.
-    fn get(&mut self, path: &str) -> Vec<u8> {
-        self.send("GET", path, "Accept-Encoding: gzip\r\n", "")
+    fn get(&mut self, path: &str) {
+        self.send("GET", path, "Accept-Encoding: gzip\r\n", "");
     }
 
     fn json(&mut self, path: &str) -> Value {
-        serde_json::from_slice(&self.send("GET", path, "", "")).unwrap()
+        serde_json::from_slice(self.send("GET", path, "", "")).unwrap()
     }
 
     /// The first item that a query finds.
@@ -133,14 +136,23 @@ static SERVER: LazyLock<Server> = LazyLock::new(|| {
         unsafe { std::env::set_var(name, value) };
     }
     thread::spawn(|| jelly::start(Vec::new()).unwrap());
-    while TcpStream::connect(&address).is_err() {
-        thread::sleep(Duration::from_millis(20));
-    }
-    let stream = BufReader::new(TcpStream::connect(&address).unwrap());
-    let mut client = Client { stream, token: String::new() };
+    let start = std::time::Instant::now();
+    let stream = loop {
+        match TcpStream::connect(&address) {
+            Ok(stream) => break BufReader::new(stream),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ConnectionRefused
+                    && start.elapsed() < Duration::from_secs(30) =>
+            {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("Cannot connect to Jelly at {address}: {error}"),
+        }
+    };
+    let mut client = Client { stream, token: String::new(), answer: Vec::new() };
     let login = json!({"Username": "viewer", "Pw": PASSWORD}).to_string();
     let session = client.send("POST", "/Users/AuthenticateByName", "", &login);
-    client.token = serde_json::from_slice::<Value>(&session).unwrap()["AccessToken"].as_str().unwrap().to_owned();
+    client.token = serde_json::from_slice::<Value>(session).unwrap()["AccessToken"].as_str().unwrap().to_owned();
     settle(&mut client);
     if !ready {
         history(&mut client);
@@ -299,6 +311,8 @@ fn measure(bencher: Bencher, times: usize, request: impl Fn(&mut Client) + Sync)
     });
     let mut client = Client::connect();
     request(&mut client);
+    // Finish the warmup response on this connection before counting live buffers.
+    client.get("/health");
     bencher.bench_local(|| (0..times).for_each(|_| request(&mut client)));
 }
 
@@ -337,7 +351,7 @@ fn library_page(bencher: Bencher) {
     );
     let page = client.json(&path);
     assert_eq!((page["Items"].as_array().unwrap().len(), &page["TotalRecordCount"]), (100, &json!(MOVIES + 1)));
-    measure(bencher, 5, |client| drop(client.get(&path)));
+    measure(bencher, 5, |client| client.get(&path));
 }
 
 #[divan::bench]
@@ -346,7 +360,7 @@ fn episodes_of_a_season(bencher: Bencher) {
     let season = client.first("IncludeItemTypes=Season");
     let path = format!("/Shows/{}/Episodes?SeasonId={}&{FIELDS}", season["SeriesId"].as_str().unwrap(), id(&season));
     assert_eq!(client.json(&path)["TotalRecordCount"], EPISODES);
-    measure(bencher, 20, |client| drop(client.get(&path)));
+    measure(bencher, 20, |client| client.get(&path));
 }
 
 #[divan::bench]
@@ -354,7 +368,7 @@ fn film_details(bencher: Bencher) {
     let mut client = Client::connect();
     let path = format!("/Items/{}", id(&client.first("IncludeItemTypes=Movie")));
     assert_eq!(client.json(&path)["People"].as_array().unwrap().len(), 15);
-    measure(bencher, 20, |client| drop(client.get(&path)));
+    measure(bencher, 20, |client| client.get(&path));
 }
 
 #[divan::bench]
@@ -362,7 +376,7 @@ fn search(bencher: Bencher) {
     let mut client = Client::connect();
     let path = format!("/Items?SearchTerm=harb&Recursive=true&IncludeItemTypes=Movie&Limit=24&{FIELDS}");
     assert_eq!(client.json(&path)["Items"].as_array().unwrap().len(), 24);
-    measure(bencher, 20, |client| drop(client.get(&path)));
+    measure(bencher, 20, |client| client.get(&path));
 }
 
 #[divan::bench]
@@ -407,9 +421,9 @@ fn subtitles_as_vtt(bencher: Bencher) {
     let film = client.first("IncludeItemTypes=Movie&SearchTerm=Subtitled&Fields=MediaStreams");
     let track = film["MediaStreams"].as_array().unwrap().iter().find(|stream| stream["Type"] == "Subtitle").unwrap();
     let path = format!("/Videos/{0}/{0}/Subtitles/{1}/0/Stream.vtt", id(&film), track["Index"]);
-    let text = String::from_utf8(client.send("GET", &path, "", "")).unwrap();
+    let text = std::str::from_utf8(client.send("GET", &path, "", "")).unwrap();
     assert_eq!(text.matches(" --> ").count(), 1_500);
-    measure(bencher, 5, |client| drop(client.get(&path)));
+    measure(bencher, 5, |client| client.get(&path));
 }
 
 /// A poster that Jelly has already resized, as a library page asks for by the dozen.
@@ -418,7 +432,7 @@ fn cached_poster(bencher: Bencher) {
     let mut client = Client::connect();
     let path =
         format!("/Items/{}/Images/Primary?fillWidth=300&quality=90", id(&client.first("IncludeItemTypes=Movie")));
-    measure(bencher, 100, |client| drop(client.get(&path)));
+    measure(bencher, 100, |client| client.get(&path));
 }
 
 #[divan::bench]
@@ -454,7 +468,10 @@ fn new_tv_guide(bencher: Bencher) {
 fn unchanged_scan(bencher: Bencher) {
     // Without `measure`, because Jelly refuses a second scan at the same time.
     let mut client = Client::connect();
-    let mut scan = || drop(client.send("POST", "/Library/Refresh", "", ""));
-    scan();
-    bencher.bench_local(scan);
+    client.send("POST", "/Library/Refresh", "", "");
+    // Refresh wakes background workers even when no file changed.
+    settle(&mut client);
+    bencher.bench_local(|| {
+        client.send("POST", "/Library/Refresh", "", "");
+    });
 }
