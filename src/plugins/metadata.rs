@@ -163,9 +163,9 @@ pub(super) static NATIVE: [Native; 6] = [
             })
         },
         summary: "Jelly matches movies, series, seasons and episodes on TheMovieDb and downloads \
-                  portraits for the first 15 cast members. The server operator sets the API read \
-                  access token with JFRS_TMDB_TOKEN, which is never shown, and the metadata \
-                  language with JFRS_TMDB_LANGUAGE.",
+                  portraits for the first 15 cast members. Set JFRS_TMDB_AUTO=0 to disable automatic \
+                  matching, JFRS_TMDB_TOKEN to supply your own token and JFRS_TMDB_LANGUAGE to \
+                  choose the metadata language.",
         labels: &[
             ("IncludeAdult", "Include adult content in search results"),
             ("ExcludeTagsMovies", "Exclude tags from movies"),

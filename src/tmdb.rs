@@ -48,7 +48,10 @@ fn read_token(
 
 impl Provider {
     pub fn configured() -> anyhow::Result<Option<Arc<Self>>> {
-        let automatic = env::var("JFRS_TMDB_AUTO").as_deref() == Ok("1");
+        let automatic = matches!(
+            env::var("JFRS_TMDB_AUTO").as_deref(),
+            Err(env::VarError::NotPresent) | Ok("1")
+        );
         let gateway = env::var("JFRS_TMDB_GATEWAY").ok();
         let token = read_token(
             env::var("JFRS_TMDB_TOKEN").ok(),
@@ -454,7 +457,7 @@ mod tests {
     use super::read_token;
 
     #[test]
-    fn application_token_requires_explicit_automatic_lookup_without_a_gateway() {
+    fn application_token_requires_automatic_lookup_without_a_gateway() {
         let app = Some("application");
         assert_eq!(read_token(None, app, false, None), None);
         assert_eq!(read_token(None, app, true, Some("127.0.0.1:1234")), None);
