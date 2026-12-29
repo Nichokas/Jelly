@@ -535,19 +535,40 @@ fn favorites_and_libraries(directory: &Path, password: &str, favorites: [&str; 2
     assert_eq!(names(format!("/Artists?{scope}")), set(&["Blue Sky", "Guest", "Display / Credit"]));
 
     // People set by an edit replace the ones from the tags, in lists too.
-    let listed = || client.get(format!("/Items?ids={id}&fields=People"))["Items"].only()["People"].clone();
-    assert_eq!(listed().col("Type"), ["AlbumArtist", "Artist", "Composer"]);
+    let album_id = song()["AlbumId"].str().to_string();
+    let listed = |item: &str| client.get(format!("/Items?ids={item}&fields=People"))["Items"].only()["People"].clone();
+    assert_eq!(listed(&id).col("Type"), ["AlbumArtist", "Artist", "Composer"]);
     // The web editor sends back everything it read, so the people of the tags must be accepted.
-    for item in [song(), client.get(format!("/Items/{}", song()["AlbumId"].str()))] {
+    for item in [song(), client.get(format!("/Items/{album_id}"))] {
         let route = format!("/Items/{}", item["Id"].str());
         client.post(&route, item.clone(), 204);
         let people = |item: &Json| (item["People"].col("Name"), item["People"].col("Type"));
         assert_eq!(people(&client.get(&route)), people(&item));
     }
+    let mut jo_id = String::new();
     for (people, expected) in [(json!([{"Name": "Jo", "Type": "Director"}]), vec!["Jo"]), (json!([]), vec![])] {
         client.post(format!("/Items/{id}"), json!({"Name": "Duet", "People": people}), 204);
-        assert_eq!(listed().col("Name"), expected);
-        assert_eq!(song()["People"].col("Name"), expected);
+        assert_eq!(listed(&id).col("Name"), expected);
+        let shown = song()["People"].clone();
+        assert_eq!(shown.col("Name"), expected);
+        if let Some(first) = shown.arr().first() {
+            jo_id = first["Id"].str().to_string();
+        }
+    }
+    for (people, expected_names, expected_types) in [
+        (json!([{"Name": "Jo", "Type": "Producer", "Role": "Executive"}]), vec!["Jo"], vec!["Producer"]),
+        (json!([]), vec![], vec![]),
+    ] {
+        client.post(format!("/Items/{album_id}"), json!({"People": people}), 204);
+        let album_listed = listed(&album_id);
+        let album_shown = client.get(format!("/Items/{album_id}"))["People"].clone();
+        assert_eq!(album_listed.col("Name"), expected_names);
+        assert_eq!(album_listed.col("Type"), expected_types);
+        assert_eq!(album_shown, album_listed);
+        if let Some(first) = album_shown.arr().first() {
+            assert_eq!(first["Id"], jo_id);
+            assert_eq!(first["Role"], "Executive");
+        }
     }
 
     // Albums of one name stay apart when only ARTISTS names who made them.
