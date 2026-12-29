@@ -73,8 +73,8 @@ pub(crate) async fn recommendations(app: &App, kind: &str, id: u64) -> ApiResult
     const MAX: usize = 500;
     let client = provider(app)?;
     let mut ids = Vec::new();
-    let mut page = 1_u64;
-    loop {
+    // TMDb returns 20 recommendations per page.
+    for page in 1..=25_u64 {
         let number = page.to_string();
         // Jellyfin 12.4 sends this language list, which asks for no particular language.
         let params = [("language", "null,en"), ("page", number.as_str())];
@@ -82,22 +82,19 @@ pub(crate) async fn recommendations(app: &App, kind: &str, id: u64) -> ApiResult
             .api(&format!("{kind}/{id}/recommendations"), &params)
             .await?;
         let results = data["results"].as_array().ok_or(UPSTREAM)?;
-        if results.is_empty() {
-            break;
-        }
+        let before = ids.len();
         ids.extend(
             results
                 .iter()
                 .filter_map(|row| row["id"].as_u64())
+                .take(MAX - before)
                 .map(|id| id.to_string()),
         );
         let pages = data["total_pages"].as_u64().unwrap_or(1);
-        if page >= pages || ids.len() >= MAX {
+        if page >= pages || ids.len() == before || ids.len() >= MAX {
             break;
         }
-        page += 1;
     }
-    ids.truncate(MAX);
     Ok(ids)
 }
 

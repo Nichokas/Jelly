@@ -6,6 +6,14 @@ use serde_json::{Value, json};
 use std::{env, net::SocketAddr};
 
 pub(super) const NAME: &str = "iTunes";
+const IMAGE_HOSTS: &[&str] = &[
+    "is1-ssl.mzstatic.com",
+    "is2-ssl.mzstatic.com",
+    "is3-ssl.mzstatic.com",
+    "is4-ssl.mzstatic.com",
+    "is5-ssl.mzstatic.com",
+    "is6-ssl.mzstatic.com",
+];
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST);
 const UPSTREAM: ApiError = ApiError(StatusCode::BAD_GATEWAY);
 
@@ -136,7 +144,7 @@ fn result(kind: Kind, row: &Value, wanted: Option<u64>) -> Option<Value> {
     }
     if let Some(url) = row["artworkUrl100"]
         .as_str()
-        .filter(|s| s.starts_with("https://"))
+        .filter(|s| super::remote::image_url(s, IMAGE_HOSTS))
     {
         data["ImageUrl"] = json!(url);
     }

@@ -503,7 +503,30 @@ pub fn run(directory: &Path) {
     fixture(&directory.join("media"));
     let png = poster(directory.join("art.png"));
     let password = secret();
-    let gateway = providers::fake(&png, vec![]);
+    let outside = "https://example.invalid/image.png";
+    let gateway = providers::fake(
+        &png,
+        vec![
+            Answer::json(
+                "www.omdbapi.com",
+                "/",
+                "s=Other",
+                json!({"Search": [{"Title": "Other", "imdbID": "tt123", "Poster": outside}]}),
+            ),
+            Answer::json(
+                "*",
+                "/api/v1/json/KEY/search.php",
+                "s=Other",
+                json!({"artists": [{"idArtist": "42", "strArtist": "Other", "strArtistThumb": outside}]}),
+            ),
+            Answer::json(
+                "*",
+                "/3/movie/456/recommendations",
+                "page=1",
+                json!({"total_pages": 2, "results": [{"title": "Other"}]}),
+            ),
+        ],
+    );
     let server = launch(directory, &password, &gateway).set("JFRS_OMDB_CAST", "1").start();
     let client = server.login("editor", &password);
     let get = |path: &str| client.get(path);
@@ -513,6 +536,12 @@ pub fn run(directory: &Path) {
     apply_films(call, &ids);
     apply_facets(call);
     check_answers(&observe(call, &ids));
+    for (kind, provider) in [("Movie", OMDB), ("MusicArtist", "TheAudioDB")] {
+        let body = json!({"SearchInfo": {"Name": "Other"}, "SearchProviderName": provider});
+        let hits = call(&format!("/Items/RemoteSearch/{kind}"), Some(body), 200);
+        assert_eq!(hits.only()["Name"], "Other");
+        assert!(!hits.only().has("ImageUrl"), "{hits}");
+    }
     let route = format!("/Items/{}", ids.movie);
     // An optional enum reads an unknown name as no filter in Jellyfin 12.4.
     assert!(client.get(format!("{route}/RemoteImages?type=NoSuch"))["Providers"].truthy());
@@ -552,6 +581,9 @@ pub fn run(directory: &Path) {
     let rest = get(&format!("/Artists/{}/Similar?startIndex=1", ids.artist));
     assert_eq!(rest["TotalRecordCount"], similar["TotalRecordCount"]);
     let log = gateway.log();
+    let pages: Vec<_> =
+        log.iter().filter(|r| r.path() == "/3/movie/456/recommendations").map(|r| r.param("page").unwrap()).collect();
+    assert_eq!(pages, ["1"]);
     let asked: Vec<_> = log.iter().filter(|request| request.path() == "/similar-artists/json").collect();
     assert!(asked.len() == 1 && asked[0].query().contains("algorithm=session_based_days_1825"), "{asked:?}");
     let disc = query([("type", "Disc"), ("imageUrl", "https://r2.theaudiodb.com/images/media/album/cdart/light.png")]);

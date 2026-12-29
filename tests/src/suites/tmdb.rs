@@ -24,12 +24,12 @@ fn store() -> [(&'static str, Json); 4] {
         (
             "ebook",
             json!({"kind": "ebook", "trackId": 901, "trackName": "Renée", "description": "A book",
-                "releaseDate": "2021-05-01T00:00:00Z", "artworkUrl100": "https://example.invalid/book.png"}),
+                "releaseDate": "2021-05-01T00:00:00Z", "artworkUrl100": "https://is1-ssl.mzstatic.com/book.png"}),
         ),
         (
             "album",
             artist.merged(json!({"wrapperType": "collection", "collectionType": "Album", "collectionId": 902,
-                "collectionName": "Light", "releaseDate": "2022-04-11T12:00:00Z"})),
+                "artworkUrl100": "https://example.invalid/album.png", "collectionName": "Light", "releaseDate": "2022-04-11T12:00:00Z"})),
         ),
         ("musicArtist", artist.with("wrapperType", "artist")),
         ("musicVideo", artist.merged(json!({"kind": "music-video", "trackId": 903, "trackName": "Rain"}))),
@@ -123,10 +123,11 @@ fn itunes(client: &Client, last: &dyn Fn() -> FakeRequest) {
         match kind {
             "Book" => {
                 assert!(hit["ProductionYear"] == 2021 && hit["Overview"] == "A book", "{hit}");
-                assert_eq!(hit["ImageUrl"], "https://example.invalid/book.png");
+                assert_eq!(hit["ImageUrl"], "https://is1-ssl.mzstatic.com/book.png");
                 assert_eq!(search(kind, info.with("Year", 2001)), json!([]));
             }
             "MusicAlbum" => {
+                assert!(!hit.has("ImageUrl"), "{hit}");
                 assert!(hit["AlbumArtist"]["Name"] == "Sam & Kit" && hit["ProductionYear"] == 2022, "{hit}");
             }
             "MusicVideo" => assert_eq!(hit["Artists"][0]["ProviderIds"], json!({"iTunes": "900"})),

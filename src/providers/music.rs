@@ -746,7 +746,7 @@ pub(super) async fn search_audiodb(
     if let Some(year) = text(&found, "intFormedYear").and_then(|year| year.parse::<i32>().ok()) {
         hit["ProductionYear"] = json!(year);
     }
-    if let Some(url) = text(&found, "strArtistThumb").filter(|url| url.starts_with("https://")) {
+    if let Some(url) = text(&found, "strArtistThumb").filter(|url| remote.serves(url)) {
         hit["ImageUrl"] = json!(url);
     }
     let language = match info["MetadataLanguage"]
@@ -981,6 +981,8 @@ const ALGORITHM: &str =
 /// Jellyfin keeps similar artists for 14 days by default.
 const SIMILAR_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
+const MAX_CACHED_ARTISTS: usize = 1024;
+
 type SimilarCache = HashMap<String, (Instant, Vec<String>)>;
 static SIMILAR: Mutex<Option<SimilarCache>> = Mutex::new(None);
 
@@ -1001,6 +1003,25 @@ async fn similar_ids(remote: &Remote, artist: &str) -> ApiResult<Vec<String>> {
             &[("artist_mbids", artist), ("algorithm", ALGORITHM)],
         )
         .await?;
+    let ids = ranked_ids(&data, artist);
+    let mut cache = SIMILAR.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if cache.len() >= MAX_CACHED_ARTISTS && !cache.contains_key(artist) {
+        cache.retain(|_, (time, _)| time.elapsed() < SIMILAR_AGE);
+        if cache.len() >= MAX_CACHED_ARTISTS
+            && let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (time, _))| *time)
+                .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(artist.to_owned(), (Instant::now(), ids.clone()));
+    Ok(ids)
+}
+
+fn ranked_ids(data: &Value, artist: &str) -> Vec<String> {
     let mut scored: Vec<(f64, String)> = data
         .as_array()
         .into_iter()
@@ -1012,14 +1033,7 @@ async fn similar_ids(remote: &Remote, artist: &str) -> ApiResult<Vec<String>> {
         .filter(|(_, id)| id != artist)
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let ids: Vec<String> = scored.into_iter().map(|(_, id)| id).collect();
-    let mut cache = SIMILAR.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = cache.get_or_insert_with(HashMap::new);
-    if cache.len() >= 1024 {
-        cache.clear();
-    }
-    cache.insert(artist.to_owned(), (Instant::now(), ids.clone()));
-    Ok(ids)
+    scored.into_iter().take(100).map(|(_, id)| id).collect()
 }
 
 /// Library artists that ListenBrainz finds similar to the artist `id`, most similar first.
@@ -1067,4 +1081,19 @@ pub(crate) async fn similar_artists(app: &App, id: &str) -> ApiResult<Vec<String
         }
     }
     Ok(ranked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listenbrainz_keeps_the_best_hundred_other_artists() {
+        let id = |n| uuid::Uuid::from_u128(n).to_string();
+        let rows: Vec<_> = (1..=102)
+            .map(|n| json!({"artist_mbid": id(n), "score": n as u64}))
+            .collect();
+        let ids = ranked_ids(&Value::Array(rows), &id(102));
+        assert_eq!(ids, (2..=101).rev().map(id).collect::<Vec<_>>());
+    }
 }

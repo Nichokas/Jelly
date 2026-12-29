@@ -111,6 +111,22 @@ pub fn run(directory: &Path) {
     *answers.lock().unwrap() = show(today, 4, 9);
     refresh(&client, "Failed");
     assert_eq!(upcoming(), rows);
+    let seasons: Vec<_> = (1..=101).map(|n| json!({"season_number": n})).collect();
+    let before = tmdb.log().len();
+    *answers.lock().unwrap() = vec![Answer::json("*", "/3/tv/21", "", json!({"id": 21, "seasons": seasons}))];
+    refresh(&client, "Failed");
+    assert_eq!(tmdb.log().len(), before + 1);
+    assert_eq!(upcoming(), rows);
+    let tomorrow = (today + 1.days()).to_string();
+    let future: Vec<_> = (1..=501)
+        .map(|n| json!({"id": n, "season_number": 1, "episode_number": n, "name": "Episode", "air_date": tomorrow}))
+        .collect();
+    *answers.lock().unwrap() = vec![
+        Answer::json("*", "/3/tv/21/season/1", "", json!({"season_number": 1, "episodes": future})),
+        Answer::json("*", "/3/tv/21", "", json!({"id": 21, "seasons": [{"season_number": 1}]})),
+    ];
+    refresh(&client, "Failed");
+    assert_eq!(upcoming(), rows);
     *answers.lock().unwrap() = show(today, -2, 2);
     refresh(&client, "Completed");
     let premiere = client.get(&item)["PremiereDate"].clone();

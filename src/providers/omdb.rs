@@ -67,7 +67,7 @@ pub(super) async fn search(remote: &Remote, kind: &str, info: &Value) -> ApiResu
         let params = vec![("plot", "full"), ("r", "json"), ("i", imdb)];
         let data = request(remote, params).await?;
         return Ok((data["Response"] == "True")
-            .then(|| hit(&data))
+            .then(|| hit(remote, &data))
             .flatten()
             .into_iter()
             .collect());
@@ -93,12 +93,12 @@ pub(super) async fn search(remote: &Remote, kind: &str, info: &Value) -> ApiResu
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(hit)
+        .filter_map(|row| hit(remote, row))
         .collect())
 }
 
 /// A search row or record in the shape of Jellyfin's `RemoteSearchResult`.
-fn hit(row: &Value) -> Option<Value> {
+fn hit(remote: &Remote, row: &Value) -> Option<Value> {
     let name = text(row, "Title")?;
     let imdb = text(row, "imdbID")?;
     let mut hit = json!({"Name":name,"ProviderIds":{"Imdb":imdb}});
@@ -110,7 +110,7 @@ fn hit(row: &Value) -> Option<Value> {
     {
         hit["PremiereDate"] = json!(format!("{date}T00:00:00.0000000Z"));
     }
-    if let Some(poster) = text(row, "Poster").filter(|url| url.starts_with("https://")) {
+    if let Some(poster) = text(row, "Poster").filter(|url| remote.serves(url)) {
         hit["ImageUrl"] = json!(poster);
     }
     Some(hit)
