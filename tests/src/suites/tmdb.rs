@@ -68,7 +68,7 @@ fn gateway(pictures: HashMap<&'static str, Vec<u8>>) -> Fake {
             "/3/movie/123" => title.clone(),
             "/3/movie/123/images" => json!({"posters": images}),
             "/3/movie/124" => title.merged(json!({"id": 124, "title": "Bad", "poster_path": "/broken.png"})),
-            "/3/tv/21" => series.clone(),
+            "/3/tv/21" => series.with("poster_path", "/art.png"),
             "/3/tv/21/season/1" => season.clone(),
             "/3/tv/21/season/1/images" => json!({"posters": images}),
             "/3/tv/21/season/1/episode/1" => episode.clone(),
@@ -340,6 +340,26 @@ pub fn run(directory: &Path) {
     assert_eq!(gateway.log().iter().filter(|r| r.path() == "/3/movie/123").count(), 1);
     assert_eq!(client.get(&route)["Name"], "El jardín");
     server.stop();
+    let short = mkdir(directory.join("short"));
+    link(&movie, short.join("media/TV/The/S1/The Show S01E01 MULTi 1080p.mp4"));
+    let launch = Launch::new(&short, &password).admin();
+    let server = launch.clone().start();
+    let viewer = server.login("viewer", &password);
+    let shows = viewer.get("/Items?includeItemTypes=Series");
+    let show = shows["Items"].only();
+    assert_eq!(show["Name"], "The Show");
+    let poster = format!("/Items/{}/Images/Primary", show["Id"].str());
+    server.stop();
+
+    let server = launch.set("JFRS_TMDB_GATEWAY", gateway.address()).set("JFRS_TMDB_AUTO", "1").start();
+    let viewer = server.login("viewer", &password);
+    wait_for(secs(10), "the episode of the automatically matched series", || {
+        let episodes = viewer.get("/Items?includeItemTypes=Episode");
+        (episodes["Items"].only()["Name"] == "Amanecer").then_some(())
+    });
+    assert_eq!(viewer.fetch(&poster).body, png);
+    server.stop();
+
     let named = mkdir(directory.join("named"));
     let folder = named.join("media/Horizon");
     link(&movie, folder.join("S01E01.mp4"));
