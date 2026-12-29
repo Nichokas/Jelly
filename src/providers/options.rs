@@ -183,10 +183,11 @@ pub(super) fn similar_providers<'a>(options: Option<&Value>, remote: &[&'a str])
 /// `1 - 0.02p + 0.005 max(0, 10 - o)`, clamped to 1, and higher scores come first. An id
 /// keeps its first appearance.
 pub(crate) fn interleave(lists: &[Vec<String>]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     let mut scored: Vec<(f32, &String)> = Vec::new();
     for (order, list) in lists.iter().enumerate() {
         for (position, id) in list.iter().enumerate() {
-            if scored.iter().any(|(_, seen)| *seen == id) {
+            if !seen.insert(id) {
                 continue;
             }
             let boost = 10_usize.saturating_sub(order) as f32 * 0.005;

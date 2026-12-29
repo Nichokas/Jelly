@@ -698,6 +698,25 @@ async fn save_preferences(
     if !data.is_object() {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
+    let data = data.to_string();
+    if data.len() > 64 * 1024 || client.client.len() > 256 || id.len() > 256 {
+        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    // A full account can still update existing settings, even across client upgrades.
+    let full: bool = sqlx::query_scalar(
+        "SELECT count(*) >= 256 AND NOT EXISTS(
+            SELECT 1 FROM preferences WHERE user_id=?1 AND client=?2 AND id=?3
+         ) FROM preferences WHERE user_id=?1",
+    )
+    .bind(&user.id)
+    .bind(&client.client)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if full {
+        return Err(ApiError(StatusCode::CONFLICT));
+    }
     // The account can be removed while the body is still arriving.
     let saved = sqlx::query(
         "INSERT OR REPLACE INTO preferences(user_id,client,id,data)
@@ -705,10 +724,11 @@ async fn save_preferences(
     )
     .bind(client.client)
     .bind(id)
-    .bind(data.to_string())
+    .bind(data)
     .bind(user.id)
-    .execute(&app.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     if saved.rows_affected() == 0 {
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     }

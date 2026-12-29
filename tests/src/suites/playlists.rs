@@ -70,6 +70,12 @@ pub fn run(directory: &Path) {
     add(1, "&position=0", 400);
     add(1, "&position=10000", 400);
     assert_eq!(owner.get(format!("{full}/Items?limit=1"))["TotalRecordCount"], 10_000);
+    for query in ["", "?limit=10000"] {
+        let page = owner.get(format!("{full}/Items{query}"));
+        assert_eq!(page.items().len(), 2_000);
+        assert_eq!(page["TotalRecordCount"], 10_000);
+    }
+    assert_eq!(owner.get(format!("{full}/Items?startIndex=9999")).items().len(), 1);
     owner.call("DELETE", full.replace("/Playlists/", "/Items/"), 204);
 
     let favorite = format!("/UserFavoriteItems/{playlist}");
@@ -290,4 +296,15 @@ pub fn run(directory: &Path) {
         assert_eq!(inserted.0, film);
         assert_eq!(after, before);
     }
+    database(directory.join("test.db"))
+        .execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<1000)
+         INSERT INTO playlists(id,owner_id,name,media_type,is_public)
+         SELECT printf('%032x',n),?1,'List','Audio',0 FROM ids
+         LIMIT 1000-(SELECT count(*) FROM playlists WHERE owner_id=?1)",
+            [owner_id],
+        )
+        .unwrap();
+    owner.post("/Playlists", json!({"Name":"Another"}), 409);
+    guest.post("/Playlists", json!({"Name":"Mine"}), 200);
 }

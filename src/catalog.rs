@@ -2600,28 +2600,10 @@ async fn episode_counts(
     Ok(())
 }
 
-fn anchored_slice<'a>(
-    mut ids: &'a [String],
-    start: Option<&str>,
-    adjacent: Option<&str>,
-) -> ApiResult<&'a [String]> {
-    let find = |ids: &[String], value: &str| -> ApiResult<Option<usize>> {
-        let id = uuid::Uuid::parse_str(value)
-            .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?
-            .simple()
-            .to_string();
-        Ok(ids.iter().position(|s| s == &id))
-    };
-    if let Some(start) = start {
-        ids = &ids[find(ids, start)?.unwrap_or(ids.len())..];
-    }
-    if let Some(adjacent) = adjacent {
-        let Some(i) = find(ids, adjacent)? else {
-            return Ok(&[]);
-        };
-        ids = &ids[i.saturating_sub(1)..(i + 2).min(ids.len())];
-    }
-    Ok(ids)
+fn anchor(value: &str) -> ApiResult<String> {
+    uuid::Uuid::parse_str(value)
+        .map(|id| id.simple().to_string())
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
 }
 
 /// Similar items ranked by local similarity and the remote providers the item's library
@@ -2637,23 +2619,26 @@ async fn ranked_similar(
     let Some(ranking) = crate::providers::similar(app, kind, id).await? else {
         return Ok(None);
     };
-    let mut everything = local.clone();
-    everything.start_index = 0;
-    everything.limit = None;
-    let Json(found) = browse(app, user, everything, page).await?;
+    let mut candidates = local.clone();
+    candidates.start_index = 0;
+    candidates.limit = Some(MAX_PAGE);
+    let Json(found) = browse(app, user, candidates, page).await?;
     let ids = found["Items"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|item| item["Id"].as_str().map(String::from))
         .collect();
-    let order = ranking.merge(ids);
+    let mut order = ranking.merge(ids);
+    order.truncate(MAX_PAGE as usize);
     let (start, limit) = (local.start_index as usize, local.limit);
     let mut items = Vec::new();
     if !order.is_empty() {
         let mut query = local;
         query.start_index = 0;
-        query.limit = None;
+        query.limit = Some(MAX_PAGE);
+        // Ranking below replaces the SQL scan for each id's position in the list.
+        query.sort_by = "Name".into();
         query.related.clear();
         query.ids = order.join(",");
         let Json(mut found) = browse(app, user, query, Page::Library).await?;
@@ -2661,11 +2646,12 @@ async fn ranked_similar(
             .as_array_mut()
             .map(std::mem::take)
             .unwrap_or_default();
-        let rank = |item: &Value| {
-            let id = item["Id"].as_str().unwrap_or_default();
-            order.iter().position(|entry| entry == id)
-        };
-        items.sort_by_key(rank);
+        let ranks: std::collections::HashMap<_, _> = order
+            .into_iter()
+            .enumerate()
+            .map(|(rank, id)| (id, rank))
+            .collect();
+        items.sort_by_key(|item| ranks.get(item["Id"].as_str().unwrap_or_default()).copied());
     }
     let total = items.len();
     let page: Vec<Value> = items
@@ -2730,8 +2716,15 @@ async fn hydrate_ids(
     Ok(selected.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
-/// Items are loaded and written this many at a time, which bounds the memory of a long list.
-const BATCH: usize = 500;
+// The response retains every rendered batch until the page is ready.
+const MAX_PAGE: u32 = 2_000;
+const DETAIL_PAGE: u32 = 500;
+
+fn detail_limit(limit: Option<u32>) -> u32 {
+    limit.unwrap_or(DETAIL_PAGE).min(DETAIL_PAGE)
+}
+
+const BATCH: usize = DETAIL_PAGE as usize;
 
 /// The matches of a list request, in order, before they become DTOs.
 enum Matches {
@@ -2843,11 +2836,12 @@ async fn select(
     if matches!(page, Page::Library) {
         collections::group(&mut tx, user, &mut query, page).await?;
     }
-    // Like Jellyfin, a request without a limit gets every item. Only the latest titles stop at 20.
-    let limit = query.limit.unwrap_or(match page {
-        Page::Latest => 20,
-        _ => u32::MAX,
-    });
+    let default = if matches!(page, Page::Latest) {
+        20
+    } else {
+        MAX_PAGE
+    };
+    let limit = query.limit.unwrap_or(default).min(MAX_PAGE);
     // Jellyfin 12.4 bounds movie search results before applying StartIndex.
     let window = query
         .limit
@@ -2938,14 +2932,45 @@ async fn select(
             };
             sql.push(", entry.id");
             if anchored {
-                // Resolve anchors on the ordered, filtered list before applying StartIndex.
-                // Load full metadata only for the requested page, in the same read transaction.
-                let ids: Vec<String> = sql.build_query_scalar().fetch_all(&mut *tx).await?;
-                let selected = anchored_slice(&ids, start, adjacent)?;
-                known_total = Some(selected.len() as i64);
-                let offset = (query.start_index as usize).min(selected.len());
-                let end = (offset + page_limit as usize).min(selected.len());
-                Matches::Ids(selected[offset..end].to_vec())
+                use futures_util::TryStreamExt;
+                let mut start = start.map(anchor).transpose()?;
+                let adjacent = adjacent.map(anchor).transpose()?;
+                let mut ids = sql.build_query_scalar::<String>().fetch(&mut *tx);
+                let mut selected = Vec::new();
+                let mut total = 0;
+                let mut previous = None;
+                while let Some(id) = ids.try_next().await? {
+                    if let Some(first) = &start {
+                        if first != &id {
+                            continue;
+                        }
+                        start = None;
+                    }
+                    if let Some(target) = &adjacent {
+                        // Only the immediate neighbours belong to an adjacent page.
+                        if target != &id {
+                            previous = Some(id);
+                            continue;
+                        }
+                        selected.extend(previous);
+                        selected.push(id);
+                        selected.extend(ids.try_next().await?);
+                        total = selected.len() as i64;
+                        selected = selected
+                            .into_iter()
+                            .skip(query.start_index as usize)
+                            .take(page_limit as usize)
+                            .collect();
+                        break;
+                    }
+                    if total >= i64::from(query.start_index) && selected.len() < page_limit as usize
+                    {
+                        selected.push(id);
+                    }
+                    total += 1;
+                }
+                known_total = Some(total);
+                Matches::Ids(selected)
             } else if two_phase {
                 sql.push(" LIMIT ")
                     .push_bind(page_limit)

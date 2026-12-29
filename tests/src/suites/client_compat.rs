@@ -349,9 +349,21 @@ pub fn run(directory: &Path) {
             "enableNextVideoInfoOverlay": "False", "tvhome": null, "dashboardTheme": null})
     );
     client.post(preferences, json!({"CustomPrefs": {"homesection0": "resume"}, "ShowSidebar": true}), 204);
+    client.post(preferences, json!({"CustomPrefs": {"theme": "a".repeat(65536)}}), 413);
     let saved = get(preferences);
     assert!(saved["CustomPrefs"] == json!({"homesection0": "resume"}) && saved["ShowSidebar"] == true);
     assert!(saved["RememberSorting"] == false && saved["PrimaryImageWidth"] == 250);
+
+    database(directory.join("test.db"))
+        .execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<255)
+         INSERT INTO preferences SELECT ?, 'tv', n, '{}' FROM ids",
+            [&user],
+        )
+        .unwrap();
+    client.post("/DisplayPreferences/new?client=phone", json!({}), 409);
+    client.post(preferences, json!({"ShowSidebar": false}), 204);
+    assert_eq!(get(preferences)["ShowSidebar"], false);
 
     // D1, coalescing: changes within half a second go out as one UserDataChanged with the latest state.
     let socket = listen();

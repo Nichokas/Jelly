@@ -40,6 +40,7 @@ pub struct Owner {
 
 pub struct Encodings {
     slots: Arc<Semaphore>,
+    playback_probe: tokio::sync::Mutex<()>,
     root: PathBuf,
     idle: Duration,
     max_jobs: usize,
@@ -68,6 +69,7 @@ impl Encodings {
         }
         let encodings = Arc::new(Self {
             slots: Arc::new(Semaphore::new(slots)),
+            playback_probe: tokio::sync::Mutex::new(()),
             root,
             idle,
             max_jobs: slots * 2 + 2,
@@ -326,7 +328,7 @@ impl Encodings {
     ) -> ApiResult<(Arc<[f64]>, f64)> {
         let duration = media.seconds().ok_or(ApiError(StatusCode::BAD_REQUEST))?;
         if plan.copies_video() {
-            let starts = keyframes(app, &media.id, media.open(app).await?, PLAYBACK_PROBE).await?;
+            let starts = keyframes(app, &media.id, media.open(app).await?, Some(self)).await?;
             let mut starts: Vec<f64> = starts
                 .iter()
                 .copied()
@@ -789,23 +791,40 @@ fn decode(blob: &[u8]) -> Arc<[f64]> {
 /// Keyframe times of an indexed video's first video track, sorted, from the persistent cache
 /// while the opened file keeps the size and modification time it was probed with. A miss
 /// probes `file` and replaces the item's entry. No database connection is held while probing.
-pub(super) async fn keyframes(
+async fn keyframes(
     app: &App,
     id: &str,
     file: std::fs::File,
-    limit: Duration,
+    playback: Option<&Encodings>,
 ) -> ApiResult<Arc<[f64]>> {
     let (size, mtime) = stamp(&file)?;
-    let cached: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT times FROM keyframes WHERE item_id=? AND size=? AND mtime_ns=?")
-            .bind(id)
-            .bind(size)
-            .bind(mtime)
-            .fetch_optional(&app.db)
-            .await?;
-    if let Some(blob) = cached {
-        return Ok(decode(&blob));
+    let cached = || async {
+        let cached: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT times FROM keyframes WHERE item_id=? AND size=? AND mtime_ns=?",
+        )
+        .bind(id)
+        .bind(size)
+        .bind(mtime)
+        .fetch_optional(&app.db)
+        .await?;
+        Ok::<_, ApiError>(cached.map(|blob| decode(&blob)))
+    };
+    if let Some(times) = cached().await? {
+        return Ok(times);
     }
+    // The scheduled extractor is serial and can take half an hour per file.
+    // Keep one independent playback slot and reuse a concurrent request's result.
+    let (_guard, limit) = if let Some(encoder) = playback {
+        let guard = tokio::time::timeout(Duration::from_secs(5), encoder.playback_probe.lock())
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        if let Some(times) = cached().await? {
+            return Ok(times);
+        }
+        (Some(guard), PLAYBACK_PROBE)
+    } else {
+        (None, TASK_PROBE)
+    };
     let times = probe(file, limit).await?;
     // The item may have been removed while it was probed; then there is nothing to cache.
     sqlx::query(
@@ -923,7 +942,7 @@ pub(crate) async fn extract_keyframes(app: &App) -> ApiResult<()> {
         for (id, path) in page {
             let opened = super::open_path(app, &path).await;
             let result = match opened {
-                Ok(file) => keyframes(app, &id, file, TASK_PROBE).await.map(drop),
+                Ok(file) => keyframes(app, &id, file, None).await.map(drop),
                 Err(error) => Err(error),
             };
             if let Err(error) = result {

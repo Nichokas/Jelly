@@ -125,4 +125,13 @@ pub fn run(directory: &Path) {
     assert_eq!(Json::from(client.get(LINEUPS).col("Name")), ["extra.xml", "guide.xml"]);
     assert_eq!(names(&client.get("/LiveTv/Channels"))[0], "Default");
     client.call("GET", &query, 404);
+
+    write(folder.join("empty.xml"), "<tv/>");
+    let candidates = client.get(LINEUPS);
+    let empty = candidates.sole("Name", "empty.xml");
+    assert_eq!(client.get(format!("{LINEUPS}?id={}", empty["Id"].str())), json!([]));
+    for i in 0..62 {
+        write(folder.join(format!("channel{i}.xml")), "<tv/>");
+    }
+    assert_eq!(client.get(LINEUPS).len(), 64);
 }

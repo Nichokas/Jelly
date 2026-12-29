@@ -483,6 +483,13 @@ async fn create_playlist(
     };
     let entries = replace(vec![], expand(&app, &user, &ids).await?)?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM playlists WHERE owner_id=?")
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if owned >= 1_000 {
+        return Err(ApiError(StatusCode::CONFLICT));
+    }
     let media_type = match changes.media_type.or(query.media_type) {
         Some(value) => ["Unknown", "Video", "Audio", "Photo", "Book"]
             .into_iter()
@@ -901,10 +908,8 @@ async fn tracks(
         {filter}{hidden} {order} LIMIT ?3 OFFSET ?4",
         extra_columns = super::EXTRA_COLUMNS
     );
-    let limit = query
-        .limit
-        .map(i64::from)
-        .unwrap_or(if mix { 100 } else { -1 });
+    let default = if mix { 100 } else { super::MAX_PAGE };
+    let limit = i64::from(query.limit.unwrap_or(default).min(super::MAX_PAGE));
     let mut rows = sqlx::query_as::<_, Track>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(&playlist.id)
@@ -1123,9 +1128,14 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
             && !contains(&query.exclude_item_types, "Playlist")
     });
     let found = super::matching(app, user, query, "Playlist").await?;
-    rows.retain(|row| found.contains(&row.playlist.id));
+    let ranks: HashMap<_, _> = found
+        .into_iter()
+        .enumerate()
+        .map(|(rank, id)| (id, rank))
+        .collect();
+    rows.retain(|row| ranks.contains_key(&row.playlist.id));
     if super::special_order(query) {
-        rows.sort_by_key(|row| found.iter().position(|id| *id == row.playlist.id));
+        rows.sort_by_key(|row| ranks[&row.playlist.id]);
     }
     let items = self::rows(app, user, query, &rows).await?;
     Ok(Json(

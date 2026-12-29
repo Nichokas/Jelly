@@ -159,6 +159,16 @@ async fn insert(
     (forced, impaired): (bool, bool),
     text: &str,
 ) -> ApiResult<()> {
+    // Both upload and import hold the write transaction. SQLite can count bytes
+    // from record headers without reading the subtitle text.
+    let (tracks, bytes): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), coalesce(sum(octet_length(content)),0) FROM subtitle_uploads",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    if tracks >= 10_000 || bytes + text.len() as i64 > 512 * 1024 * 1024 {
+        return Err(ApiError(StatusCode::INSUFFICIENT_STORAGE));
+    }
     let stream = described(codec, language, (forced, impaired));
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO subtitle_uploads(owner,stream,content)

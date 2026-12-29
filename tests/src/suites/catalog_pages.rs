@@ -7,8 +7,8 @@ use crate::harness::media::{fixture, link};
 use crate::harness::*;
 
 const MOVIES: usize = 7;
-/// More than one batch of a long answer.
-const SONGS: usize = 620;
+/// One song beyond the largest page.
+const SONGS: usize = 2_001;
 
 fn path(order: &str, start: Option<usize>, limit: Option<usize>) -> String {
     let mut path = format!("/Items?includeItemTypes=Movie&sortBy=SortName&sortOrder={order}");
@@ -22,7 +22,7 @@ pub fn run(directory: &Path) {
     let media = directory.join("media");
     let (movie, song) = fixture(&media);
     for number in 1..SONGS {
-        link(&song, media.join(format!("Long list/Song {number:03}.flac")));
+        link(&song, media.join(format!("Long list/Song {number:04}.flac")));
     }
     for number in 1..=MOVIES {
         link(&movie, media.join(format!("Catalog {number:02}.mp4")));
@@ -54,15 +54,22 @@ pub fn run(directory: &Path) {
         }
     }
 
-    // Without a limit, or with a large one, clients get every item once and in order.
+    // Clients can page past the cap with the original total and sort order.
     let songs = |query: &str| client.get(format!("/Items?recursive=true&includeItemTypes=Audio&{query}"));
     for query in ["sortBy=SortName", "sortBy=Random", "sortBy=SortName&limit=5000", "fields=MediaSources"] {
         let page = songs(query);
         let distinct: BTreeSet<_> = page.items().iter().map(|row| row["Id"].str()).collect();
-        assert!(page["TotalRecordCount"] == SONGS && page["Items"].len() == SONGS, "{query}");
-        assert_eq!(distinct.len(), SONGS, "{query}");
+        assert!(page["TotalRecordCount"] == SONGS && page["Items"].len() == 2_000, "{query}");
+        assert_eq!(distinct.len(), 2_000, "{query}");
+        if !query.contains("Random") {
+            let last = songs(&format!("{query}&startIndex=2000"));
+            assert_eq!(last["TotalRecordCount"], SONGS);
+            assert!(!distinct.contains(last["Items"].only()["Id"].str()));
+        }
         assert_eq!(page.items().is_sorted_by_key(|row| row["Name"].str()), !query.contains("Random"), "{query}");
     }
+    let sample = client.get("/Items/Suggestions?type=Audio&limit=501");
+    assert_eq!(sample.items().len(), 500);
     let page = songs("sortBy=SortName&startIndex=10&limit=600");
     assert!(page["Items"].len() == 600 && page["TotalRecordCount"] == SONGS && page["StartIndex"] == 10);
 

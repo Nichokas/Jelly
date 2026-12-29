@@ -107,4 +107,13 @@ pub fn run(directory: &Path) {
     });
     let peak = status(server.pid(), "VmHWM").unwrap();
     assert!(peak < one * 3 / 2, "one upload used {one} KiB and eight used {peak} KiB");
+
+    database(directory.join("test.db"))
+        .execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<10000)
+         INSERT INTO subtitle_uploads(owner,stream,content) SELECT ?, '{}', 'text' FROM ids",
+            [item],
+        )
+        .unwrap();
+    client.post(&endpoint, &upload, 507);
 }

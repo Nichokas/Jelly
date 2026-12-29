@@ -98,7 +98,7 @@ pub(super) async fn list(
         sort_by: "Random".into(),
         enable_total_record_count: Some(total),
         enable_user_data: Some(!global),
-        limit: Some(limit.unwrap_or(500)),
+        limit: Some(detail_limit(limit)),
         // The reference echoes a negative start but reads from the first row.
         start_index: start.max(0) as u32,
         ..Default::default()
