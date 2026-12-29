@@ -2213,12 +2213,20 @@ fn filtered(
         }
         Projection::Languages => sql.push(" JOIN track_languages tracks ON tracks.owner=entry.id"),
         // Jellyfin also files audio genres and artists as Genre and Person items.
-        Projection::Facets | Projection::FacetCount => sql.push(
-            " JOIN (
+        Projection::Facets | Projection::FacetCount => {
+            let album_owner = if groups { "album_id" } else { "item_id" };
+            sql.push(
+                " JOIN (
             SELECT owner,kind,entity_id,name,person_type FROM facets
             UNION ALL SELECT item_id,iif(role='Genre','Genre','Person'),id,name,iif(role='Genre','',role) FROM music_tags
+            UNION ALL SELECT ",
+            )
+            .push(album_owner)
+            .push(
+                ",'Person',entity_id,name,person_type FROM album_people
         ) facet ON facet.owner=entry.id",
-        ),
+            )
+        }
         Projection::FilterOptions => sql.push(" JOIN (").push(years::FROM_FILE_NAMES).push(
             " UNION ALL SELECT owner,kind,entity_id,name FROM facets
             UNION ALL SELECT item_id,'Genre',id,name FROM music_tags WHERE role='Genre'

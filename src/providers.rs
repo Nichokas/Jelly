@@ -336,6 +336,7 @@ impl Entity {
              UNION ALL SELECT 'MusicGenre',name FROM music_tags WHERE id=?1 AND role='Genre'
              UNION ALL SELECT 'Playlist',name FROM playlists WHERE id=?1
              UNION ALL SELECT 'BoxSet',name FROM collections WHERE id=?1
+             UNION ALL SELECT 'Person',name FROM album_people WHERE entity_id=?1
              LIMIT 1",
         )
         .bind(&id)
