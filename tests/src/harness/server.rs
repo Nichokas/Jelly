@@ -77,6 +77,9 @@ impl Launch {
         command.env("JFRS_MEDIA", self.directory.join("media")).env("JFRS_DB", self.directory.join("test.db"));
         // Nothing listens there, so opening the plugin catalog does not contact GitHub.
         command.env("JFRS_PLUGIN_GATEWAY", CLOSED_ADDRESS);
+        if !self.settings.iter().any(|(name, _)| name == "JFRS_TMDB_GATEWAY") {
+            command.env("JFRS_TMDB_AUTO", "0");
+        }
         command.env("JFRS_BIND", "127.0.0.1:0").envs(self.settings.iter().cloned());
         if let Some(log) = &self.log {
             command.stderr(File::create(log).unwrap_or_else(|error| panic!("{}: {error}", log.display())));

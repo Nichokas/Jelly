@@ -73,7 +73,7 @@ pub fn run(directory: &Path) {
         (server, client)
     };
 
-    let online = offline.clone().set("JFRS_TMDB_GATEWAY", tmdb.address());
+    let online = offline.clone().set("JFRS_TMDB_GATEWAY", tmdb.address()).set("JFRS_TMDB_AUTO", "0");
     let (server, client) = start(&online);
     refresh(&client, "Completed");
     assert!(tmdb.log().is_empty() && episodes(&client, "").len() == 1);

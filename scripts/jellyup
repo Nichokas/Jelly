@@ -1903,9 +1903,9 @@ def measure(jelly, media, state, path):
     """Run the workload and return its Markdown."""
     load = probe(lambda: ', '.join(f'{x:.2f}' for x in os.getloadavg()))
     password = secrets.token_urlsafe()
-    # Nothing from the caller's shell, so no provider key can make Jelly contact anyone.
+    # Keep the benchmark offline even when the binary includes a TMDb token.
     env = {'PATH': path, 'JFRS_MEDIA': str(media), 'JFRS_DB': str(state / 'jelly.db'), 'JFRS_USER': 'viewer',
-           'JFRS_PASSWORD': password}
+           'JFRS_PASSWORD': password, 'JFRS_TMDB_AUTO': '0'}
     followed = dict(env, JELLY_PHASES='1')
 
     print('jellyup: scanning the library. This reads every media file once.', file=sys.stderr)

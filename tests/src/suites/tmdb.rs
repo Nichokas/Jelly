@@ -168,6 +168,7 @@ pub fn run(directory: &Path) {
     let online = offline
         .clone()
         .set("JFRS_TMDB_GATEWAY", gateway.address())
+        .set("JFRS_TMDB_AUTO", "0")
         .set("JFRS_TMDB_LANGUAGE", "es-ES")
         .set("JFRS_ITUNES_GATEWAY", gateway.address());
     let server = online.start();
@@ -351,7 +352,7 @@ pub fn run(directory: &Path) {
     let poster = format!("/Items/{}/Images/Primary", show["Id"].str());
     server.stop();
 
-    let server = launch.set("JFRS_TMDB_GATEWAY", gateway.address()).set("JFRS_TMDB_AUTO", "1").start();
+    let server = launch.set("JFRS_TMDB_GATEWAY", gateway.address()).start();
     let viewer = server.login("viewer", &password);
     wait_for(secs(10), "the episode of the automatically matched series", || {
         let episodes = viewer.get("/Items?includeItemTypes=Episode");
