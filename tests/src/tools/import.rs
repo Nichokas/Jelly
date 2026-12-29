@@ -348,7 +348,7 @@ fn fields(object: &Json, names: &[&str]) -> Json {
 }
 
 /// What the clients of one server see.
-fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
+fn snapshot(address: &str, state: &State, jellyfin_media: Option<&Path>) -> BTreeMap<String, Json> {
     let guest = Device::new(address, "import");
     let (owner, child) = (guest.with(&state.owner), guest.with(&state.child));
     let mut seen = BTreeMap::new();
@@ -374,7 +374,8 @@ fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
         }
         note(format!("configuration {name}"), fields(&user["Configuration"], CONFIGURATION));
     }
-    for (name, user) in [("owner", &owner), ("child", &child)] {
+    // Jelly shows only administrators the absolute media path.
+    for (name, user, strip_root) in [("owner", &owner, None), ("child", &child, jellyfin_media)] {
         for item in titles(user) {
             let (kind, data) = (item["Type"].str(), &item["UserData"]);
             let file = matches!(kind, "Movie" | "Episode");
@@ -382,7 +383,12 @@ fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
             // Jelly omits an empty role and the fraction of a date.
             let people: Vec<_> =
                 people.iter().map(|person| json!([person["Name"], person["Type"], text(person, "Role")])).collect();
-            let path = Some(text(&item, "Path")).filter(|path| !path.is_empty()).unwrap_or(item["Name"].str().into());
+            let path = text(&item, "Path");
+            let path = match (path.as_str(), strip_root) {
+                ("", _) => item["Name"].str(),
+                (path, Some(root)) => Path::new(path).strip_prefix(root).unwrap().to_str().unwrap(),
+                (path, None) => path,
+            };
             let created = item["DateCreated"].str().chars().take(19).collect::<String>();
             note(
                 format!("{name} {kind} {path}"),
@@ -573,7 +579,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let phone =
         Device::new(address, "owner-phone").login("owner", &state.password).json()["AccessToken"].str().to_string();
     let download = owner.get(downloads)["Items"].only().clone();
-    let theirs = snapshot(address, &state);
+    let theirs = snapshot(address, &state, Some(&media));
     server.stop();
     let log = data.join("data/jellyfin.db");
     database(&log)
@@ -603,7 +609,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         assert!(second.contains(&format!("skipped {kind}: 1")), "{second}");
     }
     let mut process = replacement();
-    let actual = snapshot(ours, &state);
+    let actual = snapshot(ours, &state, None);
     let keys: BTreeSet<_> = theirs.keys().chain(actual.keys()).collect();
     let show = |value: Option<&Json>| value.map_or("nothing".into(), Json::to_string);
     let problems: Vec<_> = keys

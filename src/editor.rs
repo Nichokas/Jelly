@@ -259,10 +259,15 @@ pub(crate) fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
                         .filter(|values| values.len() <= 1024)
                         .ok_or_else(invalid)?;
                     for entry in entries {
-                        if !valid_text(&entry["Name"]) {
+                        let Some(name) = entry["Name"]
+                            .as_str()
+                            .filter(|_| valid_text(&entry["Name"]))
+                        else {
                             return Err(invalid());
-                        }
-                        let mut record = json!({"Name":entry["Name"]});
+                        };
+                        let entity = if key == "People" { "Person" } else { "Studio" };
+                        let mut record =
+                            json!({"Name": name, "Id": metadata::facet_id(entity, name)});
                         if key == "People" {
                             let kind = entry["Type"].as_str().unwrap_or("Actor");
                             if !crate::nfo::PERSON_KINDS.contains(&kind) {
@@ -299,9 +304,10 @@ pub(crate) fn edit(details: &mut Value, update: Value) -> ApiResult<()> {
 
 /// The fields a person, studio, genre, artist or album keeps from an edit. Names come from
 /// item metadata and tags, so an edit cannot rename them.
-const ENTITY_FIELDS: [&str; 8] = [
+const ENTITY_FIELDS: [&str; 9] = [
     "AlbumArtists",
     "Overview",
+    "People",
     "ProviderIds",
     "LockData",
     "LockedFields",
@@ -412,4 +418,61 @@ async fn refresh(
     .await
     .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entity_edit_keeps_people_with_ids() {
+        let mut details = json!({});
+        edit(
+            &mut details,
+            json!({
+                "Name": "Renamed",
+                "People": [
+                    {"Id": "bogus", "Name": "Dora", "Type": "Producer", "Role": "Executive"},
+                    {"Name": "Al"}
+                ],
+            }),
+        )
+        .unwrap();
+        details
+            .as_object_mut()
+            .unwrap()
+            .retain(|key, _| ENTITY_FIELDS.contains(&key.as_str()));
+        assert!(details.get("Name").is_none());
+        assert_eq!(
+            details["People"],
+            json!([
+                {
+                    "Id": metadata::facet_id("Person", "Dora"),
+                    "Name": "Dora",
+                    "Type": "Producer",
+                    "Role": "Executive"
+                },
+                {
+                    "Id": metadata::facet_id("Person", "Al"),
+                    "Name": "Al",
+                    "Type": "Actor"
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn people_edit_clears_and_validates() {
+        let mut details = json!({"People": [{"Name": "Dora", "Type": "Producer"}]});
+        edit(&mut details, json!({"People": []})).unwrap();
+        assert_eq!(details["People"], json!([]));
+        edit(&mut details, json!({"People": null})).unwrap();
+        assert_eq!(details["People"], json!([]));
+        for invalid in [
+            json!({"People": [{"Name": "Dora", "Type": "NotAKind"}]}),
+            json!({"People": [{"Name": " ", "Type": "Producer"}]}),
+        ] {
+            assert!(edit(&mut details, invalid).is_err());
+        }
+    }
 }

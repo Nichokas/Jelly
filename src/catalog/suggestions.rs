@@ -230,7 +230,10 @@ pub(super) fn append_facets(sql: &mut QueryBuilder<Sqlite>, q: &Browse, user: &U
             )
             .push_bind(kind);
         if kind == "Person" {
-            sql.push(" UNION ALL SELECT id,name FROM members WHERE kind='MusicArtist'");
+            sql.push(
+                " UNION ALL SELECT id,name FROM members WHERE kind='MusicArtist'
+                  UNION ALL SELECT entity_id,name FROM album_people WHERE item_id IN visible_entries",
+            );
         } else if kind == "Genre" && user.sees_folder(playlists::FOLDER) {
             // Audio tracks use MusicGenre. A playlist additionally exposes their general Genre.
             sql.push(" UNION ALL SELECT id,name FROM music_tags WHERE role='Genre' AND item_id IN (

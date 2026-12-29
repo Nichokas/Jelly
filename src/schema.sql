@@ -131,6 +131,15 @@ CREATE VIEW IF NOT EXISTS release_artists AS
         AND e.details->>'LockData' IS NOT 1 AND f.details->>'LockData' IS NOT 1
         AND NOT EXISTS(SELECT 1 FROM json_each(e.details,'$.LockedFields') WHERE value='Cast')
         AND NOT EXISTS(SELECT 1 FROM json_each(f.details,'$.LockedFields') WHERE value='Cast');
+CREATE INDEX IF NOT EXISTS album_people_edits ON entity_metadata(entity_id)
+    WHERE json_array_length(details,'$.People')>0;
+-- People edited on an album; tracks carry library visibility for person queries.
+CREATE VIEW IF NOT EXISTS album_people(item_id,album_id,entity_id,name,person_type) AS
+    SELECT t.item_id,t.album_id,p.value->>'Id',p.value->>'Name',coalesce(p.value->>'Type','')
+    FROM entity_metadata e JOIN music_tracks t ON t.album_id=e.entity_id
+        JOIN json_each(e.details,'$.People') p
+    WHERE json_array_length(e.details,'$.People')>0
+        AND p.value->>'Id' IS NOT NULL AND p.value->>'Name' IS NOT NULL;
 -- The file tags stay in their tables, so locking an album brings them back.
 CREATE VIEW IF NOT EXISTS music_tags(item_id,role,position,id,name) AS
     SELECT item_id,'Artist',0,artist_id,artist FROM music_tracks WHERE artist_id IS NOT NULL
