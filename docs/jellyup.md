@@ -204,7 +204,7 @@ The next `jellyup trial` with the same `--state` also restores the original befo
 
 - Without `--import-from`, a manual `jellyup trial` starts with no Jellyfin users, history, or settings. Packaged installs, container installs, and `trial --in-container` configure import automatically.
 - Jelly does not watch folders. New files appear after a library scan, every 12 hours by default. Change that schedule in Dashboard under Scheduled Tasks.
-- Without `JFRS_TMDB_TOKEN` and `JFRS_TMDB_AUTO=1`, new titles get artwork and descriptions only from local NFO and image files. See [Identify movies and series with TMDb](guide.md#identify-movies-and-series-with-tmdb).
+- Without automatic TMDb matching, new titles get artwork and descriptions only from local NFO and image files. See [Identify movies and series with TMDb](guide.md#identify-movies-and-series-with-tmdb).
 - Without `--in-container`, `trial` requires `--bind` to be a loopback address, so only this host can reach Jelly directly. With `trial --in-container` or `install --container`, Jelly joins the original's networks with its container-name alias and published ports. It binds `0.0.0.0:8096` inside the container, so it is reachable from the same places as the replaced container.
 - `jellyup` cannot trial a `process:<pid>` instance outside systemd and Docker. It also refuses Docker containers started with `--rm`, network mode `none` or `container:...`, and bridged containers without a fixed host port on `8096/tcp`.
 - A restore can fail. The marker stays in place for a retry. Correct the service problem and run `jellyup restore` with the same state directory.

@@ -33,12 +33,29 @@ pub struct Provider {
     automatic: bool,
 }
 
+fn read_token(
+    server: Option<String>,
+    application: Option<&str>,
+    automatic: bool,
+    gateway: Option<&str>,
+) -> Option<String> {
+    server.filter(|s| !s.trim().is_empty()).or_else(|| {
+        application
+            .filter(|s| automatic && gateway.is_none() && !s.trim().is_empty())
+            .map(str::to_owned)
+    })
+}
+
 impl Provider {
     pub fn configured() -> anyhow::Result<Option<Arc<Self>>> {
-        let token = env::var("JFRS_TMDB_TOKEN")
-            .ok()
-            .filter(|token| !token.trim().is_empty());
+        let automatic = env::var("JFRS_TMDB_AUTO").as_deref() == Ok("1");
         let gateway = env::var("JFRS_TMDB_GATEWAY").ok();
+        let token = read_token(
+            env::var("JFRS_TMDB_TOKEN").ok(),
+            option_env!("JELLY_PUBLIC_TMDB_TOKEN"),
+            automatic,
+            gateway.as_deref(),
+        );
         if let Some(address) = &gateway {
             let address = address.parse::<SocketAddr>()?;
             anyhow::ensure!(
@@ -53,7 +70,7 @@ impl Provider {
             token,
             gateway,
             language: env::var("JFRS_TMDB_LANGUAGE").unwrap_or_else(|_| "en-US".into()),
-            automatic: env::var("JFRS_TMDB_AUTO").as_deref() == Ok("1"),
+            automatic,
         })))
     }
 }
@@ -428,6 +445,24 @@ pub(crate) async fn fill_gaps(app: &App, kind: &str, images: bool) -> ApiResult<
                 return Err(error);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_token;
+
+    #[test]
+    fn application_token_requires_explicit_automatic_lookup_without_a_gateway() {
+        let app = Some("application");
+        assert_eq!(read_token(None, app, false, None), None);
+        assert_eq!(read_token(None, app, true, Some("127.0.0.1:1234")), None);
+        assert_eq!(read_token(None, Some(""), true, None), None);
+        assert_eq!(read_token(None, app, true, None).as_deref(), app);
+        for automatic in [false, true] {
+            let token = read_token(Some("server".into()), app, automatic, None);
+            assert_eq!(token.as_deref(), Some("server"));
         }
     }
 }
