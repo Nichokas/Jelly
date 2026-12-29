@@ -1,0 +1,53 @@
+name: Bencher build
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - src/**
+      - docs/*.tsv
+      - tests/benches/**
+      - tests/Cargo.toml
+      - Cargo.toml
+      - Cargo.lock
+      - .cargo/**
+      - .github/workflows/bencher*.yml
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bencher-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: github.repository == 'Nichokas/Jelly'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Prepare the library outside the five-minute Bare Metal job
+        shell: bash
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends ffmpeg
+          cargo bench --locked -p jelly-tests --bench requests --no-run --message-format=json |
+            jq -er 'select(.reason == "compiler-artifact" and .target.name == "requests" and .executable) | .executable' > "$RUNNER_TEMP/binary"
+          cp -p "$(cat "$RUNNER_TEMP/binary")" "$RUNNER_TEMP/requests"
+          "$RUNNER_TEMP/requests" --test video_range
+          target=$(cargo metadata --locked --no-deps --format-version=1 | jq -r .target_directory)
+          # The benchmark checks the binary timestamp and Jelly checks media timestamps to the nanosecond.
+          tar --format=posix -cf "$RUNNER_TEMP/bench.tar" -C "$RUNNER_TEMP" requests -C / "${target#/}/tmp/requests"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bencher-requests
+          path: ${{ runner.temp }}/bench.tar
+          if-no-files-found: error
+          retention-days: 1
