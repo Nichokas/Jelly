@@ -3,7 +3,7 @@ pub(crate) mod options;
 use crate::App;
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use options::{Libraries, Subtitles, VideoTags};
+use options::{Libraries, Shows, Subtitles, VideoTags};
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
@@ -129,8 +129,8 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
     }
 
     let mut ignored = ignored::Ignored::default();
-    let mut shows = BTreeSet::new();
-    let mut episodes = None;
+    let mut shows = Shows::default();
+    let mut episodes: Option<(std::path::PathBuf, std::path::PathBuf)> = None;
     let filters = snapshot.libraries.filters_subtitles();
     let mut with_videos = crate::library::Folders::new();
     let walk = WalkDir::new(root)
@@ -169,7 +169,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
                         let path = std::path::Path::new(path);
                         let kept = path.starts_with(blocked);
                         if kept && let Some(show) = show_of(&snapshot.libraries, path) {
-                            shows.insert(show.to_owned());
+                            shows.observe(show, path);
                         }
                         !kept
                     });
@@ -276,13 +276,15 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         let subtitles = if kind == "Movie" {
             // Unchanged files count too, or a show would split again on the next scan.
             // The episodes of a folder come one after another and share its show.
-            if relative.parent() != episodes.as_deref()
-                && let Some(show) = show_of(&snapshot.libraries, relative)
+            if let Some((dir, show)) = &episodes
+                && relative.parent() == Some(dir)
             {
-                if !shows.contains(show) {
-                    shows.insert(show.to_owned());
-                }
-                episodes = relative.parent().map(std::path::Path::to_owned);
+                shows.observe(show, relative);
+            } else if let Some(show) = show_of(&snapshot.libraries, relative) {
+                shows.observe(show, relative);
+                episodes = relative
+                    .parent()
+                    .map(|dir| (dir.to_owned(), show.to_owned()));
             }
             if filters {
                 let (_, options) = snapshot.libraries.video(relative);

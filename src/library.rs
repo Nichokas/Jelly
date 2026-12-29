@@ -882,7 +882,12 @@ impl<'a> Batch<'a> {
             .to_string();
         let series_id = series.simple().to_string();
         let folder = name_of(main);
-        let show = naming::series(&folder);
+        let show = naming::series(
+            self.libraries
+                .series_names
+                .get(main)
+                .map_or(&folder, String::as_str),
+        );
         let mut title = naming::title(&name);
         if let Some(Role::Main {
             name: Some(name), ..

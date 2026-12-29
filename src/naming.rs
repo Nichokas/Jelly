@@ -194,6 +194,16 @@ pub fn series(directory: &str) -> Title {
     }
 }
 
+pub fn longer_series_name<'a>(folder: &str, stem: &'a str) -> Option<&'a str> {
+    static EPISODE: LazyLock<Regex> = LazyLock::new(|| compile(r" s[0-9]{1,4}e[0-9]{1,4}\b"));
+    let suffix = stem.strip_prefix(folder)?;
+    let marker = EPISODE.find(suffix).ok()??;
+    let extra = suffix[..marker.start()].strip_prefix(' ')?;
+    extra
+        .starts_with(char::is_alphabetic)
+        .then_some(&stem[..folder.len() + marker.start()])
+}
+
 /// How a 3D video holds its two pictures, from a word in its path such as `HSBS`.
 pub fn format_3d(path: &str) -> Option<&'static str> {
     const WORDS: [(&str, &str); 8] = [
