@@ -680,7 +680,7 @@ fn listener_options(address: SocketAddr) -> Value {
         "InternalHttpsPort":8920, "PublicHttpsPort":8920,
         "EnableUPnP":false,"EnablePublishedServerUriByRequest":false,
         "IgnoreVirtualInterfaces":false,"VirtualInterfaceNames":["veth"],
-        "AutoDiscovery":false, "EnableIPv4":address.is_ipv4(), "EnableIPv6":address.is_ipv6(),
+        "AutoDiscovery":crate::discovery::enabled(), "EnableIPv4":address.is_ipv4(), "EnableIPv6":address.is_ipv6(),
         "LocalNetworkSubnets":[], "LocalNetworkAddresses":bind_addresses, "KnownProxies":[],
         "RemoteIPFilter":[], "IsRemoteIPFilterBlacklist":false, "PublishedServerUriBySubnet":[]
     })
