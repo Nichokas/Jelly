@@ -203,8 +203,9 @@ pub fn longer_series_name<'a>(folder: &str, stem: &'a str) -> Option<std::borrow
         LazyLock::new(|| compile(r"[ ._]+s[0-9]{1,4}e[0-9]{1,4}(?:\b|_)"));
     let suffix = stem.strip_prefix(folder)?;
     let marker = EPISODE.find(suffix).ok()??;
-    let extra = suffix[..marker.start()].strip_prefix([' ', '.', '_'])?;
-    if !extra.starts_with(char::is_alphabetic) {
+    let extra = &suffix[..marker.start()];
+    let words = extra.trim_start_matches([' ', '.', '_', '-']);
+    if words == extra || !words.starts_with(char::is_alphabetic) {
         return None;
     }
     let title = &stem[..folder.len() + marker.start()];
@@ -611,6 +612,17 @@ mod tests {
             let found = series(folder);
             assert_eq!((found.name.as_str(), found.year), (name, year), "{folder}");
         }
+    }
+
+    #[test]
+    fn hyphenated_series_titles_keep_their_punctuation() {
+        assert_eq!(
+            longer_series_name("Avatar", "Avatar - The Last Airbender S01E01").as_deref(),
+            Some("Avatar - The Last Airbender")
+        );
+        assert_eq!(longer_series_name("Avatar", "Avatar - S01E01"), None);
+        assert_eq!(longer_series_name("Avatar", "Avatar - 1080p S01E01"), None);
+        assert_eq!(longer_series_name("Avatar", "Avatars S01E01"), None);
     }
 
     #[test]
