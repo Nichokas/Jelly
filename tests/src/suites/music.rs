@@ -195,6 +195,9 @@ pub fn run(directory: &Path) {
     assert_eq!(light_album["ArtistItems"].col("Id"), [lead, guest]);
     assert_eq!(light_album["UserData"]["Key"], "Blue Sky-Light");
     let genre = get("/MusicGenres/Dream%20Pop");
+    // The three artists are named only by tags. The genre contains three songs and two albums.
+    assert_eq!(genre["ArtistCount"], 0);
+    assert_eq!(genre["ChildCount"], 5);
     assert!(genre["Type"] == "MusicGenre" && genre["Name"] == "Dream Pop", "{genre}");
 
     // Local entity images reach artist, music genre and genre details by name and by ID.

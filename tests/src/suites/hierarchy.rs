@@ -269,10 +269,20 @@ pub fn run(directory: &Path) {
     let projected = page("recursive=true&fields=Overview,Genres")["Items"].clone();
     let listed = projected.sole("Name", "Diff Playlist");
     assert_eq!(listed["Genres"], ["Soundtrack"]);
+    let artist = format!("/Items/{}", ids["Example Artist"]);
+    client.call("POST", format!("{artist}/Refresh?metadataRefreshMode=FullRefresh"), 204);
+    let refreshed = get(&artist);
+    assert_eq!(refreshed["RunTimeTicks"], 90_000_000);
+    assert_eq!(refreshed["CumulativeRunTimeTicks"], 90_000_000);
     let genre = get("/Genres/Soundtrack");
+    let music_genre = get("/MusicGenres/Soundtrack");
+    for detail in [&genre, &music_genre] {
+        assert_eq!(detail["ArtistCount"], 1);
+        assert_eq!(detail["ChildCount"], 5);
+    }
     assert_eq!(listed["GenreItems"], json!([{"Name": "Soundtrack", "Id": genre["Id"]}]));
     let song = projected.sole("Name", "First Song");
-    assert_eq!(song["GenreItems"][0]["Id"], get("/MusicGenres/Soundtrack")["Id"]);
+    assert_eq!(song["GenreItems"][0]["Id"], music_genre["Id"]);
 
     let cards = get("/Items/Latest");
     assert_eq!(
