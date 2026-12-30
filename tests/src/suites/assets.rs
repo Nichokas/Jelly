@@ -39,12 +39,16 @@ pub fn run(directory: &Path) {
     let network = "/System/Configuration/network";
     client.post(network, client.get(network).with("BaseUrl", "//jellyfin//"), 204);
     assert_eq!(client.get(network)["BaseUrl"], "/jellyfin");
+    assert_eq!(client.get("/System/Info")["HasPendingRestart"], true);
     server.stop();
 
     let server = launch.start();
     let guest = server.anonymous();
     guest.call("GET", "/System/Info/Public", 404);
     guest.call("GET", "/jellyfin2/System/Info/Public", 404);
+    let info = server.client(client.token()).request("GET", "/JELLYfin/System/Info").send().unwrap();
+    assert_eq!(info.status, 200);
+    assert_eq!(info.json()["HasPendingRestart"], false);
     assert_eq!(guest.call("GET", "/", 307).header("Location"), Some("/jellyfin/"));
     for path in ["/jellyfin", "/jellyfin/", "/jellyfin/web"] {
         assert_eq!(guest.call("GET", path, 307).header("Location"), Some("/jellyfin/web/"));
@@ -57,7 +61,7 @@ pub fn run(directory: &Path) {
         .unwrap();
     assert_eq!(login.status, 200);
     assert!(login.header("Set-Cookie").unwrap().contains("Path=/jellyfin/Videos/"));
-    let image = guest.request("GET", format!("/jellyfin/UserImage?userId={}", user["Id"].str())).send().unwrap();
+    let image = guest.request("GET", format!("/JellyFin/UserImage?userId={}", user["Id"].str())).send().unwrap();
     assert_eq!(image.body, avatar);
     let path = format!("/jellyfin/socket?api_key={}&deviceId=x", login.json()["AccessToken"].str());
     let mut socket = Socket::open(&server.address, &path, &[]);

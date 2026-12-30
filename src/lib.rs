@@ -812,9 +812,15 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         routes
     } else {
         let home = axum::response::Redirect::temporary(&format!("{}/", scanned.base_url));
-        Router::new()
+        let mounted = Router::new()
             .route("/", get(move || async move { home }))
-            .nest_service(&scanned.base_url, routes)
+            .nest_service(&scanned.base_url, routes);
+        Router::new()
+            .fallback_service(mounted)
+            .layer(middleware::map_request_with_state(
+                scanned.base_url.clone(),
+                paths::mount,
+            ))
     };
     let scan = if known {
         let app = scanned.clone();

@@ -336,7 +336,8 @@ pub async fn authenticated_info(
         json!({
             "OperatingSystemDisplayName":std::env::consts::OS,
             "SystemArchitecture":architecture, "WebSocketPortNumber":address.port(),
-            "HasPendingRestart":false, "IsShuttingDown":false, "SupportsLibraryMonitor":false,
+            "HasPendingRestart":app.runtime.network.read().unwrap().base_url != app.base_url.as_ref(),
+            "IsShuttingDown":false, "SupportsLibraryMonitor":false,
             "HasUpdateAvailable":false, "CanSelfRestart":cfg!(unix), "CanLaunchWebBrowser":false,
             "EncoderLocation":if app.encoder.is_some() {"System"} else {""},
             "CompletedInstallations":[],
