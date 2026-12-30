@@ -18,6 +18,41 @@ use axum::{
 };
 use std::sync::Arc;
 
+/// Only literal, unescaped segments can be used unchanged in routes, cookies and redirects.
+pub fn base_url(value: &str) -> Option<String> {
+    let path = value.trim().trim_matches('/');
+    if path.is_empty() {
+        return Some(String::new());
+    }
+    path.split('/')
+        .all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        })
+        .then(|| format!("/{path}"))
+}
+
+/// Axum matches the mount before the case-insensitive API router sees the request.
+pub async fn mount(
+    axum::extract::State(base): axum::extract::State<Arc<str>>,
+    mut request: Request,
+) -> Request {
+    let uri = request.uri();
+    if let Some(prefix) = uri.path().get(..base.len())
+        && prefix != base.as_ref()
+        && prefix.eq_ignore_ascii_case(&base)
+        && let Some(path) = uri.path_and_query()
+    {
+        let normalized = format!("{base}{}", &path.as_str()[base.len()..]);
+        if let Ok(uri) = normalized.parse() {
+            *request.uri_mut() = uri;
+        }
+    }
+    request
+}
+
 /// Obsolete Jellyfin 12.4 routes and the current routes that replace them.
 const LEGACY: &[(&str, &str)] = &[
     ("/Users/{userId}/Images/{imageType}", "/UserImage"),

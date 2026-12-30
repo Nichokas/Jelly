@@ -893,7 +893,7 @@ impl Item {
         }
         let mut streams: Vec<Value> = serde_json::from_str(&self.streams)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-        let attachments = crate::attachments::take(&self.id, &mut streams);
+        let attachments = crate::attachments::take(&app.base_url, &self.id, &mut streams);
         let mut order = crate::streams::StreamOrder::default();
         if self.external != "[]" {
             let mut external = serde_json::from_str::<Vec<Value>>(&self.external)
@@ -1183,7 +1183,7 @@ impl Item {
             for (key, value) in data.as_object().unwrap() {
                 let aggregate = matches!(
                     key.as_str(),
-                    "SongCount" | "AlbumCount" | "RecursiveItemCount"
+                    "SongCount" | "AlbumCount" | "ArtistCount" | "RecursiveItemCount"
                 );
                 let genre = matches!(key.as_str(), "Genres" | "GenreItems");
                 if (aggregate || genre) && !detailed && !contains(fields, "Genres") {
@@ -1342,7 +1342,8 @@ impl Item {
                 for key in dto::ITEM_COUNTS {
                     dto[key] = json!(count(key));
                 }
-                dto["ChildCount"] = json!(count("SongCount") + count("AlbumCount"));
+                dto["ChildCount"] =
+                    json!(count("SongCount") + count("AlbumCount") + count("ArtistCount"));
             }
             if matches!(
                 self.kind.as_str(),
@@ -3051,7 +3052,7 @@ async fn render(
     mut tx: sqlx::Transaction<'_, Sqlite>,
     mut rows: Vec<Item>,
 ) -> ApiResult<Vec<Value>> {
-    music::attach(&mut tx, user, rows.iter_mut(), query.performers_only).await?;
+    music::attach(&mut tx, user, rows.iter_mut(), Some(query)).await?;
     attach_gains(&mut tx, rows.iter_mut()).await?;
     episode_counts(&mut tx, user, &mut rows).await?;
     if !query.hierarchy.nodes.is_empty() {
@@ -3562,7 +3563,7 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     if item.kind == "Audio" {
-        music::attach(&mut db, user, std::iter::once(&mut item), false).await?;
+        music::attach(&mut db, user, std::iter::once(&mut item), None).await?;
         attach_gains(&mut db, std::iter::once(&mut item)).await?;
     }
     episode_counts(&mut db, user, std::slice::from_mut(&mut item)).await?;

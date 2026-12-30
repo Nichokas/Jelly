@@ -269,10 +269,20 @@ pub fn run(directory: &Path) {
     let projected = page("recursive=true&fields=Overview,Genres")["Items"].clone();
     let listed = projected.sole("Name", "Diff Playlist");
     assert_eq!(listed["Genres"], ["Soundtrack"]);
+    let artist = format!("/Items/{}", ids["Example Artist"]);
+    client.call("POST", format!("{artist}/Refresh?metadataRefreshMode=FullRefresh"), 204);
+    let refreshed = get(&artist);
+    assert_eq!(refreshed["RunTimeTicks"], 90_000_000);
+    assert_eq!(refreshed["CumulativeRunTimeTicks"], 90_000_000);
     let genre = get("/Genres/Soundtrack");
+    let music_genre = get("/MusicGenres/Soundtrack");
+    for detail in [&genre, &music_genre] {
+        assert_eq!(detail["ArtistCount"], 1);
+        assert_eq!(detail["ChildCount"], 5);
+    }
     assert_eq!(listed["GenreItems"], json!([{"Name": "Soundtrack", "Id": genre["Id"]}]));
     let song = projected.sole("Name", "First Song");
-    assert_eq!(song["GenreItems"][0]["Id"], get("/MusicGenres/Soundtrack")["Id"]);
+    assert_eq!(song["GenreItems"][0]["Id"], music_genre["Id"]);
 
     let cards = get("/Items/Latest");
     assert_eq!(
@@ -309,6 +319,34 @@ pub fn run(directory: &Path) {
     assert_eq!(names(&visible["Items"]), ["Alpha River", "Beta Crossing", "Feature", "Gamma Lake", "movies"].into());
     assert_eq!(guest.get(format!("/Items?recursive=true&parentId={}", ids["tv"]))["TotalRecordCount"], 0);
     guest.call("GET", format!("/Items/{}", ids["tv"]), 404);
+
+    // A guest appearance counts as a credit, but is outside the artist's own albums.
+    let music = directory.join("media/music");
+    let mut command = ffmpeg();
+    command.arg("-i").arg(music.join("Example Artist/Example Album/03 - Finale.flac")).args([
+        "-c",
+        "copy",
+        "-metadata",
+        "genre=Rock;Jazz",
+        "-metadata",
+        "album=Other Album",
+    ]);
+    crate::harness::run(command.arg(mkdir(music.join("Other/Other Album")).join("Guest.flac")));
+    // Jellyfin includes nested albums, even when the folder and tag differ by an accent.
+    std::fs::rename(
+        music.join("Example Artist/Example Album"),
+        mkdir(music.join("Example Artíst/Compilation")).join("Example Album"),
+    )
+    .unwrap();
+    std::fs::remove_dir(music.join("Example Artist")).unwrap();
+    client.refresh();
+    assert_eq!(get("/MusicGenres/Soundtrack")["ArtistCount"], 1);
+    let guest_artist = get(&artist);
+    assert_eq!(guest_artist["SongCount"], 4);
+    assert_eq!(guest_artist["RunTimeTicks"], 90_000_000);
+    assert_eq!(guest_artist["RecursiveItemCount"], 3);
+    assert_eq!(guest_artist["Genres"], ["Soundtrack"]);
+    assert_eq!(get("/MusicGenres/Jazz")["ArtistCount"], 0);
     server.stop();
 
     // An older index took every episode for a movie, so it found no movie or show folder. The scan

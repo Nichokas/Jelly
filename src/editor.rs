@@ -409,11 +409,15 @@ async fn refresh(
     if query.regenerate_trickplay {
         return Err(ApiError(StatusCode::NOT_IMPLEMENTED).into());
     }
-    let item = Record::load(&mut *app.db.acquire().await.map_err(ApiError::from)?, &id).await?;
+    let id = match Target::load(&mut *app.db.acquire().await.map_err(ApiError::from)?, &id).await? {
+        Target::Entry(item) => item.id,
+        Target::Entity(entity) if entity.kind == "MusicArtist" => entity.id,
+        Target::Entity(_) => return Err(ApiError(StatusCode::NOT_FOUND).into()),
+    };
     scan::scan_with_reset(
         &app,
-        query.replace_all_metadata.then_some(&item.id),
-        query.replace_all_images.then_some(&item.id),
+        query.replace_all_metadata.then_some(&id),
+        query.replace_all_images.then_some(&id),
     )
     .await
     .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;

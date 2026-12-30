@@ -14,7 +14,8 @@ fn device(video: &str, container: &str, method: &str, formats: &[&str]) -> Json 
 
 pub fn run(directory: &Path, password: &str) {
     write(directory.join("media/Movie.eng.srt"), "1\n00:00:01,000 --> 00:00:02,000\nSidecar\n");
-    let server = Launch::new(directory, password).transcode().start();
+    let launch = Launch::new(directory, password).admin().transcode();
+    let server = launch.start();
     let client = server.login("viewer", password);
     let items = client.get("/Items?recursive=true&includeItemTypes=Movie");
     let movie = items["Items"].find("Name", "Movie")["Id"].str();
@@ -94,4 +95,25 @@ pub fn run(directory: &Path, password: &str) {
         let bare = call(&client.anonymous(), "GET", path_of(&segment), 200);
         assert!(bare.text().contains("Sidecar"));
     }
+
+    let network = "/System/Configuration/network";
+    client.post(network, client.get(network).with("BaseUrl", "/jellyfin"), 204);
+    server.stop();
+    let server = launch.start();
+    let client = server.client(client.token());
+    let profile = device("hevc", "ts", "External", &["vtt"]);
+    let reply = client
+        .request("POST", format!("/jellyfin/Items/{movie}/PlaybackInfo"))
+        .json(json!({"DeviceProfile": profile, "MediaSourceId": movie, "SubtitleStreamIndex": 0}))
+        .send()
+        .unwrap();
+    assert_eq!(reply.status, 200);
+    let body = reply.json();
+    let source = body["MediaSources"].only();
+    let subtitles = source["MediaStreams"][0]["DeliveryUrl"].str();
+    assert!(subtitles.starts_with("/jellyfin/Videos/"));
+    assert!(fetch_text(&client, subtitles).contains("Sidecar"));
+    let playlist = Playlist::open(&client, source["TranscodingUrl"].str());
+    assert!(playlist.urls[0].starts_with("/jellyfin/"));
+    assert!(!fetch(&client, &playlist.urls[0]).is_empty());
 }

@@ -402,8 +402,9 @@ impl Source {
                 auth::import_key(&mut tx, &owner, &name, &token, created).await?;
                 self.report.add("API keys", 1);
             }
-            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('remote_access',?)")
-                .bind(self.remote_access().to_string())
+            let policy = self.network();
+            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('network',?)")
+                .bind(Json(policy))
                 .execute(&mut *tx)
                 .await?;
         }
@@ -700,13 +701,19 @@ impl Source {
         std::fs::read_to_string(self.config.join(name)).ok()
     }
 
-    fn remote_access(&self) -> bool {
-        self.xml("network.xml")
-            .and_then(|text| {
-                let doc = Document::parse(text.trim_start_matches('\u{feff}')).ok()?;
-                Some(child(doc.root_element(), "EnableRemoteAccess")? != "false")
-            })
-            .unwrap_or(true)
+    fn network(&mut self) -> crate::configuration::Network {
+        let text = self.xml("network.xml").unwrap_or_default();
+        let doc = Document::parse(text.trim_start_matches('\u{feff}')).ok();
+        let field = |name| child(doc.as_ref()?.root_element(), name);
+        let mut policy = crate::configuration::Network::default();
+        policy.enable_remote_access = field("EnableRemoteAccess").as_deref() != Some("false");
+        policy.base_url = crate::paths::base_url(&field("BaseUrl").unwrap_or_default())
+            .unwrap_or_else(|| {
+                self.report
+                    .warn("Invalid BaseUrl in network.xml. Serving at the root.");
+                String::new()
+            });
+        policy
     }
 
     /// Copies server settings, titles, artwork and watch history. Runs after a scan.
@@ -1788,7 +1795,13 @@ mod tests {
                 .fetch_all(&jelly)
                 .await?)
         };
+        std::fs::write(
+            folder.join("network.xml"),
+            "<NetworkConfiguration><BaseUrl>/jellyfin/</BaseUrl></NetworkConfiguration>",
+        )?;
         assert_eq!(import().await?, ["former", "owner"]);
+        let policy = crate::configuration::Network::load(&jelly).await?;
+        assert_eq!(policy.base_url, "/jellyfin");
         sqlx::raw_sql(
             "INSERT INTO settings VALUES ('jellyfin_import','2026-12-02 00:00:00');
              DELETE FROM users WHERE name='former';",
