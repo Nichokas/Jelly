@@ -6,7 +6,12 @@ pub async fn start(app: &crate::App, address: SocketAddr) {
     if std::env::var("JFRS_AUTO_DISCOVERY").as_deref() != Ok("1") {
         return;
     }
-    let socket = match UdpSocket::bind(SocketAddr::new(address.ip(), 7359)).await {
+    // IPv4 broadcasts arrive at the wildcard socket even when HTTP has a fixed LAN IP.
+    let bind = match address.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() => std::net::Ipv4Addr::UNSPECIFIED.into(),
+        ip => ip,
+    };
+    let socket = match UdpSocket::bind(SocketAddr::new(bind, 7359)).await {
         Ok(socket) => socket,
         Err(error) => {
             eprintln!("LAN discovery unavailable: {error}");
@@ -25,9 +30,9 @@ pub async fn start(app: &crate::App, address: SocketAddr) {
                 continue;
             }
             let mut advertised = address;
-            if address.ip().is_unspecified() {
+            if bind.is_unspecified() {
                 // Ask the kernel which interface reaches this client, without sending a packet.
-                let Ok(route) = UdpSocket::bind(SocketAddr::new(address.ip(), 0)).await else {
+                let Ok(route) = UdpSocket::bind(SocketAddr::new(bind, 0)).await else {
                     continue;
                 };
                 if route.connect(peer).await.is_err() {
@@ -36,6 +41,9 @@ pub async fn start(app: &crate::App, address: SocketAddr) {
                 let Ok(local) = route.local_addr() else {
                     continue;
                 };
+                if !address.ip().is_unspecified() && local.ip() != address.ip() {
+                    continue;
+                }
                 advertised.set_ip(local.ip());
             }
             let reply = json!({
