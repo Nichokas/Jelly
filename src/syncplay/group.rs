@@ -184,7 +184,11 @@ impl Group {
         if self.members.iter().any(|member| member.session == session) {
             self.info()
         } else {
-            json!({"GroupId": self.id, "GroupName": self.name})
+            // Jellyfin Web joins the names of every listed group, so the fields have to exist.
+            json!({
+                "GroupId": self.id, "GroupName": self.name, "State": State::Idle.name(),
+                "Participants": [], "LastUpdatedAt": stamp(Timestamp::UNIX_EPOCH),
+            })
         }
     }
 

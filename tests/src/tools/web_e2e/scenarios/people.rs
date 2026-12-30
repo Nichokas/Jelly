@@ -32,8 +32,9 @@ pub fn syncplay(ctx: &mut Ctx) {
     join.wait("visible");
     ctx.see("menu_second", lines(other.role("menu", Json::Null).first().inner_text()));
     join.click();
+    // Only a session in the group sees who else is in it, so ask as the browser.
     let joined = poll(15, "two participants", || {
-        let groups = ctx.get("/SyncPlay/List");
+        let groups = page.evaluate("() => ApiClient.getSyncPlayGroups().then(reply => reply.json())", Json::Null);
         let sizes = groups.iter().map(|group| group.get("Participants").map_or(0, Json::len));
         sizes.into_iter().find(|size| *size >= 2)
     });
