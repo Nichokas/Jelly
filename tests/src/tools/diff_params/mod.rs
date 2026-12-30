@@ -122,10 +122,15 @@ pub fn provision(servers: &mut Pair) -> Vec<Row> {
 }
 
 /// The allowlist entry that accepts a difference. A pattern can end in `*`.
-fn allowlisted<'a>(allowlist: &'a Json, case: &str, bucket: &str) -> Option<&'a str> {
+fn allowlisted<'a>(allowlist: &'a Json, case: &str, bucket: &str, upstream: u16, jelly: u16) -> Option<&'a str> {
+    if !(1..500).contains(&jelly) {
+        return None;
+    }
     let matches = |entry: &&Json| {
         let pattern = entry["case"].str();
-        entry.get("bucket").is_none_or(|expected| *expected == bucket)
+        entry["bucket"] == bucket
+            && entry.get("upstream_status").is_none_or(|status| *status == upstream)
+            && entry.get("jelly_status").is_none_or(|status| *status == jelly)
             && (pattern == case || pattern.strip_suffix('*').is_some_and(|prefix| case.starts_with(prefix)))
     };
     allowlist.iter().find(matches).map(|entry| entry["reason"].str())
@@ -149,7 +154,7 @@ fn describe(row: &Row, difference: &Difference, bucket: &str, allowlist: &Json) 
     let [upstream, jelly] = row.sides.each_ref().map(|side| side.response.status);
     // Some server errors come and go with timing, so the list cannot name them all.
     let failed = upstream >= 500 && (1..500).contains(&jelly);
-    let reason = allowlisted(allowlist, &case.id, bucket)
+    let reason = allowlisted(allowlist, &case.id, bucket, upstream, jelly)
         .or(failed.then_some("Jellyfin failed with a server error, so there is no answer to compare."));
     let mut record = json!({
         "case_id": case.id, "operation": case.operation, "method": case.method, "route": case.route,

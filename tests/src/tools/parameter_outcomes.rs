@@ -171,6 +171,20 @@ fn details(servers: &Pair) {
             "BoxSet" => Some("DateLastMediaAdded"),
             _ => None,
         };
+        // Jelly never deletes library files, even for administrators.
+        let media = matches!(
+            key.0.as_str(),
+            "Audio"
+                | "Episode"
+                | "Folder"
+                | "Movie"
+                | "MusicAlbum"
+                | "MusicArtist"
+                | "Season"
+                | "Series"
+                | "Trailer"
+                | "Video"
+        );
         for (view, items) in [("list", listed), ("detail", opened.each_ref())] {
             let [a, b] = items.map(|item| {
                 let mut found = BTreeSet::new();
@@ -182,7 +196,10 @@ fn details(servers: &Pair) {
             let [a, b] = items;
             let values: Vec<_> = PLAIN
                 .iter()
-                .map(|field| (field, a.get(field), b.get(field)))
+                .map(|&field| {
+                    let expected = if media && field == "CanDelete" { Some(&Json::Bool(false)) } else { a.get(field) };
+                    (field, expected, b.get(field))
+                })
                 .filter(|(_, a, b)| a.unwrap_or(&Json::Null) != b.unwrap_or(&Json::Null))
                 .collect();
             // Whole seconds, because the servers send different fractions.

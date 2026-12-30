@@ -120,7 +120,7 @@ const MATRIX_ROUTES: [&str; 18] = [
     "/Items/Filters2",
 ];
 
-const TARGETED: [(&str, &[(&str, &str)]); 21] = [
+const TARGETED: [(&str, &[(&str, &str)]); 17] = [
     ("sorted-by-year", &[("includeItemTypes", "Movie"), ("sortBy", "ProductionYear"), ("sortOrder", "Descending")]),
     ("track-order", &[("parentId", "@album"), ("includeItemTypes", "Audio"), ("sortBy", "SortName")]),
     ("paging-zero-limit", &[("limit", "0")]),
@@ -128,17 +128,13 @@ const TARGETED: [(&str, &[(&str, &str)]); 21] = [
     ("paging-large-limit", &[("limit", "999")]),
     ("comma-types", &[("includeItemTypes", "Movie,Episode")]),
     ("repeated-types", &[("includeItemTypes", "Movie"), ("includeItemTypes", "Episode")]),
-    ("comma-fields", &[("fields", "Overview,Genres")]),
     ("repeated-fields", &[("fields", "Overview"), ("fields", "Genres")]),
-    ("unknown-parent-guid", &[("parentId", UNKNOWN_GUID)]),
-    ("garbage-parent-guid", &[("parentId", GARBAGE_ID)]),
     ("series-parent-with-episodes", &[("parentId", "@series"), ("recursive", "true"), ("includeItemTypes", "Episode")]),
     ("movies-parent-not-recursive", &[("parentId", "@movies_view"), ("recursive", "false")]),
     ("invalid-boolean", &[("recursive", "not-a-bool")]),
     ("invalid-integer", &[("startIndex", "not-an-int")]),
     ("negative-start-index", &[("startIndex", "-1"), ("limit", "2")]),
     ("negative-limit", &[("limit", "-1")]),
-    ("empty-search", &[("searchTerm", "")]),
     ("unknown-type", &[("includeItemTypes", "NotAType")]),
     ("unknown-sort", &[("sortBy", "NotAField")]),
     ("unknown-filter", &[("filters", "NotAFilter")]),
@@ -301,7 +297,15 @@ fn schema_value(schema: &Json) -> String {
 /// What one read operation accepts, one parameter at a time and in combinations.
 fn read_cases(route: &str, operation: &str, specification: &Json) -> Vec<Case> {
     let mut cases = Vec::new();
-    let mut add = |route: &str, family, note: &str, query| cases.push(Case::get(route, operation, family, note, query));
+    // Required parameters also occur in single and matrix cases. Keep repeated keys in wire order.
+    let mut seen = HashSet::new();
+    let mut add = |route: &str, family, note: &str, query: Pairs| {
+        let mut keys = query.clone();
+        keys.sort_by(|a, b| a.0.cmp(&b.0));
+        if seen.insert((route.to_owned(), keys)) {
+            cases.push(Case::get(route, operation, family, note, query));
+        }
+    };
     let none = json!([]);
     let parameters = specification.get("parameters").unwrap_or(&none);
     let within = |place| parameters.iter().filter(move |parameter| parameter["in"] == place);
@@ -350,6 +354,9 @@ fn read_cases(route: &str, operation: &str, specification: &Json) -> Vec<Case> {
     if let Some(parameter) = within("path").find(|parameter| has_format(parameter, "uuid")) {
         let target = name(parameter);
         for (family, id) in [("unknown-path-guid", UNKNOWN_GUID), ("garbage-path-guid", GARBAGE_ID)] {
+            if id == path_value(route, &target) {
+                continue;
+            }
             let path = fill(route, |name| if name == target { id.into() } else { path_value(route, name).into() });
             add(&path, family, &target, baseline.clone());
         }
