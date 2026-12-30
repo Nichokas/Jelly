@@ -74,6 +74,7 @@ fn network(server: &Server, admin: &Client) {
         json!({"EnableHttps": true}),
         json!({"BaseUrl": "/../other"}),
         json!({"InternalHttpPort": 0}),
+        json!({"UnknownPort": 1234}),
         json!({"IgnoreVirtualInterfaces": true}),
         json!({"VirtualInterfaceNames": []}),
     ] {
@@ -482,4 +483,53 @@ pub fn run(directory: &Path) {
     server.stop();
 
     browser_wizard(&directory.join("wizard"), &password);
+    https(&directory.join("https"), &password);
+}
+
+fn https(directory: &Path, password: &str) {
+    use std::process::Command;
+    mkdir(directory.join("media"));
+    let openssl = |args: &str| {
+        let mut command = Command::new("openssl");
+        command.current_dir(directory).args(args.split_whitespace());
+        command
+    };
+    crate::harness::run(&mut openssl(
+        "req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 1 -subj /CN=localhost",
+    ));
+    crate::harness::run(&mut openssl(
+        "pkcs12 -export -inkey key.pem -in cert.pem -out server.pfx -passout pass:temporary",
+    ));
+    let launch = Launch::new(directory, password).admin();
+    let server = launch.start();
+    let admin = server.login("viewer", password);
+    admin.post(NETWORK, json!({"CertificatePath":null,"CertificatePassword":null}), 204);
+    let tls = free_port();
+    let path = std::path::absolute(directory.join("server.pfx")).unwrap();
+    let form = admin.get(NETWORK).merged(json!({
+        "EnableHttps": true, "RequireHttps": true, "InternalHttpsPort": tls, "PublicHttpsPort": tls,
+        "CertificatePath": path.to_str().unwrap(), "CertificatePassword": "temporary"
+    }));
+    admin.post(NETWORK, form, 204);
+    let saved = admin.get(NETWORK);
+    assert_eq!(saved["CertificatePassword"], "");
+    admin.post(NETWORK, saved.merged(json!({"CertificatePassword":null})), 204);
+    server.stop();
+
+    let server = launch.start();
+    let response = server.anonymous().call("GET", "/System/Info/Public?x=1", 307);
+    let expected = format!("https://127.0.0.1:{tls}/System/Info/Public?x=1");
+    assert_eq!(response.header("Location"), Some(expected.as_str()));
+    let reply = output(
+        &mut openssl(&format!(
+            "s_client -quiet -ignore_unexpected_eof -verify_return_error -CAfile cert.pem -connect 127.0.0.1:{tls}"
+        )),
+        b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert!(reply.starts_with(b"HTTP/1.1 200") && reply.ends_with(b"Healthy"));
+    server.stop();
+
+    write(path, "not a certificate");
+    let server = launch.start();
+    assert_eq!(server.anonymous().get(PUBLIC)["ServerName"], "Jelly");
 }

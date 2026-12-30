@@ -28,6 +28,10 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    pub fn listener(&self) -> crate::https::Listener {
+        self.network.read().unwrap().listener.clone()
+    }
+
     pub fn base_url(&self) -> std::sync::Arc<str> {
         self.network.read().unwrap().base_url.as_str().into()
     }
@@ -684,10 +688,6 @@ fn listener_options(app: &App, address: SocketAddr) -> Value {
         .into_iter()
         .collect();
     json!({
-        "EnableHttps":false, "RequireHttps":false,
-        "CertificatePath":"", "CertificatePassword":"",
-        "InternalHttpPort":address.port(), "PublicHttpPort":address.port(),
-        "InternalHttpsPort":8920, "PublicHttpsPort":8920,
         "EnableUPnP":false,"EnablePublishedServerUriByRequest":false,
         "IgnoreVirtualInterfaces":false,"VirtualInterfaceNames":["veth"],
         "AutoDiscovery":app.runtime.discovery.load(Relaxed), "EnableIPv4":address.is_ipv4(), "EnableIPv6":address.is_ipv6(),
@@ -706,6 +706,10 @@ async fn network(
         .as_object_mut()
         .unwrap()
         .extend(json!(*policy).as_object().unwrap().clone());
+    options["CertificatePassword"] = json!("");
+    if std::env::var_os("JFRS_BIND").is_some() {
+        options["InternalHttpPort"] = json!(address.port());
+    }
     Ok(Json(options))
 }
 
@@ -738,11 +742,31 @@ async fn set_network(
 async fn save_network(app: &App, changes: Value) -> ApiResult<StatusCode> {
     let _save = app.runtime.saves.lock().await;
     let mut current = json!(*app.runtime.network.read().unwrap());
+    let same_path = changes.get("CertificatePath") == Some(&current["CertificatePath"]);
     for (name, value) in changes.as_object().unwrap() {
+        // Serde cannot deny unknown fields on a flattened listener.
+        if current.get(name).is_none() {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
+        // Older dashboards send null for empty certificate fields.
+        if name == "CertificatePath" && value.is_null() {
+            current[name] = json!("");
+            continue;
+        }
+        if name == "CertificatePassword" && (value.is_null() || value == "") {
+            // A full form echoes the redacted password. A password-only edit can clear it.
+            if !same_path {
+                current[name] = json!("");
+            }
+            continue;
+        }
         current[name] = value.clone();
     }
     let mut policy: Network =
         serde_json::from_value(current).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+    if policy.listener.enable_https && policy.listener.certificate_path.trim().is_empty() {
+        return Err(ApiError(StatusCode::BAD_REQUEST));
+    }
     policy.base_url =
         crate::paths::base_url(&policy.base_url).ok_or(ApiError(StatusCode::BAD_REQUEST))?;
     sqlx::query("INSERT OR REPLACE INTO settings VALUES ('network',?)")
