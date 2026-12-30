@@ -49,6 +49,8 @@ sha2 = "0.10"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "derive", "json"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
+tokio-rustls = "0.26"
+p12-keystore = "0.4.4"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5"] }
 walkdir = "2"

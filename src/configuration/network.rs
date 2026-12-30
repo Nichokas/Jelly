@@ -32,6 +32,8 @@ fn matches(addresses: &[Address], ip: IpAddr) -> bool {
 pub(crate) struct Network {
     #[serde(default)]
     pub base_url: String,
+    #[serde(flatten)]
+    pub listener: crate::https::Listener,
     pub enable_remote_access: bool,
     known_proxies: Vec<Address>,
     local_network_subnets: Vec<Address>,
