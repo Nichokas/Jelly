@@ -289,7 +289,8 @@ async fn authentication(
         (
             header::SET_COOKIE,
             format!(
-                "jfrs_art={image_key}; Path=/{prefix}/; HttpOnly; SameSite=Strict; Max-Age=2592000"
+                "jfrs_art={image_key}; Path={}/{prefix}/; HttpOnly; SameSite=Strict; Max-Age=2592000",
+                app.base_url
             ),
         )
     }));

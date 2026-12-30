@@ -1041,7 +1041,8 @@ impl<'a> Plan<'a> {
 
     pub(super) fn url(&self, request: &Request) -> String {
         let mut url = format!(
-            "/{}/{}",
+            "{}/{}/{}",
+            request.base_url,
             if self.music { "audio" } else { "videos" },
             request.item
         );
@@ -1145,6 +1146,7 @@ impl<'a> Plan<'a> {
 
 /// What a conversion URL names besides the decision.
 pub(super) struct Request<'a> {
+    pub base_url: &'a str,
     pub item: &'a str,
     pub source: &'a str,
     pub tag: &'a str,

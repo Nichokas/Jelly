@@ -80,6 +80,7 @@ pub struct App {
     pub trickplay: Arc<trickplay::Settings>,
     pub root: Arc<PathBuf>,
     pub server_id: String,
+    pub base_url: Arc<str>,
     pub min_resume_ticks: i64,
     pub media_dir: Arc<cap_std::fs::Dir>,
     pub scan_lock: Arc<tokio::sync::Mutex<()>>,
@@ -733,8 +734,10 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         && env::var("JFRS_ADMIN").as_deref() == Ok("1");
     configuration::init(&db, setup).await?;
     let password = password.is_some();
+    let runtime = Arc::new(configuration::Runtime::load(&db).await?);
     let app = App {
-        runtime: Arc::new(configuration::Runtime::load(&db).await?),
+        base_url: runtime.base_url(),
+        runtime,
         trickplay: Arc::new(trickplay::Settings::load(&db).await?),
         local_setup: Arc::new(std::sync::atomic::AtomicBool::new(
             fresh && setup && address.ip().to_canonical().is_loopback(),
@@ -787,7 +790,7 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
     let encoder = app.encoder.clone();
     let scanned = app.clone();
     let routes = router(app.clone(), address, control)
-        .merge(web)
+        .merge(web.with_state(app.clone()))
         // Inside `access`, so a server closed to remote clients refuses their preflights too.
         .layer(middleware::from_fn(cors::handle))
         .layer(middleware::from_fn_with_state(app, configuration::access))
@@ -805,6 +808,20 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         .fallback_service(routes)
         .layer(middleware::map_request(paths::canonical))
         .layer(middleware::from_fn(body::deadline));
+    let routes = if scanned.base_url.is_empty() {
+        routes
+    } else {
+        let home = axum::response::Redirect::temporary(&format!("{}/", scanned.base_url));
+        let mounted = Router::new()
+            .route("/", get(move || async move { home }))
+            .nest_service(&scanned.base_url, routes);
+        Router::new()
+            .fallback_service(mounted)
+            .layer(middleware::map_request_with_state(
+                scanned.base_url.clone(),
+                paths::mount,
+            ))
+    };
     let scan = if known {
         let app = scanned.clone();
         let scan = async move {

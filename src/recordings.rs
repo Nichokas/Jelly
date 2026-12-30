@@ -179,8 +179,8 @@ fn iso(seconds: i64) -> String {
     crate::catalog::dto::date(crate::dates::utc(crate::dates::from_seconds(seconds)))
 }
 
-fn stream_url(id: &str) -> String {
-    format!("/LiveTv/LiveRecordings/{id}/stream")
+fn stream_url(app: &App, id: &str) -> String {
+    format!("{}/LiveTv/LiveRecordings/{id}/stream", app.base_url)
 }
 
 impl Dvr {
@@ -197,7 +197,7 @@ impl Dvr {
     fn source(&self, app: &App) -> Value {
         let in_progress = self.status == "InProgress";
         let mut source = json!({
-            "Id": self.id, "Name": self.title(), "Path": stream_url(&self.id), "Protocol": "Http",
+            "Id": self.id, "Name": self.title(), "Path": stream_url(app, &self.id), "Protocol": "Http",
             "Type": "Default", "Container": "ts", "Size": self.size(app), "IsRemote": false,
             "SupportsDirectPlay": true, "SupportsDirectStream": true, "SupportsTranscoding": false,
             "IsInfiniteStream": in_progress, "RequiresOpening": false, "RequiresClosing": false,
@@ -301,15 +301,15 @@ impl Recording {
             "Id": self.id,"Name":name,"ServerId":app.server_id,"ParentId":FOLDER,
             "Type":"Recording","Status":"Completed","IsFolder":false,"MediaType":"Video",
             "CanDelete":user.is_some_and(|user| can_delete(app, user, FOLDER)), "Container":self.container,
-            "MediaSources":[self.source()]
+            "MediaSources":[self.source(app)]
         })
     }
 
-    fn source(&self) -> Value {
+    fn source(&self, app: &App) -> Value {
         let name = self.filename.rsplit_once('.').unwrap().0;
         json!({"Id":self.id,"Name":name,"Size":self.size,"Container":self.container,
             "Protocol":"Http","SupportsDirectPlay":true,"SupportsDirectStream":true,
-            "SupportsTranscoding":false,"Path":stream_url(&self.id)})
+            "SupportsTranscoding":false,"Path":stream_url(app, &self.id)})
     }
 }
 
@@ -502,7 +502,7 @@ pub async fn playback_sources(app: &App, user: &User, id: &str) -> ApiResult<Vec
         return Ok(vec![recording.source(app)]);
     }
     let (_, recording) = find_local(app, id).await?;
-    Ok(vec![recording.source()])
+    Ok(vec![recording.source(app)])
 }
 
 /// Streams a recording with byte ranges, so clients can seek. A recording in progress

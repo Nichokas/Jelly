@@ -899,7 +899,7 @@ async fn open_channel(
             return Ok(Json(json!({"MediaSource": {
                 "Id": token, "OpenToken": token, "LiveStreamId": stream_id,
                 "Name": guide.channels[index].name,
-                "Path": format!("/LiveTv/LiveStreamFiles/{stream_id}/stream.ts"),
+                "Path": format!("{}/LiveTv/LiveStreamFiles/{stream_id}/stream.ts", app.base_url),
                 "Protocol": "Http", "Type": "Default", "Container": "ts", "IsRemote": false,
                 "IsInfiniteStream": true, "RequiresOpening": false, "RequiresClosing": true,
                 "SupportsDirectPlay": true, "SupportsDirectStream": false,
@@ -922,6 +922,13 @@ async fn open_channel(
     let mut tracks: Vec<Value> = serde_json::from_str(&media.streams)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     tracks.retain(|track| track["Type"] != "Attachment");
+    if !app.base_url.is_empty() {
+        for track in &mut tracks {
+            if let Some(Value::String(url)) = track.get_mut("DeliveryUrl") {
+                url.insert_str(0, &app.base_url);
+            }
+        }
+    }
     let audio = tracks
         .iter()
         .find(|track| track["Type"] == "Audio")
@@ -929,7 +936,7 @@ async fn open_channel(
     let mut source = json!({
         "Id": token, "OpenToken": token, "LiveStreamId": stream_id,
         "Name": guide.channels[index].name,
-        "Path": format!("/LiveTv/LiveStreamFiles/{stream_id}/stream.{}", media.container),
+        "Path": format!("{}/LiveTv/LiveStreamFiles/{stream_id}/stream.{}", app.base_url, media.container),
         "Protocol": "Http", "Type": "Default", "Container": media.container, "IsRemote": false,
         "IsInfiniteStream": looping, "RequiresOpening": false, "RequiresClosing": true,
         "SupportsDirectPlay": true, "SupportsDirectStream": false, "SupportsTranscoding": false,

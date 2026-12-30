@@ -29,7 +29,9 @@ fn matches(addresses: &[Address], ip: IpAddr) -> bool {
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
-pub(super) struct Network {
+pub(crate) struct Network {
+    #[serde(default)]
+    pub base_url: String,
     pub enable_remote_access: bool,
     known_proxies: Vec<Address>,
     local_network_subnets: Vec<Address>,
@@ -48,7 +50,7 @@ impl Network {
         if let Some(policy) = policy {
             return Ok(policy.0);
         }
-        // Older databases and Jellyfin imports have just the remote access switch.
+        // Older databases have just the remote access switch.
         let value: Option<String> =
             sqlx::query_scalar("SELECT value FROM settings WHERE key='remote_access'")
                 .fetch_optional(db)
