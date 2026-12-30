@@ -359,7 +359,7 @@ For TV, use `<tvshow>` in `tvshow.nfo`, `<season>` in `season.nfo`, and `<episod
 
 For music, place `album.nfo` beside the tracks of an album and `artist.nfo` in the artist's directory. Jelly takes the overview, dates, ratings, provider IDs and an artist's genres from them. Names and album genres come from the tags.
 
-Refresh the library after an edit. Each scan reads NFO files of up to 1 MiB that changed, even if an editor kept their size and modification time. A new title changes search results while retaining the item ID, favorites, and playback position. Removing the NFO restores the filename or folder title. Jelly ignores malformed XML, DTDs, oversized files, and symlinks. By default, IMDb, TMDb, and TVDB IDs stay local.
+Refresh the library after an edit. Each scan reads NFO files of up to 1 MiB that changed, even if an editor kept their size and modification time. A new title changes search results while retaining the item ID, favorites, and playback position. Removing the NFO restores the filename or folder title. Jelly ignores malformed XML, DTDs, oversized files, and symlinks. Automatic matching can use the TMDb ID of a series to look up its seasons and episodes.
 
 Use `/Genres`, `/Studios`, `/Persons`, and `/Years` to discover names and IDs. Try `/Items?genres=Drama&years=2024` or `/Items?personIds=<id>`. Request `fields=Overview&fields=People` to include plots and cast in lists.
 
@@ -386,7 +386,7 @@ Jelly lists the chapters stored in a video or audiobook. The first scan after up
 
 Enable `EnableLUFSScan` on a music library for daily **Audio Normalization**. Jelly reads ReplayGain track tags during scanning and uses FFmpeg to measure untagged tracks and multi-track albums. The first scan after upgrading rechecks audio tags. Changes in size or modification time invalidate measured gains.
 
-**Refresh People** runs weekly. It needs an enabled TMDb provider and `JFRS_TMDB_AUTO=1`. It respects metadata locks.
+**Refresh People** runs weekly when automatic TMDb matching is enabled. It respects metadata locks.
 
 When a scan loses a file, Jelly keeps its watched state and favorites separately. They return if the same item ID reappears. The manual **User data cleanup task** deletes detached entries older than 90 days. It leaves current items alone.
 
@@ -444,11 +444,15 @@ The cache-cleanup task removes orphaned fingerprint and analysis rows. The port 
 
 ## Identify movies and series with TMDb
 
-Remote lookup is off by default. To enable it, set `JFRS_TMDB_TOKEN` to a [TMDb API read access token](https://developer.themoviedb.org/docs/authentication-application) in the server environment. Keep credentials out of shell history, URLs and logs. The default language is `en-US`. Set `JFRS_TMDB_LANGUAGE=es-ES` for Spanish.
+Jelly automatically looks up movies, series, seasons and episodes when the build includes a TMDb token or you supply one. After startup and library refresh, Jelly sends eligible titles, years, provider IDs and episode numbers to TMDb. Set `JFRS_TMDB_AUTO=0` before starting Jelly to stop automatic matching and weekly people lookups.
+
+To override the built-in token or use a build without one, set `JFRS_TMDB_TOKEN` to a [TMDb API read access token](https://developer.themoviedb.org/docs/authentication-application). With automatic matching off, manual searches require your own token. Keep credentials out of shell history, URLs and logs. The default language is `en-US`. Set `JFRS_TMDB_LANGUAGE=es-ES` for Spanish.
+
+Distributors can supply an application read token through the `JELLY_PUBLIC_TMDB_TOKEN` environment variable when running Cargo or the `tmdb` build secret when using Docker. When changing or removing the Docker secret, change the non-secret revision (for example, `--build-arg TMDB_BUILD_REVISION=2`) because BuildKit excludes secrets from cache keys. On pushes to `main`, the image workflow reads the `JELLY_PUBLIC_TMDB_TOKEN` repository secret. **Anyone can read this token from the published binary.** Use only a token approved for public distribution. Jelly ignores the built-in token when automatic matching is off, the server supplies a token or a test gateway is configured.
 
 With lookup enabled, signed-in users can send movie, series and collection queries to TMDb. An administrator can also search for people and apply a movie or series result. For seasons and episodes, Jelly resolves the parent series TMDb ID and the local season and episode numbers. Automatic enrichment skips local NFO data and manual edits. Applying a result replaces the catalog metadata. Jelly downloads the available poster and backdrop and stores them in SQLite. Pass `replaceAllImages=false` to keep existing pictures. Use `POST /Items/{id}/Refresh?replaceAllImages=true` to discard edits and downloaded images for one item and return to local artwork.
 
-For automatic matching, also set `JFRS_TMDB_AUTO=1`. After startup and library refresh, a background worker sends eligible titles and years to TMDb. Use names such as `Movie Title (2024).mp4` or `Show Title (2024)/Season 01/`. The worker skips entries with metadata and requires a single matching normalized title and year in the returned results. Without a year in the name, it takes the best result with the same title. Review ambiguous matches manually. A provider failure can pause matching until the next refresh. Playback and local browsing remain available.
+For automatic matching, use names such as `Movie Title (2024).mp4` or `Show Title (2024)/Season 01/`. The worker skips entries with metadata and requires a single matching normalized title and year in the returned results. Without a year in the name, it takes the best result with the same title. Review ambiguous matches manually. A provider failure can pause matching until the next refresh. Playback and local browsing remain available.
 
 Jelly limits each downloaded image to 8 MiB. For thumbnails, try `/Items/{id}/Images/Primary?maxWidth=320&format=Webp`. Jelly processes one conversion at a time and caches up to 128 results totaling at most 16 MiB in memory. It accepts up to 16 MiB of input for conversion, 8192 pixels per edge and 12 million pixels per image. The disk space for downloaded originals grows with your library.
 
@@ -501,7 +505,7 @@ Jelly applies these options from the library form in the dashboard, with Jellyfi
 | `EnablePhotos` | Clear it to leave photos out of a home video library. |
 | `ExtractChapterImagesDuringLibraryScan`, `ExtractTrickplayImagesDuringLibraryScan` | Draw these images as part of the scan if their extraction is enabled. Both decode every new video, so the scan takes much longer. |
 | `DisabledMediaSegmentProviders` | List `Intro Skipper` to skip its analysis and hide its segments. |
-| `AutomaticRefreshIntervalDays` | With `JFRS_TMDB_AUTO=1`, a scan asks TMDb again for matches older than this many days. Locked items and local NFO metadata stay unchanged. |
+| `AutomaticRefreshIntervalDays` | With automatic matching enabled, a scan asks TMDb again for matches older than this many days. Locked items and local NFO metadata stay unchanged. |
 
 ### Search providers and apply a result
 

@@ -4,6 +4,9 @@ name: Docker image
 
 on:
   workflow_call:
+    secrets:
+      JELLY_PUBLIC_TMDB_TOKEN:
+        required: false
   pull_request:
     paths: [Dockerfile, .dockerignore, .github/workflows/image.yml]
 
@@ -39,6 +42,8 @@ jobs:
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          build-args: TMDB_BUILD_REVISION=${{ github.run_id }}-${{ github.run_attempt }}
+          secrets: ${{ github.event_name == 'push' && secrets.JELLY_PUBLIC_TMDB_TOKEN && format('tmdb={0}', secrets.JELLY_PUBLIC_TMDB_TOKEN) || '' }}
           platforms: ${{ matrix.platform }}
           tags: jelly:test
           load: true
@@ -51,7 +56,7 @@ jobs:
             -loglevel error -f lavfi -i testsrc2=size=160x90:rate=12 -t 4 -c:v libx264 -pix_fmt yuv420p "/media/A film.mp4"
           password=$(openssl rand -hex 16)
           docker run -d --name jelly --platform "$PLATFORM" --memory 256m -p 127.0.0.1:8096:8096 -v "$PWD/media:/media:ro" \
-            -e JFRS_USER=viewer -e JFRS_PASSWORD="$password" jelly:test
+            -e JFRS_TMDB_AUTO=0 -e JFRS_USER=viewer -e JFRS_PASSWORD="$password" jelly:test
           url=http://127.0.0.1:8096
           curl -fsS --retry 30 --retry-all-errors --retry-delay 1 -o /dev/null "$url/health" || { docker logs jelly; exit 1; }
           curl -fsSL "$url/" | grep -q main.jellyfin.bundle.js
@@ -71,6 +76,8 @@ jobs:
         id: push
         with:
           context: .
+          build-args: TMDB_BUILD_REVISION=${{ github.run_id }}-${{ github.run_attempt }}
+          secrets: ${{ github.event_name == 'push' && secrets.JELLY_PUBLIC_TMDB_TOKEN && format('tmdb={0}', secrets.JELLY_PUBLIC_TMDB_TOKEN) || '' }}
           platforms: ${{ matrix.platform }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}

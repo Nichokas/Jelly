@@ -71,6 +71,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     command.args(["trial", "--instance", "systemd:jellyfin.service", "--yes-stop-original", "--interval", "0.25"]);
     command.arg("--state").arg(&state).arg("--jelly").arg(jelly).args(["--bind", address]);
     command.env("PATH", format!("{}:{}", root.display(), std::env::var("PATH").unwrap()));
+    command.env("JFRS_TMDB_AUTO", "0");
     command.env("JFRS_MEDIA", &media).env("JFRS_ADMIN", "1").env("JFRS_PASSWORD", &password).env("JFRS_USER", "viewer");
     let mut trial = Trial { process: Process::spawn(&mut command), state: &state, jelly };
     let status = wait_for(secs(90), "failover", || {

@@ -397,3 +397,5 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/image.yml
+    secrets:
+      JELLY_PUBLIC_TMDB_TOKEN: ${{ secrets.JELLY_PUBLIC_TMDB_TOKEN }}

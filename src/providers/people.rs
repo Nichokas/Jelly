@@ -87,13 +87,12 @@ pub(super) async fn apply(
 /// image or no overview. It skips the run while a scan is going, as Jellyfin does.
 ///
 /// TMDb is the only person provider Jelly ships, and the task uses it only where background
-/// TMDb lookups are enabled with `JFRS_TMDB_AUTO=1`. Otherwise it completes without a request.
+/// TMDb lookups are enabled. Otherwise it completes without a request.
 /// A lookup fills empty fields and adds missing provider ids, leaving everything already set,
 /// so it never undoes an edit. Locked people and locked fields keep their values. A failed
 /// lookup changes nothing, and the person is tried again on the next run.
 pub(crate) async fn refresh(app: &App) -> ApiResult<()> {
-    // `tmdb::Provider::configured` reads the same switch once at startup.
-    if app.tmdb.is_none() || std::env::var("JFRS_TMDB_AUTO").as_deref() != Ok("1") {
+    if !tmdb::automatic(app) {
         return Ok(());
     }
     if app.scan_lock.try_lock().is_err() {

@@ -2,7 +2,7 @@ use crate::{App, library, naming};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -62,11 +62,41 @@ impl Options {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Shows(BTreeMap<PathBuf, Option<String>>);
+
+impl Shows {
+    pub fn observe(&mut self, show: &Path, video: &Path) {
+        let title = || {
+            let folder = show.file_name()?.to_str()?;
+            let stem = video.file_stem()?.to_str()?;
+            naming::longer_series_name(folder, stem)
+        };
+        let previous = self.0.get_mut(show);
+        if let Some(name) = &previous
+            && (name.is_none() || name.as_deref() == title().as_deref())
+        {
+            return;
+        }
+        if crate::extras::is_candidate(video, false, false) {
+            return;
+        }
+        if let Some(name) = previous {
+            *name = None;
+        } else {
+            self.0
+                .insert(show.to_owned(), title().map(std::borrow::Cow::into_owned));
+        }
+    }
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Libraries {
     movies: Options,
     shows: Options,
     grouped: BTreeMap<PathBuf, PathBuf>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub series_names: BTreeMap<PathBuf, String>,
     folders: Vec<(String, String, PathBuf, Options)>,
 }
 
@@ -131,11 +161,10 @@ impl Libraries {
     }
 
     /// Joins the folders that hold one show. The show keeps the ID of a folder that is already in
-    /// the catalog, because favorites and matches belong to that ID. Only split shows affect the
-    /// catalog fingerprint, so ordinary additions stay incremental.
-    pub fn group(&mut self, shows: BTreeSet<PathBuf>, known: &HashSet<String>) {
+    /// the catalog, because favorites and matches belong to that ID.
+    pub(super) fn group(&mut self, shows: Shows, known: &HashSet<String>) {
         let mut folders: HashMap<_, Vec<&Path>> = HashMap::new();
-        for path in &shows {
+        for path in shows.0.keys() {
             let (id, options) = self.for_kind(path, true);
             if options.enable_automatic_series_grouping == Some(false) {
                 continue;
@@ -164,6 +193,11 @@ impl Libraries {
             }
         }
         self.grouped = grouped;
+        self.series_names = shows
+            .0
+            .into_iter()
+            .filter_map(|(path, name)| Some((path, name?)))
+            .collect();
     }
 
     pub fn canonical<'a>(&'a self, path: &'a Path) -> &'a Path {
@@ -227,6 +261,42 @@ impl VideoTags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn longer_series_names_require_agreement() {
+        let folder = Path::new("TV/JoJo's");
+        let title = |names: &[&str]| {
+            let mut shows = Shows::default();
+            for name in names {
+                shows.observe(folder, Path::new(name));
+            }
+            let mut libraries = Libraries::default();
+            libraries.group(shows, &HashSet::new());
+            libraries.series_names.remove(folder)
+        };
+        let first =
+            "JoJo's Bizarre Adventure S03E01 MULTi 1080p WEB AV1 AAC -Tsundere-Raws (NF).mkv";
+        let second = "JoJo's Bizarre Adventure S03E02.mkv";
+        let other = "JoJo's Other Show S03E03.mkv";
+        assert_eq!(
+            title(&[first, "trailer.mkv", second]).as_deref(),
+            Some("JoJo's Bizarre Adventure")
+        );
+        assert_eq!(
+            title(&["trailer.mkv", first]),
+            title(&[first, "trailer.mkv"])
+        );
+        assert_eq!(
+            title(&["JoJo's.Bizarre.Adventure.S03E01.mkv", second]),
+            title(&[first])
+        );
+        assert_eq!(title(&[first, other, second]), None);
+        assert_eq!(title(&[other, first]), None);
+        assert_eq!(title(&["S03E01.mkv", second]), None);
+        assert_eq!(title(&[second, "S03E01.mkv"]), None);
+        assert_eq!(title(&["JoJo'sExtra Stuff S03E01.mkv"]), None);
+        assert_eq!(title(&["JoJo's S03E01 - Episode Title.mkv"]), None);
+    }
 
     #[test]
     fn a_zero_in_the_tags_leaves_the_numbers_to_the_file_name() {

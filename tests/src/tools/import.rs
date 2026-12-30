@@ -449,6 +449,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("JFRS_") || name.starts_with("JELLY_")) {
             command.env_remove(name);
         }
+        command.env("JFRS_TMDB_AUTO", "0");
         command.current_dir(&home).env("JFRS_MEDIA", &media).env("JFRS_DB", database).env("JFRS_BIND", ours);
         command
     };

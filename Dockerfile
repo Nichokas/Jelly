@@ -17,7 +17,10 @@ COPY plugins/intro-skipper/ plugins/intro-skipper/
 COPY docs/routes.tsv docs/enums.tsv docs/
 COPY src/ src/
 ARG TARGETARCH TARGETVARIANT
-RUN if [ "$TARGETARCH/$TARGETVARIANT" = amd64/v2 ]; then \
+# BuildKit excludes secret values from its cache key. Change this public revision on rotation.
+ARG TMDB_BUILD_REVISION
+RUN --mount=type=secret,id=tmdb,env=JELLY_PUBLIC_TMDB_TOKEN \
+    if [ "$TARGETARCH/$TARGETVARIANT" = amd64/v2 ]; then \
         export RUSTFLAGS=-Ctarget-cpu=x86-64-v2 CFLAGS=-march=x86-64-v2 CXXFLAGS=-march=x86-64-v2; \
     fi; \
     cargo build --locked --release --package jelly
