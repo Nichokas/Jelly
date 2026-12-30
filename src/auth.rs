@@ -161,16 +161,21 @@ struct Grant {
     image_key: String,
 }
 
-/// Password and Quick Connect sign-ins count existing sessions before device
-/// replacement. The caller holds an immediate transaction through issuance.
-async fn check_session_limit(tx: &mut SqliteConnection, user_id: &str) -> ApiResult<()> {
+/// Replacing a live session adds no device, even when an import or a lower limit
+/// has left the account over its cap. The caller holds an immediate transaction through issuance.
+async fn check_session_limit(
+    tx: &mut SqliteConnection,
+    user_id: &str,
+    device_id: Option<&str>,
+) -> ApiResult<()> {
     let full: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM users u WHERE u.id = ? AND u.max_active_sessions > 0
-           AND u.max_active_sessions <= (SELECT count(*) FROM sessions s
-             WHERE s.user_id = u.id AND s.expires_at > unixepoch()
+           AND (SELECT count(*) >= u.max_active_sessions AND count(*) FILTER (WHERE s.device_id = ?) = 0
+             FROM sessions s WHERE s.user_id = u.id AND s.expires_at > unixepoch()
              AND NOT EXISTS (SELECT 1 FROM app_keys k WHERE k.session_id = s.id)))",
     )
     .bind(user_id)
+    .bind(device_id)
     .fetch_one(tx)
     .await?;
     if full {
@@ -193,13 +198,16 @@ async fn grant(
         .device_id
         .clone()
         .unwrap_or_else(|| session_id.clone());
-    let replaced: Option<String> =
-        sqlx::query_scalar("SELECT id FROM sessions WHERE user_id=? AND device_id=?")
-            .bind(user_id)
-            .bind(&device_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if let Some(id) = replaced {
+    // Imports can leave several sessions for the same device.
+    while let Some(id) = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM sessions WHERE user_id=? AND device_id=?
+         AND NOT EXISTS (SELECT 1 FROM app_keys WHERE session_id=sessions.id) LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(&device_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
         end_session(tx, &id).await?;
     }
     let token: String = rand::thread_rng()
@@ -884,7 +892,7 @@ async fn sign_in(
     }
     let client = ClientInfo::from_headers(&headers);
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
-    check_session_limit(&mut tx, &id).await?;
+    check_session_limit(&mut tx, &id, client.device_id.as_deref()).await?;
     let grant = grant(&mut tx, &id, &client, Some(&hash)).await?;
     sqlx::query(
         "UPDATE users SET failed_logins = 0, password_hash = coalesce(?1, password_hash)
