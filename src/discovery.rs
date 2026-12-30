@@ -24,6 +24,7 @@ pub async fn start(app: &crate::App, address: SocketAddr) {
     tokio::spawn(async move {
         let mut buffer = [0; 64];
         while let Ok((size, peer)) = socket.recv_from(&mut buffer).await {
+            // Replies are unicast. A pre-DHCP source of 0.0.0.0 has no return address.
             if !buffer[..size].eq_ignore_ascii_case(b"who is JellyfinServer?")
                 || !crate::in_network(peer.ip().to_canonical())
             {

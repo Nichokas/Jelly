@@ -36,9 +36,11 @@ impl Runtime {
     }
 
     fn update(&self, settings: &Value) {
-        if let Some(name) = settings["ServerName"].as_str() {
-            name.clone_into(&mut self.server_name.write().unwrap());
-        }
+        settings["ServerName"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Jelly")
+            .clone_into(&mut self.server_name.write().unwrap());
         self.legacy_authorization
             .store(settings["EnableLegacyAuthorization"] != false, Relaxed);
         let duration = settings["DummyChapterDuration"].as_u64().unwrap_or(0);
