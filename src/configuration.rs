@@ -744,6 +744,10 @@ async fn save_network(app: &App, changes: Value) -> ApiResult<StatusCode> {
     let mut current = json!(*app.runtime.network.read().unwrap());
     let same_path = changes.get("CertificatePath") == Some(&current["CertificatePath"]);
     for (name, value) in changes.as_object().unwrap() {
+        // Serde cannot deny unknown fields on a flattened listener.
+        if current.get(name).is_none() {
+            return Err(ApiError(StatusCode::BAD_REQUEST));
+        }
         // Older dashboards send null for empty certificate fields.
         if name == "CertificatePath" && value.is_null() {
             current[name] = json!("");

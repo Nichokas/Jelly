@@ -74,6 +74,7 @@ fn network(server: &Server, admin: &Client) {
         json!({"EnableHttps": true}),
         json!({"BaseUrl": "/../other"}),
         json!({"InternalHttpPort": 0}),
+        json!({"UnknownPort": 1234}),
         json!({"IgnoreVirtualInterfaces": true}),
         json!({"VirtualInterfaceNames": []}),
     ] {

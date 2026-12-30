@@ -28,7 +28,7 @@ fn matches(addresses: &[Address], ip: IpAddr) -> bool {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+#[serde(rename_all = "PascalCase")]
 pub(crate) struct Network {
     #[serde(default)]
     pub base_url: String,

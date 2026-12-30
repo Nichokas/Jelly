@@ -17,7 +17,7 @@ use tokio_rustls::{
 };
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
-#[serde(default, rename_all = "PascalCase", deny_unknown_fields)]
+#[serde(default, rename_all = "PascalCase")]
 pub struct Listener {
     pub internal_http_port: NonZeroU16,
     pub public_http_port: NonZeroU16,
