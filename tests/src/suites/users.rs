@@ -205,8 +205,19 @@ pub fn run(directory: &Path) {
     set_policy(json!({"MaxActiveSessions": 2}), 204);
     assert_eq!(me(&alice)["Policy"]["MaxActiveSessions"], 2);
     sign_in(&server, "tablet", "alice", &alice_password, 403);
+    let duplicate = secret();
+    for (token, expiry) in [(&duplicate, 253402300799_i64), (&secret(), 0)] {
+        database(&db_path)
+            .execute(
+                "INSERT INTO sessions(id, token_hash, user_id, device_id, expires_at)
+                 VALUES (?, ?, ?, 'phone', ?)",
+                (random_id(), Sha256::digest(token).to_vec(), alice_id, expiry),
+            )
+            .unwrap();
+    }
     let renewed = login(&server, "alice", &alice_password, "phone");
     signed_out(&alice);
+    signed_out(&server.client(&duplicate));
     let alice = renewed;
     assert_eq!(me(&alice)["Id"], alice_id);
     set_policy(json!({"MaxActiveSessions": 1_i64 << 31}), 400);

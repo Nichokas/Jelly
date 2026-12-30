@@ -196,13 +196,16 @@ async fn grant(
         .device_id
         .clone()
         .unwrap_or_else(|| session_id.clone());
-    let replaced: Option<String> =
-        sqlx::query_scalar("SELECT id FROM sessions WHERE user_id=? AND device_id=?")
-            .bind(user_id)
-            .bind(&device_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if let Some(id) = replaced {
+    // Imports can leave several sessions for the same device.
+    while let Some(id) = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM sessions WHERE user_id=? AND device_id=?
+         AND NOT EXISTS (SELECT 1 FROM app_keys WHERE session_id=sessions.id) LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(&device_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
         end_session(tx, &id).await?;
     }
     let token: String = rand::thread_rng()
