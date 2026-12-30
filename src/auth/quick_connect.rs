@@ -363,7 +363,7 @@ async fn redeem(
         client,
         version,
     };
-    super::check_session_limit(&mut tx, &user_id).await?;
+    super::check_session_limit(&mut tx, &user_id, info.device_id.as_deref()).await?;
     let grant = grant(&mut tx, &user_id, &info, None).await?;
     let response = authentication(&app, grant, peer, &mut tx).await?;
     tx.commit().await?;
