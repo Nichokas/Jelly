@@ -1,6 +1,6 @@
 //! A child process that cannot outlive the test that started it.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -19,9 +19,18 @@ impl Process {
     /// Let the kernel choose the port when Jelly binds, so parallel checks cannot claim it first.
     pub fn spawn_jelly(command: &mut Command) -> (Process, String) {
         let mut process = Self::spawn(command.env("JFRS_BIND", "127.0.0.1:0").stdout(Stdio::piped()));
-        let mut address = String::new();
-        BufReader::new(process.child.stdout.as_mut().unwrap()).read_line(&mut address).unwrap();
-        assert!(address.starts_with("127.0.0.1:"), "Jelly did not start: {address:?}");
+        let mut stdout = process.child.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut address = String::new();
+            let result = BufReader::new(&mut stdout).take(64).read_line(&mut address);
+            let _ = send.send((stdout, address, result));
+        });
+        let (stdout, address, result) =
+            receive.recv_timeout(Duration::from_secs(60)).expect("waiting for Jelly to print its address");
+        result.expect("read Jelly's address");
+        process.child.stdout = Some(stdout);
+        assert!(address.starts_with("127.0.0.1:") && address.ends_with('\n'), "Jelly did not start: {address:?}");
         (process, address.trim().into())
     }
 
