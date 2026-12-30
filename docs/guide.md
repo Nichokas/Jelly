@@ -38,6 +38,8 @@ export JFRS_PASSWORD
 
 The server prints its listening address after scanning. The first start answers no requests until the scan ends. Later starts serve the known library at once and scan in the background. `JFRS_BIND` defaults to `127.0.0.1:8096`. Use a different loopback port to run beside another server. Without `JFRS_WEB`, Jelly runs the API only. Try `curl http://127.0.0.1:8096/System/Info/Public`.
 
+Set `JFRS_AUTO_DISCOVERY=1` to let Jellyfin apps find this server on the LAN. Jelly then listens on UDP port 7359 and answers local discovery probes. Bind HTTP to `0.0.0.0` to receive IPv4 broadcasts on all interfaces. Leave the variable unset to keep discovery off.
+
 Existing installations can keep their `JFRS_*` settings. Without `JFRS_DB`, Jelly reuses `jellyfin-rs.db` in the working directory if present. Otherwise it creates `jelly.db`. Back up the database before upgrading.
 
 Each start provisions the `JFRS_USER` account. Changing its password revokes its sessions. Changing the username adds another account and leaves existing accounts active. A disabled account is enabled again when it becomes `JFRS_USER`. Only administrators and the `JFRS_USER` operator can trigger a refresh, and each account reads the media its [library limits](#limit-library-access) allow. To add more accounts, see [Manage accounts](#manage-accounts). Each user has separate favorites and playback history. Sessions expire after 30 days. As in Jellyfin 12.4, every route also accepts the token as an `ApiKey` or `api_key` URL parameter, because native players cannot send headers. Prefer the `Authorization` header elsewhere, because proxies can log URLs.

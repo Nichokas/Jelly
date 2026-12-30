@@ -20,6 +20,8 @@ pub struct Runtime {
     remote_limit: AtomicU64,
     slow_ms: AtomicU64,
     saves: tokio::sync::Mutex<()>,
+    pub discovery: AtomicBool,
+    pub server_name: std::sync::RwLock<String>,
 }
 
 impl Runtime {
@@ -34,6 +36,11 @@ impl Runtime {
     }
 
     fn update(&self, settings: &Value) {
+        settings["ServerName"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Jelly")
+            .clone_into(&mut self.server_name.write().unwrap());
         self.legacy_authorization
             .store(settings["EnableLegacyAuthorization"] != false, Relaxed);
         let duration = settings["DummyChapterDuration"].as_u64().unwrap_or(0);
@@ -666,7 +673,7 @@ async fn remote_enabled(app: &App) -> ApiResult<bool> {
 
 // Jellyfin Web posts the entire network form. Only the access policy is
 // mutable at runtime. Reflect the listener and reject changes to fixed fields.
-fn listener_options(address: SocketAddr) -> Value {
+fn listener_options(app: &App, address: SocketAddr) -> Value {
     // Keep the standard virtual-interface prefix in the form. An explicit
     // listener does not enumerate or filter adapters, so the toggle stays off.
     let bind_addresses: Vec<_> = (!address.ip().is_unspecified())
@@ -680,7 +687,7 @@ fn listener_options(address: SocketAddr) -> Value {
         "InternalHttpsPort":8920, "PublicHttpsPort":8920,
         "EnableUPnP":false,"EnablePublishedServerUriByRequest":false,
         "IgnoreVirtualInterfaces":false,"VirtualInterfaceNames":["veth"],
-        "AutoDiscovery":false, "EnableIPv4":address.is_ipv4(), "EnableIPv6":address.is_ipv6(),
+        "AutoDiscovery":app.runtime.discovery.load(Relaxed), "EnableIPv4":address.is_ipv4(), "EnableIPv6":address.is_ipv6(),
         "LocalNetworkSubnets":[], "LocalNetworkAddresses":bind_addresses, "KnownProxies":[],
         "RemoteIPFilter":[], "IsRemoteIPFilterBlacklist":false, "PublishedServerUriBySubnet":[]
     })
@@ -691,7 +698,7 @@ async fn network(
     State(app): State<App>,
     Extension(address): Extension<SocketAddr>,
 ) -> ApiResult<Json<Value>> {
-    let mut options = listener_options(address);
+    let mut options = listener_options(&app, address);
     options["EnableRemoteAccess"] = json!(remote_enabled(&app).await?);
     Ok(Json(options))
 }
@@ -711,7 +718,7 @@ async fn set_network(
     Json(mut body): Json<Value>,
 ) -> ApiResult<StatusCode> {
     let invalid = ApiError(StatusCode::BAD_REQUEST);
-    let options = listener_options(address);
+    let options = listener_options(&app, address);
     let fields = body.as_object_mut().ok_or(invalid)?;
     fields.retain(|key, value| options.get(key) != Some(value));
     let network = serde_json::from_value(body).map_err(|_| invalid)?;
