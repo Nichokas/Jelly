@@ -72,18 +72,20 @@ impl Shows {
             let stem = video.file_stem()?.to_str()?;
             naming::longer_series_name(folder, stem)
         };
-        match self.0.get_mut(show) {
-            Some(previous) => {
-                if previous.is_some()
-                    && previous.as_deref() != title()
-                    && !crate::extras::is_candidate(video, false, false)
-                {
-                    *previous = None;
-                }
-            }
-            None => {
-                self.0.insert(show.to_owned(), title().map(str::to_owned));
-            }
+        let previous = self.0.get_mut(show);
+        if let Some(name) = &previous
+            && (name.is_none() || name.as_deref() == title().as_deref())
+        {
+            return;
+        }
+        if crate::extras::is_candidate(video, false, false) {
+            return;
+        }
+        if let Some(name) = previous {
+            *name = None;
+        } else {
+            self.0
+                .insert(show.to_owned(), title().map(std::borrow::Cow::into_owned));
         }
     }
 }
@@ -279,6 +281,14 @@ mod tests {
         assert_eq!(
             title(&[first, "trailer.mkv", second]).as_deref(),
             Some("JoJo's Bizarre Adventure")
+        );
+        assert_eq!(
+            title(&["trailer.mkv", first]),
+            title(&[first, "trailer.mkv"])
+        );
+        assert_eq!(
+            title(&["JoJo's.Bizarre.Adventure.S03E01.mkv", second]),
+            title(&[first])
         );
         assert_eq!(title(&[first, other, second]), None);
         assert_eq!(title(&[other, first]), None);

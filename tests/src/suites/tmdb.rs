@@ -342,7 +342,7 @@ pub fn run(directory: &Path) {
     assert_eq!(client.get(&route)["Name"], "El jardín");
     server.stop();
     let short = mkdir(directory.join("short"));
-    link(&movie, short.join("media/TV/The/S1/The Show S01E01 MULTi 1080p.mp4"));
+    link(&movie, short.join("media/TV/The/S1/The.Show.S01E01.MULTi.1080p.mp4"));
     let launch = Launch::new(&short, &password).admin();
     let server = launch.clone().start();
     let viewer = server.login("viewer", &password);

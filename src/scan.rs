@@ -52,7 +52,7 @@ struct Snapshot {
     subtitles: BTreeSet<String>,
     lyrics: BTreeSet<String>,
     folders: crate::library::Folders,
-    missing: HashMap<String, (i64, i64, bool)>,
+    missing: HashMap<String, (i64, i64, bool, bool)>,
     changes: crate::sessions::library::Changes,
     changed: Vec<MediaFile>,
     stats: Stats,
@@ -108,7 +108,7 @@ fn nfo_revision(app: &App, path: &str) -> Option<String> {
 
 /// The folder of the show that a video belongs to.
 fn show_of<'a>(libraries: &Libraries, video: &'a std::path::Path) -> Option<&'a std::path::Path> {
-    let episode = libraries.video(video).0 && !crate::extras::is_candidate(video, false, false);
+    let episode = libraries.video(video).0;
     let dir = video.parent().filter(|_| episode)?;
     Some(crate::library::place(dir).show)
 }
@@ -165,10 +165,13 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
                 // Keep what an earlier scan found there. The files may only be out of reach.
                 if let Some(blocked) = error.path().and_then(|p| p.strip_prefix(root).ok()) {
                     eprintln!("Skipping an unreadable directory: {}", blocked.display());
-                    snapshot.missing.retain(|path, _| {
+                    snapshot.missing.retain(|path, (_, _, _, video)| {
                         let path = std::path::Path::new(path);
                         let kept = path.starts_with(blocked);
-                        if kept && let Some(show) = show_of(&snapshot.libraries, path) {
+                        if kept
+                            && *video
+                            && let Some(show) = show_of(&snapshot.libraries, path)
+                        {
                             shows.observe(show, path);
                         }
                         !kept
@@ -297,7 +300,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         };
         let old = snapshot.missing.remove(path);
         match old {
-            Some(old) if old == (size, mtime_ns, true) => {
+            Some((bytes, modified, true, _)) if (bytes, modified) == (size, mtime_ns) => {
                 snapshot.stats.unchanged += 1;
                 continue;
             }
@@ -1290,7 +1293,9 @@ async fn catalog(
                         || saved.enable_embedded_extras_titles
                         || saved.enable_embedded_episode_infos));
         }
-        snapshot.missing.insert(path, (size, mtime, complete));
+        snapshot
+            .missing
+            .insert(path, (size, mtime, complete, mode.is_some()));
     }
     drop(rows);
     let mut rows = sqlx::query_as::<_, (String, String, String)>(
