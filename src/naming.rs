@@ -167,14 +167,18 @@ pub fn clean(name: &str) -> Option<String> {
     found
 }
 
+fn series_words(name: &str) -> std::borrow::Cow<'_, str> {
+    static SEPARATORS: LazyLock<Regex> =
+        LazyLock::new(|| compile(r"(?<=[^\s\._]{2})[\._]+|[\._]+(?=[^\s\._]{2})"));
+    SEPARATORS.replace_all(name, " ")
+}
+
 /// The name and year of a show from its directory, as in `Test Show (2019)` or `Test.Show.S01`.
 pub fn series(directory: &str) -> Title {
     static YEAR: LazyLock<Regex> =
         LazyLock::new(|| compile(r"(?<title>.+?)\s*\((?<year>[0-9]{4})\)"));
     static SEASON: LazyLock<Regex> =
         LazyLock::new(|| compile(r"^(?<title>.+)[\. _\-]+s(?:eason)?[\. _\-]*(?<season>[0-9]+)"));
-    static SEPARATORS: LazyLock<Regex> =
-        LazyLock::new(|| compile(r"(?<=[^\s\._]{2})[\._]+|[\._]+(?=[^\s\._]{2})"));
     if let Ok(Some(parts)) = YEAR.captures(directory) {
         return Title {
             name: parts["title"].trim().to_owned(),
@@ -187,10 +191,28 @@ pub fn series(directory: &str) -> Title {
         }
         _ => directory.to_owned(),
     };
-    let name = SEPARATORS.replace_all(&name, " ").trim().to_owned();
+    let name = series_words(&name).trim().to_owned();
     Title {
         year: title(&name).year,
         name,
+    }
+}
+
+pub fn longer_series_name<'a>(folder: &str, stem: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+    static EPISODE: LazyLock<Regex> =
+        LazyLock::new(|| compile(r"[ ._]+s[0-9]{1,4}e[0-9]{1,4}(?:\b|_)"));
+    let suffix = stem.strip_prefix(folder)?;
+    let marker = EPISODE.find(suffix).ok()??;
+    let extra = &suffix[..marker.start()];
+    let words = extra.trim_start_matches([' ', '.', '_', '-']);
+    if words == extra || !words.starts_with(char::is_alphabetic) {
+        return None;
+    }
+    let title = &stem[..folder.len() + marker.start()];
+    if title.contains(['.', '_']) {
+        Some(series_words(title))
+    } else {
+        Some(std::borrow::Cow::Borrowed(title))
     }
 }
 
@@ -590,6 +612,17 @@ mod tests {
             let found = series(folder);
             assert_eq!((found.name.as_str(), found.year), (name, year), "{folder}");
         }
+    }
+
+    #[test]
+    fn hyphenated_series_titles_keep_their_punctuation() {
+        assert_eq!(
+            longer_series_name("Avatar", "Avatar - The Last Airbender S01E01").as_deref(),
+            Some("Avatar - The Last Airbender")
+        );
+        assert_eq!(longer_series_name("Avatar", "Avatar - S01E01"), None);
+        assert_eq!(longer_series_name("Avatar", "Avatar - 1080p S01E01"), None);
+        assert_eq!(longer_series_name("Avatar", "Avatars S01E01"), None);
     }
 
     #[test]

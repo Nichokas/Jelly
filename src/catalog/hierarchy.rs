@@ -139,9 +139,13 @@ pub(super) async fn prepare(app: &App, user: &User, q: &mut Browse) -> ApiResult
     q.hierarchy.music =
         q.include_item_types.is_empty() && nodes.iter().any(|n| n["parent"] == MUSIC);
     if user.sees_folder(collections::FOLDER) && q.allows_type("BoxSet") {
-        let rows: Vec<(String, String)> = sqlx::query_as("SELECT id,name FROM collections")
-            .fetch_all(&app.db)
-            .await?;
+        let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT c.id,c.name FROM collections c WHERE 1{}",
+            collections::visible(user, "?1")
+        )))
+        .bind(user.visibility())
+        .fetch_all(&app.db)
+        .await?;
         for (id, name) in rows {
             nodes.push(json!({"id":id,"name":name,"kind":"BoxSet","parent":collections::FOLDER}));
         }
@@ -184,12 +188,11 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
     let mut folder = json!({"Id":id,"Name":node["name"],"ParentId":node["parent"],"Type":"Folder"});
     if node["parent"] == collections::FOLDER {
         // Jelly keeps collections in SQLite, so this folder has no path.
-        let sets: i64 = sqlx::query_scalar("SELECT count(*) FROM collections")
-            .fetch_one(&app.db)
-            .await?;
-        folder["ChildCount"] = json!(sets);
+        folder["ChildCount"] = json!(collections::count(app, user, None).await?);
     } else {
-        folder["Path"] = json!(app.root.join(node["name"].as_str().unwrap_or_default()));
+        if user.is_admin(app) {
+            folder["Path"] = json!(app.root.join(node["name"].as_str().unwrap_or_default()));
+        }
         let library = node["parent"].as_str().unwrap_or_default();
         folder["ChildCount"] = json!(super::library_children(app, user, library).await?);
     }

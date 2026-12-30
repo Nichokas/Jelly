@@ -148,7 +148,7 @@ pub fn run(directory: &Path) {
     let online = gateways
         .iter()
         .fold(offline.clone(), |launch, name| launch.set(&format!("JFRS_{name}_GATEWAY"), gateway.address()));
-    let server = online.start();
+    let server = online.set("JFRS_TMDB_AUTO", "0").start();
     let client = server.login("editor", &password);
     let get = |path: &str| client.get(path);
     let is_png = |path: &str| assert!(client.fetch(path).body == png, "{path}");

@@ -18,7 +18,7 @@ fn film(path: &Path, metadata: &Path) {
         text += &format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={}\ntitle={title}\n", start + 10_000);
     }
     write(metadata, text);
-    let blocks = ["red", "lime", "blue"].map(|color| format!("color={color}:s=160x90:r=4:d=10[{color}];"));
+    let blocks = ["red", "lime", "blue"].map(|color| format!("color={color}:s=960x540:r=4:d=10[{color}];"));
     let source = format!("{}[red][lime][blue]concat=n=3", blocks.concat());
     let mut command = ffmpeg();
     command.args(["-f", "lavfi", "-i", &source, "-i"]).arg(metadata);
@@ -95,7 +95,7 @@ pub fn run(directory: &Path) {
         assert_eq!(reply.header("Content-Type"), Some("image/jpeg"));
         assert!(reply.body.starts_with(b"\xff\xd8"));
         let (width, height, centre) = pixel(&reply.body);
-        assert!((width, height) == (160, 90) && near(centre, color), "{index}: {width}x{height} {centre:?}");
+        assert!((width, height) == (640, 360) && near(centre, color), "{index}: {width}x{height} {centre:?}");
         let etag = reply.header("ETag").expect("an ETag");
         client.request("GET", format!("{image}/{index}")).header("If-None-Match", etag).expect(304);
     }

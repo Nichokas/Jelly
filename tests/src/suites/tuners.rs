@@ -182,8 +182,36 @@ pub fn run(directory: &Path) {
     close(&client, &first, 204);
     call("GET", first["Path"].str(), 404);
 
+    let viewer = client.post("/Users/New", json!({"Name": "second", "Password": password}), 200).json();
+    let viewer_id = viewer["Id"].str();
+    super::users::policy(&client, viewer_id, json!({"EnableLiveTvAccess": true}), 204);
+    let other = server.login("second", &password);
+    let shared = open(&client, news_one);
+    let path = shared["Path"].str();
+    assert_eq!(open(&other, news_one)["LiveStreamId"], shared["LiveStreamId"]);
+    close(&other, &shared, 204);
+    close(&other, &shared, 404);
+    other.call("GET", path, 404);
+    assert_eq!(client.fetch(path).body, raw_movie);
+    open(&other, news_one);
+    super::users::policy(&client, viewer_id, json!({"EnableLiveTvAccess": false}), 204);
+    other.call("GET", path, 403);
+    close(&client, &shared, 204);
+    super::users::policy(&client, viewer_id, json!({"EnableLiveTvAccess": true}), 204);
+    open(&other, kids_two);
+    other.call("POST", "/Sessions/Logout", 204);
+    close(&client, &open(&client, news_one), 204);
+    open(&server.login("second", &password), kids_two);
+    super::users::policy(&client, viewer_id, json!({"IsDisabled": true}), 204);
+    close(&client, &open(&client, news_one), 204);
+    super::users::policy(&client, viewer_id, json!({"IsDisabled": false}), 204);
+    open(&server.login("second", &password), kids_two);
+    let reset = format!("/Users/Password?userId={viewer_id}");
+    client.post(reset, json!({"NewPw": secret()}), 204);
+    close(&client, &open(&client, news_one), 204);
+
     // A looping stream repeats the file until a reset cuts the response.
-    register(base.with("EnableStreamLooping", true));
+    register(base.with("EnableStreamLooping", true).with("AllowStreamSharing", true));
     let looped = open(&client, news_one);
     assert!(looped["IsInfiniteStream"].truthy() && !looped.has("RunTimeTicks") && !looped.has("Size"));
     let path = looped["Path"].str();
@@ -194,6 +222,21 @@ pub fn run(directory: &Path) {
     let mut start = vec![0; raw_movie.len() + 100];
     body.read_exact(&mut start).unwrap();
     assert!(start.starts_with(&raw_movie) && start[raw_movie.len()..] == raw_movie[..100]);
+    // Logging out one viewer must leave the other viewer's response open.
+    let second = server.login("viewer", &password);
+    assert_eq!(open(&second, news_one)["LiveStreamId"], looped["LiveStreamId"]);
+    let mut peer = Connection::open(&server.address, secs(20)).unwrap();
+    peer.send("GET", path, &[("X-Emby-Token", second.token())], None).unwrap();
+    let (status, _, mut stream) = peer.receive("GET").unwrap();
+    assert_eq!(status, 200);
+    stream.read_exact(&mut start).unwrap();
+    second.call("POST", "/Sessions/Logout", 204);
+    // Drain bytes already buffered by TCP, with a bound if the stream keeps looping.
+    let limit = 16 * 1024 * 1024;
+    let drained = std::io::copy(&mut stream.take(limit), &mut std::io::sink()).unwrap();
+    assert!(drained < limit, "logged-out viewer kept receiving the loop");
+    body.read_exact(&mut start).unwrap();
+
     call("POST", &format!("/LiveTv/Tuners/{host_id}/Reset"), 204);
     let cut = std::io::copy(&mut body, &mut std::io::sink());
     assert!(cut.is_err(), "reset must abort the open response");

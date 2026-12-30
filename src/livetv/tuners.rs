@@ -1,4 +1,4 @@
-//! M3U and manually configured HDHomeRun tuners for XMLTV guide channels.
+//! M3U and HDHomeRun tuners for XMLTV guide channels.
 //!
 //! An M3U host is a playlist in `<media>/.jelly/LiveTv/`. Each entry names a media
 //! file by a path relative to the playlist or an absolute path under the media root. Only
@@ -7,7 +7,7 @@
 //! `https` entries, which Jelly then relays. An entry becomes a guide channel through `tvg-id`,
 //! which names an XMLTV channel ID, or else through its display name or `tvg-chno` number.
 //!
-//! HDHomeRun lineups are loaded only for manually registered private IPs with
+//! HDHomeRun lineups are loaded only for registered private IPs with
 //! URL tuners enabled. Each stream must point back to that same device.
 //!
 //! Opening a channel creates an in-memory live stream served from the media file or relay. With
@@ -39,7 +39,8 @@ use std::{
     collections::HashMap,
     io::SeekFrom,
     path::{Component, Path as FsPath},
-    sync::{LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
@@ -143,7 +144,11 @@ impl Default for Host {
 
 impl Host {
     fn dto(&self) -> Value {
-        json!(self)
+        let mut dto = json!(self);
+        if self.id.is_empty() {
+            dto["Id"] = Value::Null;
+        }
+        dto
     }
 
     fn admits(&self, open: usize) -> bool {
@@ -543,8 +548,7 @@ struct DiscoverQuery {
     new_devices_only: Option<String>,
 }
 
-/// Playlists in `.jelly/LiveTv` with at least one indexed entry, as unsaved hosts.
-/// Nothing is read from the network.
+/// Return unsaved hosts, even for devices that are already registered.
 async fn discover(
     _: Admin,
     State(app): State<App>,
@@ -575,11 +579,15 @@ async fn discover(
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     names.sort();
     names.truncate(MAX_PLAYLISTS);
-    let saved: Vec<String> = hosts(&app).await?.into_iter().map(|h| h.url).collect();
+    let saved = if new_only {
+        hosts(&app).await?
+    } else {
+        Vec::new()
+    };
     let mut found = Vec::new();
     for name in names {
         let url = format!("{FOLDER}/{name}");
-        if new_only && saved.contains(&url) {
+        if saved.iter().any(|h| h.url == url) {
             continue;
         }
         if !playlist(&app, &url).await.is_ok_and(|e| !e.is_empty()) {
@@ -592,9 +600,14 @@ async fn discover(
             url,
             ..Host::default()
         };
-        let mut dto = host.dto();
-        dto["Id"] = Value::Null;
-        found.push(dto);
+        found.push(host.dto());
+    }
+    if urls_allowed() {
+        // A missing broadcast route must not prevent local playlist discovery.
+        match hdhomerun::discover((std::net::Ipv4Addr::BROADCAST, 65001).into(), &saved).await {
+            Ok(devices) => found.extend(devices.iter().map(Host::dto)),
+            Err(error) => eprintln!("HDHomeRun discovery failed: {error}"),
+        }
     }
     Ok(Json(Value::Array(found)))
 }
@@ -607,14 +620,83 @@ async fn reset(_: Admin, State(app): State<App>, Path(id): Path<String>) -> ApiR
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// An open live stream. Viewers sharing it each hold one of `consumers`.
+struct Viewer {
+    opens: usize,
+    last_used: Instant,
+    cancel: Arc<CancellationToken>,
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 struct Live {
     host: String,
     channel: String,
     source: Source,
     looping: bool,
-    consumers: usize,
+    viewers: HashMap<String, Viewer>,
+    recordings: usize,
     cancel: CancellationToken,
+}
+
+impl Live {
+    fn acquire(&mut self, session: Option<&str>) {
+        let Some(session) = session else {
+            self.recordings += 1;
+            return;
+        };
+        let viewer = self
+            .viewers
+            .entry(session.to_owned())
+            .or_insert_with(|| Viewer {
+                opens: 0,
+                last_used: Instant::now(),
+                cancel: Arc::new(self.cancel.child_token()),
+            });
+        viewer.opens += 1;
+        viewer.last_used = Instant::now();
+    }
+
+    fn in_use(&self) -> bool {
+        self.recordings > 0 || !self.viewers.is_empty()
+    }
+}
+
+// An open response holds a reference even while it waits for the next chunk.
+pub(super) fn expire_idle(now: Instant) {
+    streams().retain(|_, live| {
+        live.viewers.retain(|_, viewer| {
+            if Arc::strong_count(&viewer.cancel) > 1 {
+                viewer.last_used = now;
+            }
+            now.duration_since(viewer.last_used) < Duration::from_secs(300)
+        });
+        live.in_use()
+    });
+}
+
+pub(crate) fn session_ended(session: &str) {
+    streams().retain(|_, live| {
+        live.viewers.remove(session);
+        live.in_use()
+    });
+}
+
+pub(crate) async fn reconcile_viewers(app: &App) {
+    let sessions: std::collections::HashSet<_> = streams()
+        .values()
+        .flat_map(|live| live.viewers.keys().cloned())
+        .collect();
+    for session in sessions {
+        if let Ok(user) = crate::auth::session_user(app, &session).await
+            && !user.is_some_and(|user| user.watches_live_tv(app))
+        {
+            session_ended(&session);
+        }
+    }
 }
 
 static STREAMS: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Mutex::default);
@@ -747,7 +829,6 @@ async fn open(
     Query(query): Query<OpenRequest>,
     body: Option<Json<OpenRequest>>,
 ) -> crate::Reply<Json<Value>> {
-    // Jellyfin opens a channel for any account. The stream needs none, so this is the last check.
     if !user.watches_live_tv(&app) {
         return Err(ApiError(StatusCode::FORBIDDEN).into());
     }
@@ -792,23 +873,33 @@ async fn open_channel(
     if candidates.is_empty() {
         return Err(MISSING);
     }
-    let (stream_id, host, source) = claim(candidates, &channel_id)?;
+    let (stream_id, host, source) = claim(candidates, &channel_id, Some(user.session_id()))?;
+    let mut pending = PendingViewer {
+        stream: &stream_id,
+        session: Some(user.session_id()),
+    };
+    // A session may have ended while the playlist was loading.
+    if !crate::auth::session_user(&app, user.session_id())
+        .await?
+        .is_some_and(|viewer| viewer.watches_live_tv(&app))
+    {
+        session_ended(user.session_id());
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     let looping = host.enable_stream_looping;
     let token = token(&host.id, &channel_id);
     let item = match source {
         Source::Item(item) => {
-            if let Err(error) = crate::access::check(&app.db, user.hidden(), &item).await {
-                release(&stream_id);
-                return Err(error);
-            }
+            crate::access::check(&app.db, user.hidden(), &item).await?;
             item
         }
         Source::Url(_) => {
+            pending.session = None;
             // A relayed stream is MPEG-TS of unknown length whose tracks are not probed.
             return Ok(Json(json!({"MediaSource": {
                 "Id": token, "OpenToken": token, "LiveStreamId": stream_id,
                 "Name": guide.channels[index].name,
-                "Path": format!("/LiveTv/LiveStreamFiles/{stream_id}/stream.ts"),
+                "Path": format!("{}/LiveTv/LiveStreamFiles/{stream_id}/stream.ts", app.base_url),
                 "Protocol": "Http", "Type": "Default", "Container": "ts", "IsRemote": false,
                 "IsInfiniteStream": true, "RequiresOpening": false, "RequiresClosing": true,
                 "SupportsDirectPlay": true, "SupportsDirectStream": false,
@@ -827,13 +918,17 @@ async fn open_channel(
     .bind(&item)
     .fetch_optional(&app.db)
     .await?;
-    let Some(media) = media else {
-        release(&stream_id);
-        return Err(MISSING);
-    };
+    let media = media.ok_or(MISSING)?;
     let mut tracks: Vec<Value> = serde_json::from_str(&media.streams)
         .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     tracks.retain(|track| track["Type"] != "Attachment");
+    if !app.base_url.is_empty() {
+        for track in &mut tracks {
+            if let Some(Value::String(url)) = track.get_mut("DeliveryUrl") {
+                url.insert_str(0, &app.base_url);
+            }
+        }
+    }
     let audio = tracks
         .iter()
         .find(|track| track["Type"] == "Audio")
@@ -841,7 +936,7 @@ async fn open_channel(
     let mut source = json!({
         "Id": token, "OpenToken": token, "LiveStreamId": stream_id,
         "Name": guide.channels[index].name,
-        "Path": format!("/LiveTv/LiveStreamFiles/{stream_id}/stream.{}", media.container),
+        "Path": format!("{}/LiveTv/LiveStreamFiles/{stream_id}/stream.{}", app.base_url, media.container),
         "Protocol": "Http", "Type": "Default", "Container": media.container, "IsRemote": false,
         "IsInfiniteStream": looping, "RequiresOpening": false, "RequiresClosing": true,
         "SupportsDirectPlay": true, "SupportsDirectStream": false, "SupportsTranscoding": false,
@@ -858,12 +953,31 @@ async fn open_channel(
     if media.kind == "Movie" {
         source["VideoType"] = json!("VideoFile");
     }
+    pending.session = None;
     Ok(Json(json!({"MediaSource": source})))
+}
+
+// Setup can fail or be cancelled at any await before the viewer receives its stream ID.
+struct PendingViewer<'a> {
+    stream: &'a str,
+    session: Option<&'a str>,
+}
+
+impl Drop for PendingViewer<'_> {
+    fn drop(&mut self) {
+        if let Some(session) = self.session {
+            release(self.stream, Some(session));
+        }
+    }
 }
 
 /// Joins a shared stream of the channel, or opens one on the first host with a free tuner.
 /// Every host at its `TunerCount` is a conflict.
-fn claim(candidates: Vec<(Host, Source)>, channel_id: &str) -> ApiResult<(String, Host, Source)> {
+fn claim(
+    candidates: Vec<(Host, Source)>,
+    channel_id: &str,
+    session: Option<&str>,
+) -> ApiResult<(String, Host, Source)> {
     let mut open = streams();
     let shared = candidates.iter().find_map(|(host, source)| {
         let (id, live) = open.iter_mut().find(|(_, live)| {
@@ -872,7 +986,7 @@ fn claim(candidates: Vec<(Host, Source)>, channel_id: &str) -> ApiResult<(String
                 && live.channel == channel_id
                 && live.source == *source
         })?;
-        live.consumers += 1;
+        live.acquire(session);
         Some((id.clone(), host.clone(), source.clone()))
     });
     if let Some(found) = shared {
@@ -883,17 +997,17 @@ fn claim(candidates: Vec<(Host, Source)>, channel_id: &str) -> ApiResult<(String
         .find(|(host, _)| host.admits(open.values().filter(|l| l.host == host.id).count()))
         .ok_or(ApiError(StatusCode::CONFLICT))?;
     let id = Uuid::new_v4().simple().to_string();
-    open.insert(
-        id.clone(),
-        Live {
-            host: host.id.clone(),
-            channel: channel_id.to_owned(),
-            source: source.clone(),
-            looping: host.enable_stream_looping,
-            consumers: 1,
-            cancel: CancellationToken::new(),
-        },
-    );
+    let mut live = Live {
+        host: host.id.clone(),
+        channel: channel_id.to_owned(),
+        source: source.clone(),
+        looping: host.enable_stream_looping,
+        viewers: HashMap::new(),
+        recordings: 0,
+        cancel: CancellationToken::new(),
+    };
+    live.acquire(session);
+    open.insert(id.clone(), live);
     Ok((id, host, source))
 }
 
@@ -917,7 +1031,7 @@ pub(super) struct Tuned {
 
 impl Drop for Tuned {
     fn drop(&mut self) {
-        release(&self.stream);
+        release(&self.stream, None);
     }
 }
 
@@ -934,7 +1048,7 @@ pub(super) async fn tune(
     if candidates.is_empty() {
         return Err(MISSING);
     }
-    let (stream, host, source) = claim(candidates, &channel)?;
+    let (stream, host, source) = claim(candidates, &channel, None)?;
     let cancel = streams()
         .get(&stream)
         .map(|live| live.cancel.clone())
@@ -961,15 +1075,23 @@ pub(super) async fn tune(
     Ok(tuned)
 }
 
-/// Drops one consumer. The last one ends the stream. `false` if the ID is unknown.
-fn release(id: &str) -> bool {
+fn release(id: &str, session: Option<&str>) -> bool {
     let mut open = streams();
     let Some(live) = open.get_mut(id) else {
         return false;
     };
-    live.consumers -= 1;
-    if live.consumers == 0 {
-        live.cancel.cancel();
+    if let Some(session) = session {
+        let Some(viewer) = live.viewers.get_mut(session) else {
+            return false;
+        };
+        viewer.opens -= 1;
+        if viewer.opens == 0 {
+            live.viewers.remove(session);
+        }
+    } else {
+        live.recordings -= 1;
+    }
+    if !live.in_use() {
         open.remove(id);
     }
     true
@@ -985,8 +1107,11 @@ struct CloseQuery {
     live_stream_id: String,
 }
 
-async fn close(Query(query): Query<CloseQuery>) -> ApiResult<StatusCode> {
-    if release(&query.live_stream_id) {
+async fn close(
+    Extension(user): Extension<User>,
+    Query(query): Query<CloseQuery>,
+) -> ApiResult<StatusCode> {
+    if release(&query.live_stream_id, Some(user.session_id())) {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(MISSING)
@@ -997,13 +1122,19 @@ async fn close(Query(query): Query<CloseQuery>) -> ApiResult<StatusCode> {
 /// response fails mid-body when the stream is closed, reset or its host changes.
 async fn file(
     State(app): State<App>,
+    Extension(user): Extension<User>,
     Path((id, resource)): Path<(String, String)>,
     method: Method,
 ) -> ApiResult<Response> {
+    if !user.watches_live_tv(&app) {
+        return Err(ApiError(StatusCode::FORBIDDEN));
+    }
     let (source, looping, cancel) = {
-        let open = streams();
-        let live = open.get(&id).ok_or(MISSING)?;
-        (live.source.clone(), live.looping, live.cancel.clone())
+        let mut open = streams();
+        let live = open.get_mut(&id).ok_or(MISSING)?;
+        let viewer = live.viewers.get_mut(user.session_id()).ok_or(MISSING)?;
+        viewer.last_used = Instant::now();
+        (live.source.clone(), live.looping, viewer.cancel.clone())
     };
     let item = match source {
         Source::Item(item) => item,
@@ -1014,6 +1145,7 @@ async fn file(
             return relay(&url, &method, cancel).await;
         }
     };
+    crate::access::check(&app.db, user.hidden(), &item).await?;
     let (path, container): (String, String) =
         sqlx::query_as("SELECT path, container FROM items WHERE id = ?")
             .bind(&item)
@@ -1089,7 +1221,7 @@ fn client() -> ApiResult<&'static reqwest::Client> {
 }
 
 /// Relays an HTTP stream until it ends or the live stream closes.
-async fn relay(url: &str, method: &Method, cancel: CancellationToken) -> ApiResult<Response> {
+async fn relay(url: &str, method: &Method, cancel: Arc<CancellationToken>) -> ApiResult<Response> {
     let upstream = ApiError(StatusCode::BAD_GATEWAY);
     let response = Response::builder()
         .header(header::CONTENT_TYPE, crate::stream::mime("ts"))
@@ -1130,6 +1262,46 @@ async fn relay(url: &str, method: &Method, cancel: CancellationToken) -> ApiResu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_expiry_keeps_active_responses_and_recordings() {
+        let host = Host {
+            id: "lease".into(),
+            tuner_count: 1,
+            ..Host::default()
+        };
+        let open = |channel, session| {
+            claim(
+                vec![(host.clone(), Source::Item("item".into()))],
+                channel,
+                session,
+            )
+        };
+        let (cancelled, _, _) = open("sports", Some("cancelled")).unwrap();
+        drop(PendingViewer {
+            stream: &cancelled,
+            session: Some("cancelled"),
+        });
+        let (id, _, _) = open("news", Some("idle")).unwrap();
+        open("news", Some("watching")).unwrap();
+        open("news", None).unwrap();
+        let response = streams()[&id].viewers["watching"].cancel.clone();
+        expire_idle(Instant::now() + Duration::from_secs(301));
+        assert!(!release(&id, Some("idle")));
+        assert!(!response.is_cancelled());
+        session_ended("watching");
+        assert!(response.is_cancelled());
+        assert!(matches!(
+            open("sports", Some("next")),
+            Err(ApiError(StatusCode::CONFLICT))
+        ));
+        assert!(release(&id, None));
+        let (next, _, _) = open("sports", Some("next")).unwrap();
+        expire_idle(Instant::now() + Duration::from_secs(301));
+        assert!(!release(&next, Some("next")));
+        let (again, _, _) = open("news", None).unwrap();
+        assert!(release(&again, None));
+    }
 
     #[test]
     fn parses_local_entries_and_skips_urls() {

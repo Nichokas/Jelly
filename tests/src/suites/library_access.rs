@@ -562,3 +562,91 @@ pub fn compare(_arguments: Vec<String>) -> ExitCode {
     println!("Jelly gave the expected answers");
     ExitCode::SUCCESS
 }
+
+pub fn visibility(directory: &Path) {
+    let media = directory.join("media");
+    fixture(&media);
+    let film = media.join("movies/Plain/Plain.mp4");
+    hard_link(&film, film.with_file_name("Plain-trailer.mp4"));
+    let password = secret();
+    let server = Launch::new(directory, &password).admin().start();
+    let login = sign_in(&server.address, "viewer", &password);
+    let admin = server.client(login["AccessToken"].str());
+    let session = login["SessionInfo"]["Id"].str();
+    let account = admin.post("/Users/New", json!({"Name":"kid","Password":password}), 200).json();
+    let id = account["Id"].str();
+    let policy = |changes: Json| {
+        admin.post(format!("/Users/{id}/Policy"), account["Policy"].merged(open()).merged(changes), 204);
+    };
+    policy(json!({"MaxParentalRating":10,"BlockUnratedItems":["Trailer"]}));
+    let kid = server.login("kid", &password);
+    let titles = admin.get(EVERYTHING);
+    let item = |name: &str| titles.items().iter().find(|row| label(row) == name).unwrap()["Id"].str();
+    let (film, other) = (item("Plain"), item("Thriller"));
+    let (show, season) = (item("Little"), item("Little/Season 1"));
+    assert_eq!(kid.get(format!("/Items/{season}"))["ChildCount"], 1);
+    assert_eq!(kid.get(format!("/Items/Latest?parentId={show}")).only()["Type"], "Series");
+    let episodes = |season: &str| format!("/Shows/{show}/Episodes?seasonId={season}");
+    assert_eq!(kid.get(episodes(season))["TotalRecordCount"], 1);
+    kid.call("GET", episodes(item("Grown Up/Season 1")), 404);
+    let detail = format!("/Items/{film}");
+    assert_eq!(admin.get(&detail)["LocalTrailerCount"], 1);
+    assert_eq!(kid.get(&detail)["LocalTrailerCount"], 0);
+
+    let list = admin.post("/Playlists", json!({"Name":"Family","Ids":[film,other,film]}), 200).json();
+    let list = list["Id"].str();
+    admin.post(format!("/Playlists/{list}/Users/{id}"), json!({"CanEdit":false}), 204);
+    let header = kid.get(format!("/Playlists/{list}"));
+    assert_eq!(header["ItemIds"], [film, film]);
+    assert_eq!(header["Shares"], json!([]));
+    let summary = kid.get(format!("/Items/{list}"));
+    assert_eq!(summary["ChildCount"], 2);
+    assert_eq!(summary["RunTimeTicks"].int(), 2 * kid.get(&detail)["RunTimeTicks"].int());
+
+    let lists = kid.get("/Items?includeItemTypes=Playlist&fields=ChildCount");
+    assert_eq!(lists["Items"].only()["ChildCount"], 2);
+    admin.post("/Playlists", json!({"Name":"Another","Ids":[film,other],"IsPublic":true}), 200);
+    let related = kid.get(format!("/Items/{list}/Similar?fields=ChildCount"));
+    assert_eq!(related["Items"].only()["ChildCount"], 1);
+
+    let create = |name: &str, ids: &str| admin.call("POST", format!("/Collections?name={name}&ids={ids}"), 200).json();
+    let set = create("Both", &format!("{film},{other}"));
+    let hidden = create("Another", other);
+    let empty = admin.call("POST", "/Collections?name=Empty", 200).json();
+    let catalog = "/Items?includeItemTypes=BoxSet&recursive=true";
+    assert_eq!(admin.get(catalog)["TotalRecordCount"], 3);
+    assert_eq!(admin.get("/Items/Counts")["BoxSetCount"], 3);
+    assert_eq!(kid.get(catalog)["Items"].col("Id"), [set["Id"].str()]);
+    assert_eq!(kid.get("/Items/Counts")["BoxSetCount"], 1);
+    assert_eq!(kid.get(format!("/Items/{}", set["Id"].str()))["ChildCount"], 1);
+    for collection in [&hidden, &empty] {
+        let path = format!("/Items/{}", collection["Id"].str());
+        admin.call("GET", &path, 200);
+        kid.call("GET", &path, 404);
+        kid.call("GET", format!("{path}/Similar"), 404);
+    }
+    let similar = format!("/Items/{}/Similar", set["Id"].str());
+    assert_eq!(admin.get(&similar)["TotalRecordCount"], 1);
+    assert_eq!(kid.get(&similar)["TotalRecordCount"], 0);
+    let views = admin.get("/UserViews");
+    let folder = views["Items"].sole("CollectionType", "boxsets")["Id"].str();
+    policy(json!({"EnableAllFolders":false,"EnabledFolders":[folder]}));
+    let listed = kid.get(format!("/Items?parentId={folder}"))["TotalRecordCount"].int();
+    assert_eq!(listed, 0);
+    assert_eq!(kid.get("/UserViews")["Items"].sole("CollectionType", "boxsets")["ChildCount"], listed);
+    assert_eq!(kid.get("/Items/Counts")["BoxSetCount"], listed);
+
+    policy(json!({"MaxParentalRating":10}));
+    admin.call("POST", format!("/Sessions/{session}/User/{id}"), 204);
+    let alternate = item("Teen");
+    admin.call("POST", format!("/Videos/MergeVersions?ids={film},{alternate}"), 204);
+    for title in [film, other] {
+        admin.post("/Sessions/Playing/Stopped", json!({"ItemId":title}), 204);
+    }
+    admin.call("DELETE", format!("/Videos/{film}/AlternateSources"), 204);
+    policy(json!({}));
+    assert_eq!(admin.get(format!("/Items/{alternate}"))["UserData"]["Played"], true);
+    assert_eq!(kid.get(format!("/Items/{alternate}"))["UserData"]["Played"], false);
+    assert_eq!(kid.get(&detail)["UserData"]["Played"], true);
+    assert_eq!(kid.get(format!("/Items/{other}"))["UserData"]["Played"], false);
+}

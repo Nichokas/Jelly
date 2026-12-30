@@ -15,12 +15,14 @@ mod configuration;
 mod cors;
 mod dates;
 mod diagnostics;
+mod discovery;
 mod editor;
 mod environment;
 mod extras;
 mod fonts;
 mod grouping;
 mod hls;
+mod https;
 mod image_store;
 mod import;
 mod json;
@@ -57,8 +59,8 @@ mod web;
 
 use anyhow::{Context, ensure};
 use axum::{
-    Json, Router,
-    extract::{ConnectInfo, State},
+    Extension, Json, Router,
+    extract::State,
     http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
@@ -79,6 +81,7 @@ pub struct App {
     pub trickplay: Arc<trickplay::Settings>,
     pub root: Arc<PathBuf>,
     pub server_id: String,
+    pub base_url: Arc<str>,
     pub min_resume_ticks: i64,
     pub media_dir: Arc<cap_std::fs::Dir>,
     pub scan_lock: Arc<tokio::sync::Mutex<()>>,
@@ -291,9 +294,8 @@ async fn ping() -> Json<&'static str> {
     Json("Jellyfin Server")
 }
 
-async fn endpoint(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Json<Value> {
-    let ip = peer.ip().to_canonical();
-    Json(json!({"IsLocal":ip.is_loopback(), "IsInNetwork":in_network(ip)}))
+async fn endpoint(Extension(client): Extension<configuration::ClientAddress>) -> Json<Value> {
+    Json(json!({"IsLocal":client.ip.is_loopback(), "IsInNetwork":client.in_network}))
 }
 
 fn in_network(ip: std::net::IpAddr) -> bool {
@@ -377,7 +379,6 @@ fn router(
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
     let public = auth::public_routes()
         .merge(branding::public_routes())
-        .merge(plugins::public_routes())
         .route_layer(middleware::from_fn_with_state(app.clone(), body::bind));
     Router::new()
         .merge(public)
@@ -502,13 +503,6 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         !username.trim().is_empty() && password.as_deref() != Some(""),
         "User and password cannot be empty"
     );
-    // An import serves nobody, so it can run beside a server on the same port.
-    let bind = match source {
-        Some(_) => "127.0.0.1:0".into(),
-        None => env::var("JFRS_BIND").unwrap_or_else(|_| "127.0.0.1:8096".into()),
-    };
-    let listener = tokio::net::TcpListener::bind(bind.parse::<SocketAddr>()?).await?;
-    let address = listener.local_addr()?;
     let web = web::routes()?;
     let file: PathBuf = env::var_os("JFRS_DB")
         .map(PathBuf::from)
@@ -524,6 +518,9 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
     backup::apply_pending(&file, &root, &images).await?;
     let options = SqliteConnectOptions::new()
         .filename(&file)
+        .collation("search_key", |a, b| {
+            library::search_key(a).cmp(&library::search_key(b))
+        })
         .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
@@ -734,8 +731,19 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         && env::var("JFRS_ADMIN").as_deref() == Ok("1");
     configuration::init(&db, setup).await?;
     let password = password.is_some();
+    let runtime = Arc::new(configuration::Runtime::load(&db).await?);
+    let settings = runtime.listener();
+    // An import serves nobody, so it can run beside a server on the same port.
+    let bind = match source {
+        Some(_) => "127.0.0.1:0".into(),
+        None => env::var("JFRS_BIND")
+            .unwrap_or_else(|_| format!("127.0.0.1:{}", settings.internal_http_port)),
+    };
+    let listener = tokio::net::TcpListener::bind(bind.parse::<SocketAddr>()?).await?;
+    let address = listener.local_addr()?;
     let app = App {
-        runtime: Arc::new(configuration::Runtime::load(&db).await?),
+        base_url: runtime.base_url(),
+        runtime,
         trickplay: Arc::new(trickplay::Settings::load(&db).await?),
         local_setup: Arc::new(std::sync::atomic::AtomicBool::new(
             fresh && setup && address.ip().to_canonical().is_loopback(),
@@ -782,15 +790,26 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         .await
         .map_err(|error| anyhow::anyhow!("Live TV recordings: {}", error.0))?;
     livetv::start(&app);
+    let tls = if settings.enable_https {
+        match settings.bind(address).await {
+            Ok(pair) => Some(pair),
+            Err(error) => {
+                eprintln!("HTTPS unavailable, continuing with HTTP: {error:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    discovery::start(&app, address).await;
     let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);
     let result = signal.clone();
     let encoder = app.encoder.clone();
     let scanned = app.clone();
-    let routes = router(app.clone(), address, control)
-        .merge(web)
+    let routes = router(app.clone(), address, control).merge(web.with_state(app.clone()));
+    let routes = routes
         // Inside `access`, so a server closed to remote clients refuses their preflights too.
         .layer(middleware::from_fn(cors::handle))
-        .layer(middleware::from_fn_with_state(app, configuration::access))
         .layer(middleware::from_fn(compress::gzip));
     let routes = match reports {
         Some(reports) => reports.observe(routes),
@@ -803,7 +822,31 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
     // A layer on the outer router runs before the inner router matches the path.
     let routes = Router::new()
         .fallback_service(routes)
-        .layer(middleware::map_request(paths::canonical));
+        .layer(middleware::map_request(paths::canonical))
+        .layer(middleware::from_fn(body::deadline));
+    let routes = if scanned.base_url.is_empty() {
+        routes
+    } else {
+        let home = axum::response::Redirect::temporary(&format!("{}/", scanned.base_url));
+        let mounted = Router::new()
+            .route("/", get(move || async move { home }))
+            .nest_service(&scanned.base_url, routes);
+        Router::new()
+            .fallback_service(mounted)
+            .layer(middleware::map_request_with_state(
+                scanned.base_url.clone(),
+                paths::mount,
+            ))
+    };
+    let routes = if tls.is_some() && settings.require_https {
+        routes.layer(middleware::from_fn_with_state(
+            settings.public_https_port,
+            https::redirect,
+        ))
+    } else {
+        routes
+    };
+    let routes = routes.layer(middleware::from_fn_with_state(app, configuration::access));
     let scan = if known {
         let app = scanned.clone();
         let scan = async move {
@@ -827,7 +870,7 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         // Whoever waits for this line expects the library to be up to date.
         println!("{address}");
     });
-    serve(listener, routes, async move {
+    serve(listener, tls, routes, 128, async move {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => (),
             _ = signal.changed() => (),
@@ -844,7 +887,7 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
     if *result.borrow() == lifecycle::Action::Restart {
         use std::os::unix::process::CommandExt;
         let error = std::process::Command::new(env::current_exe()?)
-            .env("JFRS_BIND", address.to_string())
+            .envs(env::var_os("JFRS_BIND").map(|_| ("JFRS_BIND", address.to_string())))
             .exec();
         return Err(error.into());
     }
@@ -855,15 +898,27 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
 /// headers within 30 seconds, as Kestrel does. Without a timer hyper never applies that limit.
 async fn serve(
     listener: tokio::net::TcpListener,
+    tls: Option<(tokio::net::TcpListener, tokio_rustls::TlsAcceptor)>,
     routes: Router,
+    max_connections: usize,
     shutdown: impl std::future::Future<Output = ()>,
 ) {
     use hyper_util::{
         rt::{TokioIo, TokioTimer},
         service::TowerToHyperService,
     };
-    use std::time::Duration;
+    use std::{collections::HashMap, time::Duration};
+    use tokio::sync::Semaphore;
     use tower_service::Service;
+    let connections = Arc::new(Semaphore::new(max_connections));
+    let per_ip = max_connections.div_ceil(2);
+    let mut peers = HashMap::<_, Arc<Semaphore>>::new();
+    let mut secure = tls.as_ref().map(|_| {
+        routes
+            .clone()
+            .layer(axum::Extension(axum::http::uri::Scheme::HTTPS))
+            .into_make_service_with_connect_info::<SocketAddr>()
+    });
     let mut make = routes.into_make_service_with_connect_info::<SocketAddr>();
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -873,24 +928,56 @@ async fn serve(
     let (stopping, stop) = tokio::sync::watch::channel(false);
     tokio::pin!(shutdown);
     loop {
-        let (stream, peer) = tokio::select! {
-            accepted = listener.accept() => match accepted {
-                Ok(pair) => pair,
-                // Usually descriptor exhaustion; retrying at once would spin.
-                Err(_) => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-            },
+        let slot = tokio::select! {
+            slot = connections.clone().acquire_owned() => slot.expect("connection pool stays open"),
             () = &mut shutdown => break,
         };
+        let (accepted, acceptor) = tokio::select! {
+            accepted = listener.accept() => (accepted, None),
+            pair = async {
+                let (socket, acceptor) = tls.as_ref().unwrap();
+                (socket.accept().await, Some(acceptor.clone()))
+            }, if tls.is_some() => pair,
+            () = &mut shutdown => break,
+        };
+        let Ok((stream, peer)) = accepted else {
+            // Usually descriptor exhaustion; retrying at once would spin.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        if peers.len() >= max_connections {
+            peers.retain(|_, pool| pool.available_permits() < per_ip);
+        }
+        let pool = peers
+            .entry(peer.ip().to_canonical())
+            .or_insert_with(|| Arc::new(Semaphore::new(per_ip)));
+        let Ok(peer_slot) = pool.clone().try_acquire_owned() else {
+            continue;
+        };
         let _ = stream.set_nodelay(true);
-        let Ok(service) = make.call(peer).await;
-        let connection = builder
-            .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
-            .with_upgrades();
+        let Ok(service) = if acceptor.is_some() {
+            secure.as_mut().unwrap().call(peer).await
+        } else {
+            make.call(peer).await
+        };
+        let builder = builder.clone();
         let mut stop = stop.clone();
         tokio::spawn(async move {
+            use tokio_util::either::Either;
+            let _slots = (peer_slot, slot);
+            let stream = match acceptor {
+                None => Either::Left(stream),
+                Some(acceptor) => tokio::select! {
+                    handshake = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)) => {
+                        let Ok(Ok(stream)) = handshake else { return };
+                        Either::Right(Box::new(stream))
+                    }
+                    _ = stop.wait_for(|stopping| *stopping) => return,
+                },
+            };
+            let connection = builder
+                .serve_connection(TokioIo::new(stream), TowerToHyperService::new(service))
+                .with_upgrades();
             tokio::pin!(connection);
             tokio::select! {
                 _ = connection.as_mut() => return,
@@ -903,4 +990,93 @@ async fn serve(
     drop(stop);
     let _ = stopping.send(true);
     stopping.closed().await;
+}
+
+#[tokio::test]
+async fn connection_limit_holds_through_keep_alive() {
+    use std::time::Duration;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        time::timeout,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let routes = Router::new().route("/", get(|| async { "ok" }));
+    let (stop, done) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(serve(listener, None, routes, 1, async {
+        done.await.unwrap()
+    }));
+    let request = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let mut first = TcpStream::connect(address).await.unwrap();
+    first.write_all(request).await.unwrap();
+    let mut status = [0; 12];
+    first.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+
+    let mut second = TcpStream::connect(address).await.unwrap();
+    second.write_all(request).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(50), second.readable())
+            .await
+            .is_err()
+    );
+    drop(first);
+    timeout(Duration::from_secs(5), second.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+    stop.send(()).unwrap();
+    timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn connection_limit_leaves_room_for_another_peer() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpSocket, TcpStream},
+        time::{Duration, timeout},
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let routes = Router::new().route("/", get(|| async { "ok" }));
+    let (stop, done) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(serve(listener, None, routes, 2, async {
+        done.await.unwrap()
+    }));
+    let request = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let mut first = TcpStream::connect(address).await.unwrap();
+    first.write_all(request).await.unwrap();
+    let mut status = [0; 12];
+    first.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+
+    let mut extra = TcpStream::connect(address).await.unwrap();
+    let mut byte = [0];
+    assert_eq!(
+        timeout(Duration::from_secs(2), extra.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+
+    let other = TcpSocket::new_v4().unwrap();
+    other.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+    let mut other = other.connect(address).await.unwrap();
+    other.write_all(request).await.unwrap();
+    timeout(Duration::from_secs(2), other.read_exact(&mut status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+    stop.send(()).unwrap();
+    server.await.unwrap();
 }

@@ -104,16 +104,27 @@ pub(super) async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
 
 /// Counts a wrong password and disables the account once it reaches `LoginAttemptsBeforeLockout`.
 /// The environment account is never locked out, as no policy may disable it.
-pub(super) async fn failed_login(db: &sqlx::SqlitePool, id: &str) -> sqlx::Result<()> {
-    sqlx::query(
+pub(super) async fn failed_login(app: &App, id: &str) -> sqlx::Result<()> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let locked: Option<bool> = sqlx::query_scalar(
         "UPDATE users SET failed_logins = failed_logins + 1,
             is_disabled = is_disabled OR (NOT environment AND login_attempts > 0
                 AND failed_logins + 1 >= login_attempts)
-         WHERE id = ?",
+         WHERE id = ? AND NOT is_disabled RETURNING is_disabled",
     )
     .bind(id)
-    .execute(db)
+    .fetch_optional(&mut *tx)
     .await?;
+    if locked == Some(true) {
+        revoke(&mut tx, id, None).await?;
+    }
+    tx.commit().await?;
+    if locked == Some(true) {
+        app.sessions.remove_user(id);
+        crate::sessions::reconcile(app).await;
+    } else {
+        app.auth_cache.invalidate();
+    }
     Ok(())
 }
 
@@ -444,6 +455,7 @@ async fn remove(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.sessions.remove_user(&id);
     crate::sessions::reconcile(&app).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -680,6 +692,9 @@ async fn update_policy(
         revoke(&mut tx, &id, None).await?;
     }
     tx.commit().await?;
+    if stored.disabled {
+        app.sessions.remove_user(&id);
+    }
     crate::sessions::reconcile(&app).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -721,11 +736,7 @@ async fn password(
     let new = new_password(dto.new.as_deref())?;
     let own = id == user.id;
     if own {
-        let permit = app
-            .login_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| status(StatusCode::TOO_MANY_REQUESTS))?;
+        let permit = super::login_slot(&app.login_slots).await?;
         let current = dto.current.unwrap_or_default();
         let stored = old_hash.clone();
         let verified = spawn_blocking(move || {
@@ -736,6 +747,7 @@ async fn password(
         .map_err(|_| status(StatusCode::INTERNAL_SERVER_ERROR))?
         .map_err(|_| status(StatusCode::INTERNAL_SERVER_ERROR))?;
         if !verified {
+            failed_login(&app, &id).await?;
             return Err(status(StatusCode::FORBIDDEN));
         }
     }

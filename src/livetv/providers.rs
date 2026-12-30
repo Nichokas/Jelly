@@ -345,6 +345,9 @@ async fn lineups(
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("xml"))
                 {
                     names.push(name);
+                    if names.len() == 64 {
+                        break;
+                    }
                 }
             }
         }
@@ -362,24 +365,26 @@ async fn lineups(
     {
         return Ok(Json(Vec::new()));
     }
+    let wanted = query.id.filter(|id| !id.is_empty());
     let mut result = Vec::new();
     for name in files {
         let provider = Provider::new(format!(".jelly/LiveTv/{name}"));
         let id = provider.id();
-        if query
-            .id
-            .as_ref()
-            .is_some_and(|wanted| !wanted.is_empty() && wanted != &id)
-        {
-            continue;
+        // Discovery lists candidate files. Only a lookup by id parses a guide.
+        if let Some(wanted) = &wanted {
+            if wanted != &id {
+                continue;
+            }
+            if !xmltv::load_provider(&app, &provider)
+                .await
+                .channels
+                .is_empty()
+            {
+                result.push(json!({"Id":id,"Name":name}));
+            }
+            break;
         }
-        if !xmltv::load_provider(&app, &provider)
-            .await
-            .channels
-            .is_empty()
-        {
-            result.push(json!({"Id":id,"Name":name}));
-        }
+        result.push(json!({"Id":id,"Name":name}));
     }
     Ok(Json(result))
 }

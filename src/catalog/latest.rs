@@ -120,7 +120,7 @@ pub(super) async fn load(
             }
         }
         drop(leaves);
-        show_cards(db, shows).await?
+        show_cards(db, user, shows).await?
     } else {
         let mut cards = Vec::<Card>::new();
         let mut known = HashMap::<String, usize>::new();
@@ -151,27 +151,18 @@ pub(super) async fn load(
 }
 
 /// Chooses between episode, season and series, as `BaseItemRepository.GetLatestTvShowItems` does.
-async fn show_cards(db: &mut SqliteConnection, shows: Vec<Vec<Leaf>>) -> ApiResult<Vec<Card>> {
+async fn show_cards(
+    db: &mut SqliteConnection,
+    user: &User,
+    shows: Vec<Vec<Leaf>>,
+) -> ApiResult<Vec<Card>> {
     let ids: HashSet<&str> = shows
         .iter()
         .flatten()
         .flat_map(|leaf| [leaf.season.as_deref(), leaf.series.as_deref()])
         .flatten()
         .collect();
-    // Episodes per season and seasons per series.
-    let sizes: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
-        "SELECT parent_id,count(*) FROM entries WHERE +kind='Episode'
-            AND parent_id IN (SELECT value FROM json_each(?1))
-            AND id NOT IN (SELECT child FROM extras) AND id NOT IN (SELECT alternate FROM video_versions)
-            GROUP BY parent_id
-         UNION ALL SELECT series_id,count(*) FROM entries WHERE kind='Season'
-            AND series_id IN (SELECT value FROM json_each(?1)) GROUP BY series_id",
-    )
-    .bind(serde_json::json!(ids).to_string())
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .collect();
+    let sizes = super::child_counts(db, user, ids.into_iter()).await?;
     let size = |id: &str| sizes.get(id).copied().unwrap_or(0);
     Ok(shows
         .iter()

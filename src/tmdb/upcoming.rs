@@ -107,11 +107,16 @@ pub(crate) async fn refresh(app: &App) -> ApiResult<()> {
     failure.map_or(Ok(()), Err)
 }
 
+const MAX_SEASONS: usize = 100;
+const MAX_ROWS: usize = 10_000;
+const MAX_EPISODES: usize = 500;
+const MAX_DETAILS_BYTES: usize = 8 * 1024 * 1024;
+
 struct Episode {
     season: i64,
     number: i64,
     date: Date,
-    details: Value,
+    details: Box<str>,
 }
 
 async fn refresh_series(app: &App, provider: &Provider, id: &str, key: u64) -> ApiResult<()> {
@@ -122,9 +127,14 @@ async fn refresh_series(app: &App, provider: &Provider, id: &str, key: u64) -> A
     }
     let today = dates::utc(Timestamp::now()).date();
     let grace = today - dates::DAY * 7;
+    let seasons = show["seasons"].as_array().ok_or(UPSTREAM)?;
+    if seasons.len() > MAX_SEASONS {
+        return Err(UPSTREAM);
+    }
     let mut episodes = Vec::new();
+    let mut remaining = MAX_DETAILS_BYTES;
     let mut seen = HashSet::new();
-    for season in show["seasons"].as_array().ok_or(UPSTREAM)? {
+    for season in seasons {
         let n = season["season_number"]
             .as_i64()
             .filter(|n| *n >= 0)
@@ -144,7 +154,7 @@ async fn refresh_series(app: &App, provider: &Provider, id: &str, key: u64) -> A
                 .as_i64()
                 .filter(|v| *v > 0)
                 .ok_or(UPSTREAM)?;
-            if row["season_number"] != n || !seen.insert((n, number)) {
+            if row["season_number"] != n || !seen.insert((n, number)) || seen.len() > MAX_ROWS {
                 return Err(UPSTREAM);
             }
             let Some(date) = row["air_date"].as_str().and_then(dates::day) else {
@@ -153,11 +163,17 @@ async fn refresh_series(app: &App, provider: &Provider, id: &str, key: u64) -> A
             if (date > today && !unaired()) || (date < grace && !missing()) {
                 continue;
             }
+            if episodes.len() >= MAX_EPISODES {
+                return Err(UPSTREAM);
+            }
+            // Keep a compact snapshot so the byte budget also bounds nested metadata.
+            let details = lookup::details(row)?.to_string().into_boxed_str();
+            remaining = remaining.checked_sub(details.len()).ok_or(UPSTREAM)?;
             episodes.push(Episode {
                 season: n,
                 number,
                 date,
-                details: lookup::details(row)?,
+                details,
             });
         }
     }
@@ -216,7 +232,8 @@ async fn refresh_series(app: &App, provider: &Provider, id: &str, key: u64) -> A
                      VALUES(?,?,?,'Season',?,?,?)")
             .bind(&season_id).bind(&name).bind(library::search_key(&name)).bind(id).bind(id).bind(season)
             .execute(&mut *tx).await?;
-        let name = episode.details["Name"].as_str().ok_or(UPSTREAM)?.to_owned();
+        let details: Value = serde_json::from_str(&episode.details).map_err(|_| UPSTREAM)?;
+        let name = details["Name"].as_str().ok_or(UPSTREAM)?.to_owned();
         sqlx::query("INSERT OR IGNORE INTO entries(id,name,search_name,kind,parent_id,series_id,season_number,episode_number)
                      VALUES(?,?,?,'Episode',?,?,?,?)")
             .bind(&episode_id).bind(&name).bind(library::search_key(&name)).bind(&season_id).bind(id)
@@ -226,7 +243,7 @@ async fn refresh_series(app: &App, provider: &Provider, id: &str, key: u64) -> A
             .bind(episode.date.to_string())
             .execute(&mut *tx)
             .await?;
-        metadata::store(&mut tx, &episode_id, "tmdb", &name, episode.details).await?;
+        metadata::store(&mut tx, &episode_id, "tmdb", &name, details).await?;
     }
     sqlx::query(
         "DELETE FROM entries WHERE series_id=? AND id IN (SELECT id FROM tmdb_virtual_episodes)

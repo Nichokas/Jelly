@@ -70,8 +70,8 @@ pub fn run(directory: &Path) {
             .map(Into::into)
             .collect()
     };
-    let manual = Launch::new(directory, &password).user("editor").admin().set("JFRS_TMDB_GATEWAY", tmdb.address());
-    let server = manual.start();
+    let launch = Launch::new(directory, &password).user("editor").admin().set("JFRS_TMDB_GATEWAY", tmdb.address());
+    let server = launch.clone().set("JFRS_TMDB_AUTO", "0").start();
     let client = server.login("editor", &password);
     let task = client.get(format!("/ScheduledTasks/{TASK}"));
     assert_eq!(
@@ -104,7 +104,7 @@ pub fn run(directory: &Path) {
     assert!(asked().is_empty(), "{:?}", asked());
     server.stop();
 
-    let server = manual.set("JFRS_TMDB_AUTO", "1").start();
+    let server = launch.start();
     let client = server.login("editor", &password);
     // The details the task fills. Empty values are null.
     let person = |name: &str| {

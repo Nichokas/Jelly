@@ -109,7 +109,7 @@ In order of concern (assumed).
   - I12 `User::passes` accepts any policy name it does not know. A new name needs an arm there or a check in the handler. Enforced: review only.
   - I13 The middleware and the handler read the same item ID from the path, whatever its encoding. Enforced: `src/paths.rs` `canonical`, `src/access.rs` `path_item`.
   - I14 Only an administrator can name another account in `userId`. Enforced: `src/auth.rs` `User::acting_for`.
-  - I15 A bound JSON body stops at 4 MiB, an uploaded subtitle at 30 MB, and request headers at 30 seconds. Enforced: `src/body.rs` `bind`, `src/lib.rs` `serve`.
+  - I15 A bound JSON body stops at 4 MiB with four above 64 KiB in memory at a time, an uploaded subtitle at 30 MB with one upload in memory at a time, and request headers at 30 seconds. Enforced: `src/body.rs` `bind`, `src/lib.rs` `serve`.
   - I16 No origin gets CORS access unless `JFRS_CORS_HOSTS` names it exactly. Enforced: `src/cors.rs` `normalize`, `allowed_origin`.
 - sinks: every handler
 
@@ -178,7 +178,7 @@ In order of concern (assumed).
 - reached by: P2, P3, P4, P5, P7
 - input: provider responses, image URLs, manifests, tuner addresses, stream URLs in playlists
 - invariants:
-  - I41 Jelly sends nothing out unless the operator turned that service on, or an administrator added a repository, opened the plugin catalog or installed a plugin. The catalog asks Jelly's own repository on GitHub unless an administrator removed it. The nightly update of `jellyup` is separate, see I54. Enforced: `src/providers/remote.rs` `Remote::configured`, `src/tmdb.rs` `Provider::configured`.
+  - I41 When a build or server supplies a TMDb token, Jelly automatically requests metadata and images from TMDb unless the operator sets `JFRS_TMDB_AUTO=0`. Other providers require the operator to enable them. An administrator can also add a repository, open the plugin catalog or install a plugin. The catalog asks Jelly's own repository on GitHub unless an administrator removed it. The nightly update of `jellyup` is separate, see I54. Enforced: `src/providers/remote.rs` `Remote::configured`, `src/tmdb.rs` `Provider::configured`.
   - I42 Jelly's HTTP clients follow no redirect and have timeouts. A response that Jelly keeps in memory has a byte limit. Enforced: `src/tmdb.rs` `Http`, `src/livetv/tuners.rs` `client`.
   - I43 An image URL must name a host of its provider over HTTPS. Jelly downloads it from there, or over plain HTTP from the loopback gateway that the operator set in `JFRS_<NAME>_GATEWAY`. Enforced: `src/providers/remote.rs` `Remote::serves`, `Remote::resolve`.
   - I44 Manifests come only from Jelly's own repository, which is on the list from the start, and from URLs in `JFRS_PLUGIN_MANIFEST_URLS`. Enforced: `src/plugins/packages/manifest.rs` `allowed`, `src/plugins/packages.rs` `stored_repositories`.

@@ -483,6 +483,13 @@ async fn create_playlist(
     };
     let entries = replace(vec![], expand(&app, &user, &ids).await?)?;
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM playlists WHERE owner_id=?")
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if owned >= 1_000 {
+        return Err(ApiError(StatusCode::CONFLICT));
+    }
     let media_type = match changes.media_type.or(query.media_type) {
         Some(value) => ["Unknown", "Video", "Audio", "Photo", "Book"]
             .into_iter()
@@ -527,13 +534,20 @@ async fn playlist(
     let playlist = Playlist::load(&mut tx, &user, &id, Access::Read)
         .await
         .map_err(missing_playlist)?;
-    let shares = playlist.shares(&mut tx).await?;
-    let ids: Vec<_> = playlist
-        .entries(&mut tx)
-        .await?
-        .into_iter()
-        .map(|entry| entry.item_id)
-        .collect();
+    let shares = if playlist.owner_id == user.id {
+        playlist.shares(&mut tx).await?
+    } else {
+        Vec::new()
+    };
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT item_id FROM playlist_entries WHERE playlist_id=?1{} ORDER BY ordinal",
+        user.visible("item_id", "?2")
+    )))
+    .bind(&playlist.id)
+    .bind(user.visibility())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(ApiError::from)?;
     tx.commit().await.map_err(ApiError::from)?;
     Ok(Json(
         json!({"OpenAccess":playlist.is_public,"Shares":shares,"ItemIds":ids}),
@@ -785,7 +799,7 @@ async fn remove_user(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(ApiError::from)?;
-    let playlist = Playlist::load(&mut tx, &user, &id, Access::Edit)
+    let playlist = Playlist::load(&mut tx, &user, &id, Access::Owner)
         .await
         .map_err(missing_playlist)?;
     let result = sqlx::query("DELETE FROM playlist_users WHERE playlist_id=? AND user_id=?")
@@ -901,10 +915,8 @@ async fn tracks(
         {filter}{hidden} {order} LIMIT ?3 OFFSET ?4",
         extra_columns = super::EXTRA_COLUMNS
     );
-    let limit = query
-        .limit
-        .map(i64::from)
-        .unwrap_or(if mix { 100 } else { -1 });
+    let default = if mix { 100 } else { super::MAX_PAGE };
+    let limit = i64::from(query.limit.unwrap_or(default).min(super::MAX_PAGE));
     let mut rows = sqlx::query_as::<_, Track>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(&playlist.id)
@@ -917,7 +929,7 @@ async fn tracks(
         &mut tx,
         user,
         rows.iter_mut().map(|row| &mut row.item),
-        false,
+        None,
     )
     .await?;
     let total = if mix && query.start == 0 && (rows.len() as i64) < limit {
@@ -1000,19 +1012,27 @@ impl Summary {
     }
 }
 
-const SUMMARY: &str =
-    "SELECT visible.*,count(pe.entry_id) child_count,coalesce(sum(i.duration_ticks),0) ticks
-    FROM visible LEFT JOIN playlist_entries pe ON pe.playlist_id=visible.id
-    LEFT JOIN items i ON i.id=pe.item_id GROUP BY visible.id";
+fn summary(user: &User, parameter: &str) -> String {
+    format!(
+        "SELECT visible.*,count(pe.entry_id) child_count,coalesce(sum(i.duration_ticks),0) ticks
+    FROM visible LEFT JOIN playlist_entries pe ON pe.playlist_id=visible.id{}
+    LEFT JOIN items i ON i.id=pe.item_id GROUP BY visible.id",
+        user.visible("pe.item_id", parameter)
+    )
+}
 
 pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option<Json<Value>>> {
     if !user.sees_folder(FOLDER) {
         return Ok(None);
     }
-    let sql = format!("WITH visible AS ({VISIBLE} AND p.id=?2) {SUMMARY}");
+    let sql = format!(
+        "WITH visible AS ({VISIBLE} AND p.id=?2) {}",
+        summary(user, "?3")
+    );
     let row = sqlx::query_as::<_, Summary>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(id.replace('-', "").to_ascii_lowercase())
+        .bind(user.visibility())
         .fetch_optional(&app.db)
         .await?;
     let Some(row) = row else { return Ok(None) };
@@ -1068,14 +1088,17 @@ pub(super) async fn similar(
         "WITH shared AS (SELECT other.playlist_id id,count(DISTINCT other.item_id) score
             FROM playlist_entries mine JOIN playlist_entries other
             ON other.item_id=mine.item_id AND other.playlist_id<>mine.playlist_id
-            WHERE mine.playlist_id=?2 GROUP BY other.playlist_id),
+            WHERE mine.playlist_id=?2{} GROUP BY other.playlist_id),
         visible AS ({VISIBLE} AND p.id IN (SELECT id FROM shared))
-        {SUMMARY} ORDER BY (SELECT score FROM shared WHERE shared.id=visible.id) DESC,
-            visible.name,visible.id"
+        {} ORDER BY (SELECT score FROM shared WHERE shared.id=visible.id) DESC,
+            visible.name,visible.id",
+        user.visible("mine.item_id", "?3"),
+        summary(user, "?3")
     );
     let rows = sqlx::query_as::<_, Summary>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
         .bind(&id)
+        .bind(user.visibility())
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -1102,10 +1125,12 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
         "ASC"
     };
     let sql = format!(
-        "WITH visible AS ({VISIBLE}) {SUMMARY} ORDER BY visible.{sort} {direction}, visible.id"
+        "WITH visible AS ({VISIBLE}) {} ORDER BY visible.{sort} {direction}, visible.id",
+        summary(user, "?2")
     );
     let mut rows = sqlx::query_as::<_, Summary>(sqlx::AssertSqlSafe(sql))
         .bind(&user.id)
+        .bind(user.visibility())
         .fetch_all(&app.db)
         .await?;
     let term = search_key(&query.search_term);
@@ -1123,9 +1148,14 @@ pub(super) async fn list(app: &App, user: &User, query: &Browse) -> ApiResult<Js
             && !contains(&query.exclude_item_types, "Playlist")
     });
     let found = super::matching(app, user, query, "Playlist").await?;
-    rows.retain(|row| found.contains(&row.playlist.id));
+    let ranks: HashMap<_, _> = found
+        .into_iter()
+        .enumerate()
+        .map(|(rank, id)| (id, rank))
+        .collect();
+    rows.retain(|row| ranks.contains_key(&row.playlist.id));
     if super::special_order(query) {
-        rows.sort_by_key(|row| found.iter().position(|id| *id == row.playlist.id));
+        rows.sort_by_key(|row| ranks[&row.playlist.id]);
     }
     let items = self::rows(app, user, query, &rows).await?;
     Ok(Json(

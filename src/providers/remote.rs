@@ -22,6 +22,16 @@ pub(crate) struct Remote {
     http: Http,
 }
 
+pub(super) fn image_url(url: &str, hosts: &[&str]) -> bool {
+    Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.host_str().is_some_and(|host| hosts.contains(&host))
+    })
+}
+
 impl Remote {
     /// Reads `JFRS_<NAME>_GATEWAY`, a loopback address, and `JFRS_<NAME>_KEY`. A provider
     /// without a key turns on with `JFRS_<NAME>=1`. Returns `None` when neither is set.
@@ -96,14 +106,7 @@ impl Remote {
 
     /// Whether `url` is an HTTPS address on one of this provider's image hosts.
     pub fn serves(&self, url: &str) -> bool {
-        Url::parse(url).is_ok_and(|url| {
-            url.scheme() == "https"
-                && url.port().is_none()
-                && url.username().is_empty()
-                && url
-                    .host_str()
-                    .is_some_and(|host| self.image_hosts.contains(&host))
-        })
+        image_url(url, self.image_hosts)
     }
 
     pub async fn picture(&self, kind: &str, url: &str) -> ApiResult<Picture> {

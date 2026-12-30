@@ -506,9 +506,16 @@ async fn report(
     crate::access::check(&app.db, user.hidden(), &file).await?;
     let failed = matches!(kind, Report::Stop) && event.failed == Some(true);
     if !failed && (event.position_ticks.is_some() || !matches!(kind, Report::Progress)) {
-        let others = sessions::additional_users(&app, &user);
-        for account in std::iter::once(&user.id).chain(&others) {
-            save_report(&app, account, &file, kind, event.position_ticks).await?;
+        save_report(&app, &user, &file, kind, event.position_ticks).await?;
+        for id in sessions::additional_users(&app, &user) {
+            let Some(account) = User::by_id(&app, &id).await? else {
+                continue;
+            };
+            match crate::access::check(&app.db, account.hidden(), &file).await {
+                Ok(()) => save_report(&app, &account, &file, kind, event.position_ticks).await?,
+                Err(ApiError(StatusCode::NOT_FOUND)) => continue,
+                Err(error) => return Err(error),
+            }
         }
         // Jellyfin skips progress reports, which arrive every few seconds.
         if !matches!(kind, Report::Progress) {
@@ -530,7 +537,7 @@ async fn report(
 /// Updates one account's state for `file`. A report about anything else changes nothing.
 async fn save_report(
     app: &App,
-    account: &str,
+    account: &User,
     file: &str,
     kind: Report,
     position: Option<i64>,
@@ -541,10 +548,11 @@ async fn save_report(
                 WHERE child=i.id AND kind IN ('Sample','ThemeVideo','Trailer')) AS resumable,
             coalesce(i.duration_ticks,0) AS duration, coalesce(p.position,0) AS position,
             coalesce(p.played,0) AS played, coalesce(p.play_count,0) AS play_count, p.last_played
-        FROM items i LEFT JOIN progress p ON p.item_id=i.id AND p.user_id=?2 WHERE i.id=?1",
+        FROM items i JOIN users u ON u.id=?2 AND NOT u.is_disabled
+        LEFT JOIN progress p ON p.item_id=i.id AND p.user_id=u.id WHERE i.id=?1",
     )
     .bind(file)
-    .bind(account)
+    .bind(&account.id)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(mut state) = state else {
@@ -587,7 +595,7 @@ async fn save_report(
         VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,item_id) DO UPDATE SET position=excluded.position,
             played=excluded.played, play_count=excluded.play_count, last_played=excluded.last_played",
     )
-    .bind(account)
+    .bind(&account.id)
     .bind(file)
     .bind(state.position)
     .bind(state.played)
@@ -596,18 +604,20 @@ async fn save_report(
     .execute(&mut *tx)
     .await?;
     if state.video && state.played && !matches!(kind, Report::Start) {
-        sqlx::query(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO progress(user_id,item_id,played)
             SELECT ?1,id,1 FROM (
                 SELECT alternate id FROM video_versions WHERE main=?2
                 UNION SELECT main FROM video_versions WHERE alternate=?2
                 UNION SELECT other.alternate FROM video_versions one JOIN video_versions other
                     ON other.main=one.main WHERE one.alternate=?2
-            ) WHERE id<>?2
+            ) WHERE id<>?2{}
             ON CONFLICT(user_id,item_id) DO UPDATE SET played=1, position=0",
-        )
-        .bind(account)
+            account.visible("id", "?3")
+        )))
+        .bind(&account.id)
         .bind(file)
+        .bind(account.visibility())
         .execute(&mut *tx)
         .await?;
     }

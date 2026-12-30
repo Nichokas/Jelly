@@ -97,7 +97,11 @@ type Index = HashMap<(usize, String), Vec<Route>>;
 static ROUTES: LazyLock<Index> = LazyLock::new(|| {
     let mut index = Index::new();
     for line in include_str!("../docs/routes.tsv").lines().skip(1) {
-        let route = Route::parse(line);
+        let mut route = Route::parse(line);
+        // Jelly needs the owner when several accounts share a client-supplied device id.
+        if (route.method, route.path) == ("DELETE", "/Devices") {
+            route.parameters.push(Parameter::parse("userId:guid"));
+        }
         let head = route.parts[0].to_ascii_lowercase();
         index
             .entry((route.parts.len(), head))

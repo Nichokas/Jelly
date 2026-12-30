@@ -3,7 +3,7 @@ pub(crate) mod options;
 use crate::App;
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use options::{Libraries, Subtitles, VideoTags};
+use options::{Libraries, Shows, Subtitles, VideoTags};
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, SqliteConnection};
 use std::{
@@ -52,7 +52,7 @@ struct Snapshot {
     subtitles: BTreeSet<String>,
     lyrics: BTreeSet<String>,
     folders: crate::library::Folders,
-    missing: HashMap<String, (i64, i64, bool)>,
+    missing: HashMap<String, (i64, i64, bool, bool)>,
     changes: crate::sessions::library::Changes,
     changed: Vec<MediaFile>,
     stats: Stats,
@@ -108,7 +108,7 @@ fn nfo_revision(app: &App, path: &str) -> Option<String> {
 
 /// The folder of the show that a video belongs to.
 fn show_of<'a>(libraries: &Libraries, video: &'a std::path::Path) -> Option<&'a std::path::Path> {
-    let episode = libraries.video(video).0 && !crate::extras::is_candidate(video, false, false);
+    let episode = libraries.video(video).0;
     let dir = video.parent().filter(|_| episode)?;
     Some(crate::library::place(dir).show)
 }
@@ -129,8 +129,8 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
     }
 
     let mut ignored = ignored::Ignored::default();
-    let mut shows = BTreeSet::new();
-    let mut episodes = None;
+    let mut shows = Shows::default();
+    let mut episodes: Option<(std::path::PathBuf, std::path::PathBuf)> = None;
     let filters = snapshot.libraries.filters_subtitles();
     let mut with_videos = crate::library::Folders::new();
     let walk = WalkDir::new(root)
@@ -165,11 +165,14 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
                 // Keep what an earlier scan found there. The files may only be out of reach.
                 if let Some(blocked) = error.path().and_then(|p| p.strip_prefix(root).ok()) {
                     eprintln!("Skipping an unreadable directory: {}", blocked.display());
-                    snapshot.missing.retain(|path, _| {
+                    snapshot.missing.retain(|path, (_, _, _, video)| {
                         let path = std::path::Path::new(path);
                         let kept = path.starts_with(blocked);
-                        if kept && let Some(show) = show_of(&snapshot.libraries, path) {
-                            shows.insert(show.to_owned());
+                        if kept
+                            && *video
+                            && let Some(show) = show_of(&snapshot.libraries, path)
+                        {
+                            shows.observe(show, path);
                         }
                         !kept
                     });
@@ -276,13 +279,15 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         let subtitles = if kind == "Movie" {
             // Unchanged files count too, or a show would split again on the next scan.
             // The episodes of a folder come one after another and share its show.
-            if relative.parent() != episodes.as_deref()
-                && let Some(show) = show_of(&snapshot.libraries, relative)
+            if let Some((dir, show)) = &episodes
+                && relative.parent() == Some(dir)
             {
-                if !shows.contains(show) {
-                    shows.insert(show.to_owned());
-                }
-                episodes = relative.parent().map(std::path::Path::to_owned);
+                shows.observe(show, relative);
+            } else if let Some(show) = show_of(&snapshot.libraries, relative) {
+                shows.observe(show, relative);
+                episodes = relative
+                    .parent()
+                    .map(|dir| (dir.to_owned(), show.to_owned()));
             }
             if filters {
                 let (_, options) = snapshot.libraries.video(relative);
@@ -295,7 +300,7 @@ fn inventory(app: &App, mut snapshot: Snapshot) -> Result<Snapshot> {
         };
         let old = snapshot.missing.remove(path);
         match old {
-            Some(old) if old == (size, mtime_ns, true) => {
+            Some((bytes, modified, true, _)) if (bytes, modified) == (size, mtime_ns) => {
                 snapshot.stats.unchanged += 1;
                 continue;
             }
@@ -610,6 +615,10 @@ const MUSICBRAINZ_TAGS: [(&str, &str); 12] = [
     ("musicbrainz track id", "MusicBrainzRecording"),
 ];
 
+pub(crate) fn tag_text(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit)]
+}
+
 impl MusicTags {
     fn released(&self) -> String {
         match (self.day, self.year) {
@@ -627,6 +636,14 @@ impl MusicTags {
                 continue;
             };
             let key = key.to_ascii_lowercase();
+            let value = tag_text(
+                value,
+                if key.contains("lyrics") {
+                    64 * 1024
+                } else {
+                    4096
+                },
+            );
             if let Some((_, provider)) = MUSICBRAINZ_TAGS.iter().find(|(tag, _)| *tag == key) {
                 // A multi-artist tag lists several ids. Jellyfin keeps the first.
                 if let Some(id) = value
@@ -940,7 +957,16 @@ pub async fn name_formats(db: &mut SqliteConnection) -> sqlx::Result<()> {
 }
 
 fn parse_probe(output: &[u8], file: &MediaFile) -> Option<Probe> {
-    let data: Value = serde_json::from_slice(output).ok()?;
+    let mut data: Value = serde_json::from_slice(output).ok()?;
+    for track in data["streams"].as_array_mut()? {
+        if let Some(tags) = track.get_mut("tags").and_then(Value::as_object_mut) {
+            for value in tags.values_mut() {
+                if let Value::String(text) = value {
+                    text.truncate(text.floor_char_boundary(4096));
+                }
+            }
+        }
+    }
     let mut streams: Vec<_> = data["streams"]
         .as_array()?
         .iter()
@@ -1267,7 +1293,9 @@ async fn catalog(
                         || saved.enable_embedded_extras_titles
                         || saved.enable_embedded_episode_infos));
         }
-        snapshot.missing.insert(path, (size, mtime, complete));
+        snapshot
+            .missing
+            .insert(path, (size, mtime, complete, mode.is_some()));
     }
     drop(rows);
     let mut rows = sqlx::query_as::<_, (String, String, String)>(
@@ -1349,34 +1377,32 @@ async fn catalog(
         tx.commit().await?;
         return Ok((stats, libraries));
     }
-    // One probe per core, as Jellyfin's default `LibraryScanFanoutConcurrency` does.
+    // Each in-flight probe can hold a full FFprobe response.
     let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get());
     let mut files = stream::iter(changed)
         .map(|file| probe(app, file))
-        .buffer_unordered(workers)
-        .try_chunks(100);
-    let mut connection = app.db.acquire().await?;
-    sqlx::query("DROP TABLE IF EXISTS temp.scanned")
-        .execute(&mut *connection)
+        .buffer_unordered(workers.min(4));
+    // Scan-wide staging must be able to spill to disk. Leave pooled connections unchanged.
+    use sqlx::{ConnectOptions, Connection};
+    let mut connection = app.db.connect_options().connect().await?;
+    sqlx::query("PRAGMA temp_store=FILE")
+        .execute(&mut connection)
         .await?;
-    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format,video_tags,subtitle_mode FROM items LIMIT 0")
-        .execute(&mut *connection).await?;
-    sqlx::query("DROP TABLE IF EXISTS temp.scanned_languages")
-        .execute(&mut *connection)
-        .await?;
+    sqlx::query("CREATE TEMP TABLE scanned AS SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format,video_tags,subtitle_mode,NULL AS chapter_list FROM items LIMIT 0")
+        .execute(&mut connection).await?;
     sqlx::query("CREATE TEMP TABLE scanned_languages(owner TEXT NOT NULL, kind TEXT NOT NULL, language TEXT NOT NULL)")
-        .execute(&mut *connection)
-        .await?;
-    sqlx::query("DROP TABLE IF EXISTS temp.scanned_music")
-        .execute(&mut *connection)
+        .execute(&mut connection)
         .await?;
     sqlx::query("CREATE TEMP TABLE scanned_music AS SELECT music_tracks.*, entries.name, search_name, joined_name, NULL AS track_gain, NULL AS tags
         FROM music_tracks, entries LIMIT 0")
-        .execute(&mut *connection).await?;
-    let mut chapters = Vec::new();
-    while let Some(batch) = files.try_next().await.map_err(|err| err.1)? {
-        let mut probed = Vec::with_capacity(batch.len());
-        for mut result in batch {
+        .execute(&mut connection).await?;
+    loop {
+        let mut batch = Vec::new();
+        let mut bytes = 0;
+        while batch.len() < 100 && bytes < 4 * 1024 * 1024 {
+            let Some(mut result) = files.try_next().await? else {
+                break;
+            };
             // The same bytes were readable before, so what is known about them still holds.
             if let Ok((file, None)) = &result
                 && sqlx::query_scalar(
@@ -1385,13 +1411,20 @@ async fn catalog(
                 .bind(&file.id)
                 .bind(file.size)
                 .bind(file.mtime_ns)
-                .fetch_one(&mut *connection)
+                .fetch_one(&mut connection)
                 .await?
             {
                 result = Err(file.id.clone());
             }
             match result {
-                Ok(file) => probed.push(file),
+                Ok((file, result)) => {
+                    if let Some(probe) = &result {
+                        bytes += probe.streams.len()
+                            + probe.chapters.as_ref().map_or(0, String::len)
+                            + probe.music.lyrics.as_ref().map_or(0, String::len);
+                    }
+                    batch.push((file, result));
+                }
                 Err(id) => {
                     stats.probe_failures += 1;
                     let added = changes.added.len();
@@ -1405,13 +1438,9 @@ async fn catalog(
                 }
             }
         }
-        let batch = probed;
         if batch.is_empty() {
-            continue;
+            break;
         }
-        chapters.extend(batch.iter().filter_map(|(file, result)| {
-            Some((file.id.clone(), result.as_ref()?.chapters.clone()?))
-        }));
         stats.probe_failures += batch.iter().filter(|(_, result)| result.is_none()).count();
         let mut query = QueryBuilder::new("INSERT INTO scanned ");
         query.push_values(&batch, |mut row, (file, result)| {
@@ -1439,9 +1468,10 @@ async fn catalog(
                         .and_then(|p| p.video_tags.as_ref())
                         .map(sqlx::types::Json),
                 )
-                .push_bind(file.subtitles as i64);
+                .push_bind(file.subtitles as i64)
+                .push_bind(result.as_ref().and_then(|p| p.chapters.as_deref()));
         });
-        query.build().execute(&mut *connection).await?;
+        query.build().execute(&mut connection).await?;
 
         let langs: Vec<(&str, &str, &str)> = batch
             .iter()
@@ -1460,7 +1490,7 @@ async fn catalog(
             lang_query.push_values(chunk, |mut row, (owner, kind, lang)| {
                 row.push_bind(*owner).push_bind(*kind).push_bind(*lang);
             });
-            lang_query.build().execute(&mut *connection).await?;
+            lang_query.build().execute(&mut connection).await?;
         }
 
         let audio: Vec<_> = batch
@@ -1546,9 +1576,8 @@ async fn catalog(
                 .push_bind(tags.track_gain)
                 .push_bind(json!(extra).to_string());
         });
-        music.build().execute(&mut *connection).await?;
+        music.build().execute(&mut connection).await?;
     }
-    use sqlx::Acquire;
     let missing: Vec<_> = missing.into_keys().collect();
     let mut tx = connection.begin().await?;
     sqlx::query("INSERT OR IGNORE INTO settings VALUES ('chapters','1'),('replay_gain','1')")
@@ -1562,7 +1591,7 @@ async fn catalog(
             .await?;
     }
     sqlx::query("INSERT INTO items(id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format,video_tags,subtitle_mode)
-        SELECT * FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
+        SELECT id,path,name,kind,container,size,mtime_ns,duration_ticks,streams,has_embedded_subtitles,video_streams,video_width,video_height,format,video_tags,subtitle_mode FROM scanned WHERE true ON CONFLICT(path) DO UPDATE SET name=excluded.name,kind=excluded.kind,container=excluded.container,
         size=excluded.size,mtime_ns=excluded.mtime_ns,duration_ticks=excluded.duration_ticks,streams=excluded.streams,
         has_embedded_subtitles=excluded.has_embedded_subtitles,video_streams=excluded.video_streams,
         video_width=excluded.video_width,video_height=excluded.video_height,format=excluded.format,video_tags=excluded.video_tags,subtitle_mode=excluded.subtitle_mode")
@@ -1579,15 +1608,11 @@ async fn catalog(
     sqlx::query("DELETE FROM chapters WHERE item_id IN (SELECT id FROM scanned)")
         .execute(&mut *tx)
         .await?;
-    for chunk in chapters.chunks(500) {
-        QueryBuilder::new("INSERT INTO chapters ")
-            .push_values(chunk, |mut row, (id, list)| {
-                row.push_bind(id).push_bind(list);
-            })
-            .build()
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query(
+        "INSERT INTO chapters SELECT id,chapter_list FROM scanned WHERE chapter_list IS NOT NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM item_languages WHERE owner IN (SELECT id FROM scanned)")
         .execute(&mut *tx)
         .await?;
@@ -1765,6 +1790,14 @@ mod tests {
     use super::{format_names, probe_flac};
     use serde_json::json;
     use std::io::Cursor;
+
+    #[test]
+    fn tags_keep_complete_characters_at_the_byte_limit() {
+        let text = format!("{}é", "a".repeat(65535));
+        let tags = super::MusicTags::parse(&json!({"title": text, "lyrics": text}));
+        assert_eq!(tags.title.unwrap().len(), 4096);
+        assert_eq!(tags.lyrics.unwrap().len(), 65535);
+    }
 
     /// One second of 44.1 kHz, 16-bit stereo with these vendor and comment lengths and bytes.
     fn flac(vendor: u32, count: u32, comments: &[&str]) -> Cursor<Vec<u8>> {

@@ -37,7 +37,7 @@ pub(crate) mod local;
 mod users;
 pub(crate) mod variants;
 
-pub use edits::reset;
+pub use edits::{reset, reset_entity_backdrops};
 
 /// Saves a profile picture from another server. False when Jelly cannot use the image.
 pub async fn import_portrait(
@@ -57,6 +57,19 @@ pub async fn import_portrait(
         .execute(db)
         .await?;
     Ok(true)
+}
+
+pub(crate) async fn import_blob(
+    db: &mut sqlx::SqliteConnection,
+    images: &crate::image_store::ImageStore,
+    bytes: Vec<u8>,
+) -> sqlx::Result<Option<String>> {
+    let Ok(blob) = edits::Blob::from_bytes(bytes) else {
+        return Ok(None);
+    };
+    let tag = blob.tag.clone();
+    blob.store(db, images).await?;
+    Ok(Some(tag))
 }
 
 /// Creates the overlay tables, the `item_images` view and the chapter image tables. Run at
@@ -238,6 +251,16 @@ pub async fn save_analysis(
     Ok(())
 }
 
+fn read_picture(mut file: impl Read, size: u64) -> Option<Vec<u8>> {
+    if size > 32 * 1024 * 1024 {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
+    file.read_exact(&mut bytes).ok()?;
+    // Only cache an analysis for the size we opened.
+    (file.read(&mut [0]).ok()? == 0).then_some(bytes)
+}
+
 async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis> {
     if is_analyzed(tag) {
         return cached_analysis(tag);
@@ -246,12 +269,8 @@ async fn analyze_local(app: &App, path: &str, tag: &str) -> Option<ImageAnalysis
     let (media, path) = (app.media_dir.clone(), path.to_owned());
     let analysis = task::spawn_blocking(move || {
         let _permit = permit;
-        let (mut file, size) = open_media_file(&media, &path).ok()?;
-        if size > 32 * 1024 * 1024 {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).ok()?;
+        let (file, size) = open_media_file(&media, &path).ok()?;
+        let bytes = read_picture(file, size)?;
         Some(analyze_image(&bytes).unwrap_or(UNREADABLE))
     })
     .await
@@ -403,11 +422,11 @@ async fn view_image(app: &App, user: &User, view: &str) -> ApiResult<Option<View
         }
         _ => return Ok(None),
     };
-    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM image_edits)")
+    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ordered_images)")
         .fetch_one(&app.db)
         .await?;
     for library in libraries {
-        // When `image_edits` is empty, query `catalog_images` directly so SQLite avoids
+        // When `ordered_images` is empty, query `catalog_images` directly so SQLite avoids
         // materializing the window-function branch of `item_images`.
         let sql = if has_edits {
             format!(
@@ -635,7 +654,7 @@ pub(crate) async fn attach_selected(
         return Ok(());
     }
 
-    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM image_edits)")
+    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ordered_images)")
         .fetch_one(&app.db)
         .await?;
     let rows = if has_edits {
@@ -652,7 +671,7 @@ pub(crate) async fn attach_selected(
             .fetch_all(&app.db)
             .await?
     } else {
-        // Without `image_edits`, `catalog_images` lets SQLite push `owner IN (...)` down into
+        // Without `ordered_images`, `catalog_images` lets SQLite push `owner IN (...)` down into
         // each indexed artwork table instead of materializing every artwork row in the database.
         let mut query = QueryBuilder::new(
             "SELECT owner, image_type, tag, path, downloaded FROM catalog_images WHERE owner IN (",
@@ -872,7 +891,7 @@ async fn infos(
         if matches!(kind, "Backdrop" | "Screenshot") {
             info["ImageIndex"] = json!(image.image_index);
         }
-        if image.origin == 0 {
+        if image.origin == 0 && user.is_admin(&app) {
             info["Path"] = json!(app.root.join(&image.path));
         }
         if let Some(analysis) =
@@ -1054,6 +1073,7 @@ pub(crate) async fn owner_name(app: &App, owner: &str) -> ApiResult<Option<Strin
          UNION ALL SELECT album FROM music_tracks WHERE album_id=?1
          UNION ALL SELECT name FROM music_tags WHERE id=?1 AND role!='Composer'
          UNION ALL SELECT name FROM facets WHERE entity_id=?1
+         UNION ALL SELECT name FROM album_people WHERE entity_id=?1
          UNION ALL SELECT name FROM playlists WHERE id=?1
          UNION ALL SELECT name FROM collections WHERE id=?1
          LIMIT 1",
@@ -1066,7 +1086,7 @@ pub(crate) async fn owner_name(app: &App, owner: &str) -> ApiResult<Option<Strin
 /// The catalog, downloaded or uploaded image an owner holds at a type and index.
 async fn stored(app: &App, owner: String, kind: &'static str, index: i32) -> ApiResult<Picture> {
     let edited: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM image_edits WHERE owner = ? AND image_type = ?)",
+        "SELECT EXISTS(SELECT 1 FROM ordered_images WHERE owner = ? AND image_type = ?)",
     )
     .bind(&owner)
     .bind(kind)
@@ -1305,6 +1325,15 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_must_still_match_the_opened_size() {
+        assert_eq!(read_picture(&b"abc"[..], 3).unwrap(), b"abc");
+        assert!(read_picture(&b"ab"[..], 3).is_none());
+        let mut larger = &b"abcde"[..];
+        assert!(read_picture(&mut larger, 3).is_none());
+        assert_eq!(larger, b"e");
+    }
 
     #[test]
     fn a_picture_is_what_its_content_says() {

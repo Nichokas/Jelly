@@ -77,7 +77,7 @@ pub fn run(directory: &Path) {
     }
     assert_eq!(eng["DisplayTitle"], "English - Default - SUBRIP");
     assert_eq!(spa["DisplayTitle"], "Signs - Spanish - Forced - ASS");
-    assert!(fre["Codec"] == "subrip" && fre["Path"].str().ends_with("/Muxed.fre.srt"), "{fre}");
+    assert!(fre["Codec"] == "subrip" && fre["Path"] == "Muxed.fre.srt", "{fre}");
     assert_eq!(client.get(format!("/Items/{video}/PlaybackInfo"))["MediaSources"][0]["MediaStreams"], *tracks);
     assert_eq!(client.get(format!("/Items/{video}"))["MediaStreams"], *tracks);
 

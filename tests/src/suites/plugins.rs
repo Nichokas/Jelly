@@ -73,7 +73,6 @@ fn natives(managed: &Launch, password: &str) {
         launch.set(&format!("JFRS_{name}_GATEWAY"), "127.0.0.1:9")
     });
     let server = launch.start();
-    let guest = server.anonymous();
     let client = server.login("viewer", password);
     let get = |path: &str| client.get(path);
     assert_eq!(get("/Plugins"), plugins);
@@ -92,9 +91,9 @@ fn natives(managed: &Launch, password: &str) {
     assert_eq!(get(&format!("{PAGES}?enableInMainMenu=true")), json!([]));
     let invalid = client.call("GET", format!("{PAGES}?enableInMainMenu=0"), 400).json();
     assert_eq!(invalid["errors"], json!({"enableInMainMenu": ["The value '0' is not valid."]}));
-    let shown = guest.fetch(page(&notice));
+    let shown = client.fetch(page(&notice));
     assert!(shown.headers.media_type() == "text/html" && shown.text().contains("MusicBrainz IDs"));
-    assert_eq!(guest.fetch(page(&notice.to_lowercase())).body, shown.body);
+    assert_eq!(client.fetch(page(&notice.to_lowercase())).body, shown.body);
 
     assert_eq!(
         get(&configuration(studios)),
@@ -145,17 +144,17 @@ fn natives(managed: &Launch, password: &str) {
         client.call("POST", format!("{versioned}/Disable"), 404);
         client.call("POST", format!("{versioned}/Enable"), 404);
         client.call("POST", format!("/Plugins/{id}/Manifest"), 204);
-        let image = guest.fetch(format!("{versioned}/Image"));
+        let image = client.fetch(format!("{versioned}/Image"));
         assert!(image.headers.media_type() == "image/png" && image.body.starts_with(b"\x89PNG\r\n\x1a\n"));
-        let shown = guest.fetch(page(name));
+        let shown = client.fetch(page(name));
         let html = shown.text();
         assert!(shown.headers.media_type() == "text/html" && html.contains(id));
         assert!(html.contains("pluginConfigurationPage") && !html.contains(r#"type="submit""#));
         let lower = page(&name.to_lowercase()).replace("?name=", "?NAME=");
-        assert_eq!(guest.fetch(lower).body, shown.body);
-        guest.call("GET", page(id), 404);
+        assert_eq!(client.fetch(lower).body, shown.body);
+        client.call("GET", page(id), 404);
     }
-    guest.call("GET", page(" TMDb "), 404);
+    client.call("GET", page(" TMDb "), 404);
     // A change Jelly would not apply is refused, and so is a missing key it would reset.
     client.post(configuration(tmdb), tmdb_config.with("IncludeAdult", true), 400);
     client.post(configuration(tmdb), tmdb_config.with("TmdbApiKey", "x"), 400);
@@ -174,8 +173,8 @@ fn natives(managed: &Launch, password: &str) {
     for path in ["/Plugins", PAGES, &configuration(tmdb)] {
         assert!(!client.fetch(path).text().contains(&token), "{path}");
     }
-    assert!(!server.anonymous().fetch(page("TMDb")).text().contains(&token));
-    server.anonymous().call("GET", page("OMDb"), 404);
+    assert!(!client.fetch(page("TMDb")).text().contains(&token));
+    client.call("GET", page("OMDb"), 404);
     client.call("GET", configuration(omdb), 404);
 }
 
@@ -196,7 +195,6 @@ pub fn run(directory: &Path) {
     let main_menu = format!("{PAGES}?enableInMainMenu=true");
 
     let server = managed.start();
-    let guest = server.anonymous();
     let client = server.login("viewer", &password);
     let get = |path: &str| client.get(path);
     assert_eq!(get("/Plugins"), json!([]));
@@ -214,28 +212,27 @@ pub fn run(directory: &Path) {
     assert_eq!(get(&main_menu), json!([]));
     let entry = get(PAGES).only().clone();
     assert!(entry["PluginId"] == key && entry["Name"] == key && entry["DisplayName"] == "Library & news", "{entry}");
-    let shown = guest.fetch(&page);
+    let shown = client.fetch(&page);
     assert_eq!(shown.headers.media_type(), "text/html");
     assert!(shown.text().contains("Library &amp; news") && shown.text().contains("Welcome"));
     client.post(&config, json!({"EnableInMainMenu": true, "Message": "Read <more> & enjoy"}), 204);
     assert_eq!(get(&main_menu), [entry.with("EnableInMainMenu", true)]);
-    assert!(guest.fetch(&page).text().contains("Read &lt;more&gt; &amp; enjoy"));
+    assert!(client.fetch(&page).text().contains("Read &lt;more&gt; &amp; enjoy"));
     client.call("POST", format!("{version}/Disable"), 204);
     let disabled = item.with("Status", "Disabled");
     assert_eq!(get("/Plugins"), [&disabled]);
     assert_eq!(get(PAGES), json!([]));
-    guest.call("GET", &page, 404);
+    client.call("GET", &page, 404);
     server.stop();
 
     let server = managed.start();
-    let guest = server.anonymous();
     let client = server.login("viewer", &password);
     assert_eq!(client.get("/Plugins"), [&disabled]);
     client.call("POST", format!("{version}/Enable"), 204);
     assert_eq!(client.get("/Plugins"), [&item]);
-    assert!(guest.fetch(&page).text().contains("Read &lt;more&gt;"));
+    assert!(client.fetch(&page).text().contains("Read &lt;more&gt;"));
     client.post(&config, json!({}), 204);
-    assert!(guest.fetch(&page).text().contains("Welcome"));
+    assert!(client.fetch(&page).text().contains("Welcome"));
     assert!(!client.get(PAGES)[0]["EnableInMainMenu"].truthy());
     server.stop();
 
@@ -246,15 +243,31 @@ pub fn run(directory: &Path) {
         guest.call("GET", path, 401);
         client.call("GET", path, 403);
     }
-    // Jellyfin Web shows plugin images with plain <img> elements, so they need no credentials.
-    assert_eq!(guest.fetch(format!("{version}/Image")).body, image);
-    let invalid = guest.call("GET", "/Plugins/not-a-guid/1.0/Image", 400).json();
+    guest.call("GET", &page, 401);
+    guest.call("GET", format!("{version}/Image"), 401);
+    let login = guest.post("/Users/AuthenticateByName", json!({"Username":"viewer","Pw":password}), 200);
+    let cookie = login
+        .headers
+        .0
+        .iter()
+        .find(|(key, value)| key.eq_ignore_ascii_case("set-cookie") && value.contains("Path=/Plugins/;"))
+        .unwrap()
+        .1
+        .split(';')
+        .next()
+        .unwrap();
+    let icon = guest.request("GET", format!("{version}/Image")).header("Cookie", cookie).expect(200);
+    assert_eq!(icon.body, image);
+    guest.request("GET", &page).header("Cookie", cookie).expect(401);
+    assert!(client.fetch(&page).text().contains("Welcome"));
+    assert_eq!(client.fetch(format!("{version}/Image")).body, image);
+    let invalid = client.call("GET", "/Plugins/not-a-guid/1.0/Image", 400).json();
     assert!(invalid["errors"]["pluginId"].truthy());
-    guest.call("GET", format!("/Plugins/{}/1.0/Image", random_id()), 404);
+    client.call("GET", format!("/Plugins/{}/1.0/Image", random_id()), 404);
     client.post(&config, json!({}), 403);
     client.call("POST", format!("{version}/Disable"), 403);
     remove(&registry);
-    guest.call("GET", &page, 404);
+    client.call("GET", &page, 404);
     server.stop();
 
     natives(&managed, &password);

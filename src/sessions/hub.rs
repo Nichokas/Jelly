@@ -9,7 +9,7 @@ use std::{
     net::IpAddr,
     sync::{Arc, Mutex, MutexGuard},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 /// Messages one connection may buffer; a connection that falls this far behind is dropped.
@@ -112,6 +112,7 @@ pub struct View {
 
 #[derive(Default)]
 struct Live {
+    streams: watch::Sender<()>,
     sockets: Vec<(u64, mpsc::Sender<Frame>)>,
     activity: Activity,
 }
@@ -120,6 +121,7 @@ impl Live {
     fn idle(&self) -> bool {
         let activity = &self.activity;
         self.sockets.is_empty()
+            && self.streams.receiver_count() == 0
             && activity.playing.is_none()
             && activity.viewing.is_none()
             && activity.additional_users.is_empty()
@@ -147,7 +149,39 @@ impl State {
 #[derive(Clone, Default)]
 pub struct Hub(Arc<Mutex<State>>);
 
+struct StreamGuard {
+    hub: Hub,
+    session: String,
+    ended: Option<watch::Receiver<()>>,
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        self.ended.take();
+        self.hub.state().prune(&self.session);
+    }
+}
+
 impl Hub {
+    pub fn until_revoked(&self, session: &str, body: axum::body::Body) -> axum::body::Body {
+        use futures_util::StreamExt;
+        let ended = self
+            .state()
+            .sessions
+            .entry(session.to_owned())
+            .or_default()
+            .streams
+            .subscribe();
+        let mut guard = StreamGuard {
+            hub: self.clone(),
+            session: session.to_owned(),
+            ended: Some(ended),
+        };
+        axum::body::Body::from_stream(body.into_data_stream().take_until(async move {
+            let _ = guard.ended.as_mut().unwrap().changed().await;
+        }))
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.0
             .lock()
@@ -229,6 +263,13 @@ impl Hub {
         delivered
     }
 
+    pub fn remove_user(&self, user: &str) {
+        self.state().sessions.retain(|_, live| {
+            live.activity.additional_users.retain(|id| id != user);
+            !live.idle()
+        });
+    }
+
     /// Sessions with live WebSockets or activity.
     pub fn live(&self) -> Vec<String> {
         self.state().sessions.keys().cloned().collect()
@@ -236,10 +277,13 @@ impl Hub {
 
     /// Forgets `session` and closes its WebSockets. Call after its database row is deleted.
     pub fn revoke(&self, session: &str) {
-        let state = &mut *self.state();
-        if let Some(live) = state.sessions.remove(session) {
-            state.sockets -= live.sockets.len();
+        {
+            let mut state = self.state();
+            if let Some(live) = state.sessions.remove(session) {
+                state.sockets -= live.sockets.len();
+            }
         }
+        crate::livetv::session_ended(session);
     }
 
     pub(super) fn update<R>(&self, session: &str, change: impl FnOnce(&mut Activity) -> R) -> R {

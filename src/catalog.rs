@@ -255,11 +255,7 @@ async fn view_dto(app: &App, user: &User, (id, name, collection): Library) -> Ap
             .fetch_one(&app.db)
             .await?
         }
-        collections::FOLDER => {
-            sqlx::query_scalar("SELECT count(*) FROM collections")
-                .fetch_one(&app.db)
-                .await?
-        }
+        collections::FOLDER => collections::count(app, user, None).await?,
         _ => library_children(app, user, id).await?,
     };
     let playlists = id == playlists::FOLDER;
@@ -691,14 +687,7 @@ async fn catalog_counts(app: &App, user: &User, favorite: Option<bool>) -> ApiRe
         sql.build_query_as().fetch_one(&app.db).await?;
     let (artists, albums) = music::counts(app, user, favorite).await?;
     let box_sets: i64 = if user.sees_folder(collections::FOLDER) {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM collections c WHERE ?2 IS NULL OR ?2=EXISTS(
-            SELECT 1 FROM entity_favorites WHERE user_id=?1 AND entity_id=c.id)",
-        )
-        .bind(&user.id)
-        .bind(favorite)
-        .fetch_one(&app.db)
-        .await?
+        collections::count(app, user, favorite).await?
     } else {
         0
     };
@@ -795,6 +784,15 @@ pub struct Item {
 
 pub(crate) const MP4_ALIASES: &str = "mov,mp4,m4a,3gp,3g2,mj2";
 
+/// Kodi expects Path even when the viewer may only see media-relative names.
+fn path_root<'a>(app: &'a App, user: &User) -> &'a std::path::Path {
+    if user.is_admin(app) {
+        app.root.as_path()
+    } else {
+        std::path::Path::new("")
+    }
+}
+
 impl Item {
     // FFmpeg identifies a format by its demuxer names. Playback selects a single alias.
     pub fn container_names(&self) -> &str {
@@ -880,20 +878,22 @@ impl Item {
         data
     }
 
-    pub fn source(&self, app: &App) -> ApiResult<Value> {
-        self.source_with_order(app).map(|(source, _)| source)
+    pub fn source(&self, app: &App, user: &User) -> ApiResult<Value> {
+        self.source_with_order(app, user).map(|(source, _)| source)
     }
 
     pub(crate) fn source_with_order(
         &self,
         app: &App,
+        user: &User,
     ) -> ApiResult<(Value, crate::streams::StreamOrder)> {
+        let root = path_root(app, user);
         if self.child_count.is_some() || (self.kind == "Episode" && self.path.is_none()) {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
         let mut streams: Vec<Value> = serde_json::from_str(&self.streams)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-        let attachments = crate::attachments::take(&self.id, &mut streams);
+        let attachments = crate::attachments::take(&app.base_url, &self.id, &mut streams);
         let mut order = crate::streams::StreamOrder::default();
         if self.external != "[]" {
             let mut external = serde_json::from_str::<Vec<Value>>(&self.external)
@@ -904,7 +904,7 @@ impl Item {
             order.project(&mut streams);
         }
         for track in &mut streams {
-            self.describe_subtitle(app, track);
+            self.describe_subtitle(root, track);
         }
         crate::streams::label(&mut streams);
         streams.iter_mut().for_each(complete_stream);
@@ -928,14 +928,14 @@ impl Item {
             crate::streams::fill_bitrates(&mut streams, bitrate.map(i64::from));
         }
         if self.has_lyrics
-            && let Some(path) = self.absolute_path(app)
+            && let Some(path) = self.display_path(root)
         {
             let index = streams
                 .iter()
                 .filter_map(|stream| stream["Index"].as_i64())
                 .max();
             let file = match &self.lyrics_path {
-                Some(file) => app.root.join(file),
+                Some(file) => root.join(file),
                 None => std::path::Path::new(&path).with_extension("lrc"),
             };
             let mut lyrics = json!({"Type":"Lyric", "Index":index.map_or(0, |index| index + 1),
@@ -961,7 +961,7 @@ impl Item {
             "RequiresClosing":false, "RequiresLooping":false, "SupportsProbing":true,
             "HasSegments":false, "DefaultAudioStreamIndex":audio, "MediaStreams":streams,
             "MediaAttachments":attachments, "RequiredHttpHeaders":{}, "Formats":[],
-            "ETag":self.etag(), "Path":self.absolute_path(app)});
+            "ETag":self.etag(), "Path":self.display_path(root)});
         if self.media_type() == "Video" {
             source["VideoType"] = json!("VideoFile");
             if let Some(format) = self.path.as_deref().and_then(crate::naming::format_3d) {
@@ -973,7 +973,7 @@ impl Item {
 
     /// Jellyfin reports where a sidecar is stored, and how to fetch a subtitle only once playback
     /// negotiation has a device profile to answer. Uploads live in the database and have no file.
-    fn describe_subtitle(&self, app: &App, track: &mut Value) {
+    fn describe_subtitle(&self, root: &std::path::Path, track: &mut Value) {
         let Some(fields) = track.as_object_mut() else {
             return;
         };
@@ -992,7 +992,7 @@ impl Item {
         if let Some(path) = fields.remove("Path").as_ref().and_then(Value::as_str)
             && !path.starts_with('/')
         {
-            fields.insert("Path".to_owned(), json!(app.root.join(path)));
+            fields.insert("Path".to_owned(), json!(root.join(path)));
         }
     }
 
@@ -1018,13 +1018,13 @@ impl Item {
 
     /// The file, or for a season and series the folder the scan took it from, as Jellyfin
     /// reports `Path`.
-    fn absolute_path(&self, app: &App) -> Option<String> {
-        let file = app.root.join(self.path.as_ref()?);
+    fn display_path(&self, root: &std::path::Path) -> Option<String> {
+        let file = root.join(self.path.as_ref()?);
         let path = match self.kind.as_str() {
-            "Season" => app.root.join(
+            "Season" => root.join(
                 crate::library::place(std::path::Path::new(self.path.as_ref()?).parent()?).season?,
             ),
-            "Series" => app.root.join(
+            "Series" => root.join(
                 crate::library::place(std::path::Path::new(self.path.as_ref()?).parent()?).show,
             ),
             _ => file,
@@ -1053,10 +1053,10 @@ impl Item {
 
     /// `Fields` values Jellyfin answers for every item, with an empty list or object when the
     /// item has no such metadata. Kodi reads `Path` and `Etag` with `dict[...]`.
-    fn requested_fields(&self, app: &App, fields: &str, dto: &mut Value) {
+    fn requested_fields(&self, root: &std::path::Path, fields: &str, dto: &mut Value) {
         let wants = |field| fields == "*" || contains(fields, field);
         if wants("Path") {
-            dto["Path"] = json!(self.absolute_path(app).unwrap_or_default());
+            dto["Path"] = json!(self.display_path(root).unwrap_or_default());
         }
         if wants("DateCreated") {
             dto["DateCreated"] = self.date_created();
@@ -1183,7 +1183,7 @@ impl Item {
             for (key, value) in data.as_object().unwrap() {
                 let aggregate = matches!(
                     key.as_str(),
-                    "SongCount" | "AlbumCount" | "RecursiveItemCount"
+                    "SongCount" | "AlbumCount" | "ArtistCount" | "RecursiveItemCount"
                 );
                 let genre = matches!(key.as_str(), "Genres" | "GenreItems");
                 if (aggregate || genre) && !detailed && !contains(fields, "Genres") {
@@ -1238,7 +1238,7 @@ impl Item {
                 fields.remove(key);
             }
         }
-        self.requested_fields(app, fields, &mut dto);
+        self.requested_fields(path_root(app, user), fields, &mut dto);
         if matches!(self.kind.as_str(), "Season" | "Episode") && self.series_id.is_some() {
             // The stored studios of a series without any are one empty name in Jellyfin.
             dto["SeriesStudio"] = json!(self.series_studio.as_deref().unwrap_or_default());
@@ -1342,7 +1342,8 @@ impl Item {
                 for key in dto::ITEM_COUNTS {
                     dto[key] = json!(count(key));
                 }
-                dto["ChildCount"] = json!(count("SongCount") + count("AlbumCount"));
+                dto["ChildCount"] =
+                    json!(count("SongCount") + count("AlbumCount") + count("ArtistCount"));
             }
             if matches!(
                 self.kind.as_str(),
@@ -1382,7 +1383,7 @@ impl Item {
                     || contains(fields, "MediaStreams")
                     || contains(fields, "MediaSources"))
         {
-            let source = self.source(app)?;
+            let source = self.source(app, user)?;
             if previews && let Some(streams) = source["MediaStreams"].as_array() {
                 let manifest =
                     crate::trickplay::manifest(app, &self.id, self.duration_ticks, streams);
@@ -1996,9 +1997,7 @@ const COLUMNS: &str = concat!(
     "SELECT entry.id,entry.name,entry.kind,entry.parent_id,entry.series_id,entry.season_number,entry.episode_number,
     (SELECT name FROM entries WHERE id=entry.series_id) series_name,
     CASE WHEN entry.kind='Episode' THEN (SELECT name FROM entries WHERE id=entry.parent_id) END season_name,
-    CASE WHEN entry.kind IN ('Season','Series') THEN (SELECT count(*) FROM entries child WHERE child.parent_id=entry.id
-            AND child.id NOT IN (SELECT alternate FROM video_versions))
-    WHEN entry.kind IN ('Playlist','ManualPlaylistsFolder','UserView','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
+    CASE WHEN entry.kind IN ('Season','Series','Playlist','ManualPlaylistsFolder','UserView','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
     items.mtime_ns,
     (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
     (SELECT json_extract(own.details,'$.ProviderIds') FROM metadata own WHERE own.owner=entry.id) own_ids,
@@ -2215,12 +2214,20 @@ fn filtered(
         }
         Projection::Languages => sql.push(" JOIN track_languages tracks ON tracks.owner=entry.id"),
         // Jellyfin also files audio genres and artists as Genre and Person items.
-        Projection::Facets | Projection::FacetCount => sql.push(
-            " JOIN (
+        Projection::Facets | Projection::FacetCount => {
+            let album_owner = if groups { "album_id" } else { "item_id" };
+            sql.push(
+                " JOIN (
             SELECT owner,kind,entity_id,name,person_type FROM facets
             UNION ALL SELECT item_id,iif(role='Genre','Genre','Person'),id,name,iif(role='Genre','',role) FROM music_tags
+            UNION ALL SELECT ",
+            )
+            .push(album_owner)
+            .push(
+                ",'Person',entity_id,name,person_type FROM album_people
         ) facet ON facet.owner=entry.id",
-        ),
+            )
+        }
         Projection::FilterOptions => sql.push(" JOIN (").push(years::FROM_FILE_NAMES).push(
             " UNION ALL SELECT owner,kind,entity_id,name FROM facets
             UNION ALL SELECT item_id,'Genre',id,name FROM music_tags WHERE role='Genre'
@@ -2542,6 +2549,25 @@ fn name_filters(sql: &mut QueryBuilder<Sqlite>, query: &Browse) {
     }
 }
 
+async fn child_counts<'a>(
+    db: &mut SqliteConnection,
+    user: &User,
+    ids: impl Iterator<Item = &'a str>,
+) -> ApiResult<std::collections::HashMap<String, i64>> {
+    let ids: Vec<_> = ids.collect();
+    let counts = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(format!(
+        "SELECT parent_id,count(*) FROM entries WHERE parent_id IN (SELECT value FROM json_each(?1))
+            AND +kind IN ('Episode','Season') AND id NOT IN (SELECT child FROM extras)
+            AND id NOT IN (SELECT alternate FROM video_versions){} GROUP BY parent_id",
+        user.visible("id", "?2")
+    )))
+    .bind(json!(ids).to_string())
+    .bind(user.visibility())
+    .fetch_all(db)
+    .await?;
+    Ok(counts.into_iter().collect())
+}
+
 async fn episode_counts(
     db: &mut SqliteConnection,
     user: &User,
@@ -2559,6 +2585,7 @@ async fn episode_counts(
     if series_ids.is_empty() && season_ids.is_empty() {
         return Ok(());
     }
+    let children = child_counts(db, user, series_ids.iter().chain(&season_ids).copied()).await?;
     let mut counts = std::collections::HashMap::<String, (i64, i64)>::new();
     for (col, ep_kind, ids) in [
         ("ep.series_id", "ep.kind", &series_ids),
@@ -2592,6 +2619,9 @@ async fn episode_counts(
         }
     }
     for row in rows {
+        if let Some(&count) = children.get(&row.id) {
+            row.child_count = Some(count);
+        }
         if let Some(&(total, played)) = counts.get(&row.id) {
             row.episode_counts = Some((total, played));
             row.played = total == played;
@@ -2600,28 +2630,10 @@ async fn episode_counts(
     Ok(())
 }
 
-fn anchored_slice<'a>(
-    mut ids: &'a [String],
-    start: Option<&str>,
-    adjacent: Option<&str>,
-) -> ApiResult<&'a [String]> {
-    let find = |ids: &[String], value: &str| -> ApiResult<Option<usize>> {
-        let id = uuid::Uuid::parse_str(value)
-            .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?
-            .simple()
-            .to_string();
-        Ok(ids.iter().position(|s| s == &id))
-    };
-    if let Some(start) = start {
-        ids = &ids[find(ids, start)?.unwrap_or(ids.len())..];
-    }
-    if let Some(adjacent) = adjacent {
-        let Some(i) = find(ids, adjacent)? else {
-            return Ok(&[]);
-        };
-        ids = &ids[i.saturating_sub(1)..(i + 2).min(ids.len())];
-    }
-    Ok(ids)
+fn anchor(value: &str) -> ApiResult<String> {
+    uuid::Uuid::parse_str(value)
+        .map(|id| id.simple().to_string())
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST))
 }
 
 /// Similar items ranked by local similarity and the remote providers the item's library
@@ -2637,23 +2649,26 @@ async fn ranked_similar(
     let Some(ranking) = crate::providers::similar(app, kind, id).await? else {
         return Ok(None);
     };
-    let mut everything = local.clone();
-    everything.start_index = 0;
-    everything.limit = None;
-    let Json(found) = browse(app, user, everything, page).await?;
+    let mut candidates = local.clone();
+    candidates.start_index = 0;
+    candidates.limit = Some(MAX_PAGE);
+    let Json(found) = browse(app, user, candidates, page).await?;
     let ids = found["Items"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|item| item["Id"].as_str().map(String::from))
         .collect();
-    let order = ranking.merge(ids);
+    let mut order = ranking.merge(ids);
+    order.truncate(MAX_PAGE as usize);
     let (start, limit) = (local.start_index as usize, local.limit);
     let mut items = Vec::new();
     if !order.is_empty() {
         let mut query = local;
         query.start_index = 0;
-        query.limit = None;
+        query.limit = Some(MAX_PAGE);
+        // Ranking below replaces the SQL scan for each id's position in the list.
+        query.sort_by = "Name".into();
         query.related.clear();
         query.ids = order.join(",");
         let Json(mut found) = browse(app, user, query, Page::Library).await?;
@@ -2661,11 +2676,12 @@ async fn ranked_similar(
             .as_array_mut()
             .map(std::mem::take)
             .unwrap_or_default();
-        let rank = |item: &Value| {
-            let id = item["Id"].as_str().unwrap_or_default();
-            order.iter().position(|entry| entry == id)
-        };
-        items.sort_by_key(rank);
+        let ranks: std::collections::HashMap<_, _> = order
+            .into_iter()
+            .enumerate()
+            .map(|(rank, id)| (id, rank))
+            .collect();
+        items.sort_by_key(|item| ranks.get(item["Id"].as_str().unwrap_or_default()).copied());
     }
     let total = items.len();
     let page: Vec<Value> = items
@@ -2730,8 +2746,15 @@ async fn hydrate_ids(
     Ok(selected.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
-/// Items are loaded and written this many at a time, which bounds the memory of a long list.
-const BATCH: usize = 500;
+// The response retains every rendered batch until the page is ready.
+const MAX_PAGE: u32 = 2_000;
+const DETAIL_PAGE: u32 = 500;
+
+fn detail_limit(limit: Option<u32>) -> u32 {
+    limit.unwrap_or(DETAIL_PAGE).min(DETAIL_PAGE)
+}
+
+const BATCH: usize = DETAIL_PAGE as usize;
 
 /// The matches of a list request, in order, before they become DTOs.
 enum Matches {
@@ -2843,11 +2866,12 @@ async fn select(
     if matches!(page, Page::Library) {
         collections::group(&mut tx, user, &mut query, page).await?;
     }
-    // Like Jellyfin, a request without a limit gets every item. Only the latest titles stop at 20.
-    let limit = query.limit.unwrap_or(match page {
-        Page::Latest => 20,
-        _ => u32::MAX,
-    });
+    let default = if matches!(page, Page::Latest) {
+        20
+    } else {
+        MAX_PAGE
+    };
+    let limit = query.limit.unwrap_or(default).min(MAX_PAGE);
     // Jellyfin 12.4 bounds movie search results before applying StartIndex.
     let window = query
         .limit
@@ -2938,14 +2962,45 @@ async fn select(
             };
             sql.push(", entry.id");
             if anchored {
-                // Resolve anchors on the ordered, filtered list before applying StartIndex.
-                // Load full metadata only for the requested page, in the same read transaction.
-                let ids: Vec<String> = sql.build_query_scalar().fetch_all(&mut *tx).await?;
-                let selected = anchored_slice(&ids, start, adjacent)?;
-                known_total = Some(selected.len() as i64);
-                let offset = (query.start_index as usize).min(selected.len());
-                let end = (offset + page_limit as usize).min(selected.len());
-                Matches::Ids(selected[offset..end].to_vec())
+                use futures_util::TryStreamExt;
+                let mut start = start.map(anchor).transpose()?;
+                let adjacent = adjacent.map(anchor).transpose()?;
+                let mut ids = sql.build_query_scalar::<String>().fetch(&mut *tx);
+                let mut selected = Vec::new();
+                let mut total = 0;
+                let mut previous = None;
+                while let Some(id) = ids.try_next().await? {
+                    if let Some(first) = &start {
+                        if first != &id {
+                            continue;
+                        }
+                        start = None;
+                    }
+                    if let Some(target) = &adjacent {
+                        // Only the immediate neighbours belong to an adjacent page.
+                        if target != &id {
+                            previous = Some(id);
+                            continue;
+                        }
+                        selected.extend(previous);
+                        selected.push(id);
+                        selected.extend(ids.try_next().await?);
+                        total = selected.len() as i64;
+                        selected = selected
+                            .into_iter()
+                            .skip(query.start_index as usize)
+                            .take(page_limit as usize)
+                            .collect();
+                        break;
+                    }
+                    if total >= i64::from(query.start_index) && selected.len() < page_limit as usize
+                    {
+                        selected.push(id);
+                    }
+                    total += 1;
+                }
+                known_total = Some(total);
+                Matches::Ids(selected)
             } else if two_phase {
                 sql.push(" LIMIT ")
                     .push_bind(page_limit)
@@ -2997,7 +3052,7 @@ async fn render(
     mut tx: sqlx::Transaction<'_, Sqlite>,
     mut rows: Vec<Item>,
 ) -> ApiResult<Vec<Value>> {
-    music::attach(&mut tx, user, rows.iter_mut(), query.performers_only).await?;
+    music::attach(&mut tx, user, rows.iter_mut(), Some(query)).await?;
     attach_gains(&mut tx, rows.iter_mut()).await?;
     episode_counts(&mut tx, user, &mut rows).await?;
     if !query.hierarchy.nodes.is_empty() {
@@ -3024,7 +3079,7 @@ async fn render(
         crate::playback::catalog_tracks(app, user, &mut items).await?;
     }
     // The number of parts is always sent, so this is not limited to the count fields.
-    extras::counts(app, &mut items).await?;
+    extras::counts(app, user, &mut items).await?;
     artwork::attach_selected(app, &mut items, query.images()).await?;
     if query.hierarchy.files.is_some() {
         let mut db = app.db.acquire().await?;
@@ -3384,12 +3439,15 @@ async fn episodes(
             .then(|| id.to_ascii_lowercase())
             .ok_or_else(|| (StatusCode::NOT_FOUND, Json("Series not found")).into_response())?
     } else {
-        let series: Option<String> =
-            sqlx::query_scalar("SELECT series_id FROM entries WHERE id=? AND kind='Season'")
-                .bind(query.season_id.replace('-', "").to_ascii_lowercase())
-                .fetch_optional(&app.db)
-                .await
-                .map_err(ApiError::from)?;
+        let series: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT series_id FROM entries WHERE id=?1 AND kind='Season'{}",
+            user.visible("id", "?2")
+        )))
+        .bind(query.season_id.replace('-', "").to_ascii_lowercase())
+        .bind(user.visibility())
+        .fetch_optional(&app.db)
+        .await
+        .map_err(ApiError::from)?;
         let Some(series) = series else {
             let season = uuid::Uuid::parse_str(&query.season_id)
                 .map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
@@ -3505,7 +3563,7 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
     if item.kind == "Audio" {
-        music::attach(&mut db, user, std::iter::once(&mut item), false).await?;
+        music::attach(&mut db, user, std::iter::once(&mut item), None).await?;
         attach_gains(&mut db, std::iter::once(&mut item)).await?;
     }
     episode_counts(&mut db, user, std::slice::from_mut(&mut item)).await?;
@@ -3657,7 +3715,9 @@ async fn ancestors(
             let name = node["name"].as_str().unwrap();
             let mut folder = folder_dto(&app, node["id"].as_str().unwrap(), name);
             folder["Type"] = json!("Folder");
-            folder["Path"] = json!(app.root.join(name));
+            if user.is_admin(&app) {
+                folder["Path"] = json!(app.root.join(name));
+            }
             folder["ParentId"] = json!(AGGREGATE.as_str());
             folder["CanDelete"] = json!(user.is_admin(&app));
             ancestors.push(folder);
@@ -3770,7 +3830,7 @@ async fn stored_detail(app: App, user: User, id: String) -> ApiResult<Json<Value
     };
     crate::versions::attach(&app, &user, std::slice::from_mut(&mut item)).await?;
     crate::playback::catalog_tracks(&app, &user, std::slice::from_mut(&mut item)).await?;
-    extras::counts(&app, std::slice::from_mut(&mut item)).await?;
+    extras::counts(&app, &user, std::slice::from_mut(&mut item)).await?;
     artwork::attach(&app, std::slice::from_mut(&mut item)).await?;
     hierarchy::physical_parents(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))

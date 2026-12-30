@@ -10,6 +10,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
+use std::collections::HashMap;
 
 type Sql = QueryBuilder<Sqlite>;
 const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND);
@@ -631,15 +632,54 @@ struct Tags {
     directory: bool,
 }
 
-/// The directory that holds the album folder of the track at `i.path`, as `/music/Artist/`.
-const ABOVE_ALBUM: &str = "(SELECT '/'||lower(rtrim(album,replace(album,'/',''))) FROM
-    (SELECT rtrim(rtrim(i.path,replace(i.path,'/','')),'/') album))";
+/// Jellyfin includes nested albums. Try the usual spelling before comparing each
+/// ancestor with the same normalization the scanner uses for artist artwork.
+fn in_artist_folder(name: &str) -> String {
+    format!(
+        r#"(SELECT CASE WHEN instr('/'||lower(dirs),'/'||lower({name})||'/')>0 THEN 1
+        ELSE EXISTS(SELECT 1 FROM json_each('['||replace(json_quote(dirs),'/', '","')||']')
+                    WHERE value<>'' AND value={name} COLLATE search_key) END
+        FROM (SELECT rtrim(album,replace(album,'/','')) dirs FROM
+            (SELECT rtrim(rtrim(i.path,replace(i.path,'/','')),'/') album)))"#
+    )
+}
+
+/// Jellyfin counts artist folders under a genre, but not artists known only from tags.
+pub(super) async fn genre_artists(
+    db: &mut SqliteConnection,
+    user: &User,
+    genres: &[&str],
+) -> ApiResult<HashMap<String, i64>> {
+    if genres.is_empty() {
+        return Ok(HashMap::new());
+    }
+    // Restrict both sides of the join or SQLite materializes credits for the entire library.
+    let sql = format!(
+        "WITH selected AS MATERIALIZED (
+             SELECT id,item_id FROM music_tags WHERE role='Genre' AND id IN (SELECT value FROM json_each(?1))
+             AND item_id NOT IN (SELECT child FROM extras){}
+         )
+         SELECT g.id,count(DISTINCT a.id) FROM selected g
+         JOIN items i ON i.id=g.item_id JOIN music_tags a ON a.item_id=g.item_id
+         WHERE a.item_id IN (SELECT item_id FROM selected) AND a.role IN ('Artist','AlbumArtist')
+           AND {}
+         GROUP BY g.id",
+        user.visible("item_id", "?2"),
+        in_artist_folder("a.name")
+    );
+    let counts: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(json!(genres).to_string())
+        .bind(user.visibility())
+        .fetch_all(db)
+        .await?;
+    Ok(counts.into_iter().collect())
+}
 
 pub(super) async fn attach<'a>(
     db: &mut SqliteConnection,
     user: &User,
     rows: impl Iterator<Item = &'a mut Item>,
-    performers_only: bool,
+    query: Option<&Browse>,
 ) -> ApiResult<()> {
     let mut items: Vec<_> = rows
         .filter(|i| {
@@ -649,6 +689,14 @@ pub(super) async fn attach<'a>(
     if items.is_empty() {
         return Ok(());
     }
+    let performers_only = query.is_some_and(|q| q.performers_only);
+    let counts = query.is_some_and(|q| q.fields == "*" || contains(&q.fields, "ItemCounts"));
+    let genres: Vec<_> = items
+        .iter()
+        .filter(|i| counts && i.kind == GENRE)
+        .map(|i| i.id.as_str())
+        .collect();
+    let artists = genre_artists(db, user, &genres).await?;
     let groups = items.iter().any(|i| i.kind != "Audio");
     let ids = json!(items.iter().map(|i| &i.id).collect::<Vec<_>>()).to_string();
     let mut sql = QueryBuilder::new("");
@@ -665,19 +713,35 @@ pub(super) async fn attach<'a>(
                 FROM (SELECT value FROM json_each(",
         );
     }
-    sql.push_bind(ids)
-        .push(")) GROUP BY item_id,id) SELECT member.id,m.album,m.album_id,
-        m.track,m.disc,min(m.year) year,min(nullif(m.released,'')) released,count(*) tracks,
+    sql.push_bind(ids).push(")) GROUP BY item_id,id)");
+    // A folder artist's duration and genres come from that folder. Song and album counts
+    // include all credits, even appearances on albums filed under another artist.
+    if items.iter().any(|item| item.kind == ARTIST) {
+        sql.push(", located AS MATERIALIZED (
+            SELECT p.*,i.duration_ticks,p.kind='MusicArtist' AND ")
+            .push(in_artist_folder("p.name"))
+            .push(" in_folder
+            FROM picked p CROSS JOIN items i ON i.id=p.item_id),
+            credited AS (SELECT *,in_folder OR id NOT IN (SELECT id FROM located WHERE in_folder) included FROM located)");
+    } else {
+        sql.push(
+            ", credited AS (SELECT p.*,i.duration_ticks,0 in_folder,1 included
+            FROM picked p CROSS JOIN items i ON i.id=p.item_id)",
+        );
+    }
+    sql.push(" SELECT member.id,m.album,m.album_id,
+        m.track,m.disc,min(m.year) year,min(nullif(m.released,'')) released,
+        count(*) FILTER(WHERE member.included) tracks,max(member.in_folder) directory,
         count(iif(NOT ")
         .push_bind(performers_only)
         .push(" OR member.performs,1,NULL)) songs,
         count(DISTINCT iif(NOT ")
         .push_bind(performers_only)
-        .push(" OR member.performs,m.album_id,NULL)) albums,sum(i.duration_ticks) ticks,
+        .push(" OR member.performs,m.album_id,NULL)) albums,sum(member.duration_ticks) FILTER(WHERE member.included) ticks,
         json_group_array(DISTINCT json_array(iif(m.genre_id IS NULL,NULL,json_array(m.genre_id,m.genre)),
             json((SELECT json_group_array(json_array(id,name) ORDER BY position) FROM additional_music_tags
                 WHERE item_id=m.item_id AND role='Genre'))) ORDER BY m.rowid)
-            FILTER(WHERE member.kind='MusicArtist') genres,
+            FILTER(WHERE member.kind='MusicArtist' AND member.included) genres,
         json_group_array(m.item_id ORDER BY m.disc,m.track,m.rowid)
             FILTER(WHERE member.kind IN ('Audio','MusicAlbum')) members,
         coalesce(max(m.provider_ids),'{}') track_ids,
@@ -686,15 +750,8 @@ pub(super) async fn attach<'a>(
                 max(iif(m.album_artist_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))),
             'MusicBrainzAlbum',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbum',NULL)),
             'MusicBrainzReleaseGroup',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzReleaseGroup',NULL)),
-            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids,");
-    if groups {
-        sql.push("max(member.kind='MusicArtist' AND instr(")
-            .push(ABOVE_ALBUM)
-            .push(",'/'||lower(member.name)||'/')>0) directory FROM ");
-    } else {
-        sql.push("0 directory FROM ");
-    }
-    sql.push("picked member CROSS JOIN music_tracks m ON m.item_id=member.item_id CROSS JOIN items i ON i.id=m.item_id GROUP BY member.id");
+            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids
+        FROM credited member CROSS JOIN music_tracks m ON m.item_id=member.item_id GROUP BY member.id");
     let tags: Vec<Tags> = sql.build_query_as().fetch_all(&mut *db).await?;
     let tracks: Vec<_> = tags.iter().flat_map(|t| t.members.iter()).collect();
     let tracks = credits::track_tags(&mut *db, &tracks).await?;
@@ -705,7 +762,7 @@ pub(super) async fn attach<'a>(
         .collect();
     let stored = crate::providers::entity_details(db, &groups).await?;
     let files = crate::metadata::music(db, &groups).await?;
-    let by_id: std::collections::HashMap<_, _> = tags.iter().map(|t| (t.id.as_str(), t)).collect();
+    let by_id: HashMap<_, _> = tags.iter().map(|t| (t.id.as_str(), t)).collect();
     for item in &mut items {
         let Some(t) = by_id.get(item.id.as_str()) else {
             continue;
@@ -726,13 +783,12 @@ pub(super) async fn attach<'a>(
         } else {
             item.child_count = Some(t.tracks);
             item.by_name = item.kind == GENRE || item.kind == ARTIST && !t.directory;
-            // Jellyfin adds up the tracks of an album and of an artist that only tags name, but
-            // never those of an artist's directory.
-            item.duration_ticks = match item.kind.as_str() {
-                GENRE => None,
-                ARTIST if t.directory => Some(0),
-                _ => t.ticks,
-            };
+            if item.kind == GENRE {
+                item.duration_ticks = None;
+                data["ArtistCount"] = json!(artists.get(&item.id).copied().unwrap_or(0));
+            } else {
+                item.duration_ticks = t.ticks;
+            }
             data["SongCount"] = json!(t.songs);
             data["AlbumCount"] = json!(t.albums);
             data["RecursiveItemCount"] = json!(t.tracks);

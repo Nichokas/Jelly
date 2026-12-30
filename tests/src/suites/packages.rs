@@ -36,7 +36,7 @@ pub fn run(directory: &Path) {
     let password = secret();
     let ordinary = Launch::new(directory, &password);
     let managed = ordinary.clone().admin();
-    let shows = |server: &Server, text: &str| server.anonymous().fetch(&page).text().contains(text);
+    let shows = |client: &Client, text: &str| client.fetch(&page).text().contains(text);
     let version = |client: &Client| client.get("/Plugins")[0]["Version"].clone();
 
     let server = ordinary.start();
@@ -69,7 +69,7 @@ pub fn run(directory: &Path) {
     client.call("POST", &install_old, 204);
     let installed = client.get("/Plugins");
     assert!(installed.only()["CanUninstall"].truthy() && installed[0]["Version"] == "1.2");
-    assert!(shows(&server, "First issue"));
+    assert!(shows(&client, "First issue"));
     let cancel = format!("/Packages/Installing/{key}");
     client.call("POST", &install_later, 204);
     client.call("DELETE", &cancel, 204);
@@ -98,10 +98,10 @@ pub fn run(directory: &Path) {
     let client = server.login("viewer", &password);
     assert_eq!(client.get("/Repositories"), [&disabled]);
     assert_eq!(client.get("/Plugins"), installed);
-    assert!(shows(&server, "Updated issue"));
+    assert!(shows(&client, "Updated issue"));
     client.call("DELETE", format!("{plugin}/1.10"), 204);
     assert_eq!(client.get("/Plugins"), json!([]));
-    server.anonymous().call("GET", &page, 404);
+    client.call("GET", &page, 404);
     client.post("/Repositories", [&repository], 204);
     client.call("POST", INSTALL, 204);
     client.call("DELETE", &plugin, 204);

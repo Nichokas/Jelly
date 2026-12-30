@@ -262,6 +262,7 @@ impl<'a> Server<'a> {
             _ => upstream::command(&self.options.upstream, &self.directory, self.port),
         };
         if self.kind == "rust" {
+            server.env("JFRS_TMDB_AUTO", "0");
             server.env("JFRS_MEDIA", self.media).env("JFRS_DB", self.directory.join("jfrs.db"));
             server.env("JFRS_BIND", &self.address).env("JFRS_USER", "viewer").env("JFRS_TRANSCODE", "1");
             server.env("JFRS_PASSWORD", &self.password);

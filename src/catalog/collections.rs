@@ -267,6 +267,29 @@ fn summary(user: &User) -> String {
     )
 }
 
+pub(super) fn visible(user: &User, parameter: &str) -> String {
+    if user.hidden().is_none() {
+        return String::new();
+    }
+    format!(
+        " AND EXISTS(SELECT 1 FROM collection_items m WHERE m.collection_id=c.id{})",
+        user.visible("m.entry_id", parameter)
+    )
+}
+
+pub(super) async fn count(app: &App, user: &User, favorite: Option<bool>) -> ApiResult<i64> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM collections c WHERE (?2 IS NULL OR ?2=EXISTS(
+            SELECT 1 FROM entity_favorites WHERE user_id=?1 AND entity_id=c.id)){}",
+        visible(user, "?3")
+    )))
+    .bind(&user.id)
+    .bind(favorite)
+    .bind(user.visibility())
+    .fetch_one(&app.db)
+    .await?)
+}
+
 impl Summary {
     fn dto(&self, app: &App, user: &User) -> Value {
         json!({"Id":self.id,"Name":self.name,"ServerId":app.server_id,"Type":"BoxSet",
@@ -516,6 +539,9 @@ pub(super) async fn detail(app: &App, user: &User, id: &str) -> ApiResult<Option
     .fetch_optional(&app.db)
     .await?;
     let Some(row) = row else { return Ok(None) };
+    if user.hidden().is_some() && row.child_count == 0 {
+        return Ok(None);
+    }
     let mut item = [row.dto(app, user)];
     crate::providers::attach(app, &mut item).await?;
     let [item] = item;
@@ -569,9 +595,11 @@ pub(super) async fn similar(
         "WITH shared AS (SELECT other.collection_id id,count(*) score
             FROM collection_items mine JOIN collection_items other
             ON other.entry_id=mine.entry_id AND other.collection_id<>mine.collection_id
-            WHERE mine.collection_id=?3 GROUP BY other.collection_id)
-        {} JOIN shared ON shared.id=c.id ORDER BY shared.score DESC,c.name,c.id",
-        summary(user)
+            WHERE mine.collection_id=?3{} GROUP BY other.collection_id)
+        {} JOIN shared ON shared.id=c.id{} ORDER BY shared.score DESC,c.name,c.id",
+        user.visible("mine.entry_id", "?2"),
+        summary(user),
+        user.visible("c.id", "?2")
     )))
     .bind(&user.id)
     .bind(user.visibility())

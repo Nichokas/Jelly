@@ -191,8 +191,12 @@ async fn exists(app: &App, kind: Kind, name: &str) -> ApiResult<bool> {
             "SELECT EXISTS(SELECT 1 FROM music_tags WHERE id=?1 AND role IN ('Artist','AlbumArtist'))"
         }
         Kind::MusicGenre => "SELECT EXISTS(SELECT 1 FROM music_tags WHERE id=?1 AND role='Genre')",
-        Kind::Genre | Kind::Person | Kind::Studio => {
+        Kind::Genre | Kind::Studio => {
             "SELECT EXISTS(SELECT 1 FROM facets WHERE entity_id=?1 AND kind=?2)"
+        }
+        Kind::Person => {
+            "SELECT EXISTS(SELECT 1 FROM facets WHERE entity_id=?1 AND kind='Person'
+             UNION ALL SELECT 1 FROM album_people WHERE entity_id=?1)"
         }
     };
     Ok(sqlx::query_scalar(sql)

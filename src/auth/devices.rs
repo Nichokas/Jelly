@@ -1,5 +1,5 @@
 //! Administrator view of signed-in devices. A device is a live session, keyed by the
-//! client's `DeviceId`; deleting a device revokes every session that device holds.
+//! client's `DeviceId`; removal applies to one account at a time.
 
 use super::User;
 use crate::{ApiError, ApiResult, App};
@@ -217,19 +217,41 @@ async fn remove(
     State(app): State<App>,
     Extension(user): Extension<User>,
     Query(query): Query<IdQuery>,
+    Query(owner): Query<ListQuery>,
 ) -> ApiResult<StatusCode> {
     require_admin(&app, &user)?;
-    let live: Vec<bool> = sqlx::query_scalar(
-        "DELETE FROM sessions WHERE COALESCE(device_id, id) = ?
-         RETURNING expires_at > unixepoch()",
+    let device = query.required()?;
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    let owner = match owner.user_id {
+        Some(id) => id,
+        None => {
+            // A client chooses its device id. Only infer the owner when it is unambiguous.
+            let mut owners: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT user_id FROM sessions WHERE COALESCE(device_id, id) = ?
+                 AND expires_at > unixepoch() LIMIT 2",
+            )
+            .bind(&device)
+            .fetch_all(&mut *tx)
+            .await?;
+            if owners.len() > 1 {
+                return Err(ApiError(StatusCode::CONFLICT));
+            }
+            owners.pop().ok_or(ApiError(StatusCode::NOT_FOUND))?
+        }
+    };
+    let removed = sqlx::query(
+        "DELETE FROM sessions WHERE user_id = ? AND COALESCE(device_id, id) = ?
+         AND expires_at > unixepoch()",
     )
-    .bind(query.required()?)
-    .fetch_all(&app.db)
+    .bind(owner)
+    .bind(device)
+    .execute(&mut *tx)
     .await?;
-    crate::sessions::reconcile(&app).await;
-    if !live.contains(&true) {
+    if removed.rows_affected() == 0 {
         return Err(ApiError(StatusCode::NOT_FOUND));
     }
+    tx.commit().await?;
+    crate::sessions::reconcile(&app).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

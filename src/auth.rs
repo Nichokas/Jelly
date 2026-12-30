@@ -3,7 +3,9 @@ mod keys;
 mod quick_connect;
 mod users;
 
-use crate::{ApiError, ApiResult, App, diagnostics::activity, routes::Route};
+use crate::{
+    ApiError, ApiResult, App, configuration::ClientAddress, diagnostics::activity, routes::Route,
+};
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{Error, SaltString},
@@ -240,7 +242,7 @@ async fn grant(
 async fn authentication(
     app: &App,
     grant: Grant,
-    peer: SocketAddr,
+    peer: ClientAddress,
     tx: &mut SqliteConnection,
 ) -> ApiResult<Response> {
     let Grant {
@@ -255,7 +257,7 @@ async fn authentication(
         .bind(&user_id)
         .execute(&mut *tx)
         .await?;
-    let remote = peer.ip().to_string();
+    let remote = peer.ip.to_string();
     sqlx::query("UPDATE sessions SET remote_ip=? WHERE id=?")
         .bind(&remote)
         .bind(&session_id)
@@ -283,11 +285,12 @@ async fn authentication(
         Some(&remote),
     )
     .await?;
-    let cookies = axum::response::AppendHeaders(["Videos", "Items"].map(|prefix| {
+    let cookies = axum::response::AppendHeaders(["Videos", "Items", "Plugins"].map(|prefix| {
         (
             header::SET_COOKIE,
             format!(
-                "jfrs_art={image_key}; Path=/{prefix}/; HttpOnly; SameSite=Strict; Max-Age=2592000"
+                "jfrs_art={image_key}; Path={}/{prefix}/; HttpOnly; SameSite=Strict; Max-Age=2592000",
+                app.base_url
             ),
         )
     }));
@@ -443,7 +446,9 @@ pub async fn import_session(
 ) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar(
         "INSERT INTO sessions(id,token_hash,user_id,expires_at,device_id,device_name,client,version,last_activity)
-         VALUES (?,?,?,253402300799,?,?,?,?,?) ON CONFLICT(token_hash) DO NOTHING RETURNING id",
+         SELECT ?1,?2,?3,253402300799,?4,?5,?6,?7,?8
+         WHERE NOT EXISTS (SELECT 1 FROM ended_imports WHERE token_hash = ?2)
+         ON CONFLICT(token_hash) DO NOTHING RETURNING id",
     )
     .bind(Uuid::new_v4().simple().to_string())
     .bind(Sha256::digest(token.as_bytes()).to_vec())
@@ -495,6 +500,12 @@ pub async fn migrate(db: &SqlitePool) -> anyhow::Result<()> {
             user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             expires_at INTEGER NOT NULL
         );
+        -- Only non-expiring sessions can come back through a Jellyfin import.
+        CREATE TABLE IF NOT EXISTS ended_imports (token_hash BLOB PRIMARY KEY) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS remember_ended_import AFTER DELETE ON sessions
+        WHEN OLD.expires_at = 253402300799 BEGIN
+            INSERT OR IGNORE INTO ended_imports VALUES (OLD.token_hash);
+        END;
         CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id);
         CREATE INDEX IF NOT EXISTS sessions_by_expiry ON sessions(expires_at);
         CREATE TABLE IF NOT EXISTS app_keys (
@@ -690,6 +701,25 @@ async fn save_preferences(
     if !data.is_object() {
         return Err(ApiError(StatusCode::BAD_REQUEST));
     }
+    let data = data.to_string();
+    if data.len() > 64 * 1024 || client.client.len() > 256 || id.len() > 256 {
+        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    // A full account can still update existing settings, even across client upgrades.
+    let full: bool = sqlx::query_scalar(
+        "SELECT count(*) >= 256 AND NOT EXISTS(
+            SELECT 1 FROM preferences WHERE user_id=?1 AND client=?2 AND id=?3
+         ) FROM preferences WHERE user_id=?1",
+    )
+    .bind(&user.id)
+    .bind(&client.client)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if full {
+        return Err(ApiError(StatusCode::CONFLICT));
+    }
     // The account can be removed while the body is still arriving.
     let saved = sqlx::query(
         "INSERT OR REPLACE INTO preferences(user_id,client,id,data)
@@ -697,10 +727,11 @@ async fn save_preferences(
     )
     .bind(client.client)
     .bind(id)
-    .bind(data.to_string())
+    .bind(data)
     .bind(user.id)
-    .execute(&app.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     if saved.rows_affected() == 0 {
         return Err(ApiError(StatusCode::UNAUTHORIZED));
     }
@@ -763,72 +794,78 @@ struct Password {
 /// The obsolete `POST /Users/{userId}/Authenticate?pw=`.
 async fn login_by_id(
     State(app): State<App>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(peer): Extension<ClientAddress>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(Password { pw }): Query<Password>,
 ) -> ApiResult<Response> {
-    let name: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=?")
-        .bind(id)
-        .fetch_optional(&app.db)
-        .await?;
-    match name {
-        Some(username) => {
-            sign_in(
-                app,
-                peer,
-                headers,
-                Credentials {
-                    username: Some(username),
-                    pw,
-                },
-            )
-            .await
-        }
-        None => Ok(crate::not_found("User not found")),
-    }
+    sign_in(app, peer, headers, Login::Id(id), pw).await
 }
 
 async fn login(
     State(app): State<App>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(peer): Extension<ClientAddress>,
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
-) -> ApiResult<Response> {
-    sign_in(app, peer, headers, credentials).await
-}
-
-async fn sign_in(
-    app: App,
-    peer: SocketAddr,
-    headers: HeaderMap,
-    credentials: Credentials,
 ) -> ApiResult<Response> {
     let Some(username) = credentials.username.filter(|name| !name.is_empty()) else {
         return Ok(crate::exception(StatusCode::BAD_REQUEST));
     };
+    sign_in(app, peer, headers, Login::Name(username), credentials.pw).await
+}
+
+enum Login {
+    Id(String),
+    Name(String),
+}
+
+async fn login_slot(
+    slots: &Arc<tokio::sync::Semaphore>,
+) -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
     // Infuse signs in four to six times at once. Jellyfin answers each, so a sign-in waits for
     // a password check slot and gives up only when the queue stays full.
-    let permit = tokio::time::timeout(
+    tokio::time::timeout(
         std::time::Duration::from_secs(20),
-        app.login_slots.clone().acquire_owned(),
+        slots.clone().acquire_owned(),
     )
     .await
     .map_err(|_| ApiError(StatusCode::TOO_MANY_REQUESTS))?
-    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-    let account: Option<(String, String, bool, bool)> = sqlx::query_as(
-        "SELECT id, password_hash, remote_access, is_disabled FROM users WHERE name = ?",
-    )
-    .bind(username)
-    .fetch_optional(&app.db)
-    .await?;
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))
+}
+
+async fn sign_in(
+    app: App,
+    peer: ClientAddress,
+    headers: HeaderMap,
+    login: Login,
+    password: String,
+) -> ApiResult<Response> {
+    let permit = login_slot(&app.login_slots).await?;
+    let (query, value) = match login {
+        Login::Id(id) => (
+            "SELECT id, password_hash, remote_access, is_disabled FROM users WHERE id = ?",
+            id,
+        ),
+        Login::Name(name) => (
+            "SELECT id, password_hash, remote_access, is_disabled FROM users WHERE name = ?",
+            name,
+        ),
+    };
+    let account: Option<(String, String, bool, bool)> = sqlx::query_as(query)
+        .bind(value)
+        .fetch_optional(&app.db)
+        .await?;
     let stored = account.as_ref().map(|(_, hash, ..)| hash.clone());
-    let matched = spawn_blocking(move || {
+    let (matched, upgrade) = spawn_blocking(move || {
         let _permit = permit;
-        match stored {
-            Some(hash) => password_matches(&credentials.pw, &hash),
-            None => hash_password(&credentials.pw).map(|_| false),
-        }
+        let Some(hash) = stored else {
+            return hash_password(&password).map(|_| (false, None));
+        };
+        let matched = password_matches(&password, &hash)?;
+        let upgrade = (matched && JellyfinHash::parse(&hash).is_some())
+            .then(|| hash_password(&password))
+            .transpose()?;
+        Ok((matched, upgrade))
     })
     .await
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?
@@ -839,21 +876,24 @@ async fn sign_in(
     };
     // A locked account must not tell a guesser which password is right.
     if !matched || disabled {
-        users::failed_login(&app.db, &id).await?;
-        app.auth_cache.invalidate();
+        users::failed_login(&app, &id).await?;
         return Ok(crate::exception(StatusCode::UNAUTHORIZED));
     }
-    if !remote_access && !crate::in_network(peer.ip().to_canonical()) {
+    if !remote_access && !peer.in_network {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     let client = ClientInfo::from_headers(&headers);
     let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
     check_session_limit(&mut tx, &id).await?;
     let grant = grant(&mut tx, &id, &client, Some(&hash)).await?;
-    sqlx::query("UPDATE users SET failed_logins = 0 WHERE id = ? AND failed_logins <> 0")
-        .bind(&id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE users SET failed_logins = 0, password_hash = coalesce(?1, password_hash)
+        WHERE id = ?2 AND (failed_logins <> 0 OR ?1 IS NOT NULL)",
+    )
+    .bind(upgrade)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
     let response = authentication(&app, grant, peer, &mut tx).await?;
     tx.commit().await?;
     app.auth_cache.invalidate();
@@ -886,6 +926,7 @@ fn asset_key(request: &Request) -> Option<Credential> {
     let path: Vec<&str> = request.uri().path().split('/').skip(1).collect();
     match path.as_slice() {
         ["Items", _, "Images", rest @ ..] if matches!(rest.len(), 1 | 2 | 8) => {}
+        ["Plugins", _, _, "Image"] => {}
         ["Videos", _, _, "Subtitles", rest @ ..] if matches!(rest.len(), 2 | 3) => {}
         _ => return None,
     }
@@ -1126,6 +1167,7 @@ fn checked_parent(route: &Route, request: &Request) -> Option<String> {
 pub async fn require(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(client): Extension<ClientAddress>,
     mut request: Request,
     next: Next,
 ) -> ApiResult<Response> {
@@ -1179,10 +1221,10 @@ pub async fn require(
     };
     let digest: [u8; 32] = Sha256::digest(&key).into();
     let now = unix_now();
+    let generation = app.auth_cache.generation();
     let (user, stale) = if let Some(hit) = app.auth_cache.get(is_asset, digest, now) {
         hit
     } else {
-        let generation = app.auth_cache.generation();
         let query = if is_asset {
             ASSET_QUERY.as_str()
         } else {
@@ -1220,7 +1262,7 @@ pub async fn require(
         }
         (user, stale)
     };
-    if !user.grants.remote_access && !crate::in_network(peer.ip().to_canonical()) {
+    if !user.grants.remote_access && !client.in_network {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     if stale {
@@ -1256,11 +1298,24 @@ pub async fn require(
     {
         return Ok(crate::exception(StatusCode::BAD_REQUEST));
     }
+    let session = user.session_id.clone();
     request.extensions_mut().insert(user);
     if let Some(token) = token {
         request.extensions_mut().insert(token);
     }
-    Ok(next.run(request).await)
+    let response = next.run(request).await;
+    use axum::body::HttpBody;
+    if response.body().size_hint().exact().is_some() || session.is_empty() {
+        return Ok(response);
+    }
+    let response = response.map(|body| app.sessions.until_revoked(&session, body));
+    // Logout can commit while the handler is opening the file, before the hub subscription.
+    if (generation.is_none() || generation != app.auth_cache.generation())
+        && session_user(&app, &session).await?.is_none()
+    {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    Ok(response)
 }
 
 impl User {
@@ -1297,6 +1352,18 @@ impl User {
         if !self.is_admin(app) {
             return Err(crate::exception(StatusCode::FORBIDDEN));
         }
+        let target = Self::by_id(app, &id).await?;
+        let Some(mut user) = target else {
+            return Ok(Self {
+                unknown: true,
+                ..self
+            });
+        };
+        user.session_id = self.session_id;
+        Ok(user)
+    }
+
+    pub(crate) async fn by_id(app: &App, id: &str) -> ApiResult<Option<Self>> {
         let target = sqlx::query_as::<_, Self>(sqlx::AssertSqlSafe(format!(
             "SELECT id, name, '' AS session_id, 0 AS stale,
                     is_admin AS admin, environment AS operator, allow_downloads AS downloads,
@@ -1306,21 +1373,12 @@ impl User {
         )))
         .bind(id)
         .fetch_optional(&app.db)
-        .await
-        .map_err(ApiError::from)?;
+        .await?;
         let Some(mut user) = target else {
-            return Ok(Self {
-                unknown: true,
-                ..self
-            });
+            return Ok(None);
         };
-        user.hidden = user
-            .limits
-            .document(&app.db)
-            .await
-            .map_err(ApiError::from)?;
-        user.session_id = self.session_id;
-        Ok(user)
+        user.hidden = user.limits.document(&app.db).await?;
+        Ok(Some(user))
     }
 
     pub async fn configuration(&self, app: &App) -> ApiResult<Value> {
@@ -1547,6 +1605,55 @@ mod tests {
         assert!(cache.get(false, [1; 32], 100).is_none());
         cache.invalidate();
         assert!(cache.get(false, [1; 32], 1).is_none());
+    }
+
+    #[tokio::test]
+    async fn password_checks_wait_for_a_free_slot() {
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let busy = slots.acquire().await.unwrap();
+        let waiting = super::login_slot(&slots);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("a busy slot should queue the check"),
+            _ = std::future::ready(()) => drop(busy),
+        }
+        assert!(waiting.await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn ended_imported_sessions_stay_ended() -> anyhow::Result<()> {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&db)
+            .await?;
+        super::migrate(&db).await?;
+        let mut conn = db.acquire().await?;
+        sqlx::query("INSERT INTO users(id,name,password_hash) VALUES ('a','Alice','unused')")
+            .execute(&mut *conn)
+            .await?;
+        let device = ["phone", "Phone", "App", "1"];
+        let id = super::import_session(&mut conn, "a", "first", device, None)
+            .await?
+            .unwrap();
+        sqlx::query("DELETE FROM sessions WHERE id=?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        assert!(
+            super::import_session(&mut conn, "a", "first", device, None)
+                .await?
+                .is_none()
+        );
+        assert!(
+            super::import_session(&mut conn, "a", "second", device, None)
+                .await?
+                .is_some()
+        );
+        Ok(())
     }
 
     #[test]

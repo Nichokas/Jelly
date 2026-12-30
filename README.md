@@ -25,11 +25,13 @@ Orange is Jelly. Hatched bars are Jellyfin. [Search tests · 24 titles](benchmar
 
 ## Set up
 
+Builds with a TMDb token automatically send movie and series titles, years, provider IDs and episode numbers to TMDb for metadata and artwork. Set `JFRS_TMDB_AUTO=0` before startup to [disable automatic matching](docs/guide.md#identify-movies-and-series-with-tmdb).
+
 You need Linux with Python 3.9+ and a running Jellyfin 12.4. Jelly copies its accounts, history and metadata into its own database. First, get Jelly:
 
 ```bash
 git clone https://github.com/Nichokas/Jelly && cd Jelly && mkdir -p target/release
-curl -fL "https://github.com/Nichokas/Jelly/releases/download/v0.1.0-alpha.4/jelly-0.1.0-alpha.4-linux-$(uname -m).tar.gz" |
+curl -fL "https://github.com/Nichokas/Jelly/releases/download/v0.1.0-alpha.6/jelly-0.1.0-alpha.6-linux-$(uname -m).tar.gz" |
 	tar -xz -C target/release --strip-components=1
 ```
 

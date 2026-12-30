@@ -98,7 +98,7 @@ pub(super) async fn list(
         sort_by: "Random".into(),
         enable_total_record_count: Some(total),
         enable_user_data: Some(!global),
-        limit: Some(limit.unwrap_or(500)),
+        limit: Some(detail_limit(limit)),
         // The reference echoes a negative start but reads from the first row.
         start_index: start.max(0) as u32,
         ..Default::default()
@@ -230,7 +230,10 @@ pub(super) fn append_facets(sql: &mut QueryBuilder<Sqlite>, q: &Browse, user: &U
             )
             .push_bind(kind);
         if kind == "Person" {
-            sql.push(" UNION ALL SELECT id,name FROM members WHERE kind='MusicArtist'");
+            sql.push(
+                " UNION ALL SELECT id,name FROM members WHERE kind='MusicArtist'
+                  UNION ALL SELECT entity_id,name FROM album_people WHERE item_id IN visible_entries",
+            );
         } else if kind == "Genre" && user.sees_folder(playlists::FOLDER) {
             // Audio tracks use MusicGenre. A playlist additionally exposes their general Genre.
             sql.push(" UNION ALL SELECT id,name FROM music_tags WHERE role='Genre' AND item_id IN (

@@ -16,7 +16,9 @@ use crate::harness::upstream::{self, wait_healthy};
 use crate::harness::*;
 use crate::json;
 
+mod art;
 mod groups;
+mod plugins;
 
 const POLICY: &[&str] = &[
     "IsAdministrator",
@@ -346,7 +348,7 @@ fn fields(object: &Json, names: &[&str]) -> Json {
 }
 
 /// What the clients of one server see.
-fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
+fn snapshot(address: &str, state: &State, jellyfin_media: Option<&Path>) -> BTreeMap<String, Json> {
     let guest = Device::new(address, "import");
     let (owner, child) = (guest.with(&state.owner), guest.with(&state.child));
     let mut seen = BTreeMap::new();
@@ -372,7 +374,8 @@ fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
         }
         note(format!("configuration {name}"), fields(&user["Configuration"], CONFIGURATION));
     }
-    for (name, user) in [("owner", &owner), ("child", &child)] {
+    // Jelly shows only administrators the absolute media path.
+    for (name, user, strip_root) in [("owner", &owner, None), ("child", &child, jellyfin_media)] {
         for item in titles(user) {
             let (kind, data) = (item["Type"].str(), &item["UserData"]);
             let file = matches!(kind, "Movie" | "Episode");
@@ -380,7 +383,12 @@ fn snapshot(address: &str, state: &State) -> BTreeMap<String, Json> {
             // Jelly omits an empty role and the fraction of a date.
             let people: Vec<_> =
                 people.iter().map(|person| json!([person["Name"], person["Type"], text(person, "Role")])).collect();
-            let path = Some(text(&item, "Path")).filter(|path| !path.is_empty()).unwrap_or(item["Name"].str().into());
+            let path = text(&item, "Path");
+            let path = match (path.as_str(), strip_root) {
+                ("", _) => item["Name"].str(),
+                (path, Some(root)) => Path::new(path).strip_prefix(root).unwrap().to_str().unwrap(),
+                (path, None) => path,
+            };
             let created = item["DateCreated"].str().chars().take(19).collect::<String>();
             note(
                 format!("{name} {kind} {path}"),
@@ -441,6 +449,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("JFRS_") || name.starts_with("JELLY_")) {
             command.env_remove(name);
         }
+        command.env("JFRS_TMDB_AUTO", "0");
         command.current_dir(&home).env("JFRS_MEDIA", &media).env("JFRS_DB", database).env("JFRS_BIND", ours);
         command
     };
@@ -460,6 +469,8 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let state = provision(address, &media, root);
     let guest = Device::new(address, "import");
     let owner = guest.with(&state.owner);
+    let source_images = art::provision(&owner, root);
+    plugins::provision(&data, &owner);
     let movie = &ids(&owner)["Alpha Prime"];
     assert_eq!(owner.send("GET", &format!("/Items/{movie}/Download"), "", None).status, 200);
     let downloads = "/System/ActivityLog/Entries?type=UserDownloadingContent";
@@ -477,7 +488,14 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let failed = configured(&retry).arg("import").args([&data, &damaged]).output().unwrap();
     let problem = String::from_utf8_lossy(&failed.stderr);
     assert!(failed.status.code() == Some(1) && problem.contains("Invalid system.xml"), "{problem}");
-    run(configured(&retry).arg("import").args([&data, &config]));
+    let xml = data.join("plugins/configurations/IntroSkipper.xml");
+    let original_xml = read(&xml);
+    write(&xml, "<PluginConfiguration>");
+    let report = String::from_utf8(output(configured(&retry).arg("import").args([&data, &config]), b"")).unwrap();
+    assert!(
+        report.contains("Invalid Intro Skipper settings") && report.contains("Intro Skipper segments: 2"),
+        "{report}"
+    );
     let name =
         database(&retry).query_row("SELECT value->>'ServerName' FROM settings WHERE key='configuration'", [], |row| {
             row.get::<_, String>(0)
@@ -494,7 +512,22 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let problem = String::from_utf8_lossy(&reused.stderr);
     assert!(reused.status.code() == Some(1) && problem.contains("Jellyfin's server id"), "{problem}");
     let side = root.join("beside.db");
-    run(beside(&side).arg("import").args([&data, &config]));
+    let paths: String = (0..257).map(|i| format!("<string>Folder{i}/</string>")).collect();
+    write(&xml, format!("<PluginConfiguration><PathExclusions>{paths}</PathExclusions></PluginConfiguration>"));
+    let plugin_db = data.join("data/introskipper/introskipper-v2.db");
+    database(&plugin_db).execute_batch("ALTER TABLE DisabledItems RENAME TO Unavailable").unwrap();
+    let partial = String::from_utf8(output(beside(&side).arg("import").args([&data, &config]), b"")).unwrap();
+    database(&plugin_db).execute_batch("ALTER TABLE Unavailable RENAME TO DisabledItems").unwrap();
+    assert!(
+        partial.contains("Skipped Intro Skipper detections") && !partial.contains("Intro Skipper segments:"),
+        "{partial}"
+    );
+    write(&xml, original_xml);
+    let exclusions: i64 = database(&side).query_row(
+        "SELECT json_array_length(value,'$.PathExclusions') FROM settings WHERE key LIKE 'dashboard:%:config' AND json_type(value,'$.PathExclusions')='array'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(exclusions, 256);
     let neighbour = Process::spawn(beside(&side).stdout(Stdio::null()));
     wait_healthy(ours, secs(60));
     let id = |address| Device::new(address, "import").get("/System/Info/Public")["Id"].clone();
@@ -502,12 +535,33 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert_eq!(Device::new(ours, "beside").login("owner", &state.password).status, 200);
     drop(neighbour);
 
+    let music_backdrops = art::first_music_backdrops(&owner);
     // Jellyfin updates the database in the background after creating a collection.
     let source = database(data.join("data/jellyfin.db"));
     source.execute_batch("BEGIN IMMEDIATE").unwrap();
     let before = database_times();
     assert!(!before.is_empty());
+    let missing: Vec<_> = source_images
+        .iter()
+        .take(2)
+        .map(|row| PathBuf::from(row["Path"].str()))
+        .chain(music_backdrops)
+        .enumerate()
+        .map(|(index, path)| {
+            assert!(path.starts_with(&data), "{path:?}");
+            let hidden = root.join(format!("missing{index}.png"));
+            rename(&path, &hidden);
+            (path, hidden)
+        })
+        .collect();
     let first = import();
+    for (path, hidden) in missing {
+        rename(hidden, path);
+    }
+    let visible: i64 = database(&database_path)
+        .query_row("SELECT count(*) FROM item_images WHERE image_type='Backdrop' AND origin=2 AND owner IN (SELECT id FROM entries WHERE kind='Movie')", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(visible, 1);
     let after = database_times();
     drop(source);
     assert!(before.iter().all(|(path, time)| after.get(path) == Some(time)), "the import wrote to Jellyfin");
@@ -525,7 +579,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let phone =
         Device::new(address, "owner-phone").login("owner", &state.password).json()["AccessToken"].str().to_string();
     let download = owner.get(downloads)["Items"].only().clone();
-    let theirs = snapshot(address, &state);
+    let theirs = snapshot(address, &state, Some(&media));
     server.stop();
     let log = data.join("data/jellyfin.db");
     database(&log)
@@ -535,6 +589,11 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
           ('Repair severity','ImportTest','',datetime('now'),99,1),
           ('Repair type','ImportTest','',datetime('now'),'invalid',1),
           ('Already valid','ImportTest','',datetime('now'),2,1)",
+        )
+        .unwrap();
+    database(data.join("data/introskipper/introskipper-v2.db"))
+        .execute_batch(
+            "DELETE FROM Segments WHERE Type=1; UPDATE Segments SET EndTicks=330000000 WHERE Type=0 AND State=0",
         )
         .unwrap();
     let stopped = database_times();
@@ -550,7 +609,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         assert!(second.contains(&format!("skipped {kind}: 1")), "{second}");
     }
     let mut process = replacement();
-    let actual = snapshot(ours, &state);
+    let actual = snapshot(ours, &state, None);
     let keys: BTreeSet<_> = theirs.keys().chain(actual.keys()).collect();
     let show = |value: Option<&Json>| value.map_or("nothing".into(), Json::to_string);
     let problems: Vec<_> = keys
@@ -561,6 +620,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 
     let owner = owner.at(ours);
+    plugins::check(&owner, &first);
     let guest = guest.at(ours);
     let phone = guest.with(&phone);
     let me = || phone.send("GET", "/Users/Me", "", None).status;
@@ -587,6 +647,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         first.contains("activity log entries:") && second.contains("activity log entries skipped:"),
         "{first} {second}"
     );
+    art::check(&owner, &source_images, &alpha, root, &first, &second);
     // Artwork loads without a token, as native clients request it.
     assert_eq!(guest.send("GET", &format!("/Items/{alpha}/Images/Primary"), "", None).body, state.poster);
     assert_eq!(guest.send("GET", &format!("/UserImage?userId={}", state.admin), "", None).body, state.avatar);
@@ -599,6 +660,18 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert!(visible.iter().all(|item| !item.to_string().contains("Secret")), "{visible:?}");
     process.stop();
 
+    // A native analysis can pick a different start for the same episode and segment type.
+    database(&database_path)
+        .execute_batch("UPDATE intro_skipper_segments SET source='chapter',start_ticks=20000000 WHERE kind='Intro' AND source='Jellyfin'")
+        .unwrap();
+    import();
+    let intros: (i64, i64) = database(&database_path)
+        .query_row("SELECT count(*),min(start_ticks) FROM intro_skipper_segments WHERE kind='Intro'", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(intros, (1, 20_000_000));
+
     // Newer Jelly state survives another import.
     let _process = replacement();
     owner.call("POST", &format!("/UserPlayedItems/{alpha}"));
@@ -608,7 +681,14 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     database(&log)
         .execute_batch("UPDATE ActivityLogs SET DateCreated=datetime('now'),LogSeverity=2 WHERE Type='ImportTest' AND (LogSeverity<>2 OR DateCreated='invalid')")
         .unwrap();
+    std::fs::remove_file(data.join("plugins/Intro Skipper_12.0.8.0")).unwrap();
+    let inactive = mkdir(data.join("plugins/Intro Skipper_11.0.0.0"));
+    symlink(data.join("plugins/versions/active-intro/meta.json"), inactive.join("meta.json"));
+    let unrelated = mkdir(data.join("unrelated"));
+    copy(data.join("plugins/versions/active-intro/meta.json"), unrelated.join("meta.json"));
+    symlink(unrelated, data.join("plugins/Intro Skipper_10.0.0.0"));
     let third = import();
+    assert!(third.contains("Skipped plugin Intro Skipper. No active version was found."), "{third}");
     assert!(!third.contains("accounts") && third.lines().any(|line| line == "activity log entries: 3"), "{third}");
     for severity in ["'invalid'", "2"] {
         database(&log)

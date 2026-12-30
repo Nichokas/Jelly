@@ -71,7 +71,11 @@ impl Rules {
         let comments = written.clone().any(|line| line.starts_with('#'));
         let rules = written.filter(|line| !line.starts_with('#'));
         // Truncation could expose files hidden by a later rule.
-        if rules.clone().nth(512).is_some() {
+        if rules
+            .clone()
+            .enumerate()
+            .any(|(i, line)| i >= 512 || line.len() > 512)
+        {
             return Self {
                 folder: folder.to_owned(),
                 empty: true,
@@ -180,6 +184,8 @@ mod tests {
             Rules::parse(folder, text).hide(&folder.join(path), is_folder)
         };
         assert!(hidden(&"*.mp4\n".repeat(513), "Film.mkv", false));
+        assert!(hidden(&"a".repeat(513), "Film.mkv", false));
+        assert!(!hidden(&"a".repeat(512), "Film.mkv", false));
         for (text, path, is_folder, expected) in [
             ("", "Film.mkv", false, true),
             ("# note\n", "Film.mkv", false, false),

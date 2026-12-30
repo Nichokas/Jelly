@@ -172,7 +172,7 @@ fn legacy_routes(client: &Client, movie: &Path, film: &str, series: &str, user: 
                   ProductionLocations,RemoteTrailers,MediaSources,LocalTrailerCount";
     let page = old(&format!("{legacy}/Items?Ids={film}&Fields={wanted}"));
     let row = page["Items"].only();
-    assert_eq!(row["Path"], movie.canonicalize().unwrap().to_str().unwrap());
+    assert_eq!(row["Path"], movie.file_name().unwrap().to_str().unwrap());
     assert_eq!(row["MediaSources"][0]["Path"], row["Path"]);
     assert!(row["DateCreated"].str().ends_with('Z') && row["SortName"] == "film", "{row}");
     assert!(row["Etag"].len() == 32 && row["ProviderIds"] == json!({}) && row["LocalTrailerCount"] == 0);
@@ -349,9 +349,21 @@ pub fn run(directory: &Path) {
             "enableNextVideoInfoOverlay": "False", "tvhome": null, "dashboardTheme": null})
     );
     client.post(preferences, json!({"CustomPrefs": {"homesection0": "resume"}, "ShowSidebar": true}), 204);
+    client.post(preferences, json!({"CustomPrefs": {"theme": "a".repeat(65536)}}), 413);
     let saved = get(preferences);
     assert!(saved["CustomPrefs"] == json!({"homesection0": "resume"}) && saved["ShowSidebar"] == true);
     assert!(saved["RememberSorting"] == false && saved["PrimaryImageWidth"] == 250);
+
+    database(directory.join("test.db"))
+        .execute(
+            "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<255)
+         INSERT INTO preferences SELECT ?, 'tv', n, '{}' FROM ids",
+            [&user],
+        )
+        .unwrap();
+    client.post("/DisplayPreferences/new?client=phone", json!({}), 409);
+    client.post(preferences, json!({"ShowSidebar": false}), 204);
+    assert_eq!(get(preferences)["ShowSidebar"], false);
 
     // D1, coalescing: changes within half a second go out as one UserDataChanged with the latest state.
     let socket = listen();
@@ -375,9 +387,9 @@ pub fn run(directory: &Path) {
     let summary = get(&format!("/Items?ids={film}"));
     assert!(!summary["Items"].only().has("Width") && !summary["Items"][0].has("Height"));
     let folders = raw(&format!("/Users/{user}/Items?IncludeItemTypes=Series,Season&Recursive=true&Fields=Path")).1;
-    let season = season.canonicalize().unwrap();
+    let season = season.strip_prefix(&media).unwrap();
     assert_eq!(folders["Items"].len(), 2);
-    for (kind, path) in [("Series", season.parent().unwrap()), ("Season", &season)] {
+    for (kind, path) in [("Series", season.parent().unwrap()), ("Season", season)] {
         assert_eq!(folders["Items"].sole("Type", kind)["Path"], path.to_str().unwrap());
     }
 

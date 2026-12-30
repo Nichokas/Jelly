@@ -232,7 +232,7 @@ async fn upcoming(
             .push(">=")
             .push_bind(cutoff.clone());
     };
-    let limit = query.limit.unwrap_or(u32::MAX);
+    let limit = super::detail_limit(query.limit);
     let mut sql = filtered(&query, &Page::Episodes, &user, Projection::Items);
     restrict(&mut sql);
     sql.push(" ORDER BY ")

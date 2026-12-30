@@ -156,6 +156,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("images", images::run),
     ("latest", latest::run),
     ("library_access", library_access::run),
+    ("library_visibility", library_access::visibility),
     ("library_names", library_names::run),
     ("library_options", library_options::run),
     ("lifecycle", lifecycle::run),

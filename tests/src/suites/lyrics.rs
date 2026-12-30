@@ -73,7 +73,7 @@ pub fn run(directory: &Path) {
     // The file beside the song is enough for clients to show their lyrics button.
     assert!(song["HasLyrics"].truthy());
     let lyric = song["MediaStreams"].sole("Type", "Lyric");
-    assert_eq!(lyric["Path"], sidecar.to_str().unwrap());
+    assert_eq!(lyric["Path"], sidecar.file_name().unwrap().to_str().unwrap());
     let song = song["Id"].str();
     let path = format!("/Audio/{song}/Lyrics");
     let search = format!("/Audio/{song}/RemoteSearch/Lyrics");

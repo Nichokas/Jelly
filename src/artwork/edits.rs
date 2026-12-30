@@ -50,17 +50,25 @@ CREATE TABLE IF NOT EXISTS user_images(
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     tag TEXT NOT NULL REFERENCES image_blobs(tag)
 );
+CREATE TABLE IF NOT EXISTS entity_backdrops(
+    owner TEXT PRIMARY KEY,
+    slots TEXT NOT NULL CHECK(json_type(slots) = 'array')
+);
 DROP VIEW IF EXISTS item_images;
+DROP VIEW IF EXISTS ordered_images;
+CREATE VIEW ordered_images AS
+    SELECT owner,image_type,slots FROM image_edits
+    UNION ALL SELECT owner,'Backdrop',slots FROM entity_backdrops;
 CREATE VIEW item_images AS
     SELECT owner, image_type, position AS image_index, path, tag, size, downloaded AS origin
     FROM catalog_images c
-    WHERE NOT EXISTS (SELECT 1 FROM image_edits e WHERE e.owner = c.owner AND e.image_type = c.image_type)
+    WHERE NOT EXISTS (SELECT 1 FROM ordered_images e WHERE e.owner = c.owner AND e.image_type = c.image_type)
     UNION ALL
     SELECT e.owner, e.image_type,
         row_number() OVER (PARTITION BY e.owner, e.image_type ORDER BY s.key) - 1,
         coalesce(b.path, c.path), coalesce(b.tag, c.tag), coalesce(b.size, c.size),
         iif(b.tag IS NULL, c.downloaded, 2)
-    FROM image_edits e
+    FROM ordered_images e
     JOIN json_each(e.slots) s
     LEFT JOIN image_blobs b ON s.type = 'text' AND b.tag = s.value
     LEFT JOIN catalog_images c ON s.type IN ('null','integer') AND c.position = coalesce(s.value,0)
@@ -79,7 +87,7 @@ pub async fn migrate(db: &mut SqliteConnection) -> sqlx::Result<()> {
 pub(super) async fn collect_garbage(db: &mut SqliteConnection) -> sqlx::Result<()> {
     sqlx::query(
         "DELETE FROM image_blobs WHERE tag NOT IN (SELECT tag FROM user_images)
-         AND tag NOT IN (SELECT s.value FROM image_edits e, json_each(e.slots) s WHERE s.type = 'text')",
+         AND tag NOT IN (SELECT s.value FROM ordered_images e, json_each(e.slots) s WHERE s.type = 'text')",
     )
     .execute(db)
     .await?;
@@ -90,6 +98,8 @@ pub(super) async fn collect_garbage(db: &mut SqliteConnection) -> sqlx::Result<(
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 enum Slot {
+    /// Invisible until a later import fills it. A client edit makes the visible list authoritative.
+    Pending { missing: String },
     /// The uploaded blob with this tag.
     Upload(String),
     /// The image `catalog_images` holds at this position for the owner and type.
@@ -138,6 +148,10 @@ impl Blob {
         if data.len() > MAX_UPLOAD {
             return Err(TOO_LARGE);
         }
+        Self::from_bytes(data)
+    }
+
+    pub fn from_bytes(data: Vec<u8>) -> ApiResult<Self> {
         let format = image::guess_format(&data).map_err(|_| BAD_REQUEST)?;
         let path = match format {
             ImageFormat::Jpeg => "upload.jpg",
@@ -276,7 +290,11 @@ async fn change(
                 Slot::Catalog(None) => Slot::Catalog(Some(0)),
                 slot => slot,
             })
-            .filter(|slot| !matches!(slot, Slot::Catalog(_)) || natural.contains(slot))
+            .filter(|slot| match slot {
+                Slot::Pending { .. } => false,
+                Slot::Upload(_) => true,
+                Slot::Catalog(_) => natural.contains(slot),
+            })
             .collect(),
         None => natural.clone(),
     };
@@ -303,6 +321,17 @@ async fn change(
     collect_garbage(&mut tx).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn reset_entity_backdrops(db: &mut SqliteConnection, owner: &str) -> sqlx::Result<()> {
+    let removed = sqlx::query("DELETE FROM entity_backdrops WHERE owner=?")
+        .bind(owner)
+        .execute(&mut *db)
+        .await?;
+    if removed.rows_affected() != 0 {
+        collect_garbage(db).await?;
+    }
+    Ok(())
 }
 
 /// Removes an owner's edits, for a refresh that replaces all images.
@@ -407,6 +436,25 @@ pub(super) async fn reorder(
 #[cfg(test)]
 mod tests {
     use super::base64;
+
+    #[tokio::test]
+    async fn refreshing_music_keeps_shared_backdrops() -> sqlx::Result<()> {
+        use sqlx::Connection;
+        let mut db = sqlx::SqliteConnection::connect(":memory:").await?;
+        super::migrate(&mut db).await?;
+        sqlx::raw_sql(
+            r#"INSERT INTO image_blobs VALUES ('a','a',1,X'01'),('b','b',1,X'02');
+            INSERT INTO entity_backdrops VALUES ('artist','["a","b"]'),('album','["b"]');"#,
+        )
+        .execute(&mut db)
+        .await?;
+        super::reset_entity_backdrops(&mut db, "artist").await?;
+        let tags: Vec<String> = sqlx::query_scalar("SELECT tag FROM image_blobs")
+            .fetch_all(&mut db)
+            .await?;
+        assert_eq!(tags, ["b"]);
+        Ok(())
+    }
 
     #[test]
     fn decodes_base64() {

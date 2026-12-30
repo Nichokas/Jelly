@@ -10,7 +10,7 @@ mod timers;
 mod tuners;
 pub(crate) use options::Options;
 pub(crate) use recorder::{recover, start};
-pub(crate) use tuners::{channel_sources, has_hosts};
+pub(crate) use tuners::{channel_sources, has_hosts, reconcile_viewers, session_ended};
 mod xmltv;
 
 use crate::{ApiError, ApiResult, App, auth::User, dates};

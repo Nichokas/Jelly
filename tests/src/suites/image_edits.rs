@@ -62,7 +62,7 @@ pub fn run(directory: &Path) {
     assert!(primary["ImageType"] == "Primary" && !primary.has("ImageIndex"), "{primary}");
     assert!(background["ImageType"] == "Backdrop" && background["ImageIndex"] == 0, "{background}");
     for (info, path) in [(primary, &local_poster), (background, &local_backdrop)] {
-        assert_eq!(info["Path"], path.canonicalize().unwrap().to_str().unwrap());
+        assert!(!info.has("Path"));
         assert_eq!(info["Size"], read(path).len());
         assert!(info["Width"] == 64 && info["Height"] == 96, "{info}");
         let hashes = &item["ImageBlurHashes"][info["ImageType"].str()];

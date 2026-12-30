@@ -38,7 +38,8 @@ pub(super) async fn prepare(
             AND EXISTS(SELECT 1 FROM entries season WHERE season.series_id=special.series_id
                 AND season.kind='Season' AND season.season_number=coalesce(after_season,before_season))
             AND coalesce((SELECT value->>'DisplaySpecialsWithinSeasons' FROM settings
-                WHERE key='configuration'),1)",
+                WHERE key='configuration'),1)
+        ORDER BY season, place, id LIMIT 500",
     )
     .bind(series)
     .bind(season)
@@ -135,6 +136,16 @@ mod tests {
             listed(None).await?,
             ["plain", "lost", "first", "e1", "O'Brien", "e2", "last"]
         );
+        sqlx::raw_sql(
+            r#"WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<501)
+            INSERT INTO entries(parent_id,id,name,search_name,kind,series_id,season_number,episode_number)
+            SELECT 'x','extra'||i,'Extra','','Episode','show',0,i+5 FROM n;
+            INSERT INTO metadata(owner,fingerprint,fallback,summary,details)
+            SELECT id,'','','','{"AirsAfterSeasonNumber":1}' FROM entries WHERE id LIKE 'extra%'"#,
+        ).execute(&db).await?;
+        assert_eq!(listed(Some(1)).await?.len(), 502);
+        assert_eq!(listed(Some(0)).await?.len(), 506);
+        assert_eq!(listed(None).await?.len(), 508);
         Ok(())
     }
 }

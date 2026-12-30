@@ -115,6 +115,16 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         }
         if kind == "Person" {
             person_types(sql, query);
+            sql.push(" UNION ALL SELECT album_id FROM album_people WHERE 1");
+            if !names.is_empty() {
+                sql.push(" AND name COLLATE NOCASE IN (");
+                in_list(sql, names, '|', false);
+            }
+            if !ids.is_empty() {
+                sql.push(" AND entity_id IN (");
+                in_list(sql, ids, ',', true);
+            }
+            person_types(sql, query);
         }
         sql.push(if family {
             super::hierarchy::family_end(query)
@@ -494,7 +504,11 @@ async fn lookup_all(app: &App, user: &User, ids: &[String]) -> ApiResult<Vec<Fac
     // Audio-only names don't have a separate general Genre or Person ID on disk.
     let mut sql = QueryBuilder::new("WITH visible AS (SELECT * FROM music_tags WHERE 1");
     crate::access::restrict(&mut sql, user.hidden(), "item_id");
-    sql.push(") SELECT DISTINCT iif(role='Genre','Genre','Person'),name FROM visible");
+    sql.push(
+        ") SELECT DISTINCT iif(role='Genre','Genre','Person'),name FROM visible
+         UNION SELECT DISTINCT 'Person',name FROM album_people WHERE 1",
+    );
+    crate::access::restrict(&mut sql, user.hidden(), "item_id");
     let audio: Vec<(String, String)> = sql.build_query_as().fetch_all(&app.db).await?;
     for (kind, name) in audio {
         let entity = crate::metadata::facet_id(&kind, &name);
@@ -666,22 +680,45 @@ async fn count_tracks(
     name: &str,
     item: &mut Value,
 ) -> ApiResult<()> {
-    let matches = match kind {
-        "Genre" => "item_id IN (SELECT item_id FROM music_tags WHERE role='Genre' AND name=?1)",
-        "Person" => "item_id IN (SELECT item_id FROM music_tags WHERE role!='Genre' AND name=?1)",
-        "Year" => "year=CAST(?1 AS INTEGER)",
-        _ => return Ok(()),
+    let (songs, albums): (i64, i64) = if kind == "Person" {
+        let id = item["Id"].as_str().unwrap_or_default();
+        let sql = format!(
+            "SELECT count(iif(item_id IN (SELECT item_id FROM music_tags WHERE role!='Genre' AND name=?1),1,NULL)),
+                count(DISTINCT album_id) FROM music_tracks
+             WHERE (item_id IN (SELECT item_id FROM music_tags WHERE role!='Genre' AND name=?1)
+                OR album_id IN (SELECT album_id FROM album_people WHERE entity_id=?2))
+                AND item_id NOT IN (SELECT child FROM extras){}",
+            user.visible("item_id", "?3")
+        );
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(name)
+            .bind(id)
+            .bind(user.visibility())
+            .fetch_one(&app.db)
+            .await?
+    } else {
+        let matches = match kind {
+            "Genre" => "item_id IN (SELECT item_id FROM music_tags WHERE role='Genre' AND name=?1)",
+            "Year" => "year=CAST(?1 AS INTEGER)",
+            _ => return Ok(()),
+        };
+        let sql = format!(
+            "SELECT count(*),count(DISTINCT album_id) FROM music_tracks
+             WHERE {matches} AND item_id NOT IN (SELECT child FROM extras){}",
+            user.visible("item_id", "?2")
+        );
+        sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(name)
+            .bind(user.visibility())
+            .fetch_one(&app.db)
+            .await?
     };
-    let sql = format!(
-        "SELECT count(*),count(DISTINCT album_id) FROM music_tracks
-         WHERE {matches} AND item_id NOT IN (SELECT child FROM extras){}",
-        user.visible("item_id", "?2")
-    );
-    let (songs, albums): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(name)
-        .bind(user.visibility())
-        .fetch_one(&app.db)
-        .await?;
+    if kind == "Genre" && songs > 0 {
+        let id = crate::scan::music_id(super::music::GENRE, name);
+        let artists =
+            super::music::genre_artists(&mut *app.db.acquire().await?, user, &[&id]).await?;
+        item["ArtistCount"] = json!(artists.get(&id).copied().unwrap_or(0));
+    }
     // The year of an episode is that of its premiere, which has no facet either.
     let episodes: i64 = if kind == "Year" {
         let sql = format!(

@@ -6,11 +6,11 @@ use super::{
     hub::{self, Frame, Hub},
     visible,
 };
-use crate::{ApiError, ApiResult, App, auth::User};
+use crate::{ApiError, ApiResult, App, auth::User, configuration::ClientAddress};
 use axum::{
     Extension,
     extract::{
-        ConnectInfo, State,
+        State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
     },
     http::StatusCode,
@@ -18,7 +18,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{net::SocketAddr, time::Duration};
+use std::{net::IpAddr, time::Duration};
 use tokio::time::{Instant, Interval, interval_at, timeout};
 
 /// Seconds announced in `ForceKeepAlive`; clients send `KeepAlive` at half this period.
@@ -34,7 +34,7 @@ const MESSAGE_LIMIT: usize = 64 * 1024;
 pub(super) async fn upgrade(
     State(app): State<App>,
     Extension(user): Extension<User>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(peer): Extension<ClientAddress>,
     upgrade: WebSocketUpgrade,
 ) -> ApiResult<Response> {
     if app.sessions.full() {
@@ -43,7 +43,7 @@ pub(super) async fn upgrade(
     Ok(upgrade
         .max_message_size(MESSAGE_LIMIT)
         .max_frame_size(MESSAGE_LIMIT)
-        .on_upgrade(move |socket| run(app, user, peer, socket)))
+        .on_upgrade(move |socket| run(app, user, peer.ip, socket)))
 }
 
 /// Unregisters the connection however its task ends.
@@ -67,9 +67,9 @@ struct Inbound {
     data: Option<Value>,
 }
 
-async fn run(app: App, user: User, peer: SocketAddr, mut socket: WebSocket) {
+async fn run(app: App, user: User, peer: IpAddr, mut socket: WebSocket) {
     let session = user.session_id().to_owned();
-    let Some((id, mut outbox)) = app.sessions.connect(&session, peer.ip().to_canonical()) else {
+    let Some((id, mut outbox)) = app.sessions.connect(&session, peer) else {
         close(&mut socket, 1013, "Too many connections").await;
         return;
     };

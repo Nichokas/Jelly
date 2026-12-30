@@ -19,7 +19,7 @@ use tokio::{
     fs::File,
     io::AsyncReadExt,
     process::{Child, Command},
-    sync::Semaphore,
+    sync::{Semaphore, SemaphorePermit},
     task,
     time::timeout,
 };
@@ -27,6 +27,8 @@ use tokio_util::io::ReaderStream;
 
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
+// A streamed PGS response can live as long as the client. Leave one extractor for text.
+static PGS_STREAM: Semaphore = Semaphore::const_new(1);
 static EXTRACTORS: Semaphore = Semaphore::const_new(2);
 
 /// Item, stored track index, output format, and the size and time of the indexed file.
@@ -96,21 +98,29 @@ pub async fn is_image(app: &App, id: &str, index: u32) -> ApiResult<bool> {
     .await?)
 }
 
+async fn image_slots() -> ApiResult<(SemaphorePermit<'static>, SemaphorePermit<'static>)> {
+    let stream = PGS_STREAM
+        .try_acquire()
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    let slot = timeout(Duration::from_secs(10), EXTRACTORS.acquire())
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    Ok((slot, stream))
+}
+
 /// Streams an embedded PGS track as a `.sup` file. A film's track can take tens of megabytes, and
 /// FFmpeg reads the whole container to collect it, so the client receives it as it is found.
 pub async fn images(app: &App, id: &str, index: u32) -> ApiResult<Response> {
     let (file, _, _) = open(app, id, index, PGS)
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND))?;
-    let slot = timeout(Duration::from_secs(10), EXTRACTORS.acquire())
-        .await
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+    let slots = image_slots().await?;
     let mut child = spawn(file, index, &["-c:s", "copy", "-f", "sup", "pipe:1"]).await?;
     let output = child.stdout.take().unwrap();
     // The child and its slot live as long as the response, and end with a dropped connection.
     let chunks = futures_util::stream::try_unfold(
-        (ReaderStream::new(output), child, slot),
+        (ReaderStream::new(output), child, slots),
         |(mut output, mut child, slot)| async move {
             if let Some(chunk) = output.next().await {
                 return Ok(Some((chunk?, (output, child, slot))));
@@ -282,6 +292,18 @@ async fn extract(file: File, index: u32, format: &str) -> ApiResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn image_stream_leaves_room_for_text() {
+        let slots = image_slots().await.unwrap();
+        assert!(matches!(
+            image_slots().await,
+            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE))
+        ));
+        let _text = EXTRACTORS.try_acquire().unwrap();
+        drop(slots);
+        assert!(image_slots().await.is_ok());
+    }
 
     #[test]
     fn describes_text_and_image_streams() {

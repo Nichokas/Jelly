@@ -127,7 +127,7 @@ const DAYS: [&str; 7] = [
 const ALL_DAYS: &str = "0123456";
 /// Padding beyond a day is refused rather than stored.
 const MAX_PADDING: i64 = 86_400;
-/// A manual timer spans at most a day.
+/// A timer spans at most a day.
 const MAX_LENGTH: SignedDuration = dates::DAY;
 /// Ended timers stay listed, as `Error`, for this long.
 const KEEP_ENDED: SignedDuration = dates::DAY;
@@ -381,6 +381,10 @@ impl Body {
             keep_until,
         })
     }
+}
+
+fn guide_end(start: Timestamp, end: Timestamp) -> Timestamp {
+    end.min(start.saturating_add(MAX_LENGTH).unwrap_or(end))
 }
 
 fn find_program<'a>(guide: &'a Guide, id: &str) -> Option<&'a Program> {
@@ -644,7 +648,7 @@ pub async fn sync(app: &App, guide: &Guide) -> ApiResult<()> {
             .bind(&program.title)
             .bind(&program.overview)
             .bind(program.start.as_second())
-            .bind(program.end.as_second())
+            .bind(guide_end(program.start, program.end).as_second())
             .bind(r.priority)
             .bind(r.pre_padding)
             .bind(r.post_padding)
@@ -772,7 +776,7 @@ async fn create_timer(
             p.title.clone(),
             p.overview.clone(),
             p.start,
-            p.end,
+            guide_end(p.start, p.end),
         ),
         None => {
             let channel = body.id("ChannelId")?.ok_or_else(bad)?;
@@ -919,7 +923,7 @@ fn default_series(guide: &Guide, program: Option<&Program>, recording: Recording
         row.channel_id = Some(guide.channels[p.channel].id.clone());
         row.program_id = Some(p.id.clone());
         row.start_at = p.start.as_second();
-        row.end_at = p.end.as_second();
+        row.end_at = guide_end(p.start, p.end).as_second();
         row.record_new_only = !p.is_repeat;
         row.skip_in_library = row.record_new_only;
     }
@@ -1005,7 +1009,7 @@ fn series_from_body(
         row.name = p.title.clone();
         row.channel_id = Some(guide.channels[p.channel].id.clone());
         row.start_at = p.start.as_second();
-        row.end_at = p.end.as_second();
+        row.end_at = guide_end(p.start, p.end).as_second();
     }
     if let Some(name) = body.text("Name")? {
         row.name = name;
@@ -1223,6 +1227,14 @@ mod tests {
 
     fn body(value: Value) -> Body {
         ok(Body::parse(value))
+    }
+
+    #[test]
+    fn guide_timers_keep_short_programs_and_stop_after_one_day() {
+        let start = Timestamp::UNIX_EPOCH;
+        let end = |seconds| dates::add_seconds(start, seconds);
+        assert_eq!(guide_end(start, end(3600)), end(3600));
+        assert_eq!(guide_end(start, end(86401)), end(86400));
     }
 
     #[test]

@@ -5,24 +5,35 @@
 //! know and answers 400 with the field at fault. [`bind`] applies those rules once, from a table
 //! of types that `cargo e2e extract-bodies` makes, and hands on a body with Jellyfin's own names
 //! and types.
-use crate::{ApiError, App, auth::User, dates, problem_details, validation_problem};
+use crate::{ApiError, ApiResult, App, auth::User, dates, problem_details, validation_problem};
 use axum::{
     Json,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, HttpBody, to_bytes},
     extract::{MatchedPath, Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use hyper::body::{Frame, SizeHint};
 use jiff::civil::DateTime;
 use mime_guess::{Mime, mime::JSON};
 use serde::Deserialize;
 use serde_json::{Map, Number, Value, json};
-use std::{collections::HashMap, sync::LazyLock};
+use std::{collections::HashMap, sync::LazyLock, time::Duration};
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    time::timeout,
+};
 
 /// The largest JSON body, except for an uploaded subtitle, which its handler limits.
 const MAX_BODY: usize = 4 * 1024 * 1024;
+const MAX_STRUCTURE: usize = 32 * 1024;
 const MAX_SUBTITLE: usize = 30_000_000;
+/// Binding and storing a subtitle takes several copies of it, so uploads take turns.
+static UPLOADS: Semaphore = Semaphore::const_new(1);
+/// Bodies up to this size skip the queue, so slow large ones cannot hold up playback reports.
+const SMALL_BODY: u64 = 64 * 1024;
+static LARGE_BODIES: Semaphore = Semaphore::const_new(4);
 
 #[derive(Deserialize)]
 struct Table {
@@ -365,6 +376,30 @@ fn required(name: &str) -> String {
     format!("The {name} field is required.")
 }
 
+// Each container has at most one more child than it has commas. Counting both
+// bounds the tree before serde allocates it, even for fields the binder ignores.
+fn within_budget(bytes: &[u8]) -> bool {
+    let mut string = false;
+    let mut remaining = MAX_STRUCTURE;
+    let mut bytes = bytes.iter();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\\' if string => {
+                bytes.next();
+            }
+            b'"' => string = !string,
+            b'[' | b'{' | b',' if !string => {
+                if remaining == 0 {
+                    return false;
+                }
+                remaining -= 1;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 impl Route {
     fn permits(&self, user: Option<&User>, app: &App) -> bool {
         let (Some(policy), Some(user)) = (&self.policy, user) else {
@@ -387,8 +422,46 @@ impl Route {
         ])
     }
 
+    /// The whole body, and for a large one the slot to hold until the handler has finished.
+    async fn collect(&self, body: Body) -> ApiResult<(Option<SemaphorePermit<'static>>, Bytes)> {
+        let large = |_| ApiError(StatusCode::PAYLOAD_TOO_LARGE);
+        let limit = match self.kind.as_str() {
+            "AuthenticateUserByName" => 16 * 1024,
+            "QuickConnectDto" | "ForgotPasswordDto" | "ForgotPasswordPinDto" => 4 * 1024,
+            "UploadSubtitleDto" => MAX_SUBTITLE,
+            _ => MAX_BODY,
+        };
+        let slots = if self.kind == "UploadSubtitleDto" {
+            &UPLOADS
+        } else if body
+            .size_hint()
+            .upper()
+            .is_some_and(|size| size <= SMALL_BODY)
+        {
+            return Ok((None, to_bytes(body, limit).await.map_err(large)?));
+        } else {
+            &LARGE_BODIES
+        };
+        if body.size_hint().lower() > limit as u64 {
+            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let slot = timeout(Duration::from_secs(20), slots.acquire())
+            .await
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
+        // A client that stalls or disappears must not keep the slot.
+        let bytes = timeout(Duration::from_secs(60), to_bytes(body, limit))
+            .await
+            .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT))?
+            .map_err(large)?;
+        Ok((Some(slot), bytes))
+    }
+
     fn read(&self, bytes: &[u8]) -> Result<Vec<u8>, Response> {
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        if !within_budget(bytes) {
+            return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE).into_response());
+        }
         let value: Value = if bytes.is_empty() {
             Value::Null
         } else {
@@ -421,6 +494,59 @@ impl Route {
     }
 }
 
+// Body::from_stream would discard the size hint that lets small requests skip the queue.
+struct Upload {
+    body: Body,
+    done: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl HttpBody for Upload {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let frame = std::pin::Pin::new(&mut self.body).poll_frame(cx);
+        if matches!(frame, std::task::Poll::Ready(None)) || self.body.is_end_stream() {
+            self.done.take();
+        }
+        frame
+    }
+}
+
+/// Stop the clock when the handler consumes or drops the upload. Library work
+/// after that point and streaming the response can take much longer.
+pub async fn deadline(request: Request, next: Next) -> Response {
+    if request.body().is_end_stream() {
+        return next.run(request).await;
+    }
+    let (done, finished) = tokio::sync::oneshot::channel::<()>();
+    let request = request.map(|body| {
+        Body::new(Upload {
+            body,
+            done: Some(done),
+        })
+    });
+    let response = next.run(request);
+    tokio::pin!(response);
+    tokio::select! {
+        result = &mut response => result,
+        result = tokio::time::timeout(std::time::Duration::from_secs(60), finished) => {
+            if result.is_err() {
+                (StatusCode::REQUEST_TIMEOUT, [(header::CONNECTION, "close")]).into_response()
+            } else {
+                response.await
+            }
+        }
+    }
+}
+
 /// Validates the JSON body of a route that takes one and rewrites it with Jellyfin's names.
 pub async fn bind(
     State(app): State<App>,
@@ -442,13 +568,9 @@ pub async fn bind(
         return ApiError(StatusCode::FORBIDDEN).into_response();
     }
     let (mut parts, body) = request.into_parts();
-    let limit = if route.kind == "UploadSubtitleDto" {
-        MAX_SUBTITLE
-    } else {
-        MAX_BODY
-    };
-    let Ok(bytes) = to_bytes(body, limit).await else {
-        return ApiError(StatusCode::PAYLOAD_TOO_LARGE).into_response();
+    let (_slot, bytes) = match route.collect(body).await {
+        Ok(collected) => collected,
+        Err(error) => return error.into_response(),
     };
     let absent = bytes.is_empty() && !parts.headers.contains_key(header::CONTENT_TYPE);
     if !(is_json(&parts.headers) || absent && route.optional) {
@@ -456,6 +578,7 @@ pub async fn bind(
     }
     match route.read(&bytes) {
         Ok(body) => {
+            drop(bytes);
             // An absent optional body reaches the handler as one without a type.
             if body.is_empty() {
                 parts.headers.remove(header::CONTENT_TYPE);
@@ -476,6 +599,86 @@ mod tests {
     fn read(path: &str, body: &str) -> Result<Value, ()> {
         let bound = TABLE.routes[path].read(body.as_bytes()).map_err(|_| ())?;
         Ok(serde_json::from_slice(&bound).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deadline_only_covers_the_upload() {
+        use axum::{Router, middleware, routing::post};
+        use tower_service::Service;
+
+        let mut routes = Router::new()
+            .route(
+                "/",
+                post(|bytes: Bytes| async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+                    bytes
+                }),
+            )
+            .layer(middleware::from_fn(deadline));
+        let send = |body| Request::post("/").body(body).unwrap();
+        let waiting =
+            Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>());
+        let response = routes.call(send(waiting)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(response.headers()[header::CONNECTION], "close");
+        let response = routes.call(send(Body::from("ok"))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(to_bytes(response.into_body(), 2).await.unwrap(), "ok");
+    }
+
+    #[tokio::test]
+    async fn binding_limits() {
+        for (path, kib) in [
+            ("/Users/AuthenticateByName", 16),
+            ("/Users/AuthenticateWithQuickConnect", 4),
+            ("/Users/ForgotPassword", 4),
+            ("/Users/ForgotPassword/Pin", 4),
+        ] {
+            let route = &TABLE.routes[path];
+            let limit = kib * 1024;
+            assert!(route.collect(Body::from(vec![b' '; limit])).await.is_ok());
+            let over = route.collect(Body::from(vec![b' '; limit + 1])).await;
+            assert!(matches!(over, Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE))));
+        }
+        let route = &TABLE.routes["/Sessions/Playing"];
+        let string =
+            serde_json::to_vec(&json!({"Other": "\"\\[{,".repeat(MAX_STRUCTURE)})).unwrap();
+        assert_eq!(route.read(&string).unwrap(), b"{}");
+        let list = serde_json::to_vec(&json!({"Other": vec![0; MAX_STRUCTURE]})).unwrap();
+        assert_eq!(
+            route.read(&list).unwrap_err().status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_subtitle_gives_its_slot_back() {
+        let route = &TABLE.routes["/Videos/{}/Subtitles"];
+        let status = |result: ApiResult<_>| result.err().map(|ApiError(status)| status);
+        tokio::time::pause();
+        let stalled = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+        let (first, second) = tokio::join!(
+            route.collect(Body::from_stream(stalled)),
+            route.collect(Body::from("{}"))
+        );
+        assert_eq!(status(first), Some(StatusCode::REQUEST_TIMEOUT));
+        assert_eq!(status(second), Some(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(route.collect(Body::from("{}")).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn small_bodies_pass_stalled_large_ones() {
+        let route = &TABLE.routes["/Sessions/Playing"];
+        tokio::time::pause();
+        let _slots = LARGE_BODIES.acquire_many(4).await.unwrap();
+        assert!(route.collect(Body::from("{}")).await.is_ok());
+        for (size, status) in [
+            (SMALL_BODY as usize + 1, StatusCode::SERVICE_UNAVAILABLE),
+            (MAX_BODY + 1, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let result = route.collect(Body::from(vec![b' '; size])).await;
+            assert_eq!(result.err().map(|ApiError(status)| status), Some(status));
+        }
     }
 
     #[test]

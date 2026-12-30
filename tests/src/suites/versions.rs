@@ -87,6 +87,7 @@ pub fn run(directory: &Path) {
     let row = movies["Items"].only();
     assert!(row["Id"] == main && row["MediaSourceCount"] == 2);
     assert_eq!(sources(row), [main, cut]);
+    assert_eq!(row["MediaSources"][1]["Path"], alternate.to_str().unwrap());
     assert_eq!(get(COUNTS)["MovieCount"], 1);
     assert_eq!(get(&format!("{COUNTS}?isFavorite=true"))["MovieCount"], 0);
     assert_eq!(sources(&get(&format!("/Items/{main}"))), [main, cut]);
@@ -140,7 +141,12 @@ pub fn run(directory: &Path) {
     let client = server.login("viewer", &password);
     client.call("POST", format!("/Videos/MergeVersions?ids={main},{cut}"), 403);
     client.call("DELETE", &split, 403);
-    assert_eq!(sources(&client.get(&play)), [main, cut]);
+    for item in [client.get(format!("/Items/{main}")), client.get(&play)] {
+        assert_eq!(sources(&item), [main, cut]);
+        let alternate = &item["MediaSources"][1];
+        assert_eq!(alternate["Path"], "Short cut.mp4");
+        assert_eq!(alternate["MediaStreams"].sole("Type", "Subtitle")["Path"], "Short cut.en.srt");
+    }
     server.stop();
 
     let launch = launch.admin();

@@ -349,6 +349,7 @@ impl Rig {
         let mut command = Command::new("python3");
         command.arg(repository().join("scripts/jellyup")).args(arguments);
         let path = format!("{}:{}", self.root.join("bin").display(), variable("PATH"));
+        command.env("JFRS_TMDB_AUTO", "0");
         command.env("PATH", path).env("JFRS_MEDIA", self.root.join("media")).env("JFRS_PASSWORD", "test");
         command.env("FAKE_STATE", &self.services).env("FAKE_JELLY_SEEN", &self.seen).env("FAKE_JELLY_MODE", "ok");
         command.envs(env.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped());

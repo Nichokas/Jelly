@@ -187,7 +187,7 @@ pub fn run(directory: &Path) {
         *client.get("/web/ConfigurationPages").sole("PluginId", ID),
         json!({"Name": "Intro Skipper", "DisplayName": "Intro Skipper", "PluginId": ID, "EnableInMainMenu": true})
     );
-    let page = server.anonymous().fetch("/web/ConfigurationPage?name=Intro%20Skipper");
+    let page = client.fetch("/web/ConfigurationPage?name=Intro%20Skipper");
     assert!(page.headers.media_type() == "text/html" && page.text().contains("AutoDetectIntros"));
 
     let settings = format!("{base}/Configuration");

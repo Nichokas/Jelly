@@ -72,8 +72,9 @@ fn network(server: &Server, admin: &Client) {
     let remote = form.with("EnableRemoteAccess", true);
     for change in [
         json!({"EnableHttps": true}),
-        json!({"BaseUrl": "/other"}),
+        json!({"BaseUrl": "/../other"}),
         json!({"InternalHttpPort": 0}),
+        json!({"UnknownPort": 1234}),
         json!({"IgnoreVirtualInterfaces": true}),
         json!({"VirtualInterfaceNames": []}),
     ] {
@@ -82,6 +83,34 @@ fn network(server: &Server, admin: &Client) {
     assert_eq!(admin.get(NETWORK), form);
     admin.post(NETWORK, remote, 204);
     assert!(admin.get(NETWORK)["EnableRemoteAccess"].truthy());
+}
+
+fn proxies(admin: &Client, password: &str) {
+    let endpoint = |chain| admin.request("GET", "/System/Endpoint").header("X-Forwarded-For", chain);
+    assert_eq!(endpoint("192.0.2.1").expect(200).json()["IsLocal"], true);
+    let form = admin.get(NETWORK).merged(json!({
+        "KnownProxies": ["127.0.0.1", "10.0.0.0/24"],
+        "LocalNetworkSubnets": ["192.0.2.0/24"],
+        "RemoteIPFilter": ["2001:db8::/32"],
+    }));
+    admin.post(NETWORK, form.with("KnownProxies", ["bad-address"]), 400);
+    admin.post(NETWORK, form.with("RemoteIPFilter", ["10.0.0.0/33"]), 400);
+    admin.post(NETWORK, form.with("EnableRemoteAccess", false), 204);
+    endpoint("2001:db8::1").expect(403);
+    assert_eq!(endpoint("192.0.2.1").expect(200).json(), json!({"IsLocal": false, "IsInNetwork": true}));
+    admin.post(NETWORK, &form, 204);
+    endpoint("192.0.2.1, 10.1.0.1").expect(403);
+    assert_eq!(endpoint("2001:db8::1, 10.0.0.2").expect(200).json()["IsInNetwork"], false);
+    admin.post(NETWORK, form.with("IsRemoteIPFilterBlacklist", true), 204);
+    endpoint("2001:db8::1").expect(403);
+    let session = admin
+        .anonymous()
+        .request("POST", "/Users/AuthenticateByName")
+        .header("X-Forwarded-For", "198.51.100.2, 10.0.0.2")
+        .json(json!({"Username": "viewer", "Pw": password}))
+        .expect(200)
+        .json();
+    assert_eq!(session["SessionInfo"]["RemoteEndPoint"], "198.51.100.2");
 }
 
 /// Changes the encoding options and returns them.
@@ -356,6 +385,7 @@ pub fn run(directory: &Path) {
     let operator = server.login("Operator", &operator_password);
     assert!(operator.get("/Users/Me")["Policy"]["IsAdministrator"].truthy());
     network(&server, &admin);
+    proxies(&admin, &password);
     let initial = admin.get(STARTUP);
     assert_eq!(initial["ServerName"], "Jelly");
     assert!(defaults.obj().keys().all(|key| !initial.has(key)), "{initial}");
@@ -392,6 +422,11 @@ pub fn run(directory: &Path) {
         guest.request("GET", "/Users/Me").header(name, value).expect(401);
     }
     strict("POST").json(json!({"EnableLegacyAuthorization": true})).expect(204);
+    let network = admin.get(NETWORK);
+    assert_eq!(network["KnownProxies"], ["127.0.0.1", "10.0.0.0/24"]);
+    assert_eq!(network["LocalNetworkSubnets"], ["192.0.2.0/24"]);
+    assert_eq!(network["RemoteIPFilter"], ["2001:db8::/32"]);
+    admin.request("GET", PUBLIC).header("X-Forwarded-For", "2001:db8::2").expect(403);
     // Every dashboard edit survives the restart.
     assert_eq!(admin.get(SYSTEM), edited);
     assert_eq!(admin.get(ENCODING), saved_encoding);
@@ -448,4 +483,53 @@ pub fn run(directory: &Path) {
     server.stop();
 
     browser_wizard(&directory.join("wizard"), &password);
+    https(&directory.join("https"), &password);
+}
+
+fn https(directory: &Path, password: &str) {
+    use std::process::Command;
+    mkdir(directory.join("media"));
+    let openssl = |args: &str| {
+        let mut command = Command::new("openssl");
+        command.current_dir(directory).args(args.split_whitespace());
+        command
+    };
+    crate::harness::run(&mut openssl(
+        "req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 1 -subj /CN=localhost",
+    ));
+    crate::harness::run(&mut openssl(
+        "pkcs12 -export -inkey key.pem -in cert.pem -out server.pfx -passout pass:temporary",
+    ));
+    let launch = Launch::new(directory, password).admin();
+    let server = launch.start();
+    let admin = server.login("viewer", password);
+    admin.post(NETWORK, json!({"CertificatePath":null,"CertificatePassword":null}), 204);
+    let tls = free_port();
+    let path = std::path::absolute(directory.join("server.pfx")).unwrap();
+    let form = admin.get(NETWORK).merged(json!({
+        "EnableHttps": true, "RequireHttps": true, "InternalHttpsPort": tls, "PublicHttpsPort": tls,
+        "CertificatePath": path.to_str().unwrap(), "CertificatePassword": "temporary"
+    }));
+    admin.post(NETWORK, form, 204);
+    let saved = admin.get(NETWORK);
+    assert_eq!(saved["CertificatePassword"], "");
+    admin.post(NETWORK, saved.merged(json!({"CertificatePassword":null})), 204);
+    server.stop();
+
+    let server = launch.start();
+    let response = server.anonymous().call("GET", "/System/Info/Public?x=1", 307);
+    let expected = format!("https://127.0.0.1:{tls}/System/Info/Public?x=1");
+    assert_eq!(response.header("Location"), Some(expected.as_str()));
+    let reply = output(
+        &mut openssl(&format!(
+            "s_client -quiet -ignore_unexpected_eof -verify_return_error -CAfile cert.pem -connect 127.0.0.1:{tls}"
+        )),
+        b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert!(reply.starts_with(b"HTTP/1.1 200") && reply.ends_with(b"Healthy"));
+    server.stop();
+
+    write(path, "not a certificate");
+    let server = launch.start();
+    assert_eq!(server.anonymous().get(PUBLIC)["ServerName"], "Jelly");
 }
