@@ -782,7 +782,7 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
         .await
         .map_err(|error| anyhow::anyhow!("Live TV recordings: {}", error.0))?;
     livetv::start(&app);
-    discovery::start(&app, address).await?;
+    discovery::start(&app, address).await;
     let (control, mut signal) = tokio::sync::watch::channel(lifecycle::Action::Run);
     let result = signal.clone();
     let encoder = app.encoder.clone();

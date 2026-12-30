@@ -1,20 +1,21 @@
 use serde_json::json;
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::atomic::Ordering::Relaxed};
 use tokio::net::UdpSocket;
 
-pub fn enabled() -> bool {
-    std::env::var("JFRS_AUTO_DISCOVERY").as_deref() == Ok("1")
-}
-
-pub async fn start(app: &crate::App, address: SocketAddr) -> anyhow::Result<()> {
-    if !enabled() {
-        return Ok(());
+pub async fn start(app: &crate::App, address: SocketAddr) {
+    if std::env::var("JFRS_AUTO_DISCOVERY").as_deref() != Ok("1") {
+        return;
     }
-    let socket = UdpSocket::bind(SocketAddr::new(address.ip(), 7359)).await?;
-    let crate::Json(info) =
-        crate::configuration::info(axum::extract::State(app.clone()), axum::Extension(address))
-            .await
-            .map_err(|_| anyhow::anyhow!("Cannot read the server name for discovery"))?;
+    let socket = match UdpSocket::bind(SocketAddr::new(address.ip(), 7359)).await {
+        Ok(socket) => socket,
+        Err(error) => {
+            eprintln!("LAN discovery unavailable: {error}");
+            return;
+        }
+    };
+    let runtime = app.runtime.clone();
+    let id = app.server_id.clone();
+    runtime.discovery.store(true, Relaxed);
     tokio::spawn(async move {
         let mut buffer = [0; 64];
         while let Ok((size, peer)) = socket.recv_from(&mut buffer).await {
@@ -38,11 +39,11 @@ pub async fn start(app: &crate::App, address: SocketAddr) -> anyhow::Result<()> 
                 advertised.set_ip(local.ip());
             }
             let reply = json!({
-                "Address":format!("http://{advertised}"), "Id":info["Id"],
-                "Name":info["ServerName"], "EndpointAddress":peer.ip()
+                "Address":format!("http://{advertised}"), "Id":id,
+                "Name":*runtime.server_name.read().unwrap(), "EndpointAddress":advertised.ip()
             });
             let _ = socket.send_to(reply.to_string().as_bytes(), peer).await;
         }
+        runtime.discovery.store(false, Relaxed);
     });
-    Ok(())
 }
