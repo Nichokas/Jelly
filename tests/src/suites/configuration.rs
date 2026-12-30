@@ -84,6 +84,34 @@ fn network(server: &Server, admin: &Client) {
     assert!(admin.get(NETWORK)["EnableRemoteAccess"].truthy());
 }
 
+fn proxies(admin: &Client, password: &str) {
+    let endpoint = |chain| admin.request("GET", "/System/Endpoint").header("X-Forwarded-For", chain);
+    assert_eq!(endpoint("192.0.2.1").expect(200).json()["IsLocal"], true);
+    let form = admin.get(NETWORK).merged(json!({
+        "KnownProxies": ["127.0.0.1", "10.0.0.0/24"],
+        "LocalNetworkSubnets": ["192.0.2.0/24"],
+        "RemoteIPFilter": ["2001:db8::/32"],
+    }));
+    admin.post(NETWORK, form.with("KnownProxies", ["bad-address"]), 400);
+    admin.post(NETWORK, form.with("RemoteIPFilter", ["10.0.0.0/33"]), 400);
+    admin.post(NETWORK, form.with("EnableRemoteAccess", false), 204);
+    endpoint("2001:db8::1").expect(403);
+    assert_eq!(endpoint("192.0.2.1").expect(200).json(), json!({"IsLocal": false, "IsInNetwork": true}));
+    admin.post(NETWORK, &form, 204);
+    endpoint("192.0.2.1, 10.1.0.1").expect(403);
+    assert_eq!(endpoint("2001:db8::1, 10.0.0.2").expect(200).json()["IsInNetwork"], false);
+    admin.post(NETWORK, form.with("IsRemoteIPFilterBlacklist", true), 204);
+    endpoint("2001:db8::1").expect(403);
+    let session = admin
+        .anonymous()
+        .request("POST", "/Users/AuthenticateByName")
+        .header("X-Forwarded-For", "198.51.100.2, 10.0.0.2")
+        .json(json!({"Username": "viewer", "Pw": password}))
+        .expect(200)
+        .json();
+    assert_eq!(session["SessionInfo"]["RemoteEndPoint"], "198.51.100.2");
+}
+
 /// Changes the encoding options and returns them.
 fn encoding(admin: &Client) -> Json {
     let options = admin.get(ENCODING);
@@ -356,6 +384,7 @@ pub fn run(directory: &Path) {
     let operator = server.login("Operator", &operator_password);
     assert!(operator.get("/Users/Me")["Policy"]["IsAdministrator"].truthy());
     network(&server, &admin);
+    proxies(&admin, &password);
     let initial = admin.get(STARTUP);
     assert_eq!(initial["ServerName"], "Jelly");
     assert!(defaults.obj().keys().all(|key| !initial.has(key)), "{initial}");
@@ -392,6 +421,11 @@ pub fn run(directory: &Path) {
         guest.request("GET", "/Users/Me").header(name, value).expect(401);
     }
     strict("POST").json(json!({"EnableLegacyAuthorization": true})).expect(204);
+    let network = admin.get(NETWORK);
+    assert_eq!(network["KnownProxies"], ["127.0.0.1", "10.0.0.0/24"]);
+    assert_eq!(network["LocalNetworkSubnets"], ["192.0.2.0/24"]);
+    assert_eq!(network["RemoteIPFilter"], ["2001:db8::/32"]);
+    admin.request("GET", PUBLIC).header("X-Forwarded-For", "2001:db8::2").expect(403);
     // Every dashboard edit survives the restart.
     assert_eq!(admin.get(SYSTEM), edited);
     assert_eq!(admin.get(ENCODING), saved_encoding);

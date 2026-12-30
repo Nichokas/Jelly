@@ -1,4 +1,5 @@
 pub(crate) mod named;
+mod network;
 use crate::{ApiError, ApiResult, App, auth::Setup, diagnostics::Admin};
 use axum::{
     Extension, Json, Router,
@@ -6,6 +7,8 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
+pub(crate) use network::ClientAddress;
+use network::Network;
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -22,11 +25,15 @@ pub struct Runtime {
     saves: tokio::sync::Mutex<()>,
     pub discovery: AtomicBool,
     pub server_name: std::sync::RwLock<String>,
+    network: std::sync::RwLock<Network>,
 }
 
 impl Runtime {
     pub async fn load(db: &sqlx::SqlitePool) -> sqlx::Result<Self> {
-        let runtime = Self::default();
+        let runtime = Self {
+            network: std::sync::RwLock::new(Network::load(db).await?),
+            ..Self::default()
+        };
         let settings: sqlx::types::Json<Value> =
             sqlx::query_scalar("SELECT value FROM settings WHERE key='configuration'")
                 .fetch_one(db)
@@ -658,17 +665,9 @@ async fn library_options(
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
-struct Network {
+struct RemoteAccess {
     #[serde(alias = "enableRemoteAccess")]
     enable_remote_access: bool,
-}
-
-async fn remote_enabled(app: &App) -> ApiResult<bool> {
-    let value: Option<String> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key='remote_access'")
-            .fetch_optional(&app.db)
-            .await?;
-    Ok(value.as_deref() != Some("false"))
 }
 
 // Jellyfin Web posts the entire network form. Only the access policy is
@@ -688,8 +687,7 @@ fn listener_options(app: &App, address: SocketAddr) -> Value {
         "EnableUPnP":false,"EnablePublishedServerUriByRequest":false,
         "IgnoreVirtualInterfaces":false,"VirtualInterfaceNames":["veth"],
         "AutoDiscovery":app.runtime.discovery.load(Relaxed), "EnableIPv4":address.is_ipv4(), "EnableIPv6":address.is_ipv6(),
-        "LocalNetworkSubnets":[], "LocalNetworkAddresses":bind_addresses, "KnownProxies":[],
-        "RemoteIPFilter":[], "IsRemoteIPFilterBlacklist":false, "PublishedServerUriBySubnet":[]
+        "LocalNetworkAddresses":bind_addresses, "PublishedServerUriBySubnet":[]
     })
 }
 
@@ -699,16 +697,20 @@ async fn network(
     Extension(address): Extension<SocketAddr>,
 ) -> ApiResult<Json<Value>> {
     let mut options = listener_options(&app, address);
-    options["EnableRemoteAccess"] = json!(remote_enabled(&app).await?);
+    let policy = app.runtime.network.read().unwrap();
+    options
+        .as_object_mut()
+        .unwrap()
+        .extend(json!(*policy).as_object().unwrap().clone());
     Ok(Json(options))
 }
 
 async fn startup_network(
     _: Setup,
     State(app): State<App>,
-    Json(network): Json<Network>,
+    Json(network): Json<RemoteAccess>,
 ) -> ApiResult<StatusCode> {
-    save_network(&app, network).await
+    save_network(&app, json!(network)).await
 }
 
 async fn set_network(
@@ -721,27 +723,41 @@ async fn set_network(
     let options = listener_options(&app, address);
     let fields = body.as_object_mut().ok_or(invalid)?;
     fields.retain(|key, value| options.get(key) != Some(value));
-    let network = serde_json::from_value(body).map_err(|_| invalid)?;
-    save_network(&app, network).await
+    if let Some(value) = fields.remove("enableRemoteAccess")
+        && fields.insert("EnableRemoteAccess".into(), value).is_some()
+    {
+        return Err(invalid);
+    }
+    save_network(&app, body).await
 }
 
-async fn save_network(app: &App, network: Network) -> ApiResult<StatusCode> {
-    sqlx::query("INSERT OR REPLACE INTO settings VALUES ('remote_access',?)")
-        .bind(network.enable_remote_access.to_string())
+async fn save_network(app: &App, changes: Value) -> ApiResult<StatusCode> {
+    let _save = app.runtime.saves.lock().await;
+    let mut current = json!(*app.runtime.network.read().unwrap());
+    for (name, value) in changes.as_object().unwrap() {
+        current[name] = value.clone();
+    }
+    let policy: Network =
+        serde_json::from_value(current).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+    sqlx::query("INSERT OR REPLACE INTO settings VALUES ('network',?)")
+        .bind(sqlx::types::Json(&policy))
         .execute(&app.db)
         .await?;
+    *app.runtime.network.write().unwrap() = policy;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn access(
     State(app): State<App>,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> ApiResult<axum::response::Response> {
-    if !crate::in_network(peer.ip().to_canonical()) && !remote_enabled(&app).await? {
-        return Err(ApiError(StatusCode::FORBIDDEN));
-    }
+    app.runtime
+        .network
+        .read()
+        .unwrap()
+        .apply(peer.ip(), &mut request)?;
     let threshold = app.runtime.slow_ms.load(Relaxed);
     let start = std::time::Instant::now();
     let mut response = next.run(request).await;
