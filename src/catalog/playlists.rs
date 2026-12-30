@@ -929,7 +929,7 @@ async fn tracks(
         &mut tx,
         user,
         rows.iter_mut().map(|row| &mut row.item),
-        false,
+        None,
     )
     .await?;
     let total = if mix && query.start == 0 && (rows.len() as i64) < limit {

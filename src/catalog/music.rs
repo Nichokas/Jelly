@@ -10,6 +10,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::{FromRow, QueryBuilder, Sqlite, SqliteConnection};
+use std::collections::HashMap;
 
 type Sql = QueryBuilder<Sqlite>;
 const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND);
@@ -635,11 +636,41 @@ struct Tags {
 const ABOVE_ALBUM: &str = "(SELECT '/'||lower(rtrim(album,replace(album,'/',''))) FROM
     (SELECT rtrim(rtrim(i.path,replace(i.path,'/','')),'/') album))";
 
+/// Jellyfin counts artist folders under a genre, but not artists known only from tags.
+pub(super) async fn genre_artists(
+    db: &mut SqliteConnection,
+    user: &User,
+    genres: &[&str],
+) -> ApiResult<HashMap<String, i64>> {
+    if genres.is_empty() {
+        return Ok(HashMap::new());
+    }
+    // Restrict both sides of the join or SQLite materializes credits for the entire library.
+    let sql = format!(
+        "WITH selected AS MATERIALIZED (
+             SELECT id,item_id FROM music_tags WHERE role='Genre' AND id IN (SELECT value FROM json_each(?1))
+             AND item_id NOT IN (SELECT child FROM extras){}
+         )
+         SELECT g.id,count(DISTINCT a.id) FROM selected g
+         JOIN items i ON i.id=g.item_id JOIN music_tags a ON a.item_id=g.item_id
+         WHERE a.item_id IN (SELECT item_id FROM selected) AND a.role IN ('Artist','AlbumArtist')
+           AND instr({ABOVE_ALBUM},'/'||lower(a.name)||'/')>0
+         GROUP BY g.id",
+        user.visible("item_id", "?2")
+    );
+    let counts: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(json!(genres).to_string())
+        .bind(user.visibility())
+        .fetch_all(db)
+        .await?;
+    Ok(counts.into_iter().collect())
+}
+
 pub(super) async fn attach<'a>(
     db: &mut SqliteConnection,
     user: &User,
     rows: impl Iterator<Item = &'a mut Item>,
-    performers_only: bool,
+    query: Option<&Browse>,
 ) -> ApiResult<()> {
     let mut items: Vec<_> = rows
         .filter(|i| {
@@ -649,6 +680,14 @@ pub(super) async fn attach<'a>(
     if items.is_empty() {
         return Ok(());
     }
+    let performers_only = query.is_some_and(|q| q.performers_only);
+    let counts = query.is_some_and(|q| q.fields == "*" || contains(&q.fields, "ItemCounts"));
+    let genres: Vec<_> = items
+        .iter()
+        .filter(|i| counts && i.kind == GENRE)
+        .map(|i| i.id.as_str())
+        .collect();
+    let artists = genre_artists(db, user, &genres).await?;
     let groups = items.iter().any(|i| i.kind != "Audio");
     let ids = json!(items.iter().map(|i| &i.id).collect::<Vec<_>>()).to_string();
     let mut sql = QueryBuilder::new("");
@@ -705,7 +744,7 @@ pub(super) async fn attach<'a>(
         .collect();
     let stored = crate::providers::entity_details(db, &groups).await?;
     let files = crate::metadata::music(db, &groups).await?;
-    let by_id: std::collections::HashMap<_, _> = tags.iter().map(|t| (t.id.as_str(), t)).collect();
+    let by_id: HashMap<_, _> = tags.iter().map(|t| (t.id.as_str(), t)).collect();
     for item in &mut items {
         let Some(t) = by_id.get(item.id.as_str()) else {
             continue;
@@ -726,13 +765,12 @@ pub(super) async fn attach<'a>(
         } else {
             item.child_count = Some(t.tracks);
             item.by_name = item.kind == GENRE || item.kind == ARTIST && !t.directory;
-            // Jellyfin adds up the tracks of an album and of an artist that only tags name, but
-            // never those of an artist's directory.
-            item.duration_ticks = match item.kind.as_str() {
-                GENRE => None,
-                ARTIST if t.directory => Some(0),
-                _ => t.ticks,
-            };
+            if item.kind == GENRE {
+                item.duration_ticks = None;
+                data["ArtistCount"] = json!(artists.get(&item.id).copied().unwrap_or(0));
+            } else {
+                item.duration_ticks = t.ticks;
+            }
             data["SongCount"] = json!(t.songs);
             data["AlbumCount"] = json!(t.albums);
             data["RecursiveItemCount"] = json!(t.tracks);
