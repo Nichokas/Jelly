@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -208,7 +208,6 @@ impl Server {
         command
             .env("JFRS_MEDIA", root.join("media"))
             .env("JFRS_DB", root.join("jelly.db"))
-            .env("JFRS_BIND", "127.0.0.1:0")
             .env("JFRS_PLUGIN_GATEWAY", CLOSED_ADDRESS)
             .env("JFRS_TMDB_AUTO", "0")
             .env("JFRS_USER", USER)
@@ -218,14 +217,9 @@ impl Server {
             .env("JFRS_QUICKCONNECT", "1") // Match the reference server's enabled state.
             .env("JFRS_MIN_RESUME_SECONDS", "300") // Match Jellyfin's default for short videos.
             .envs(settings.iter().map(|(name, value)| (name, value)))
-            .stdout(Stdio::piped())
             .stderr(File::create(root.join("jelly.log")).unwrap());
-        let mut process = Process::spawn(&mut command);
-        let mut address = String::new();
-        // The pipe stays open in `process`, so Jelly can keep writing to it.
-        BufReader::new(process.child.stdout.as_mut().unwrap()).read_line(&mut address).unwrap();
-        assert!(address.starts_with("127.0.0.1:"), "Jelly did not start: {address:?}");
-        let mut server = Server::new("jelly", address.trim().into(), process);
+        let (process, address) = Process::spawn_jelly(&mut command);
+        let mut server = Server::new("jelly", address, process);
         server.sign_in();
         server
     }

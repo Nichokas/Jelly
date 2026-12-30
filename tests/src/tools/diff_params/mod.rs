@@ -173,8 +173,13 @@ fn describe(row: &Row, difference: &Difference, bucket: &str, allowlist: &Json) 
 pub fn main(arguments: Vec<String>) -> ExitCode {
     let options = Options::parse_from(arguments);
     let scratch = std::path::absolute(&options.scratch).unwrap();
+    let specification = servers::ensure_spec(&mkdir(&scratch));
+    let cases = cases::select(&specification, &read_text(repository().join("docs/operations.tsv")), &options.only);
+    if cases.is_empty() {
+        eprintln!("No comparison cases matched --only {:?}", options.only);
+        return ExitCode::FAILURE;
+    }
     let upstream = servers::ensure_upstream(&scratch.join("jellyfin"));
-    let specification = servers::ensure_spec(&scratch);
     let jelly = servers::build_jelly(&scratch, options.skip_build);
     let allowlist = Json::parse(&read(repository().join("tests/diff_params_allowlist.json"))).expect("a JSON list");
 
@@ -202,9 +207,6 @@ pub fn main(arguments: Vec<String>) -> ExitCode {
     servers::cross_map(&mut servers);
     let mut rows = provision(&mut servers);
 
-    let mut cases = cases::all(&specification, &read_text(repository().join("docs/operations.tsv")));
-    let chosen = |case: &Case| options.only.iter().any(|text| case.id.contains(text) || case.route.contains(text));
-    cases.retain(|case| options.only.is_empty() || chosen(case));
     let (serial, parallel): (Vec<_>, Vec<_>) = cases.into_iter().partition(Case::serial);
     rows.extend(execute_parallel(&parallel, &servers));
     rows.extend(serial.into_iter().map(|case| execute(case, &servers)));

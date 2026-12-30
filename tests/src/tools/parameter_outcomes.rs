@@ -171,7 +171,7 @@ fn details(servers: &Pair) {
             "BoxSet" => Some("DateLastMediaAdded"),
             _ => None,
         };
-        // Jelly never deletes library files, even for administrators.
+        // Scanned items and their groups are read-only, including folders, albums and artists.
         let media = matches!(
             key.0.as_str(),
             "Audio"

@@ -1,6 +1,7 @@
 //! A child process that cannot outlive the test that started it.
 
-use std::process::{Child, Command, ExitStatus};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 pub struct Process {
@@ -13,6 +14,15 @@ impl Process {
     pub fn spawn(command: &mut Command) -> Process {
         let child = command.spawn().unwrap_or_else(|error| panic!("{command:?}: {error}"));
         Process { child, grace: Duration::from_secs(20) }
+    }
+
+    /// Let the kernel choose the port when Jelly binds, so parallel checks cannot claim it first.
+    pub fn spawn_jelly(command: &mut Command) -> (Process, String) {
+        let mut process = Self::spawn(command.env("JFRS_BIND", "127.0.0.1:0").stdout(Stdio::piped()));
+        let mut address = String::new();
+        BufReader::new(process.child.stdout.as_mut().unwrap()).read_line(&mut address).unwrap();
+        assert!(address.starts_with("127.0.0.1:"), "Jelly did not start: {address:?}");
+        (process, address.trim().into())
     }
 
     /// How long a stop may take before it fails the test.

@@ -1,7 +1,7 @@
 //! The requests to compare, generated from the specification. The allowlist and findings/params.md
 //! refer to their ids.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -120,7 +120,7 @@ const MATRIX_ROUTES: [&str; 18] = [
     "/Items/Filters2",
 ];
 
-const TARGETED: [(&str, &[(&str, &str)]); 17] = [
+const TARGETED: [(&str, &[(&str, &str)]); 21] = [
     ("sorted-by-year", &[("includeItemTypes", "Movie"), ("sortBy", "ProductionYear"), ("sortOrder", "Descending")]),
     ("track-order", &[("parentId", "@album"), ("includeItemTypes", "Audio"), ("sortBy", "SortName")]),
     ("paging-zero-limit", &[("limit", "0")]),
@@ -128,13 +128,17 @@ const TARGETED: [(&str, &[(&str, &str)]); 17] = [
     ("paging-large-limit", &[("limit", "999")]),
     ("comma-types", &[("includeItemTypes", "Movie,Episode")]),
     ("repeated-types", &[("includeItemTypes", "Movie"), ("includeItemTypes", "Episode")]),
+    ("comma-fields", &[("fields", "Overview,Genres")]),
     ("repeated-fields", &[("fields", "Overview"), ("fields", "Genres")]),
+    ("unknown-parent-guid", &[("parentId", UNKNOWN_GUID)]),
+    ("garbage-parent-guid", &[("parentId", GARBAGE_ID)]),
     ("series-parent-with-episodes", &[("parentId", "@series"), ("recursive", "true"), ("includeItemTypes", "Episode")]),
     ("movies-parent-not-recursive", &[("parentId", "@movies_view"), ("recursive", "false")]),
     ("invalid-boolean", &[("recursive", "not-a-bool")]),
     ("invalid-integer", &[("startIndex", "not-an-int")]),
     ("negative-start-index", &[("startIndex", "-1"), ("limit", "2")]),
     ("negative-limit", &[("limit", "-1")]),
+    ("empty-search", &[("searchTerm", "")]),
     ("unknown-type", &[("includeItemTypes", "NotAType")]),
     ("unknown-sort", &[("sortBy", "NotAField")]),
     ("unknown-filter", &[("filters", "NotAFilter")]),
@@ -297,15 +301,7 @@ fn schema_value(schema: &Json) -> String {
 /// What one read operation accepts, one parameter at a time and in combinations.
 fn read_cases(route: &str, operation: &str, specification: &Json) -> Vec<Case> {
     let mut cases = Vec::new();
-    // Required parameters also occur in single and matrix cases. Keep repeated keys in wire order.
-    let mut seen = HashSet::new();
-    let mut add = |route: &str, family, note: &str, query: Pairs| {
-        let mut keys = query.clone();
-        keys.sort_by(|a, b| a.0.cmp(&b.0));
-        if seen.insert((route.to_owned(), keys)) {
-            cases.push(Case::get(route, operation, family, note, query));
-        }
-    };
+    let mut add = |route: &str, family, note: &str, query| cases.push(Case::get(route, operation, family, note, query));
     let none = json!([]);
     let parameters = specification.get("parameters").unwrap_or(&none);
     let within = |place| parameters.iter().filter(move |parameter| parameter["in"] == place);
@@ -354,9 +350,6 @@ fn read_cases(route: &str, operation: &str, specification: &Json) -> Vec<Case> {
     if let Some(parameter) = within("path").find(|parameter| has_format(parameter, "uuid")) {
         let target = name(parameter);
         for (family, id) in [("unknown-path-guid", UNKNOWN_GUID), ("garbage-path-guid", GARBAGE_ID)] {
-            if id == path_value(route, &target) {
-                continue;
-            }
             let path = fill(route, |name| if name == target { id.into() } else { path_value(route, name).into() });
             add(&path, family, &target, baseline.clone());
         }
@@ -467,7 +460,7 @@ fn write_cases() -> Vec<Case> {
 }
 
 /// Every case, reads first. `operations` is docs/operations.tsv, which sets the order.
-pub fn all(specification: &Json, operations: &str) -> Vec<Case> {
+pub fn select(specification: &Json, operations: &str, only: &[String]) -> Vec<Case> {
     let mut cases = Vec::new();
     for row in operations.lines().skip(1) {
         let [method, route, operation, ..] = row.split('\t').collect::<Vec<_>>()[..] else {
@@ -487,5 +480,38 @@ pub fn all(specification: &Json, operations: &str) -> Vec<Case> {
         used.insert(id.clone());
         case.id = id;
     }
-    cases
+    unique_requests(cases, only)
+}
+
+// Assign IDs before deduplication so saved selectors still run the canonical request.
+fn unique_requests(cases: Vec<Case>, only: &[String]) -> Vec<Case> {
+    let mut seen = HashMap::new();
+    let mut keep = vec![false; cases.len()];
+    for (index, case) in cases.iter().enumerate() {
+        let selected = only.is_empty() || only.iter().any(|s| case.id.contains(s) || case.route.contains(s));
+        if case.method == "GET" {
+            let mut keys = case.query.clone();
+            // Stable sorting by name keeps repeated values in wire order.
+            keys.sort_by(|a, b| a.0.cmp(&b.0));
+            let key = (&case.operation, fill_valid(&case.route, str::to_owned), keys);
+            keep[*seen.entry(key).or_insert(index)] |= selected;
+        } else {
+            keep[index] = selected;
+        }
+    }
+    cases.into_iter().zip(keep).filter_map(|(case, keep)| keep.then_some(case)).collect()
+}
+
+#[test]
+fn saved_selectors_and_repeated_values() {
+    let cases = [
+        ("first", [("a", "1"), ("a", "2"), ("b", "3")]),
+        ("alias", [("b", "3"), ("a", "1"), ("a", "2")]),
+        ("reversed", [("a", "2"), ("a", "1"), ("b", "3")]),
+    ]
+    .map(|(note, query)| Case::get("/Items", "GetItems", "test", note, pairs(&query)));
+    let select = |only: &[String]| unique_requests(cases.to_vec(), only);
+    assert_eq!(select(&[]).iter().map(|case| case.note.as_str()).collect::<Vec<_>>(), ["first", "reversed"]);
+    assert_eq!(select(&["alias".into()])[0].note, "first");
+    assert!(select(&["missing".into()]).is_empty());
 }

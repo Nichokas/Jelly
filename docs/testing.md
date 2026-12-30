@@ -81,7 +81,7 @@ The [import check](../tests/src/tools/import.rs) compares the owner's absolute p
 
 For `diff-params`, list intentional differences by case and bucket in the [allowlist](../tests/diff_params_allowlist.json). For status differences, specify both `upstream_status` and `jelly_status`. For example, Jelly stores collections and playlists in SQLite, so `GetPhysicalPaths` omits those two directories. Accepted differences still appear in the report. If Jellyfin returns HTTP 5xx and Jelly responds below 500, the runner records the upstream failure automatically.
 
-The [paired checks](../tests/src/tools/parameter_outcomes.rs) require `CanDelete: false` for library media, even for administrators. Jelly never deletes those files. The checks still compare permissions on playlists and collections with Jellyfin. Run them with the same scratch directory and release binary as the parameter comparison.
+The [paired checks](../tests/src/tools/parameter_outcomes.rs) require `CanDelete: false` for scanned media and their folders, series, seasons, albums and artists, even for administrators. Jelly does not offer deletion of these library items. The checks still compare permissions on playlists and collections with Jellyfin. Run them with the same scratch directory and release binary as the parameter comparison.
 
 ```bash
 cargo e2e parameter-outcomes

@@ -448,7 +448,7 @@ Reproduction:
 
 ```bash
 cargo e2e diff-params --skip-build --only 'GetArtists:unknown-query-guid' --report /scratch/cache/swe-diff/repro.json
-cargo e2e diff-params --skip-build --only 'GetItems:targeted:unknown-parent-guid' --report /scratch/cache/swe-diff/repro.json
+cargo e2e diff-params --skip-build --only 'GetItems:unknown-query-guid:parentId' --report /scratch/cache/swe-diff/repro.json
 ```
 
 Suspected Jelly locations: `src/catalog.rs:1211-1216` (`check_legacy_user` hard-fails missing users), `src/catalog.rs:827-857` (parent IDs are not existence-checked), and per-endpoint `find` lookups. Upstream distinguishes optional legacy user context from required object identity. Jelly currently uses a small number of uniform lookup rules.

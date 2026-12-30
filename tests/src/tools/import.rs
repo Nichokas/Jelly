@@ -443,14 +443,13 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     let network = folder.join("config/network.xml");
     write(&network, read_text(&network).replace("<EnableRemoteAccess>false", "<EnableRemoteAccess>true"));
     let home = mkdir(root.join("jelly"));
-    let ours = &format!("127.0.0.1:{}", free_port());
     let configured = |database: &Path| {
         let mut command = Command::new(jelly);
         for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("JFRS_") || name.starts_with("JELLY_")) {
             command.env_remove(name);
         }
         command.env("JFRS_TMDB_AUTO", "0");
-        command.current_dir(&home).env("JFRS_MEDIA", &media).env("JFRS_DB", database).env("JFRS_BIND", ours);
+        command.current_dir(&home).env("JFRS_MEDIA", &media).env("JFRS_DB", database);
         command
     };
     let (data, config) = (folder.join("data"), folder.join("config"));
@@ -458,11 +457,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     // Relative to Jelly's working directory, as someone may type them.
     let typed = ["../original/data", "../original/config"];
     let import = || String::from_utf8(output(configured(&database_path).arg("import").args(typed), b"")).unwrap();
-    let replacement = || {
-        let process = Process::spawn(configured(&database_path).stdout(Stdio::null()));
-        wait_healthy(ours, secs(60));
-        process
-    };
+    let replacement = || Process::spawn_jelly(&mut configured(&database_path));
 
     let mut server = Process::spawn(command.current_dir(root).stdout(Stdio::null())).grace(secs(30));
     wait_healthy(address, secs(60));
@@ -528,11 +523,10 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         [], |row| row.get(0),
     ).unwrap();
     assert_eq!(exclusions, 256);
-    let neighbour = Process::spawn(beside(&side).stdout(Stdio::null()));
-    wait_healthy(ours, secs(60));
+    let (neighbour, ours) = Process::spawn_jelly(&mut beside(&side));
     let id = |address| Device::new(address, "import").get("/System/Info/Public")["Id"].clone();
-    assert_ne!(id(address), id(ours));
-    assert_eq!(Device::new(ours, "beside").login("owner", &state.password).status, 200);
+    assert_ne!(id(address), id(&ours));
+    assert_eq!(Device::new(&ours, "beside").login("owner", &state.password).status, 200);
     drop(neighbour);
 
     let music_backdrops = art::first_music_backdrops(&owner);
@@ -608,8 +602,8 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         assert!(first.contains(&format!("{kind}: 1")), "{first}");
         assert!(second.contains(&format!("skipped {kind}: 1")), "{second}");
     }
-    let mut process = replacement();
-    let actual = snapshot(ours, &state, None);
+    let (mut process, ours) = replacement();
+    let actual = snapshot(&ours, &state, None);
     let keys: BTreeSet<_> = theirs.keys().chain(actual.keys()).collect();
     let show = |value: Option<&Json>| value.map_or("nothing".into(), Json::to_string);
     let problems: Vec<_> = keys
@@ -619,13 +613,12 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         .collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 
-    let owner = owner.at(ours);
+    let owner = owner.at(&ours);
     plugins::check(&owner, &first);
-    let guest = guest.at(ours);
+    let guest = guest.at(&ours);
     let phone = guest.with(&phone);
-    let me = || phone.send("GET", "/Users/Me", "", None).status;
-    assert_eq!(me(), 200);
-    let new_device = Device::new(ours, "new");
+    assert_eq!(phone.send("GET", "/Users/Me", "", None).status, 200);
+    let new_device = Device::new(&ours, "new");
     for (name, password, status) in [
         ("owner", state.password.as_str(), 200),
         ("Niño", state.child_password, 200),
@@ -673,7 +666,9 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
     assert_eq!(intros, (1, 20_000_000));
 
     // Newer Jelly state survives another import.
-    let _process = replacement();
+    let (_process, ours) = replacement();
+    let owner = owner.at(&ours);
+    let phone = phone.at(&ours);
     owner.call("POST", &format!("/UserPlayedItems/{alpha}"));
     let watched = || owner.get(&format!("/Items/{alpha}"))["UserData"].clone();
     let changed = watched();
@@ -733,7 +728,7 @@ fn check(root: &Path, original: &Path, jelly: &Path) {
         .unwrap();
     assert_eq!(count, 1);
     assert_eq!(watched(), changed);
-    assert_eq!(me(), 401, "the import revived a session that signed out");
+    assert_eq!(phone.send("GET", "/Users/Me", "", None).status, 401, "the import revived a session that signed out");
     println!("{} client views match Jellyfin after the import, with the same tokens and passwords", theirs.len());
 }
 
