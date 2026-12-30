@@ -396,11 +396,16 @@ fn series_rules(dvr: &Dvr, paths: &Paths, server: &Server) {
     let recorded = || streams(&shows).iter().map(stem).collect::<Vec<_>>();
     wait_until(secs(30), "the fifth episode", || recorded().iter().any(|name| name.contains("S01E05")));
     let of_series = |more: &str| client.get(format!("/LiveTv/Recordings?seriesTimerId={series}{more}"));
-    wait_until(secs(15), "two finished episodes", || {
-        of_series("").items().iter().filter(|recording| recording["Status"] == "Completed").count() == 2
+    // Episodes 1 and 4 can both still be listed while the recorder opens episode 5.
+    wait_until(secs(15), "the fifth episode to finish", || {
+        of_series("")
+            .items()
+            .iter()
+            .any(|recording| recording["IndexNumber"] == 5 && recording["Status"] == "Completed")
     });
     assert_eq!(recorded(), ["Night Shift S01E04 Part 4", "Night Shift S01E05 Part 5"]);
     let kept = of_series("&isSeries=true")["Items"].clone();
+    assert!(kept.iter().all(|recording| recording["Status"] == "Completed"));
     assert_eq!(
         Json::from(kept.cols(&["Name", "SeriesName", "IndexNumber", "ParentIndexNumber"])),
         json!([["Part 5", "Night Shift", 5, 1], ["Part 4", "Night Shift", 4, 1]])
