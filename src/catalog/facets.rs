@@ -713,6 +713,12 @@ async fn count_tracks(
             .fetch_one(&app.db)
             .await?
     };
+    if kind == "Genre" && songs > 0 {
+        let id = crate::scan::music_id(super::music::GENRE, name);
+        let artists =
+            super::music::genre_artists(&mut *app.db.acquire().await?, user, &[&id]).await?;
+        item["ArtistCount"] = json!(artists.get(&id).copied().unwrap_or(0));
+    }
     // The year of an episode is that of its premiere, which has no facet either.
     let episodes: i64 = if kind == "Year" {
         let sql = format!(
