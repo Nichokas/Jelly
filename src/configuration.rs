@@ -7,8 +7,7 @@ use axum::{
     http::StatusCode,
     routing::{get, post},
 };
-pub(crate) use network::ClientAddress;
-use network::Network;
+pub(crate) use network::{ClientAddress, Network};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,

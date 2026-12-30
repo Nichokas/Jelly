@@ -402,14 +402,11 @@ impl Source {
                 auth::import_key(&mut tx, &owner, &name, &token, created).await?;
                 self.report.add("API keys", 1);
             }
-            let (remote, base_url) = self.network()?;
-            sqlx::query(
-                "INSERT OR REPLACE INTO settings VALUES ('remote_access',?),('base_url',?)",
-            )
-            .bind(remote.to_string())
-            .bind(base_url)
-            .execute(&mut *tx)
-            .await?;
+            let policy = self.network();
+            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('network',?)")
+                .bind(Json(policy))
+                .execute(&mut *tx)
+                .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -704,18 +701,19 @@ impl Source {
         std::fs::read_to_string(self.config.join(name)).ok()
     }
 
-    fn network(&self) -> Result<(bool, String)> {
+    fn network(&mut self) -> crate::configuration::Network {
         let text = self.xml("network.xml").unwrap_or_default();
-        let Ok(doc) = Document::parse(text.trim_start_matches('\u{feff}')) else {
-            return Ok((true, String::new()));
-        };
-        let root = doc.root_element();
-        let remote = child(root, "EnableRemoteAccess").as_deref() != Some("false");
-        let path = child(root, "BaseUrl").unwrap_or_default();
-        Ok((
-            remote,
-            crate::paths::base_url(&path).context("Invalid BaseUrl in network.xml")?,
-        ))
+        let doc = Document::parse(text.trim_start_matches('\u{feff}')).ok();
+        let field = |name| child(doc.as_ref()?.root_element(), name);
+        let mut policy = crate::configuration::Network::default();
+        policy.enable_remote_access = field("EnableRemoteAccess").as_deref() != Some("false");
+        policy.base_url = crate::paths::base_url(&field("BaseUrl").unwrap_or_default())
+            .unwrap_or_else(|| {
+                self.report
+                    .warn("Invalid BaseUrl in network.xml. Serving at the root.");
+                String::new()
+            });
+        policy
     }
 
     /// Copies server settings, titles, artwork and watch history. Runs after a scan.
@@ -1802,10 +1800,8 @@ mod tests {
             "<NetworkConfiguration><BaseUrl>/jellyfin/</BaseUrl></NetworkConfiguration>",
         )?;
         assert_eq!(import().await?, ["former", "owner"]);
-        let base: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='base_url'")
-            .fetch_one(&jelly)
-            .await?;
-        assert_eq!(base, "/jellyfin");
+        let policy = crate::configuration::Network::load(&jelly).await?;
+        assert_eq!(policy.base_url, "/jellyfin");
         sqlx::raw_sql(
             "INSERT INTO settings VALUES ('jellyfin_import','2026-12-02 00:00:00');
              DELETE FROM users WHERE name='former';",

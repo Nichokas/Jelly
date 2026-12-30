@@ -20,9 +20,7 @@ use std::sync::Arc;
 
 /// Only literal, unescaped segments can be used unchanged in routes, cookies and redirects.
 pub fn base_url(value: &str) -> Option<String> {
-    let value = value.trim();
-    let path = value.strip_prefix('/').unwrap_or(value);
-    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = value.trim().trim_matches('/');
     if path.is_empty() {
         return Some(String::new());
     }

@@ -37,7 +37,7 @@ pub fn run(directory: &Path) {
     assert_eq!(guest.fetch(format!("/UserImage?userId={}", user["Id"].str())).body, avatar);
 
     let network = "/System/Configuration/network";
-    client.post(network, client.get(network).with("BaseUrl", "jellyfin/"), 204);
+    client.post(network, client.get(network).with("BaseUrl", "//jellyfin//"), 204);
     assert_eq!(client.get(network)["BaseUrl"], "/jellyfin");
     server.stop();
 
