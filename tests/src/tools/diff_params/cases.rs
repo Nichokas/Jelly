@@ -1,7 +1,7 @@
 //! The requests to compare, generated from the specification. The allowlist and findings/params.md
 //! refer to their ids.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -460,7 +460,7 @@ fn write_cases() -> Vec<Case> {
 }
 
 /// Every case, reads first. `operations` is docs/operations.tsv, which sets the order.
-pub fn all(specification: &Json, operations: &str) -> Vec<Case> {
+pub fn select(specification: &Json, operations: &str, only: &[String]) -> Vec<Case> {
     let mut cases = Vec::new();
     for row in operations.lines().skip(1) {
         let [method, route, operation, ..] = row.split('\t').collect::<Vec<_>>()[..] else {
@@ -480,5 +480,38 @@ pub fn all(specification: &Json, operations: &str) -> Vec<Case> {
         used.insert(id.clone());
         case.id = id;
     }
-    cases
+    unique_requests(cases, only)
+}
+
+// Assign IDs before deduplication so saved selectors still run the canonical request.
+fn unique_requests(cases: Vec<Case>, only: &[String]) -> Vec<Case> {
+    let mut seen = HashMap::new();
+    let mut keep = vec![false; cases.len()];
+    for (index, case) in cases.iter().enumerate() {
+        let selected = only.is_empty() || only.iter().any(|s| case.id.contains(s) || case.route.contains(s));
+        if case.method == "GET" {
+            let mut keys = case.query.clone();
+            // Stable sorting by name keeps repeated values in wire order.
+            keys.sort_by(|a, b| a.0.cmp(&b.0));
+            let key = (&case.operation, fill_valid(&case.route, str::to_owned), keys);
+            keep[*seen.entry(key).or_insert(index)] |= selected;
+        } else {
+            keep[index] = selected;
+        }
+    }
+    cases.into_iter().zip(keep).filter_map(|(case, keep)| keep.then_some(case)).collect()
+}
+
+#[test]
+fn saved_selectors_and_repeated_values() {
+    let cases = [
+        ("first", [("a", "1"), ("a", "2"), ("b", "3")]),
+        ("alias", [("b", "3"), ("a", "1"), ("a", "2")]),
+        ("reversed", [("a", "2"), ("a", "1"), ("b", "3")]),
+    ]
+    .map(|(note, query)| Case::get("/Items", "GetItems", "test", note, pairs(&query)));
+    let select = |only: &[String]| unique_requests(cases.to_vec(), only);
+    assert_eq!(select(&[]).iter().map(|case| case.note.as_str()).collect::<Vec<_>>(), ["first", "reversed"]);
+    assert_eq!(select(&["alias".into()])[0].note, "first");
+    assert!(select(&["missing".into()]).is_empty());
 }

@@ -208,15 +208,11 @@ fn classify(case: &Case, difference: &Difference, [upstream, jelly]: [u16; 2]) -
         |names: &[&str]| names.iter().any(|name| case.query.iter().any(|(key, _)| key.eq_ignore_ascii_case(name)));
     let mentions = |text: &str| difference.details.iter().any(|detail| detail.contains(text));
     let items = matches!(dimension, "item-set" | "item-order");
-    let targeted = |note: &str| case.family == "targeted" && case.note == note;
     if items && mentions("BackdropImageTags") {
         return "artwork-generation";
     }
     if items && (mentions("MediaSources") || mentions("MediaStreams")) {
         return "media-source-shape";
-    }
-    if case.operation == "GetTrailers" && upstream == 500 {
-        return "upstream-trailers-controller-error";
     }
     let mp4 = |(key, value): &(String, String)| {
         key.eq_ignore_ascii_case("transcodingContainer") && value.eq_ignore_ascii_case("mp4")
@@ -238,9 +234,9 @@ fn classify(case: &Case, difference: &Difference, [upstream, jelly]: [u16; 2]) -
     }
     if case.family == "missing-required" {
         "missing-required-parameter-validation"
-    } else if case.family.starts_with("garbage") || targeted("garbage-parent-guid") {
+    } else if case.family.starts_with("garbage") {
         "garbage-id-validation"
-    } else if case.family.starts_with("unknown") || targeted("unknown-parent-guid") {
+    } else if case.family.starts_with("unknown") {
         "unknown-id-handling"
     } else if case.family == "wrong-item-type" {
         "wrong-item-type-handling"

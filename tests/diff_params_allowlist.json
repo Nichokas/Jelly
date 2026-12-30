@@ -1,10 +1,5 @@
 [
   {
-    "case": "GetTrailers:*",
-    "bucket": "upstream-trailers-controller-error",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 raises a NullReferenceException for valid /Trailers requests in this fixture, while Jelly implements the endpoint."
-  },
-  {
     "case": "GetUniversalAudioStream:*",
     "bucket": "upstream-universal-audio-transcode-error",
     "reason": "Accepted upstream runtime failure: Jellyfin 12.4.0's default universal-audio ffmpeg invocation writes AAC to an .mp3 path and exits with code 234 in this environment. Depending on timing it returns 500 or fails after success headers, so valid default/MP3-output universal-audio comparisons are unreliable. Explicit MP4 transcode-output and invalid-ID rows are not allowlisted."
@@ -27,7 +22,9 @@
   {
     "case": "ForgotPasswordPin:post:invalid-pin",
     "bucket": "endpoint-status",
-    "reason": "Without a password-reset provider Jelly intentionally returns 200 with Success=false rather than a PIN lookup failure; the users suite asserts that behavior."
+    "reason": "Without a password-reset provider Jelly intentionally returns 200 with Success=false rather than a PIN lookup failure; the users suite asserts that behavior.",
+    "upstream_status": 404,
+    "jelly_status": 200
   },
   {
     "case": "GetPhysicalPaths:baseline:valid",
@@ -52,62 +49,9 @@
   {
     "case": "GetSplashscreen:*",
     "bucket": "endpoint-status",
-    "reason": "Jelly intentionally serves its built-in default splashscreen when no custom image is configured; the branding suite asserts a nonempty default."
-  },
-  {
-    "case": "GetDisplayPreferences:unknown-query-guid:userId",
-    "bucket": "unknown-id-handling",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "GetChannelMappingOptions:baseline:valid",
-    "bucket": "endpoint-status",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "GetChannelMappingOptions:empty:providerId",
-    "bucket": "endpoint-status",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "GetChannelMappingOptions:single:providerId=-unknown_guid",
-    "bucket": "endpoint-status",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "GetRecordingFolders:unknown-query-guid:userId",
-    "bucket": "unknown-id-handling",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "GetDefaultTimer:single:programId=-unknown_guid",
-    "bucket": "endpoint-status",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "GetPlaylistItems:unknown-query-guid:userId",
-    "bucket": "unknown-id-handling",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "GetRemoteSubtitles:baseline:valid",
-    "bucket": "endpoint-status",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "GetSubtitle:single:index=1",
-    "bucket": "endpoint-status",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "GetSubtitleWithTicks:single:index=1",
-    "bucket": "endpoint-status",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
-  },
-  {
-    "case": "CreateCollection:post:missing-name",
-    "bucket": "endpoint-status",
-    "reason": "Accepted upstream defect: Jellyfin 12.4.0 answers this request with an unhandled exception (500), deterministically in this fixture; Jelly returns a defined status."
+    "reason": "Jelly intentionally serves its built-in default splashscreen when no custom image is configured; the branding suite asserts a nonempty default.",
+    "upstream_status": 404,
+    "jelly_status": 200
   },
   {
     "case": "GetVideoStream:single:playSessionId=x",

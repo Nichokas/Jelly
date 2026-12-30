@@ -53,6 +53,10 @@ jobs:
               # Two suites run it too.
               scripts/jellyup) need jellyup contract jellyfin ;;
               tests/src/tools/jellyup*) need rust jellyup jellyfin ;;
+              tests/diff_params_allowlist.json) need jellyfin ;;
+              tests/src/tools/diff_params/* | tests/src/tools/import.rs | tests/src/tools/import/* | \
+                tests/src/tools/response_contract.rs | tests/src/tools/parameter_outcomes.rs) need rust jellyfin ;;
+              tests/src/harness/contract_tests.rs) need rust ;;
               tests/src/suites/*) need rust contract ;;
               tests/benches/*) need rust ;;
               src/plugins/*) need rust plugins contract jellyfin server ;;
@@ -234,22 +238,24 @@ jobs:
         run: |
           test -f ~/jellyfin.tar.gz || curl -fsSL --retry 3 "$JELLYFIN_URL" -o ~/jellyfin.tar.gz
           echo "$JELLYFIN_SHA256  $HOME/jellyfin.tar.gz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/upstream"
-          tar -xzf ~/jellyfin.tar.gz -C "$RUNNER_TEMP/upstream"
+          mkdir -p "$RUNNER_TEMP/diff/jellyfin/server"
+          ln -s ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin/jellyfin_12.4-amd64.tar.gz"
+          tar -xzf ~/jellyfin.tar.gz --strip-components=1 -C "$RUNNER_TEMP/diff/jellyfin/server"
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends ffmpeg fonts-dejavu-core fonts-urw-base35
           chmod +x target/release/jelly target/release/jelly-tests
-      - name: Import a Jellyfin server and roll back
+      - name: Compare with Jellyfin 12.4 while testing import and rollback
         run: |
-          target/release/jelly-tests import "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
-          target/release/jelly-tests jellyup-live "$RUNNER_TEMP/upstream/jellyfin/jellyfin" target/release/jelly
-      - name: Compare parameters and errors with Jellyfin 12.4
-        run: |
-          mkdir -p "$RUNNER_TEMP/diff/target/release" "$RUNNER_TEMP/diff/jellyfin"
-          cp ~/jellyfin.tar.gz "$RUNNER_TEMP/diff/jellyfin/jellyfin_12.4-amd64.tar.gz"
-          cp target/release/jelly "$RUNNER_TEMP/diff/target/release/"
+          ln -s "$GITHUB_WORKSPACE/target" "$RUNNER_TEMP/diff/target"
           target/release/jelly-tests diff-params --skip-build \
-            --scratch "$RUNNER_TEMP/diff" --report "$RUNNER_TEMP/params.json"
+            --scratch "$RUNNER_TEMP/diff" --report "$RUNNER_TEMP/params.json" &
+          comparison=$!
+          upstream="$RUNNER_TEMP/diff/jellyfin/server/jellyfin"
+          status=0
+          target/release/jelly-tests import "$upstream" target/release/jelly || status=1
+          target/release/jelly-tests jellyup-live "$upstream" target/release/jelly || status=1
+          wait "$comparison" || status=1
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

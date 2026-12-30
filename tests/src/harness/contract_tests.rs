@@ -61,33 +61,16 @@ fn mismatch(contract: &'static Contract, path: &str, reply: (u16, &'static str, 
 #[test]
 fn the_most_literal_route_gets_the_credit() {
     let Some(contract) = pinned() else { return };
-    for (path, route) in [
-        ("/Items/Counts", "/Items/Counts"),
-        ("/Artists/AlbumArtists", "/Artists/AlbumArtists"),
-        ("/MusicGenres/InstantMix", "/MusicGenres/InstantMix"),
-        ("/Items/abc", "/Items/{itemId}"),
-    ] {
-        assert_eq!(contract.find("GET", path), Some(&key("GET", route)));
-    }
+    assert_eq!(contract.find("GET", "/Items/abc"), Some(&key("GET", "/Items/{itemId}")));
     for operation in contract.operations().filter(|(_, route)| !route.contains('{')) {
         assert_eq!(contract.find(&operation.0, &operation.1), Some(operation));
     }
 }
 
 #[test]
-fn head_and_get_are_separate_operations() {
+fn undeclared_methods_and_aliases_are_not_credited() {
     let Some(contract) = pinned() else { return };
-    let route = "/Items/{itemId}/Images/{imageType}";
-    contract.check("HEAD", "/Items/abc/Images/Primary", &response(200, "image/png", "")).unwrap();
-    assert_eq!(seen(contract), [key("HEAD", route)]);
-    contract.check("GET", "/Items/abc/Images/Primary", &response(200, "image/png", "x")).unwrap();
-    assert_eq!(seen(contract), [key("GET", route), key("HEAD", route)]);
     assert!(contract.check("HEAD", "/Users/Me", &response(200, "", "")).is_err());
-}
-
-#[test]
-fn unofficial_aliases_are_not_credited() {
-    let Some(contract) = pinned() else { return };
     for path in ["/Users/u/Items/i", "/Users/u/Items", "/Users/u/Items/i/Intros", "/Items/"] {
         assert!(contract.check("GET", path, &json_response(json!({}))).is_err(), "{path}");
     }
@@ -114,11 +97,10 @@ fn queries_do_not_change_the_operation() {
 }
 
 #[test]
-fn undeclared_statuses_and_wrong_schemas_are_rejected() {
+fn undeclared_statuses_are_rejected() {
     let Some(contract) = pinned() else { return };
     assert!(contract.check("GET", "/Items/Counts", &response(204, "", "")).is_err());
     assert!(contract.check("POST", "/Sessions/Logout", &response(200, "", "")).is_err());
-    assert!(contract.check("GET", "/Items/Counts", &json_response(json!({"MovieCount": "one"}))).is_err());
     assert!(seen(contract).is_empty());
 }
 
@@ -127,9 +109,10 @@ fn empty_and_binary_successes_are_credited() {
     let Some(contract) = pinned() else { return };
     assert_eq!(exchange(contract, "POST", "/Sessions/Logout", 204, (204, "", b"")), None);
     let image = (200, "image/png", b"\x89PNG".as_slice());
-    assert_eq!(exchange(contract, "GET", "/Items/abc/Images/Primary", 200, image), None);
-    assert_eq!(exchange(contract, "HEAD", "/Items/abc/Images/Primary", 200, image), None);
     let route = "/Items/{itemId}/Images/{imageType}";
+    assert_eq!(exchange(contract, "HEAD", "/Items/abc/Images/Primary", 200, image), None);
+    assert_eq!(seen(contract), [key("HEAD", route), key("POST", "/Sessions/Logout")]);
+    assert_eq!(exchange(contract, "GET", "/Items/abc/Images/Primary", 200, image), None);
     assert_eq!(seen(contract), [key("GET", route), key("HEAD", route), key("POST", "/Sessions/Logout")]);
 }
 

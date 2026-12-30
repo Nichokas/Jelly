@@ -34,7 +34,7 @@ On every push to `main`, [the CI workflow](../.github/workflows/ci.yml) runs all
 - `plugins` runs the format, lint and unit tests of each plugin and `cargo e2e plugin-wasm --check` with a pinned Rust version. On a pull request it also fails if a published module changed.
 - `jellyup` runs `cargo e2e jellyup`.
 - `contract` downloads the pinned Jellyfin 12.4.0 OpenAPI schema and installs FFmpeg, fonts, and `@jellyfin/sdk@1.0.2`. It runs `suites` with `JFRS_CONTRACT`, `JFRS_COVERAGE`, and `JFRS_SDK_CHECK=1`, then checks `diff -u docs/operations.tsv target/operations.tsv`.
-- `jellyfin` downloads the Jellyfin 12.4.0 archive and runs `import`, `jellyup-live`, and `diff-params --skip-build`.
+- `jellyfin` downloads the Jellyfin 12.4.0 archive once. It runs `diff-params --skip-build` in parallel with `import` and `jellyup-live`.
 - `web` runs in parallel beside `jellyfin` using the same archive for `jellyfin-web`. It uses the Chrome of the runner, enables unprivileged user namespaces, and runs `web-smoke` and `web-e2e --targets jelly`.
 - `zap` starts Jelly with an administrator and a `viewer` account, then runs the [ZAP plan](../.github/zap/plan.yaml) against the pinned schema, minus `/Sessions/Logout`, with the viewer's token. It uploads every alert to code scanning and fails on high-risk ones.
 - `image` runs only on `main`, after the others pass. It calls [the image workflow](../.github/workflows/image.yml), which builds the Docker image for `amd64`, `amd64/v2` and `arm64`, plays a film and opens the web client on each, and publishes them as `alpha` and `sha-<commit>`. Pull requests that change the image run the same workflow without publishing.
@@ -73,9 +73,15 @@ Run the [response audit](../tests/src/tools/response_contract.rs) to check both 
 cargo e2e diff-params --check-contract
 ```
 
-The report records the first problem for each response. A shared problem requires the same HTTP status and diagnostic on both servers. The audit checks documented statuses, empty 204 responses, media types, and JSON or text schemas. It does not decode binary media. Inspect `contract.jelly_only_by_reference` to distinguish failures against a conforming reference from requests that also failed on Jellyfin. `diff-params` also accepts any case where Jellyfin returns an HTTP 5xx error and Jelly returns a status below 500. Static allowlists cannot name every timing-dependent upstream server error. The command exits with status 1 for a distinct Jelly violation or an unallowlisted difference.
+The report records the first problem for each response. A shared problem requires the same HTTP status and diagnostic on both servers. The audit checks documented statuses, empty 204 responses, media types, and JSON or text schemas. It does not decode binary media. Inspect `contract.jelly_only_by_reference` to distinguish failures against a conforming reference from requests that also failed on Jellyfin. The command exits with status 1 for a distinct Jelly violation or an unallowlisted difference.
 
-After the parameter run, use the same scratch directory and release binary for the [paired checks](../tests/src/tools/parameter_outcomes.rs).
+### Exceptions in the Jellyfin comparison
+
+The [import check](../tests/src/tools/import.rs) compares the owner's absolute paths unchanged. For the child account, it removes the media root from Jellyfin's paths only. Jelly must return the same relative paths, including subdirectories. The [missing_ids suite](../tests/src/suites/missing_ids.rs) also checks media sources and external subtitles.
+
+For `diff-params`, list intentional differences by case and bucket in the [allowlist](../tests/diff_params_allowlist.json). For status differences, specify both `upstream_status` and `jelly_status`. For example, Jelly stores collections and playlists in SQLite, so `GetPhysicalPaths` omits those two directories. Accepted differences still appear in the report. If Jellyfin returns HTTP 5xx and Jelly responds below 500, the runner records the upstream failure automatically.
+
+The [paired checks](../tests/src/tools/parameter_outcomes.rs) require `CanDelete: false` for scanned media and their folders, series, seasons, albums and artists, even for administrators. Jelly does not offer deletion of these library items. The checks still compare permissions on playlists and collections with Jellyfin. Run them with the same scratch directory and release binary as the parameter comparison.
 
 ```bash
 cargo e2e parameter-outcomes
