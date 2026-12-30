@@ -44,7 +44,6 @@ struct Media {
     duration_ticks: i64,
     entry_kind: String,
     season_id: String,
-    sort_name: String,
     signature: Option<String>,
     season_number: Option<i64>,
     episode_number: Option<i64>,
@@ -183,25 +182,32 @@ fn excluded(media: &Media, settings: &AnalysisSettings) -> bool {
     false
 }
 
-// Page in entry_parent order so a long probe never holds a SQLite read transaction open.
-async fn media(db: &SqlitePool, after: &(String, String, String, String)) -> ApiResult<Vec<Media>> {
-    Ok(sqlx::query_as::<_, Media>(
-        "SELECT i.id,i.path,i.size,i.mtime_ns,i.duration_ticks,
+// A scan can move an episode behind a live cursor. Snapshot only metadata so probes
+// neither pin the catalog WAL nor keep the whole library's fingerprints in memory.
+async fn snapshot_media(db: &SqlitePool) -> ApiResult<()> {
+    sqlx::query(
+        "CREATE TEMP TABLE analysis_media AS
+         SELECT i.id,i.path,i.size,i.mtime_ns,i.duration_ticks,
             e.kind entry_kind,e.parent_id season_id,e.season_number,e.episode_number,
-            e.sort_name,d.signature,e.name entry_name,
+            d.signature,e.name entry_name,
             (SELECT name FROM entries series WHERE series.id=e.series_id) series_name
          FROM entries e INDEXED BY entry_parent JOIN items i ON i.id=e.id
          LEFT JOIN intro_skipper_decided d ON d.item_id=i.id
          WHERE e.kind IN ('Episode','Movie') AND i.duration_ticks>0
-           AND (e.parent_id,e.sort_name,e.name,e.id) > (?,?,?,?)
-         ORDER BY e.parent_id,e.sort_name,e.name,e.id LIMIT 256",
+         ORDER BY e.parent_id,e.sort_name,e.name,e.id",
     )
-    .bind(&after.0)
-    .bind(&after.1)
-    .bind(&after.2)
-    .bind(&after.3)
-    .fetch_all(db)
-    .await?)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn media(db: &SqlitePool, after: i64) -> ApiResult<Vec<Media>> {
+    Ok(
+        sqlx::query_as("SELECT * FROM analysis_media WHERE rowid > ? ORDER BY rowid LIMIT 256")
+            .bind(after)
+            .fetch_all(db)
+            .await?,
+    )
 }
 
 fn decode_fingerprint(bytes: &[u8], frames: i64) -> Option<Vec<u32>> {
@@ -801,9 +807,13 @@ async fn analyze(app: &App) -> ApiResult<RunStats> {
         .connect_options()
         .as_ref()
         .clone()
-        .pragma("mmap_size", "0");
+        .pragma("mmap_size", "0")
+        .pragma("temp_store", "FILE");
+    // The temporary catalog belongs to this connection for the entire pass.
     let db = SqlitePoolOptions::new()
         .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None)
         .connect_with(options)
         .await?;
     invalidate_changed_files(&db).await?;
@@ -818,17 +828,15 @@ async fn analyze(app: &App) -> ApiResult<RunStats> {
         hash,
         stats: RunStats::default(),
     };
-    let mut after = Default::default();
+    snapshot_media(&analysis.db).await?;
+    let mut after = 0;
     let mut group = Vec::<Media>::new();
     loop {
-        let page = media(&analysis.db, &after).await?;
-        let Some(last) = page.last() else { break };
-        after = (
-            last.season_id.clone(),
-            last.sort_name.clone(),
-            last.entry_name.clone(),
-            last.id.clone(),
-        );
+        let page = media(&analysis.db, after).await?;
+        if page.is_empty() {
+            break;
+        }
+        after += page.len() as i64;
         for item in page {
             if item.duration() < analysis.settings.minimum_credits_duration.max(5.0)
                 || excluded(&item, &analysis.settings)
@@ -900,6 +908,39 @@ pub fn queue_after_scan(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_scan_cannot_move_an_unread_episode_to_an_earlier_page() {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE entries(id TEXT, parent_id TEXT, sort_name TEXT, name TEXT,
+                kind TEXT, season_number INTEGER, episode_number INTEGER, series_id TEXT);
+             CREATE INDEX entry_parent ON entries(parent_id,sort_name,name,id);
+             CREATE TABLE items(id TEXT PRIMARY KEY,path TEXT,size INTEGER,mtime_ns INTEGER,duration_ticks INTEGER);
+             CREATE TABLE intro_skipper_decided(item_id TEXT,signature TEXT);
+             WITH RECURSIVE episodes(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM episodes WHERE n<257)
+             INSERT INTO entries SELECT n,'season',printf('%03d',n),n,'Episode',1,n,NULL FROM episodes;
+             INSERT INTO items SELECT id,name,1,1,1 FROM entries;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        snapshot_media(&db).await.unwrap();
+        let first = media(&db, 0).await.unwrap();
+        assert_eq!(first.len(), 256);
+        sqlx::query("UPDATE entries SET parent_id='earlier' WHERE id='257'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let last = media(&db, first.len() as i64).await.unwrap();
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].id, "257");
+        assert_eq!(last[0].group(), "season");
+    }
 
     #[test]
     fn parses_blackdetect_output() {
