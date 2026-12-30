@@ -1,5 +1,7 @@
-//! Manual IP registration only. The tuner supplies channel URLs, never a new host.
-use super::{Entry, Host, INVALID, MAX_ENTRIES, MAX_PLAYLIST_BYTES, Source, client, urls_allowed};
+//! The tuner supplies channel URLs, never a new host.
+use super::{
+    Entry, Host, INVALID, Kind, MAX_ENTRIES, MAX_PLAYLIST_BYTES, Source, client, urls_allowed,
+};
 use crate::{ApiError, ApiResult};
 use axum::http::StatusCode;
 use reqwest::Url;
@@ -7,13 +9,105 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    net::IpAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
 
 const UNAVAILABLE: ApiError = ApiError(StatusCode::BAD_GATEWAY);
+
+fn local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => v.is_loopback() || v.is_private(),
+        IpAddr::V6(v) => v.is_loopback() || v.is_unique_local(),
+    }
+}
+
+// HDHomeRun discovery request for a tuner (type 1) with any device ID.
+// Frames end in a little-endian CRC32, unlike the big-endian type and length.
+const PROBE: &[u8] = &[
+    0, 2, 0, 12, 1, 4, 0, 0, 0, 1, 2, 4, 255, 255, 255, 255, 0x4e, 0x50, 0x7f, 0x35,
+];
+
+fn reply(bytes: &[u8], ip: IpAddr) -> Option<Host> {
+    let [0, 3, hi, lo, rest @ ..] = bytes else {
+        return None;
+    };
+    let (mut fields, checksum) = rest.split_at_checked(u16::from_be_bytes([*hi, *lo]) as usize)?;
+    let mut crc = flate2::Crc::new();
+    crc.update(&bytes[..4 + fields.len()]);
+    if checksum != crc.sum().to_le_bytes() || !local(ip) {
+        return None;
+    }
+
+    let mut tuner = false;
+    let mut id = None;
+    let mut count = 0;
+    let mut url = format!("http://{ip}/");
+    while !fields.is_empty() {
+        let (&tag, rest) = fields.split_first()?;
+        let (&size, mut rest) = rest.split_first()?;
+        let mut len = usize::from(size & 0x7f);
+        if size & 0x80 != 0 {
+            let (&high, remaining) = rest.split_first()?;
+            len |= usize::from(high) << 7;
+            rest = remaining;
+        }
+        let (value, next) = rest.split_at_checked(len)?;
+        match (tag, value) {
+            (1, [0, 0, 0, 1]) => tuner = true,
+            (2, _) => id = Some(u32::from_be_bytes(value.try_into().ok()?)),
+            (0x10, [n]) => count = i32::from(*n),
+            (0x2a, _) => {
+                // A device may advertise a nonstandard HTTP port, never another host.
+                let base = base(std::str::from_utf8(value).ok()?).ok()?;
+                if base.host_str()? != ip.to_string() {
+                    return None;
+                }
+                url = base.into();
+            }
+            _ => {}
+        }
+        fields = next;
+    }
+    let id = id.filter(|&id| id != 0 && id != u32::MAX)?;
+    tuner.then(|| Host {
+        kind: Kind::HdHomeRun,
+        friendly_name: Some(format!("HDHomeRun {id:08X}")),
+        device_id: Some(format!("{id:08X}")),
+        tuner_count: count,
+        url,
+        ..Host::default()
+    })
+}
+
+pub(super) async fn discover(target: SocketAddr, saved: &[Host]) -> std::io::Result<Vec<Host>> {
+    let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await?;
+    socket.set_broadcast(true)?;
+    socket.send_to(PROBE, target).await?;
+    let mut devices = Vec::new();
+    let mut buf = [0; 2048];
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    // Bound work even if the socket never stops receiving duplicate replies.
+    for _ in 0..64 {
+        let Ok(packet) = tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await else {
+            break;
+        };
+        let (size, peer) = packet?;
+        let Some(host) = reply(&buf[..size], peer.ip()) else {
+            continue;
+        };
+        if saved.iter().chain(&devices).any(|known| {
+            known.kind == Kind::HdHomeRun
+                && (known.url == host.url || known.device_id == host.device_id)
+        }) {
+            continue;
+        }
+        devices.push(host);
+    }
+    Ok(devices)
+}
 
 pub(super) fn base(input: &str) -> ApiResult<Url> {
     if !urls_allowed() || input.len() > 512 {
@@ -33,11 +127,7 @@ pub(super) fn base(input: &str) -> ApiResult<Url> {
         .parse::<IpAddr>()
         .map_err(|_| INVALID)?
         .to_canonical();
-    let local = match ip {
-        IpAddr::V4(v) => v.is_loopback() || v.is_private(),
-        IpAddr::V6(v) => v.is_loopback() || v.is_unique_local(),
-    };
-    if !local
+    if !local(ip)
         || !matches!(url.scheme(), "http" | "https")
         || !matches!(url.path(), "/" | "/lineup.json")
         || !url.username().is_empty()
@@ -162,4 +252,54 @@ pub(super) async fn lineup(host: &Host, refresh: bool) -> ApiResult<Arc<[Entry]>
         lineup: lineup.clone(),
     });
     lineup
+}
+
+#[tokio::test]
+async fn discovers_unsaved_tuners_and_skips_known_devices() {
+    use tokio::net::UdpSocket;
+    let tuner = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let target = tuner.local_addr().unwrap();
+    let respond = async {
+        let mut buf = [0; 32];
+        for _ in 0..3 {
+            let (n, peer) = tuner.recv_from(&mut buf).await.unwrap();
+            assert_eq!(
+                &buf[..n],
+                &[
+                    0, 2, 0, 12, 1, 4, 0, 0, 0, 1, 2, 4, 255, 255, 255, 255, 0x4e, 0x50, 0x7f, 0x35
+                ]
+            );
+            let reply = [
+                0, 3, 0, 15, 1, 4, 0, 0, 0, 1, 2, 4, 0x10, 0xab, 0xcd, 0xef, 16, 1, 2, 0x7c, 0x99,
+                0xe2, 0x3b,
+            ];
+            let mut corrupt = reply;
+            corrupt[15] ^= 1;
+            for packet in [corrupt, reply, reply] {
+                tuner.send_to(&packet, peer).await.unwrap();
+            }
+        }
+    };
+    let search = async {
+        let found = discover(target, &[]).await.unwrap();
+        assert_eq!(found.len(), 1);
+        let dto = found[0].dto();
+        assert_eq!(dto["Type"], "hdhomerun");
+        assert_eq!(dto["Url"], "http://127.0.0.1/");
+        assert_eq!(dto["DeviceId"], "10ABCDEF");
+        assert_eq!(dto["TunerCount"], 2);
+        assert!(dto["Id"].is_null());
+
+        let mut known = found[0].clone();
+        known.device_id = None;
+        assert!(discover(target, &[known]).await.unwrap().is_empty());
+        let mut moved = found[0].clone();
+        moved.url = "http://192.168.0.10/".into();
+        assert!(discover(target, &[moved]).await.unwrap().is_empty());
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(respond, search)
+    })
+    .await
+    .unwrap();
 }

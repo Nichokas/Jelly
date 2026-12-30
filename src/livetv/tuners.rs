@@ -1,4 +1,4 @@
-//! M3U and manually configured HDHomeRun tuners for XMLTV guide channels.
+//! M3U and HDHomeRun tuners for XMLTV guide channels.
 //!
 //! An M3U host is a playlist in `<media>/.jelly/LiveTv/`. Each entry names a media
 //! file by a path relative to the playlist or an absolute path under the media root. Only
@@ -7,7 +7,7 @@
 //! `https` entries, which Jelly then relays. An entry becomes a guide channel through `tvg-id`,
 //! which names an XMLTV channel ID, or else through its display name or `tvg-chno` number.
 //!
-//! HDHomeRun lineups are loaded only for manually registered private IPs with
+//! HDHomeRun lineups are loaded only for registered private IPs with
 //! URL tuners enabled. Each stream must point back to that same device.
 //!
 //! Opening a channel creates an in-memory live stream served from the media file or relay. With
@@ -144,7 +144,11 @@ impl Default for Host {
 
 impl Host {
     fn dto(&self) -> Value {
-        json!(self)
+        let mut dto = json!(self);
+        if self.id.is_empty() {
+            dto["Id"] = Value::Null;
+        }
+        dto
     }
 
     fn admits(&self, open: usize) -> bool {
@@ -544,8 +548,7 @@ struct DiscoverQuery {
     new_devices_only: Option<String>,
 }
 
-/// Playlists in `.jelly/LiveTv` with at least one indexed entry, as unsaved hosts.
-/// Nothing is read from the network.
+/// Return unsaved hosts, even for devices that are already registered.
 async fn discover(
     _: Admin,
     State(app): State<App>,
@@ -576,11 +579,15 @@ async fn discover(
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
     names.sort();
     names.truncate(MAX_PLAYLISTS);
-    let saved: Vec<String> = hosts(&app).await?.into_iter().map(|h| h.url).collect();
+    let saved = if new_only {
+        hosts(&app).await?
+    } else {
+        Vec::new()
+    };
     let mut found = Vec::new();
     for name in names {
         let url = format!("{FOLDER}/{name}");
-        if new_only && saved.contains(&url) {
+        if saved.iter().any(|h| h.url == url) {
             continue;
         }
         if !playlist(&app, &url).await.is_ok_and(|e| !e.is_empty()) {
@@ -593,9 +600,14 @@ async fn discover(
             url,
             ..Host::default()
         };
-        let mut dto = host.dto();
-        dto["Id"] = Value::Null;
-        found.push(dto);
+        found.push(host.dto());
+    }
+    if urls_allowed() {
+        // A missing broadcast route must not prevent local playlist discovery.
+        match hdhomerun::discover((std::net::Ipv4Addr::BROADCAST, 65001).into(), &saved).await {
+            Ok(devices) => found.extend(devices.iter().map(Host::dto)),
+            Err(error) => eprintln!("HDHomeRun discovery failed: {error}"),
+        }
     }
     Ok(Json(Value::Array(found)))
 }
