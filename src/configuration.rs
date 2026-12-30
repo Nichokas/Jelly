@@ -742,14 +742,18 @@ async fn set_network(
 async fn save_network(app: &App, changes: Value) -> ApiResult<StatusCode> {
     let _save = app.runtime.saves.lock().await;
     let mut current = json!(*app.runtime.network.read().unwrap());
+    let same_path = changes.get("CertificatePath") == Some(&current["CertificatePath"]);
     for (name, value) in changes.as_object().unwrap() {
-        // The dashboard posts the blank password it received on an unrelated edit.
-        if name == "CertificatePassword"
-            && value == ""
-            && changes
-                .get("CertificatePath")
-                .is_none_or(|path| path == &current["CertificatePath"])
-        {
+        // Older dashboards send null for empty certificate fields.
+        if name == "CertificatePath" && value.is_null() {
+            current[name] = json!("");
+            continue;
+        }
+        if name == "CertificatePassword" && (value.is_null() || value == "") {
+            // A full form echoes the redacted password. A password-only edit can clear it.
+            if !same_path {
+                current[name] = json!("");
+            }
             continue;
         }
         current[name] = value.clone();

@@ -502,6 +502,7 @@ fn https(directory: &Path, password: &str) {
     let launch = Launch::new(directory, password).admin();
     let server = launch.start();
     let admin = server.login("viewer", password);
+    admin.post(NETWORK, json!({"CertificatePath":null,"CertificatePassword":null}), 204);
     let tls = free_port();
     let path = std::path::absolute(directory.join("server.pfx")).unwrap();
     let form = admin.get(NETWORK).merged(json!({
@@ -511,7 +512,7 @@ fn https(directory: &Path, password: &str) {
     admin.post(NETWORK, form, 204);
     let saved = admin.get(NETWORK);
     assert_eq!(saved["CertificatePassword"], "");
-    admin.post(NETWORK, saved, 204);
+    admin.post(NETWORK, saved.merged(json!({"CertificatePassword":null})), 204);
     server.stop();
 
     let server = launch.start();

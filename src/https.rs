@@ -49,10 +49,15 @@ impl Listener {
         use std::io::Read;
         let path = std::path::Path::new(&self.certificate_path);
         ensure!(path.is_file(), "Expected a PKCS #12 file");
+        const MAX_BYTES: u64 = 4 * 1024 * 1024;
         let mut data = Vec::new();
         std::fs::File::open(path)?
-            .take(4 * 1024 * 1024)
+            .take(MAX_BYTES + 1)
             .read_to_end(&mut data)?;
+        ensure!(
+            data.len() <= MAX_BYTES as usize,
+            "PKCS #12 file exceeds 4 MiB"
+        );
         let store = KeyStore::from_pkcs12(
             &data,
             &self.certificate_password,
