@@ -319,6 +319,26 @@ pub fn run(directory: &Path) {
     assert_eq!(names(&visible["Items"]), ["Alpha River", "Beta Crossing", "Feature", "Gamma Lake", "movies"].into());
     assert_eq!(guest.get(format!("/Items?recursive=true&parentId={}", ids["tv"]))["TotalRecordCount"], 0);
     guest.call("GET", format!("/Items/{}", ids["tv"]), 404);
+
+    // A guest appearance counts as a credit, but is outside the artist's own albums.
+    let music = directory.join("media/music");
+    let mut command = ffmpeg();
+    command.arg("-i").arg(music.join("Example Artist/Example Album/03 - Finale.flac")).args([
+        "-c",
+        "copy",
+        "-metadata",
+        "genre=Rock;Jazz",
+        "-metadata",
+        "album=Other Album",
+    ]);
+    crate::harness::run(command.arg(mkdir(music.join("Other/Other Album")).join("Guest.flac")));
+    client.refresh();
+    let guest_artist = get(&artist);
+    assert_eq!(guest_artist["SongCount"], 4);
+    assert_eq!(guest_artist["RunTimeTicks"], 90_000_000);
+    assert_eq!(guest_artist["RecursiveItemCount"], 3);
+    assert_eq!(guest_artist["Genres"], ["Soundtrack"]);
+    assert_eq!(get("/MusicGenres/Jazz")["ArtistCount"], 0);
     server.stop();
 
     // An older index took every episode for a movie, so it found no movie or show folder. The scan

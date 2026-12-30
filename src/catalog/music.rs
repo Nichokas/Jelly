@@ -704,19 +704,35 @@ pub(super) async fn attach<'a>(
                 FROM (SELECT value FROM json_each(",
         );
     }
-    sql.push_bind(ids)
-        .push(")) GROUP BY item_id,id) SELECT member.id,m.album,m.album_id,
-        m.track,m.disc,min(m.year) year,min(nullif(m.released,'')) released,count(*) tracks,
+    sql.push_bind(ids).push(")) GROUP BY item_id,id)");
+    // A folder artist's duration and genres come from that folder. Song and album counts
+    // include all credits, even appearances on albums filed under another artist.
+    if items.iter().any(|item| item.kind == ARTIST) {
+        sql.push(", located AS MATERIALIZED (
+            SELECT p.*,i.duration_ticks,p.kind='MusicArtist' AND instr(")
+            .push(ABOVE_ALBUM)
+            .push(",'/'||lower(p.name)||'/')>0 in_folder
+            FROM picked p CROSS JOIN items i ON i.id=p.item_id),
+            credited AS (SELECT *,in_folder OR id NOT IN (SELECT id FROM located WHERE in_folder) included FROM located)");
+    } else {
+        sql.push(
+            ", credited AS (SELECT p.*,i.duration_ticks,0 in_folder,1 included
+            FROM picked p CROSS JOIN items i ON i.id=p.item_id)",
+        );
+    }
+    sql.push(" SELECT member.id,m.album,m.album_id,
+        m.track,m.disc,min(m.year) year,min(nullif(m.released,'')) released,
+        count(*) FILTER(WHERE member.included) tracks,max(member.in_folder) directory,
         count(iif(NOT ")
         .push_bind(performers_only)
         .push(" OR member.performs,1,NULL)) songs,
         count(DISTINCT iif(NOT ")
         .push_bind(performers_only)
-        .push(" OR member.performs,m.album_id,NULL)) albums,sum(i.duration_ticks) ticks,
+        .push(" OR member.performs,m.album_id,NULL)) albums,sum(member.duration_ticks) FILTER(WHERE member.included) ticks,
         json_group_array(DISTINCT json_array(iif(m.genre_id IS NULL,NULL,json_array(m.genre_id,m.genre)),
             json((SELECT json_group_array(json_array(id,name) ORDER BY position) FROM additional_music_tags
                 WHERE item_id=m.item_id AND role='Genre'))) ORDER BY m.rowid)
-            FILTER(WHERE member.kind='MusicArtist') genres,
+            FILTER(WHERE member.kind='MusicArtist' AND member.included) genres,
         json_group_array(m.item_id ORDER BY m.disc,m.track,m.rowid)
             FILTER(WHERE member.kind IN ('Audio','MusicAlbum')) members,
         coalesce(max(m.provider_ids),'{}') track_ids,
@@ -725,15 +741,8 @@ pub(super) async fn attach<'a>(
                 max(iif(m.album_artist_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))),
             'MusicBrainzAlbum',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbum',NULL)),
             'MusicBrainzReleaseGroup',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzReleaseGroup',NULL)),
-            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids,");
-    if groups {
-        sql.push("max(member.kind='MusicArtist' AND instr(")
-            .push(ABOVE_ALBUM)
-            .push(",'/'||lower(member.name)||'/')>0) directory FROM ");
-    } else {
-        sql.push("0 directory FROM ");
-    }
-    sql.push("picked member CROSS JOIN music_tracks m ON m.item_id=member.item_id CROSS JOIN items i ON i.id=m.item_id GROUP BY member.id");
+            'MusicBrainzAlbumArtist',max(iif(m.album_id=member.id,m.provider_ids->>'MusicBrainzAlbumArtist',NULL))) group_ids
+        FROM credited member CROSS JOIN music_tracks m ON m.item_id=member.item_id GROUP BY member.id");
     let tags: Vec<Tags> = sql.build_query_as().fetch_all(&mut *db).await?;
     let tracks: Vec<_> = tags.iter().flat_map(|t| t.members.iter()).collect();
     let tracks = credits::track_tags(&mut *db, &tracks).await?;
