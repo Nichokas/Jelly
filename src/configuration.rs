@@ -29,6 +29,10 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    pub fn base_url(&self) -> std::sync::Arc<str> {
+        self.network.read().unwrap().base_url.as_str().into()
+    }
+
     pub async fn load(db: &sqlx::SqlitePool) -> sqlx::Result<Self> {
         let runtime = Self {
             network: std::sync::RwLock::new(Network::load(db).await?),
@@ -379,7 +383,7 @@ pub async fn info(
     Ok(Json(json!({
         "ServerName":config["ServerName"], "Id":app.server_id, "Version":"12.4.0",
         "ProductName":"Jelly", "OperatingSystem":std::env::consts::OS,
-        "StartupWizardCompleted":config["IsStartupWizardCompleted"], "LocalAddress":format!("http://{address}")
+        "StartupWizardCompleted":config["IsStartupWizardCompleted"], "LocalAddress":format!("http://{address}{}", app.base_url)
     })))
 }
 
@@ -680,7 +684,7 @@ fn listener_options(app: &App, address: SocketAddr) -> Value {
         .into_iter()
         .collect();
     json!({
-        "BaseUrl":"", "EnableHttps":false, "RequireHttps":false,
+        "EnableHttps":false, "RequireHttps":false,
         "CertificatePath":"", "CertificatePassword":"",
         "InternalHttpPort":address.port(), "PublicHttpPort":address.port(),
         "InternalHttpsPort":8920, "PublicHttpsPort":8920,
@@ -737,8 +741,10 @@ async fn save_network(app: &App, changes: Value) -> ApiResult<StatusCode> {
     for (name, value) in changes.as_object().unwrap() {
         current[name] = value.clone();
     }
-    let policy: Network =
+    let mut policy: Network =
         serde_json::from_value(current).map_err(|_| ApiError(StatusCode::BAD_REQUEST))?;
+    policy.base_url =
+        crate::paths::base_url(&policy.base_url).ok_or(ApiError(StatusCode::BAD_REQUEST))?;
     sqlx::query("INSERT OR REPLACE INTO settings VALUES ('network',?)")
         .bind(sqlx::types::Json(&policy))
         .execute(&app.db)

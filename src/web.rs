@@ -1,5 +1,5 @@
 use crate::{
-    ApiError, ApiResult,
+    ApiError, ApiResult, App,
     stream::{open_media_file, send_file},
 };
 use anyhow::{Context, ensure};
@@ -20,7 +20,7 @@ use std::{
 };
 use tokio::{fs::File, task};
 
-pub fn routes() -> anyhow::Result<Router> {
+pub fn routes() -> anyhow::Result<Router<App>> {
     let Some(directory) = env::var_os("JFRS_WEB") else {
         return Ok(Router::new());
     };
@@ -31,13 +31,15 @@ pub fn routes() -> anyhow::Result<Router> {
             .is_ok_and(|metadata| metadata.is_file()),
         "JFRS_WEB must point at a Jellyfin Web distribution containing index.html"
     );
-    let redirect = get(|| async { Redirect::temporary("/web/") });
+    let redirect = get(|State(app): State<App>| async move {
+        Redirect::temporary(&format!("{}/web/", app.base_url))
+    });
     Ok(Router::new()
-        .route("/", redirect.clone())
-        .route("/web", redirect)
         .route("/web/", get(index))
         .route("/web/{*path}", get(asset))
-        .with_state(Arc::new(root)))
+        .with_state(Arc::new(root))
+        .route("/", redirect.clone())
+        .route("/web", redirect))
 }
 
 async fn index(root: State<Arc<Dir>>, method: Method, headers: HeaderMap) -> ApiResult<Response> {

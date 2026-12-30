@@ -45,7 +45,7 @@ pub fn metadata(track: &Value) -> Option<Value> {
     }))
 }
 
-pub fn take(item_id: &str, streams: &mut Vec<Value>) -> Vec<Value> {
+pub fn take(base_url: &str, item_id: &str, streams: &mut Vec<Value>) -> Vec<Value> {
     streams
         .extract_if(.., |stream| stream["Type"] == "Attachment")
         .filter_map(|mut entry| {
@@ -53,8 +53,9 @@ pub fn take(item_id: &str, streams: &mut Vec<Value>) -> Vec<Value> {
             let fields = entry.as_object_mut()?;
             fields.remove("Type");
             fields.remove("Size");
-            entry["DeliveryUrl"] =
-                json!(format!("/Videos/{item_id}/{item_id}/Attachments/{index}"));
+            entry["DeliveryUrl"] = json!(format!(
+                "{base_url}/Videos/{item_id}/{item_id}/Attachments/{index}"
+            ));
             Some(entry)
         })
         .collect()

@@ -18,6 +18,24 @@ use axum::{
 };
 use std::sync::Arc;
 
+/// Only literal, unescaped segments can be used unchanged in routes, cookies and redirects.
+pub fn base_url(value: &str) -> Option<String> {
+    let value = value.trim();
+    let path = value.strip_prefix('/').unwrap_or(value);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    if path.is_empty() {
+        return Some(String::new());
+    }
+    path.split('/')
+        .all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+        })
+        .then(|| format!("/{path}"))
+}
+
 /// Obsolete Jellyfin 12.4 routes and the current routes that replace them.
 const LEGACY: &[(&str, &str)] = &[
     ("/Users/{userId}/Images/{imageType}", "/UserImage"),

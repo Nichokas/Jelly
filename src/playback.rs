@@ -88,7 +88,8 @@ impl Ask {
 }
 
 /// Request context a conversion URL carries back to the server.
-struct Client {
+struct Client<'a> {
+    base_url: &'a str,
     session: String,
     device: Option<String>,
     token: Option<String>,
@@ -117,6 +118,7 @@ async fn sources(
             .collect(),
     );
     let client = Client {
+        base_url: &app.base_url,
         session: Uuid::new_v4().simple().to_string(),
         device: None,
         token: None,
@@ -153,6 +155,7 @@ async fn info(
         ask.wish.limit = capped_bitrate(ask.wish.limit, app.runtime.remote_limit() as i64);
     }
     let client = Client {
+        base_url: &app.base_url,
         session: Uuid::new_v4().simple().to_string(),
         device: crate::auth::parameter(&headers, "DeviceId").map(std::borrow::Cow::into_owned),
         token: token.map(|Extension(token)| token.0),
@@ -165,7 +168,7 @@ async fn answer(
     caller: User,
     id: &str,
     ask: Ask,
-    client: Client,
+    client: Client<'_>,
 ) -> crate::Reply<Json<Value>> {
     let user = match &ask.user {
         Some(user) => caller.acting_for(app, Some(user)).await?,
@@ -417,7 +420,7 @@ async fn negotiate(
     item: &catalog::Item,
     ask: &Ask,
     config: &Value,
-    client: &Client,
+    client: &Client<'_>,
 ) -> ApiResult<Value> {
     let (mut json, order) = item.source_with_order(app, user)?;
     let music = item.media_type() == "Audio";
@@ -491,8 +494,8 @@ async fn negotiate(
         .flatten()
     {
         attachment["DeliveryUrl"] = json!(format!(
-            "/Videos/{dashed}/{}/Attachments/{}",
-            item.id, attachment["Index"]
+            "{}/Videos/{dashed}/{}/Attachments/{}",
+            app.base_url, item.id, attachment["Index"]
         ));
     }
     Ok(json)
@@ -505,7 +508,7 @@ fn present(
     source: &plan::Source,
     item: &str,
     ask: &Ask,
-    client: &Client,
+    client: &Client<'_>,
     may_convert: bool,
 ) {
     let direct = plan.direct();
@@ -522,6 +525,7 @@ fn present(
         plan.converted();
         let tag = json["ETag"].as_str().unwrap_or_default().to_owned();
         let mut url = plan.url(&plan::Request {
+            base_url: client.base_url,
             item,
             source: &id,
             tag: &tag,
@@ -562,7 +566,8 @@ fn present(
                 .map(|token| format!("?ApiKey={token}"))
                 .unwrap_or_default();
             stream["DeliveryUrl"] = json!(format!(
-                "/Videos/{item}/{id}/Subtitles/{}/{start}/Stream.{}{key}",
+                "{}/Videos/{item}/{id}/Subtitles/{}/{start}/Stream.{}{key}",
+                client.base_url,
                 track.index,
                 format.unwrap_or_default()
             ));

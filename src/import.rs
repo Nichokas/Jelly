@@ -402,10 +402,14 @@ impl Source {
                 auth::import_key(&mut tx, &owner, &name, &token, created).await?;
                 self.report.add("API keys", 1);
             }
-            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('remote_access',?)")
-                .bind(self.remote_access().to_string())
-                .execute(&mut *tx)
-                .await?;
+            let (remote, base_url) = self.network()?;
+            sqlx::query(
+                "INSERT OR REPLACE INTO settings VALUES ('remote_access',?),('base_url',?)",
+            )
+            .bind(remote.to_string())
+            .bind(base_url)
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(())
@@ -700,13 +704,18 @@ impl Source {
         std::fs::read_to_string(self.config.join(name)).ok()
     }
 
-    fn remote_access(&self) -> bool {
-        self.xml("network.xml")
-            .and_then(|text| {
-                let doc = Document::parse(text.trim_start_matches('\u{feff}')).ok()?;
-                Some(child(doc.root_element(), "EnableRemoteAccess")? != "false")
-            })
-            .unwrap_or(true)
+    fn network(&self) -> Result<(bool, String)> {
+        let text = self.xml("network.xml").unwrap_or_default();
+        let Ok(doc) = Document::parse(text.trim_start_matches('\u{feff}')) else {
+            return Ok((true, String::new()));
+        };
+        let root = doc.root_element();
+        let remote = child(root, "EnableRemoteAccess").as_deref() != Some("false");
+        let path = child(root, "BaseUrl").unwrap_or_default();
+        Ok((
+            remote,
+            crate::paths::base_url(&path).context("Invalid BaseUrl in network.xml")?,
+        ))
     }
 
     /// Copies server settings, titles, artwork and watch history. Runs after a scan.
@@ -1788,7 +1797,15 @@ mod tests {
                 .fetch_all(&jelly)
                 .await?)
         };
+        std::fs::write(
+            folder.join("network.xml"),
+            "<NetworkConfiguration><BaseUrl>/jellyfin/</BaseUrl></NetworkConfiguration>",
+        )?;
         assert_eq!(import().await?, ["former", "owner"]);
+        let base: String = sqlx::query_scalar("SELECT value FROM settings WHERE key='base_url'")
+            .fetch_one(&jelly)
+            .await?;
+        assert_eq!(base, "/jellyfin");
         sqlx::raw_sql(
             "INSERT INTO settings VALUES ('jellyfin_import','2026-12-02 00:00:00');
              DELETE FROM users WHERE name='former';",

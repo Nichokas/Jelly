@@ -893,7 +893,7 @@ impl Item {
         }
         let mut streams: Vec<Value> = serde_json::from_str(&self.streams)
             .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-        let attachments = crate::attachments::take(&self.id, &mut streams);
+        let attachments = crate::attachments::take(&app.base_url, &self.id, &mut streams);
         let mut order = crate::streams::StreamOrder::default();
         if self.external != "[]" {
             let mut external = serde_json::from_str::<Vec<Value>>(&self.external)

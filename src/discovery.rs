@@ -21,6 +21,7 @@ pub async fn start(app: &crate::App, address: SocketAddr) {
     let runtime = app.runtime.clone();
     let id = app.server_id.clone();
     runtime.discovery.store(true, Relaxed);
+    let base_url = app.base_url.clone();
     tokio::spawn(async move {
         let mut buffer = [0; 64];
         while let Ok((size, peer)) = socket.recv_from(&mut buffer).await {
@@ -48,7 +49,7 @@ pub async fn start(app: &crate::App, address: SocketAddr) {
                 advertised.set_ip(local.ip());
             }
             let reply = json!({
-                "Address":format!("http://{advertised}"), "Id":id,
+                "Address":format!("http://{advertised}{base_url}"), "Id":id,
                 "Name":*runtime.server_name.read().unwrap(), "EndpointAddress":advertised.ip()
             });
             let _ = socket.send_to(reply.to_string().as_bytes(), peer).await;

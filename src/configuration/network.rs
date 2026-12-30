@@ -30,6 +30,8 @@ fn matches(addresses: &[Address], ip: IpAddr) -> bool {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", deny_unknown_fields)]
 pub(super) struct Network {
+    #[serde(default)]
+    pub base_url: String,
     pub enable_remote_access: bool,
     known_proxies: Vec<Address>,
     local_network_subnets: Vec<Address>,
@@ -54,6 +56,10 @@ impl Network {
                 .fetch_optional(db)
                 .await?;
         Ok(Self {
+            base_url: sqlx::query_scalar("SELECT value FROM settings WHERE key='base_url'")
+                .fetch_optional(db)
+                .await?
+                .unwrap_or_default(),
             enable_remote_access: value.as_deref() != Some("false"),
             ..Self::default()
         })

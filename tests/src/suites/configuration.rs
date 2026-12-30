@@ -72,7 +72,7 @@ fn network(server: &Server, admin: &Client) {
     let remote = form.with("EnableRemoteAccess", true);
     for change in [
         json!({"EnableHttps": true}),
-        json!({"BaseUrl": "/other"}),
+        json!({"BaseUrl": "/../other"}),
         json!({"InternalHttpPort": 0}),
         json!({"IgnoreVirtualInterfaces": true}),
         json!({"VirtualInterfaceNames": []}),
