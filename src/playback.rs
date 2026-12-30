@@ -125,7 +125,7 @@ async fn sources(
 }
 
 async fn info(
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    Extension(peer): Extension<crate::configuration::ClientAddress>,
     State(app): State<App>,
     Extension(user): Extension<User>,
     (token, headers): (
@@ -149,7 +149,7 @@ async fn info(
         .wish
         .limit
         .or(ask.device.as_ref().and_then(|device| device.bitrate));
-    if !crate::in_network(peer.ip().to_canonical()) {
+    if !peer.in_network {
         ask.wish.limit = capped_bitrate(ask.wish.limit, app.runtime.remote_limit() as i64);
     }
     let client = Client {

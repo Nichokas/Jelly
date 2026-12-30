@@ -58,8 +58,8 @@ mod web;
 
 use anyhow::{Context, ensure};
 use axum::{
-    Json, Router,
-    extract::{ConnectInfo, State},
+    Extension, Json, Router,
+    extract::State,
     http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
@@ -292,9 +292,8 @@ async fn ping() -> Json<&'static str> {
     Json("Jellyfin Server")
 }
 
-async fn endpoint(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> Json<Value> {
-    let ip = peer.ip().to_canonical();
-    Json(json!({"IsLocal":ip.is_loopback(), "IsInNetwork":in_network(ip)}))
+async fn endpoint(Extension(client): Extension<configuration::ClientAddress>) -> Json<Value> {
+    Json(json!({"IsLocal":client.ip.is_loopback(), "IsInNetwork":client.in_network}))
 }
 
 fn in_network(ip: std::net::IpAddr) -> bool {

@@ -6,11 +6,11 @@
 //! approval it sends is refused, so a signed-in account cannot sweep the code space.
 
 use super::{ClientInfo, User, authentication, grant};
-use crate::{ApiError, ApiResult, App};
+use crate::{ApiError, ApiResult, App, configuration::ClientAddress};
 use axum::{
     Extension, Json, Router,
     body::Bytes,
-    extract::{ConnectInfo, DefaultBodyLimit, Query, State},
+    extract::{DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
     response::Response,
     routing::{get, post},
@@ -22,7 +22,6 @@ use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 use std::{
     collections::HashMap,
-    net::SocketAddr,
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
@@ -332,7 +331,7 @@ struct QuickConnectDto {
 
 async fn redeem(
     State(app): State<App>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(peer): Extension<ClientAddress>,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<Response> {

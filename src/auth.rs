@@ -3,7 +3,9 @@ mod keys;
 mod quick_connect;
 mod users;
 
-use crate::{ApiError, ApiResult, App, diagnostics::activity, routes::Route};
+use crate::{
+    ApiError, ApiResult, App, configuration::ClientAddress, diagnostics::activity, routes::Route,
+};
 use argon2::{
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
     password_hash::{Error, SaltString},
@@ -240,7 +242,7 @@ async fn grant(
 async fn authentication(
     app: &App,
     grant: Grant,
-    peer: SocketAddr,
+    peer: ClientAddress,
     tx: &mut SqliteConnection,
 ) -> ApiResult<Response> {
     let Grant {
@@ -255,7 +257,7 @@ async fn authentication(
         .bind(&user_id)
         .execute(&mut *tx)
         .await?;
-    let remote = peer.ip().to_string();
+    let remote = peer.ip.to_string();
     sqlx::query("UPDATE sessions SET remote_ip=? WHERE id=?")
         .bind(&remote)
         .bind(&session_id)
@@ -791,7 +793,7 @@ struct Password {
 /// The obsolete `POST /Users/{userId}/Authenticate?pw=`.
 async fn login_by_id(
     State(app): State<App>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(peer): Extension<ClientAddress>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(Password { pw }): Query<Password>,
@@ -801,7 +803,7 @@ async fn login_by_id(
 
 async fn login(
     State(app): State<App>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(peer): Extension<ClientAddress>,
     headers: HeaderMap,
     Json(credentials): Json<Credentials>,
 ) -> ApiResult<Response> {
@@ -832,7 +834,7 @@ async fn login_slot(
 
 async fn sign_in(
     app: App,
-    peer: SocketAddr,
+    peer: ClientAddress,
     headers: HeaderMap,
     login: Login,
     password: String,
@@ -876,7 +878,7 @@ async fn sign_in(
         users::failed_login(&app, &id).await?;
         return Ok(crate::exception(StatusCode::UNAUTHORIZED));
     }
-    if !remote_access && !crate::in_network(peer.ip().to_canonical()) {
+    if !remote_access && !peer.in_network {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     let client = ClientInfo::from_headers(&headers);
@@ -1164,6 +1166,7 @@ fn checked_parent(route: &Route, request: &Request) -> Option<String> {
 pub async fn require(
     State(app): State<App>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(client): Extension<ClientAddress>,
     mut request: Request,
     next: Next,
 ) -> ApiResult<Response> {
@@ -1258,7 +1261,7 @@ pub async fn require(
         }
         (user, stale)
     };
-    if !user.grants.remote_access && !crate::in_network(peer.ip().to_canonical()) {
+    if !user.grants.remote_access && !client.in_network {
         return Err(ApiError(StatusCode::FORBIDDEN));
     }
     if stale {
