@@ -518,6 +518,9 @@ async fn run(arguments: Vec<std::ffi::OsString>) -> anyhow::Result<()> {
     backup::apply_pending(&file, &root, &images).await?;
     let options = SqliteConnectOptions::new()
         .filename(&file)
+        .collation("search_key", |a, b| {
+            library::search_key(a).cmp(&library::search_key(b))
+        })
         .create_if_missing(true)
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)

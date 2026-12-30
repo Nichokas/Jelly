@@ -632,9 +632,17 @@ struct Tags {
     directory: bool,
 }
 
-/// The directory that holds the album folder of the track at `i.path`, as `/music/Artist/`.
-const ABOVE_ALBUM: &str = "(SELECT '/'||lower(rtrim(album,replace(album,'/',''))) FROM
-    (SELECT rtrim(rtrim(i.path,replace(i.path,'/','')),'/') album))";
+/// Jellyfin includes nested albums. Try the usual spelling before comparing each
+/// ancestor with the same normalization the scanner uses for artist artwork.
+fn in_artist_folder(name: &str) -> String {
+    format!(
+        r#"(SELECT CASE WHEN instr('/'||lower(dirs),'/'||lower({name})||'/')>0 THEN 1
+        ELSE EXISTS(SELECT 1 FROM json_each('['||replace(json_quote(dirs),'/', '","')||']')
+                    WHERE value<>'' AND value={name} COLLATE search_key) END
+        FROM (SELECT rtrim(album,replace(album,'/','')) dirs FROM
+            (SELECT rtrim(rtrim(i.path,replace(i.path,'/','')),'/') album)))"#
+    )
+}
 
 /// Jellyfin counts artist folders under a genre, but not artists known only from tags.
 pub(super) async fn genre_artists(
@@ -654,9 +662,10 @@ pub(super) async fn genre_artists(
          SELECT g.id,count(DISTINCT a.id) FROM selected g
          JOIN items i ON i.id=g.item_id JOIN music_tags a ON a.item_id=g.item_id
          WHERE a.item_id IN (SELECT item_id FROM selected) AND a.role IN ('Artist','AlbumArtist')
-           AND instr({ABOVE_ALBUM},'/'||lower(a.name)||'/')>0
+           AND {}
          GROUP BY g.id",
-        user.visible("item_id", "?2")
+        user.visible("item_id", "?2"),
+        in_artist_folder("a.name")
     );
     let counts: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(json!(genres).to_string())
@@ -709,9 +718,9 @@ pub(super) async fn attach<'a>(
     // include all credits, even appearances on albums filed under another artist.
     if items.iter().any(|item| item.kind == ARTIST) {
         sql.push(", located AS MATERIALIZED (
-            SELECT p.*,i.duration_ticks,p.kind='MusicArtist' AND instr(")
-            .push(ABOVE_ALBUM)
-            .push(",'/'||lower(p.name)||'/')>0 in_folder
+            SELECT p.*,i.duration_ticks,p.kind='MusicArtist' AND ")
+            .push(in_artist_folder("p.name"))
+            .push(" in_folder
             FROM picked p CROSS JOIN items i ON i.id=p.item_id),
             credited AS (SELECT *,in_folder OR id NOT IN (SELECT id FROM located WHERE in_folder) included FROM located)");
     } else {

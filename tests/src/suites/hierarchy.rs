@@ -332,7 +332,15 @@ pub fn run(directory: &Path) {
         "album=Other Album",
     ]);
     crate::harness::run(command.arg(mkdir(music.join("Other/Other Album")).join("Guest.flac")));
+    // Jellyfin includes nested albums, even when the folder and tag differ by an accent.
+    std::fs::rename(
+        music.join("Example Artist/Example Album"),
+        mkdir(music.join("Example Artíst/Compilation")).join("Example Album"),
+    )
+    .unwrap();
+    std::fs::remove_dir(music.join("Example Artist")).unwrap();
     client.refresh();
+    assert_eq!(get("/MusicGenres/Soundtrack")["ArtistCount"], 1);
     let guest_artist = get(&artist);
     assert_eq!(guest_artist["SongCount"], 4);
     assert_eq!(guest_artist["RunTimeTicks"], 90_000_000);
