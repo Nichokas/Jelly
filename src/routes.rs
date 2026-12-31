@@ -1,6 +1,6 @@
-//! What Jellyfin 12.4 declares about each of its routes, from `docs/routes.tsv`.
+//! The routes of Jellyfin 12.4, their policies and parameters, from `docs/routes.tsv`.
 //!
-//! `cargo e2e route-table` writes that table and documents its columns. `paths::canonical`
+//! `cargo e2e api-tables` writes that table and documents its columns. `paths::canonical`
 //! attaches the matching `Route` to each request, so one place can decide what every handler
 //! would otherwise repeat. Routes of Jelly's own have no entry.
 use crate::binding::Parameter;
@@ -24,7 +24,7 @@ impl Route {
         let mut columns = line.split('\t');
         let mut next = || columns.next().unwrap_or_default();
         let (method, path, policies, account) = (next(), next(), next(), next());
-        let (_body, parameters) = (next(), next());
+        let parameters = next();
         Self {
             method,
             path,

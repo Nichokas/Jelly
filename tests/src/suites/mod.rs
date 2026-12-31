@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::ToolMain;
 
+mod access_policies;
 mod api_keys;
 mod assets;
 mod attachments;
@@ -186,6 +187,7 @@ pub const SUITES: &[(&str, Suite)] = &[
     ("rescans", rescans::run),
     ("resume_sequences", resume_sequences::run),
     ("retained_progress", retained_progress::run),
+    ("access_policies", access_policies::run),
     ("routing", routing::run),
     ("segments", segments::run),
     ("sessions", sessions::run),
