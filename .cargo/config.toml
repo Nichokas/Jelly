@@ -9,5 +9,7 @@ fmt-tests = "fmt --package jelly-tests -- --config imports_granularity=Module,gr
 [env]
 # sqlx clears a statement's parameters after each use. SQLite 3.54 then compiles the statement again
 # on every run if a parameter could change its plan: 292 us instead of 57 us for Jelly's access
-# check. This flag keeps the first plan, so plans no longer adapt to parameter values.
-LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_QPSG"
+# check. QPSG keeps the first plan, so plans no longer adapt to parameter values.
+# MEMSTATUS counts the memory in use behind one lock for the whole process. Jelly never reads the
+# count, and every value of a row that sqlx returns waits for that lock twice.
+LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_QPSG -DSQLITE_DEFAULT_MEMSTATUS=0"
