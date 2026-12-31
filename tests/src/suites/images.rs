@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::harness::media::{ffmpeg, fixture, pixel, png_size, poster};
+use crate::harness::media::{decode, ffmpeg, fixture, make, picture, pixel, png_size, poster};
 use crate::harness::*;
 use crate::json;
 
 pub fn run(directory: &Path) {
     variants(directory);
     local_extractors(&directory.join("extractors"));
+    library_pictures(&directory.join("libraries"));
     super::episode_images::run(&directory.join("episodes"));
 }
 
@@ -126,6 +127,47 @@ fn variants(directory: &Path) {
         remove(source);
         client.call("GET", format!("{url}?format=Png"), 404);
     }
+}
+
+/// A library shows the first backdrop of its titles, then the first thumb, then the first poster.
+fn library_pictures(directory: &Path) {
+    let clip = mkdir(directory).join("clip.mp4");
+    make("-f lavfi -i color=s=32x32 -frames:v 1 -c:v libx264", &clip);
+    let film = |title: &str| {
+        let folder = mkdir(directory.join("media").join(title));
+        copy(&clip, folder.join(format!("{title}.mp4")));
+        folder
+    };
+    picture(film("First poster").join("poster.png"), "red", "64x96");
+    picture(film("Second poster").join("poster.png"), "lime", "64x96");
+    let thumb = film("Thumb").join("thumb.png");
+    picture(&thumb, "blue", "160x90");
+    let backdrop = film("Backdrop").join("backdrop.png");
+    picture(&backdrop, "yellow", "160x90");
+    film("Plain");
+    let password = secret();
+    let server = Launch::new(directory, &password).start();
+    let client = server.login("viewer", &password);
+    // Which of red, green and blue the card of the library has.
+    let shown = || {
+        let views = client.get("/UserViews");
+        let view = views["Items"].find("Name", "Movies");
+        assert_eq!(view["ChildCount"], 5);
+        assert!(view["ImageTags"].has("Primary"), "{view}");
+        let card = client.fetch(format!("/Items/{}/Images/Primary", view["Id"].str()));
+        let (_, _, rgb) = decode(&card.body);
+        [rgb[0], rgb[1], rgb[2]].map(|channel| channel > 60)
+    };
+    assert_eq!(shown(), [true, true, false]);
+    remove(&backdrop);
+    client.refresh();
+    assert_eq!(shown(), [false, false, true]);
+    remove(&thumb);
+    client.refresh();
+    let films = client.get("/Items?includeItemTypes=Movie&recursive=true");
+    let id = |name: &str| films["Items"].find("Name", name)["Id"].str();
+    let first = id("First poster") < id("Second poster");
+    assert_eq!(shown(), [first, !first, false]);
 }
 
 /// Explicit library fetchers override defaults. Changing them invalidates the cache.

@@ -426,35 +426,105 @@ async fn view_image(app: &App, user: &User, view: &str) -> ApiResult<Option<View
         .fetch_one(&app.db)
         .await?;
     for library in libraries {
-        // When `ordered_images` is empty, query `catalog_images` directly so SQLite avoids
-        // materializing the window-function branch of `item_images`.
-        let sql = if has_edits {
-            format!(
-                "SELECT entries.id, image_type FROM entries JOIN item_images ON item_images.owner=entries.id
-                 WHERE entries.parent_id=?1 AND image_type IN ('Backdrop','Thumb','Primary')
-                 AND image_index=0 {}
-                 ORDER BY CASE image_type WHEN 'Backdrop' THEN 0 WHEN 'Thumb' THEN 1 ELSE 2 END, entries.id LIMIT 1",
-                user.visible("entries.id", "?2")
-            )
+        let picture = if has_edits {
+            edited_library_picture(app, user, library).await?
         } else {
-            format!(
-                "SELECT entries.id, c.image_type FROM catalog_images c JOIN entries ON entries.id=c.owner
-                 WHERE entries.parent_id=?1 AND c.image_type IN ('Backdrop','Thumb','Primary') {}
-                 ORDER BY CASE c.image_type WHEN 'Backdrop' THEN 0 WHEN 'Thumb' THEN 1 ELSE 2 END, entries.id LIMIT 1",
-                user.visible("entries.id", "?2")
-            )
+            library_picture(app, user, library).await?
         };
-        if let Some((owner, kind)) = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(sql))
-            .bind(library)
-            .bind(user.visibility())
-            .fetch_optional(&app.db)
-            .await?
-        {
+        if let Some((owner, kind)) = picture {
             let kind = image_type(&kind)?;
             return Ok(Some(ViewImage { owner, kind, name }));
         }
     }
     Ok(None)
+}
+
+/// The first title of a library with a backdrop, otherwise with a thumb or a poster.
+///
+/// `catalog_images` chooses between the pictures of one type, but a title in any of its tables
+/// has one, so these keys are enough and no row of them is read.
+async fn library_picture(
+    app: &App,
+    user: &User,
+    library: &str,
+) -> ApiResult<Option<(String, String)>> {
+    const SMALL: i64 = 1000;
+    const LARGE: i64 = 10_000;
+    const FIRST: i64 = 200;
+    let pictures = "SELECT owner FROM artwork WHERE image_type=?2
+        UNION SELECT owner FROM downloaded_images WHERE image_type=?2
+        UNION SELECT entity_id FROM entity_images WHERE image_type=?2
+        UNION SELECT owner FROM extracted_images WHERE ?2='Primary'";
+    let visible = user.visible("e.id", "?3");
+    // A small library asks for the pictures of each title, however many the others have.
+    let own = format!(
+        "SELECT min(e.id),0 FROM entries e WHERE e.parent_id=?1 {visible} AND (
+            EXISTS(SELECT 1 FROM artwork WHERE owner=e.id AND image_type=?2)
+            OR EXISTS(SELECT 1 FROM downloaded_images WHERE owner=e.id AND image_type=?2)
+            OR EXISTS(SELECT 1 FROM entity_images WHERE entity_id=e.id AND image_type=?2)
+            OR ?2='Primary' AND EXISTS(SELECT 1 FROM extracted_images WHERE owner=e.id))"
+    );
+    // A larger one nearly always owns one of the first pictures.
+    let first = format!(
+        "WITH first(owner) AS ({pictures} ORDER BY 1 LIMIT {FIRST})
+         SELECT (SELECT min(owner) FROM first WHERE EXISTS(SELECT 1 FROM entries e
+             WHERE e.id=first.owner AND e.parent_id=?1 {visible})),
+             (SELECT count(*) FROM first)"
+    );
+    // Reads only indexes, whereas looking up every title would read all over the disk.
+    let every = format!(
+        "SELECT min(e.id),0 FROM entries e WHERE e.parent_id=?1 {visible} AND +e.id IN ({pictures})"
+    );
+    let titles: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT 1 FROM entries WHERE parent_id=? LIMIT ?)",
+    )
+    .bind(library)
+    .bind(LARGE)
+    .fetch_one(&app.db)
+    .await?;
+    let find = async |sql: &str, kind: &str| {
+        sqlx::query_as::<_, (Option<String>, i64)>(sqlx::AssertSqlSafe(sql))
+            .bind(library)
+            .bind(kind)
+            .bind(user.visibility())
+            .fetch_one(&app.db)
+            .await
+    };
+    for kind in ["Backdrop", "Thumb", "Primary"] {
+        let owner = if titles < SMALL {
+            find(&own, kind).await?.0
+        } else {
+            match find(&first, kind).await? {
+                (None, FIRST) if titles < LARGE => find(&own, kind).await?.0,
+                (None, FIRST) => find(&every, kind).await?.0,
+                (owner, _) => owner,
+            }
+        };
+        if let Some(owner) = owner {
+            return Ok(Some((owner, kind.to_owned())));
+        }
+    }
+    Ok(None)
+}
+
+/// `library_picture` for a server with edited pictures, where a title can have lost its own.
+async fn edited_library_picture(
+    app: &App,
+    user: &User,
+    library: &str,
+) -> ApiResult<Option<(String, String)>> {
+    let sql = format!(
+        "SELECT entries.id, image_type FROM entries JOIN item_images ON item_images.owner=entries.id
+         WHERE entries.parent_id=?1 AND image_type IN ('Backdrop','Thumb','Primary')
+         AND image_index=0 {}
+         ORDER BY CASE image_type WHEN 'Backdrop' THEN 0 WHEN 'Thumb' THEN 1 ELSE 2 END, entries.id LIMIT 1",
+        user.visible("entries.id", "?2")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(library)
+        .bind(user.visibility())
+        .fetch_optional(&app.db)
+        .await?)
 }
 
 pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) -> ApiResult<()> {
