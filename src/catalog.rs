@@ -739,6 +739,8 @@ pub struct Item {
     added: Option<i64>,
     mtime_ns: Option<i64>,
     series_studio: Option<String>,
+    /// Read only when `dto` keeps the key made from them, because it takes the full metadata.
+    #[sqlx(default)]
     own_ids: Option<String>,
     series_ids: Option<String>,
     #[sqlx(skip)]
@@ -1167,7 +1169,8 @@ impl Item {
         }
         let mut edited_people = false;
         if let Some(metadata) = &self.metadata {
-            let values: serde_json::Map<String, Value> = serde_json::from_str(metadata)
+            let people = detailed || contains(fields, "People");
+            let values = dto::stored(metadata, people)
                 .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
             edited_people = values.contains_key("People");
             // `dto::project` drops what the request did not ask for.
@@ -2000,7 +2003,6 @@ const COLUMNS: &str = concat!(
     CASE WHEN entry.kind IN ('Season','Series','Playlist','ManualPlaylistsFolder','UserView','BoxSet','Folder','CollectionFolder','AggregateFolder','UserRootFolder') THEN 0 END child_count,
     items.mtime_ns,
     (SELECT json_extract(metadata.details,'$.Studios[0].Name') FROM metadata WHERE metadata.owner=entry.series_id) series_studio,
-    (SELECT json_extract(own.details,'$.ProviderIds') FROM metadata own WHERE own.owner=entry.id) own_ids,
     (SELECT json_extract(show.details,'$.ProviderIds') FROM metadata show WHERE show.owner=entry.series_id) series_ids,
     coalesce(container,'') container,coalesce(items.format,'') format,coalesce(size,0) size,duration_ticks,
     coalesce(position,0) position, coalesce(played,0) played,
@@ -2024,6 +2026,9 @@ const COLUMNS: &str = concat!(
     added!(),
     " added,"
 );
+
+const DETAILS: &str =
+    "metadata.details metadata,json_extract(metadata.details,'$.ProviderIds') own_ids,";
 
 const STREAMS: &str =
     "streams, (SELECT json_group_array(json_set(stream, '$.Path', path) ORDER BY stream_index)
@@ -2063,7 +2068,11 @@ enum Projection {
 }
 
 fn item_columns(fields: &str) -> (&'static str, &'static str) {
-    let metadata = if dto::STORED_IN_DETAILS
+    let metadata = if fields == "*" {
+        "metadata.summary metadata,json_extract(metadata.details,'$.ProviderIds') own_ids,"
+    } else if contains(fields, "ProviderIds") {
+        DETAILS
+    } else if dto::STORED_IN_DETAILS
         .iter()
         .any(|field| contains(fields, field))
     {
@@ -3551,7 +3560,7 @@ pub async fn find(app: &App, user: &User, id: &str) -> ApiResult<Item> {
     let mut sql = QueryBuilder::new(COLUMNS);
     favorite_value(&mut sql, user);
     sql.push(" AS favorite,").push(EXTRA_COLUMNS);
-    sql.push("metadata.details metadata,").push(STREAMS).push(" FROM entries entry LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id LEFT JOIN progress ON item_id=entry.id AND user_id=")
+    sql.push(DETAILS).push(STREAMS).push(" FROM entries entry LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id LEFT JOIN progress ON item_id=entry.id AND user_id=")
         .push_bind(&user.id)
         .push(" WHERE entry.id=")
         .push_bind(id.replace('-', ""));

@@ -1,6 +1,7 @@
 //! What Jellyfin 12.4 sends for an item, whichever part of the catalog describes it.
 use jiff::civil::DateTime;
-use serde_json::{Value, json};
+use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
+use serde_json::{Map, Value, json};
 
 /// The `ItemFields` value that turns each optional key on. Every other key is always sent.
 const GATES: [(&str, &str); 44] = [
@@ -80,6 +81,34 @@ pub(crate) const ITEM_COUNTS: [&str; 9] = [
     "SongCount",
     "TrailerCount",
 ];
+
+/// Reads stored metadata. The cast is most of it, so without `people` it is skipped unread.
+pub(crate) fn stored(metadata: &str, people: bool) -> serde_json::Result<Map<String, Value>> {
+    struct Fields(bool);
+    impl<'de> Visitor<'de> for Fields {
+        type Value = Map<String, Value>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+            let mut found = Map::new();
+            while let Some(key) = fields.next_key::<String>()? {
+                if self.0 || key != "People" {
+                    found.insert(key, fields.next_value()?);
+                } else {
+                    fields.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+    let mut input = serde_json::Deserializer::from_str(metadata);
+    let found = input.deserialize_map(Fields(people))?;
+    input.end()?;
+    Ok(found)
+}
 
 /// What Jellyfin sends for a requested field when the item has nothing stored for it.
 fn unset(key: &str) -> Option<Value> {
@@ -405,6 +434,20 @@ pub(crate) fn dates(item: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cast_is_read_only_on_request() {
+        let text = r#"{"Name":"A","People":[{"Name":"B"}],"Tags":["x"]}"#;
+        assert_eq!(
+            json!(stored(text, true).unwrap()),
+            json!({"Name":"A","People":[{"Name":"B"}],"Tags":["x"]})
+        );
+        assert_eq!(
+            json!(stored(text, false).unwrap()),
+            json!({"Name":"A","Tags":["x"]})
+        );
+        assert!(stored("[]", false).is_err() && stored("{", false).is_err());
+    }
 
     #[test]
     fn only_requested_fields_are_sent() {
