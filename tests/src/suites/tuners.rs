@@ -1,6 +1,6 @@
 //! Local M3U tuners, HDHomeRun devices, live streams, sharing, tuner limits, looping and resets.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -233,8 +233,11 @@ pub fn run(directory: &Path) {
     second.call("POST", "/Sessions/Logout", 204);
     // Drain bytes already buffered by TCP, with a bound if the stream keeps looping.
     let limit = 16 * 1024 * 1024;
-    let drained = std::io::copy(&mut stream.take(limit), &mut std::io::sink()).unwrap();
-    assert!(drained < limit, "logged-out viewer kept receiving the loop");
+    // The end of the session and the abort of the live stream race, so the body may be cut short.
+    match std::io::copy(&mut stream.take(limit), &mut std::io::sink()) {
+        Ok(drained) => assert!(drained < limit, "logged-out viewer kept receiving the loop"),
+        Err(error) => assert_eq!(error.kind(), ErrorKind::UnexpectedEof, "{error}"),
+    }
     body.read_exact(&mut start).unwrap();
 
     call("POST", &format!("/LiveTv/Tuners/{host_id}/Reset"), 204);
