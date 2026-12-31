@@ -2051,6 +2051,8 @@ enum Projection {
     Latest,
     /// Index-driven `latest` starting from `items(added DESC, mtime_ns DESC, id)`.
     LatestFast,
+    /// `LatestFast` for a reader that stops early, so it must not sort the library first.
+    LatestShows,
     /// Cutoff `(added, mtime_ns)` for bounding `LatestFast` tie-breaking.
     LatestCutoff,
     Count,
@@ -2136,7 +2138,7 @@ fn filtered(
         Projection::Count => "SELECT count(*)",
         Projection::YearCount => "SELECT count(*) + coalesce(sum(links.extra),0)",
         Projection::Ids | Projection::PageIds { .. } => "SELECT entry.id",
-        Projection::Latest | Projection::LatestFast => {
+        Projection::Latest | Projection::LatestFast | Projection::LatestShows => {
             "SELECT entry.id,entry.series_id series,coalesce(items.added,0) added,
                 CASE entry.kind WHEN 'Episode' THEN entry.parent_id END season,
                 CASE WHEN entry.kind='Audio' THEN (SELECT album_id FROM music_tracks WHERE item_id=entry.id AND album_id IS NOT NULL) END album"
@@ -2177,6 +2179,9 @@ fn filtered(
         Projection::LatestFast | Projection::LatestCutoff
     ) {
         sql.push(" FROM items JOIN entries entry ON entry.id=items.id");
+    } else if matches!(projection, Projection::LatestShows) {
+        // Without CROSS, SQLite starts from `entries` and sorts every episode of the library.
+        sql.push(" FROM items CROSS JOIN entries entry ON entry.id=items.id");
     } else {
         sql.push(if groups {
             " FROM catalog entry"
@@ -2189,7 +2194,7 @@ fn filtered(
             " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id",
         ),
         Projection::Latest => sql.push(" LEFT JOIN items ON items.id=entry.id"),
-        Projection::LatestFast | Projection::LatestCutoff => &mut sql,
+        Projection::LatestFast | Projection::LatestShows | Projection::LatestCutoff => &mut sql,
         Projection::PageIds {
             needs_items,
             needs_metadata,
