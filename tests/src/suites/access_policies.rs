@@ -14,7 +14,7 @@ const LOGOUT: &str = "/Sessions/Logout";
 const SHUTDOWN: &str = "/System/Shutdown";
 
 /// Where Jelly differs on purpose: the start of `METHOD path`, what each account gets, and why.
-const DIFFERENT: [(&str, &str, &str); 14] = [
+const DIFFERENT: [(&str, &str, &str); 15] = [
     ("GET /LiveTv/LiveRecordings/", "1333+33333+", "needs Live TV access"),
     ("GET /LiveTv/LiveStreamFiles/", "1333+33333+", "needs Live TV access"),
     ("GET /Plugins/~/~/Image", "1++++++++++", "needs an account"),
@@ -28,6 +28,7 @@ const DIFFERENT: [(&str, &str, &str); 14] = [
     ("POST /SyncPlay/Stop", "13333333333", "nobody is in a group"),
     ("POST /SyncPlay/Unpause", "13333333333", "nobody is in a group"),
     ("POST /SyncPlay/", "13333333+++", "refuses a bad body before it looks for the group"),
+    ("GET /Audio/~/hls/", MISSING, "has no such route"),
     ("GET /Videos/~/hls/", MISSING, "has no such route"),
 ];
 /// Every account gets a 404.
@@ -91,7 +92,8 @@ pub fn run(directory: &Path) {
             actual.push(match response.status {
                 401 => '1',
                 403 => '3',
-                404 if different.is_some_and(|(_, pattern, _)| *pattern == MISSING) => '0',
+                // Handlers explain a 404, and an unknown route has nothing to say.
+                404 if response.body.is_empty() && method != "HEAD" => '0',
                 _ => '+',
             });
         }
@@ -101,6 +103,6 @@ pub fn run(directory: &Path) {
         }
     }
     let status = spare.request("POST", SHUTDOWN).send().unwrap().status;
-    assert!(!matches!(status, 401 | 403), "an administrator can stop the server: {status}");
+    assert_eq!(status, 204, "an administrator can stop the server");
     assert!(wrong.is_empty(), "accounts: {}\n{}", names.join(" "), wrong.join("\n"));
 }

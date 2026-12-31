@@ -70,7 +70,8 @@ impl Observer<'_> {
             return format!("{name}{optional}");
         }
         if let Some(inner @ Json::Obj(_)) = schema.get("additionalProperties") {
-            return format!("{{{}}}{optional}", self.describe(inner, &wrapped(r#"{"key":"#, "}")));
+            // A key that is a number suits a dictionary by name and one by number.
+            return format!("{{{}}}{optional}", self.describe(inner, &wrapped(r#"{"0":"#, "}")));
         }
         let scalar = match name.as_str() {
             "float" => "double",

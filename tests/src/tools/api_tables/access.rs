@@ -229,8 +229,11 @@ pub fn observe(binary: &Path, operations: &[Operation]) -> (BTreeMap<String, Acc
             let (path, body) = spoiled(operation);
             rows.push(format!("{}\t{path}\t{}\t{pattern}\n", operation.method, body.unwrap_or("-")));
             if usual[policy.as_str()] != pattern {
-                let matching = usual.iter().find(|(_, usual)| *usual == pattern);
-                let (seen, _) = matching.unwrap_or_else(|| panic!("no policy shows as {pattern}: {}", operation.path));
+                let matching = usual.iter().filter(|(_, usual)| *usual == pattern);
+                let names: Vec<_> = matching.map(|(name, _)| *name).collect();
+                let [seen] = names[..] else {
+                    panic!("{} {} shows as {pattern}, which fits {names:?}", operation.method, operation.path)
+                };
                 println!("{} {}: documented {policy}, observed {seen}", operation.method, operation.path);
                 policy = seen.to_string();
             }

@@ -99,7 +99,7 @@ cargo e2e api-tables --check
 
 It reads paths, parameters, types and names from the pinned OpenAPI document. The routes that Jellyfin still answers but no longer documents come from the documents of 10.8.13 and 10.11.11. Then it starts two disposable Jellyfin servers on loopback and asks them for the rest: which obsolete routes and parameters still work, which values may be empty, the numbers of enum names and the names in validation errors. It never reads Jellyfin's code. The constants in [`enums.rs`](../tests/src/tools/api_tables/enums.rs) and [`access.rs`](../tests/src/tools/api_tables/access.rs) mark the values that were checked by hand or that Jelly chose.
 
-It also calls every route as twelve kinds of account and records who was refused in `tests/fixtures/access-12.4.tsv`. The `access_policies` suite sends the same requests to Jelly. It leaves out the account outside its access hours, because Jelly has no access schedules, and lists the routes where Jelly differs on purpose. Never edit the tables by hand: when a policy changes, look at the recorded answers first.
+It also calls every route except `/System/Restart` as twelve kinds of account and records who was refused in `tests/fixtures/access-12.4.tsv`. A restart would end the server for the other probes, so that policy comes from the document alone. The `access_policies` suite sends the same requests to Jelly. It leaves out the account outside its access hours, because Jelly has no access schedules, and lists the routes where Jelly differs on purpose. Never edit the tables by hand: when a policy changes, look at the recorded answers first.
 
 ## Compare clients and servers
 

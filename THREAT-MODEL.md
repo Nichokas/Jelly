@@ -105,7 +105,7 @@ In order of concern (assumed).
 - input: method, path in any case and encoding, repeated and unknown query keys, JSON bodies
 - invariants:
   - I10 Every route outside the `public_routes` functions, the four public routes that `router` names, and the web client passes `auth::require`. Enforced: `src/lib.rs` `router`.
-  - I11 `auth::require` checks the policies of `docs/routes.tsv` before the handler. A route without a row there gets no policy check, so its handler must check. The policies come from the OpenAPI documents of Jellyfin and are checked against a running 12.4 with twelve kinds of account. Enforced: `src/auth.rs` `User::passes`. Tested: `tests/src/suites/access_policies.rs`.
+  - I11 `auth::require` checks the policies of `docs/routes.tsv` before the handler. A route without a row there gets no policy check, so its handler must check. The policies come from the OpenAPI documents of Jellyfin and are checked against a running 12.4 with twelve kinds of account, except for `/System/Restart`, whose policy is only the documented one. Enforced: `src/auth.rs` `User::passes`. Tested: `tests/src/suites/access_policies.rs`.
   - I12 `User::passes` accepts any policy name it does not know. A new name needs an arm there or a check in the handler. Enforced: review only.
   - I13 The middleware and the handler read the same item ID from the path, whatever its encoding. Enforced: `src/paths.rs` `canonical`, `src/access.rs` `path_item`.
   - I14 Only an administrator can name another account in `userId`. Enforced: `src/auth.rs` `User::acting_for`.
