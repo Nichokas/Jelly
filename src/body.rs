@@ -3,7 +3,7 @@
 //! Jellyfin matches property names in any case, reads numbers from strings, enums from names in
 //! any case or numbers, and empty strings as absent optional values. It ignores what it does not
 //! know and answers 400 with the field at fault. [`bind`] applies those rules once, from a table
-//! of types that `cargo e2e extract-bodies` makes, and hands on a body with Jellyfin's own names
+//! of types that `cargo e2e api-tables` makes, and hands on a body with Jellyfin's own names
 //! and types.
 use crate::{ApiError, ApiResult, App, auth::User, dates, problem_details, validation_problem};
 use axum::{
@@ -46,11 +46,10 @@ struct Table {
 struct Route {
     #[serde(rename = "type")]
     kind: String,
-    parameter: String,
+    /// The name that errors give the body. A body without one may be absent.
+    parameter: Option<String>,
     /// The policy a caller must meet, which Jellyfin checks before it reads the body.
     policy: Option<String>,
-    #[serde(default)]
-    optional: bool,
 }
 
 #[derive(Deserialize)]
@@ -68,8 +67,7 @@ struct Object {
 #[derive(Deserialize)]
 struct Names {
     name: String,
-    /// In numeric order. A number without a name is null.
-    values: Vec<Option<String>>,
+    values: HashMap<String, i64>,
 }
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| {
@@ -126,13 +124,15 @@ impl Binder {
         let reference = kind == "string"
             || kind.starts_with(['[', '{'])
             || kind.starts_with("delimited")
+            || kind.starts_with("piped")
             || TABLE.types.contains_key(kind);
         if value.is_null() && reference {
             return Ok(None);
         }
-        if let Some(list) = kind.strip_prefix("delimited") {
+        let split = |prefix, at| kind.strip_prefix(prefix).map(|list| (list, at));
+        if let Some((list, at)) = split("delimited", ',').or_else(|| split("piped", '|')) {
             return match value {
-                Value::String(text) => Ok(Some(self.split(inner_type(list), &text))),
+                Value::String(text) => Ok(Some(self.split(inner_type(list), &text, at))),
                 value => self.read(list, value, "$"),
             };
         }
@@ -170,8 +170,8 @@ impl Binder {
         Ok(Some(Value::Array(bound)))
     }
 
-    fn split(&mut self, kind: &str, text: &str) -> Value {
-        let parts = text.split(',').map(str::trim).filter(|s| !s.is_empty());
+    fn split(&mut self, kind: &str, text: &str, at: char) -> Value {
+        let parts = text.split(at).map(str::trim).filter(|s| !s.is_empty());
         parts
             .filter_map(|part| self.read(kind, json!(part), "$").ok().flatten())
             .collect()
@@ -248,7 +248,7 @@ impl Names {
         let number = match &value {
             Value::Number(number) => number.as_i64(),
             Value::String(text) => {
-                let mut names = self.values.iter().flatten();
+                let mut names = self.values.keys();
                 if let Some(name) = names.find(|name| name.eq_ignore_ascii_case(text.trim())) {
                     return Ok(Some(json!(name)));
                 }
@@ -262,9 +262,8 @@ impl Names {
         };
         let number = number.ok_or_else(|| Failure::convert(path, &self.name))?;
         // Jellyfin keeps a number without a name. No handler can act on one.
-        let index = usize::try_from(number).ok();
-        let name = index.and_then(|index| self.values.get(index)?.as_ref());
-        Ok(name.map(|name| json!(name)))
+        let named = self.values.iter().find(|(_, value)| **value == number);
+        Ok(named.map(|(name, _)| json!(name)))
     }
 }
 
@@ -413,12 +412,12 @@ impl Route {
     }
 
     fn reject(&self, failure: Failure) -> Response {
-        if self.optional {
+        let Some(parameter) = &self.parameter else {
             return validation_problem(&failure.key, failure.message);
-        }
+        };
         errors([
             (failure.key, failure.message),
-            (self.parameter.clone(), required(&self.parameter)),
+            (parameter.clone(), required(parameter)),
         ])
     }
 
@@ -473,7 +472,7 @@ impl Route {
             })?
         };
         if value.is_null() {
-            return if self.optional {
+            return if self.parameter.is_none() {
                 Ok(Vec::new())
             } else {
                 Err(self.reject(Failure {
@@ -573,7 +572,7 @@ pub async fn bind(
         Err(error) => return error.into_response(),
     };
     let absent = bytes.is_empty() && !parts.headers.contains_key(header::CONTENT_TYPE);
-    if !(is_json(&parts.headers) || absent && route.optional) {
+    if !(is_json(&parts.headers) || absent && route.parameter.is_none()) {
         return ApiError(StatusCode::UNSUPPORTED_MEDIA_TYPE).into_response();
     }
     match route.read(&bytes) {
@@ -736,6 +735,10 @@ mod tests {
                 r#"{"PlayableMediaTypes":"x, audio"}"#
             ),
             Ok(json!({"PlayableMediaTypes": ["Audio"]}))
+        );
+        assert_eq!(
+            read("/LiveTv/Programs", r#"{"Genres":"News, local|Sport"}"#),
+            Ok(json!({"Genres": ["News, local", "Sport"]}))
         );
         assert_eq!(read("/Playlists", ""), Ok(Value::Null));
     }

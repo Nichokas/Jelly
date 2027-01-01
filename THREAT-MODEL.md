@@ -61,7 +61,7 @@ In order of concern (assumed).
 - N3 Wrong passwords do not lock an account that has no `LoginAttemptsBeforeLockout`, or the `JFRS_USER` account.
   Reason: Jellyfin 12.4 default. A way around a lockout that is configured is wanted. Source: [docs/guide.md](docs/guide.md), maintainer decision of 2026-12-25.
 - N4 `GET /System/Info` answers any signed-in account.
-  Reason: Jellyfin 12.4 policy. Source: `docs/routes.tsv`, maintainer decision of 2026-12-25.
+  Reason: Jellyfin 12.4 policy, as observed in `tests/fixtures/access-12.4.tsv`. Source: `docs/routes.tsv`, maintainer decision of 2026-12-25.
 - N5 `EnableRemoteAccess` does not stop remote clients behind a reverse proxy.
   Reason: the proxy enforces its own network policy. Source: [docs/guide.md](docs/guide.md).
 - N6 Every regular file under `JFRS_WEB` is public.
@@ -105,7 +105,7 @@ In order of concern (assumed).
 - input: method, path in any case and encoding, repeated and unknown query keys, JSON bodies
 - invariants:
   - I10 Every route outside the `public_routes` functions, the four public routes that `router` names, and the web client passes `auth::require`. Enforced: `src/lib.rs` `router`.
-  - I11 `auth::require` checks the policies of `docs/routes.tsv` before the handler. A route without a row there gets no policy check, so its handler must check. Enforced: `src/auth.rs` `User::passes`.
+  - I11 `auth::require` checks the policies of `docs/routes.tsv` before the handler. A route without a row there gets no policy check, so its handler must check. The policies come from the OpenAPI documents of Jellyfin and are checked against a running 12.4 with twelve kinds of account, except for `/System/Restart`, whose policy is only the documented one. Enforced: `src/auth.rs` `User::passes`. Tested: `tests/src/suites/access_policies.rs`.
   - I12 `User::passes` accepts any policy name it does not know. A new name needs an arm there or a check in the handler. Enforced: review only.
   - I13 The middleware and the handler read the same item ID from the path, whatever its encoding. Enforced: `src/paths.rs` `canonical`, `src/access.rs` `path_item`.
   - I14 Only an administrator can name another account in `userId`. Enforced: `src/auth.rs` `User::acting_for`.

@@ -63,12 +63,17 @@ pub fn ensure_upstream(cache: &Path) -> PathBuf {
 
 /// The pinned OpenAPI document.
 pub fn ensure_spec(scratch: &Path) -> Json {
-    let target = scratch.join("jellyfin-openapi-12.4.json");
+    let lock = Json::parse(&read(repository().join("spec/lock.json"))).expect("spec/lock.json is JSON");
+    ensure_document(scratch, "12.4", lock["url"].str(), SPEC_SHA256)
+}
+
+/// An OpenAPI document that Jellyfin published, downloaded when it is not in `scratch` yet.
+pub fn ensure_document(scratch: &Path, version: &str, url: &str, sha256: &str) -> Json {
+    let target = mkdir(scratch).join(format!("jellyfin-openapi-{version}.json"));
     if !target.exists() {
-        let lock = Json::parse(&read(repository().join("spec/lock.json"))).expect("spec/lock.json is JSON");
-        download(lock["url"].str(), &target);
+        download(url, &target);
     }
-    check_sha256(&target, SPEC_SHA256);
+    check_sha256(&target, sha256);
     Json::parse(&read(target)).expect("the specification is JSON")
 }
 

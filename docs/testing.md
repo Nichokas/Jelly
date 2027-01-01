@@ -89,6 +89,18 @@ cargo e2e parameter-outcomes
 
 The checks compare task definitions and filter behavior, sign in a second device with Quick Connect, supply the same OMDb record to both servers, and compare the full suggestion pools before and after resolving a user library. They switch both servers between strict and legacy WebSocket authorization, compare saved library options and exercise settings saves on both dashboards, compare seven track selections and fetch the timed subtitle from both servers. A second Jelly instance uses loopback providers to compare plugin entries, configuration pages, tuner types, repositories and one shared package with Jellyfin. The check fails on a missing, additional or reordered task. It checks all 20 default jobs. These checks leave the raw parameter score unchanged.
 
+## Rebuild the API tables
+
+`docs/routes.tsv`, `docs/enums.tsv` and `src/body/types.json` tell Jelly which routes, parameters and bodies Jellyfin 12.4 takes, and `docs/routes.tsv` decides who may call each route. [`cargo e2e api-tables`](../tests/src/tools/api_tables/mod.rs) writes all three, and `--check` reports whether they would change:
+
+```bash
+cargo e2e api-tables --check
+```
+
+It reads paths, parameters, types and names from the pinned OpenAPI document. The routes that Jellyfin still answers but no longer documents come from the documents of 10.8.13 and 10.11.11. Then it starts two disposable Jellyfin servers on loopback and asks them for the rest: which obsolete routes and parameters still work, which values may be empty, the numbers of enum names and the names in validation errors. It never reads Jellyfin's code. The constants in [`enums.rs`](../tests/src/tools/api_tables/enums.rs) and [`access.rs`](../tests/src/tools/api_tables/access.rs) mark the values that were checked by hand or that Jelly chose.
+
+It also calls every route except `/System/Restart` as twelve kinds of account and records who was refused in `tests/fixtures/access-12.4.tsv`. A restart would end the server for the other probes, so that policy comes from the document alone. The `access_policies` suite sends the same requests to Jelly. It leaves out the account outside its access hours, because Jelly has no access schedules, and lists the routes where Jelly differs on purpose. Never edit the tables by hand: when a policy changes, look at the recorded answers first.
+
 ## Compare clients and servers
 
 To compare ordered search results, movie metadata, and genre, studio, and people lists with Jellyfin 12.4, run the following command. It creates a temporary upstream configuration and media directory on a separate loopback port.

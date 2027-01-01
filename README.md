@@ -78,7 +78,7 @@ The Jelly logo is adapted from the [Jellyfin logo](https://github.com/jellyfin/j
 <details>
 <summary>MIT code, GPL-2.0 data and trademark terms</summary>
 
-Jelly's code is under the [MIT License](LICENSE). Two sets of data files come from Jellyfin 12.4.0 and stay under the [GNU GPL version 2](LICENSE-GPL-2.0): the catalogs in `src/localization/` and the parental rating table `src/access/ratings.json`. Jelly compiles them into its binary, so anyone who redistributes the binary must also meet the GPL for them. The name and type tables in `src/body/types.json`, `docs/routes.tsv` and `docs/enums.tsv` list the API’s fields, routes and options. They were generated from Jellyfin 12.4.0’s OpenAPI document and public signatures. They will be replaced with data under a permissive license. The logo artwork is under CC BY-SA 4.0, as [Credits](#credits) says.
+Jelly's code is under the [MIT License](LICENSE). Two sets of data files come from Jellyfin 12.4.0 and stay under the [GNU GPL version 2](LICENSE-GPL-2.0): the catalogs in `src/localization/` and the parental rating table `src/access/ratings.json`. Jelly compiles them into its binary, so anyone who redistributes the binary must also meet the GPL for them. The tables in `src/body/types.json`, `docs/routes.tsv` and `docs/enums.tsv` list the API’s fields, routes and options. [`cargo e2e api-tables`](docs/testing.md#rebuild-the-api-tables) builds them from the OpenAPI documents that Jellyfin publishes and the answers of a running Jellyfin 12.4.0, without its code. The logo artwork is under CC BY-SA 4.0, as [Credits](#credits) says.
 
 None of these licenses lets you present your project as Jelly. The [trademark policy](TRADEMARK.md) covers the use of the name and logo as a brand.
 
