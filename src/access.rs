@@ -263,14 +263,17 @@ pub fn clause_each(column: &str, parameter: &str) -> String {
 /// Adds `AND column NOT IN (hidden entries)` when the account has limits.
 pub fn restrict(sql: &mut QueryBuilder<Sqlite>, hidden: Option<&Arc<str>>, column: &str) {
     if let Some(document) = hidden {
-        sql.push(" AND ")
-            .push(column)
-            .push(" NOT IN (")
-            .push(LIST_HEAD)
-            .push_bind(document.to_string())
-            .push(LIST_TAIL.as_str())
-            .push(")");
+        sql.push(" AND ").push(column).push(" NOT IN (");
+        list(sql, document);
+        sql.push(")");
     }
+}
+
+/// Adds the query for the ids of all hidden entries.
+pub fn list(sql: &mut QueryBuilder<Sqlite>, document: &str) {
+    sql.push(LIST_HEAD)
+        .push_bind(document.to_owned())
+        .push(LIST_TAIL.as_str());
 }
 
 /// Hidden entries and collections with no visible members answer 404.
