@@ -412,31 +412,50 @@ struct ViewImage {
     name: Option<&'static str>,
 }
 
-async fn view_image(app: &App, user: &User, view: &str) -> ApiResult<Option<ViewImage>> {
-    let name = crate::catalog::library_name(view);
-    let libraries: &[&str] = match view {
-        _ if name.is_some() => &[view],
-        // The root folder's collage draws on every library.
-        id if id == crate::catalog::ROOT || id == *crate::catalog::AGGREGATE => {
-            &[library::MOVIES, library::TV, library::MUSIC]
-        }
-        _ => return Ok(None),
-    };
-    let has_edits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ordered_images)")
-        .fetch_one(&app.db)
-        .await?;
-    for library in libraries {
-        let picture = if has_edits {
-            edited_library_picture(app, user, library).await?
-        } else {
-            library_picture(app, user, library).await?
+/// The pictures of `views`, in order, all chosen on one connection.
+async fn view_images(app: &App, user: &User, views: &[&str]) -> ApiResult<Vec<Option<ViewImage>>> {
+    let mut images = Vec::new();
+    let mut reader = None;
+    for &view in views {
+        let name = crate::catalog::library_name(view);
+        let libraries: &[&str] = match view {
+            _ if name.is_some() => &[view],
+            // The root folder's collage draws on every library.
+            id if id == crate::catalog::ROOT || id == *crate::catalog::AGGREGATE => {
+                &[library::MOVIES, library::TV, library::MUSIC]
+            }
+            _ => {
+                images.push(None);
+                continue;
+            }
         };
-        if let Some((owner, kind)) = picture {
-            let kind = image_type(&kind)?;
-            return Ok(Some(ViewImage { owner, kind, name }));
+        let (db, has_edits) = match &mut reader {
+            Some(reader) => reader,
+            None => {
+                let mut db = app.db.acquire().await?;
+                let has_edits: bool =
+                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM ordered_images)")
+                        .fetch_one(&mut *db)
+                        .await?;
+                reader.insert((db, has_edits))
+            }
+        };
+        let mut image = None;
+        for library in libraries {
+            let picture = if *has_edits {
+                edited_library_picture(db, user, library).await?
+            } else {
+                library_picture(db, user, library).await?
+            };
+            if let Some((owner, kind)) = picture {
+                let kind = image_type(&kind)?;
+                image = Some(ViewImage { owner, kind, name });
+                break;
+            }
         }
+        images.push(image);
     }
-    Ok(None)
+    Ok(images)
 }
 
 /// The first title of a library with a backdrop, otherwise with a thumb or a poster.
@@ -444,7 +463,7 @@ async fn view_image(app: &App, user: &User, view: &str) -> ApiResult<Option<View
 /// `catalog_images` chooses between the pictures of one type, but a title in any of its tables
 /// has one, so these keys are enough and no row of them is read.
 async fn library_picture(
-    app: &App,
+    db: &mut sqlx::SqliteConnection,
     user: &User,
     library: &str,
 ) -> ApiResult<Option<(String, String)>> {
@@ -481,14 +500,14 @@ async fn library_picture(
     )
     .bind(library)
     .bind(LARGE)
-    .fetch_one(&app.db)
+    .fetch_one(&mut *db)
     .await?;
-    let find = async |sql: &str, kind: &str| {
+    let mut find = async |sql: &str, kind: &str| {
         sqlx::query_as::<_, (Option<String>, i64)>(sqlx::AssertSqlSafe(sql))
             .bind(library)
             .bind(kind)
             .bind(user.visibility())
-            .fetch_one(&app.db)
+            .fetch_one(&mut *db)
             .await
     };
     let limited = user.hidden().is_some();
@@ -496,7 +515,7 @@ async fn library_picture(
         let owner = if limited {
             match find(&first, kind).await? {
                 // Finding every hidden title is the costly part, so this does it once for all types.
-                (None, FIRST) => return limited_library_picture(app, user, library).await,
+                (None, FIRST) => return limited_library_picture(db, user, library).await,
                 (owner, _) => owner,
             }
         } else if titles < SMALL {
@@ -517,7 +536,7 @@ async fn library_picture(
 
 /// `library_picture` for an account with limits that sees none of the first pictures.
 async fn limited_library_picture(
-    app: &App,
+    db: &mut sqlx::SqliteConnection,
     user: &User,
     library: &str,
 ) -> ApiResult<Option<(String, String)>> {
@@ -530,13 +549,13 @@ async fn limited_library_picture(
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(library)
         .bind(user.visibility())
-        .fetch_optional(&app.db)
+        .fetch_optional(db)
         .await?)
 }
 
 /// `library_picture` for a server with edited pictures, where a title can have lost its own.
 async fn edited_library_picture(
-    app: &App,
+    db: &mut sqlx::SqliteConnection,
     user: &User,
     library: &str,
 ) -> ApiResult<Option<(String, String)>> {
@@ -550,21 +569,27 @@ async fn edited_library_picture(
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(library)
         .bind(user.visibility())
-        .fetch_optional(&app.db)
+        .fetch_optional(db)
         .await?)
 }
 
 pub(crate) async fn attach_views(app: &App, user: &User, views: &mut [Value]) -> ApiResult<()> {
-    for view in views {
-        let Some(owner) = view["Id"].as_str() else {
-            continue;
-        };
-        let Some(ViewImage { owner, kind, name }) = view_image(app, user, owner).await? else {
-            continue;
-        };
-        let mut source = [json!({"Id":owner})];
-        attach(app, &mut source).await?;
-        let [source] = source;
+    let ids: Vec<&str> = views
+        .iter()
+        .map(|view| view["Id"].as_str().unwrap_or_default())
+        .collect();
+    let images = view_images(app, user, &ids).await?;
+    let mut sources: Vec<Value> = images
+        .iter()
+        .flatten()
+        .map(|image| json!({"Id":image.owner}))
+        .collect();
+    attach(app, &mut sources).await?;
+    let shown = views
+        .iter_mut()
+        .zip(images)
+        .filter_map(|(view, image)| Some((view, image?)));
+    for ((view, ViewImage { kind, name, .. }), source) in shown.zip(sources) {
         let tag = if kind == "Backdrop" {
             &source["BackdropImageTags"][0]
         } else {
@@ -1104,7 +1129,7 @@ async fn image(
     let mut name = None;
     if kind == "Primary"
         && index == 0
-        && let Some(image) = view_image(&app, &user, &owner).await?
+        && let Some(image) = view_images(&app, &user, &[&owner]).await?.pop().flatten()
     {
         owner = image.owner;
         kind = image.kind;
