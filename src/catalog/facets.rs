@@ -72,6 +72,12 @@ fn person_types(sql: &mut Sql, query: &Browse) {
     }
 }
 
+/// Without statistics SQLite finds an ID by reading every facet of its kind. The `+` leaves it
+/// the index of the IDs.
+fn kind_is(names: &str) -> &'static str {
+    if names.is_empty() { "+kind=" } else { "kind=" }
+}
+
 pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
     for (kind, names, ids) in [
         ("Genre", query.genres.as_str(), query.genre_ids.as_str()),
@@ -97,7 +103,8 @@ pub(super) fn restrict(sql: &mut Sql, query: &Browse) {
         } else {
             "entry.id IN ("
         })
-        .push("SELECT owner FROM facets WHERE kind=")
+        .push("SELECT owner FROM facets WHERE ")
+        .push(kind_is(names))
         .push_bind(kind);
         if !names.is_empty() {
             sql.push(" AND name IN (");
@@ -492,7 +499,7 @@ async fn lookup(app: &App, user: &User, id: &str) -> ApiResult<Option<Facet>> {
 async fn lookup_all(app: &App, user: &User, ids: &[String]) -> ApiResult<Vec<Facet>> {
     let mut sql = QueryBuilder::new(
         "SELECT kind,entity_id,min(name) FROM facets
-         WHERE kind IN ('Genre','Studio','Person') AND entity_id IN (SELECT value FROM json_each(",
+         WHERE +kind IN ('Genre','Studio','Person') AND entity_id IN (SELECT value FROM json_each(",
     );
     sql.push_bind(json!(ids).to_string()).push("))");
     crate::access::restrict(&mut sql, user.hidden(), "owner");
