@@ -269,9 +269,10 @@ async fn newest_films(
     let items: i64 = sqlx::query_scalar("SELECT coalesce(max(rowid),0) FROM items")
         .fetch_one(&mut *db)
         .await?;
-    let films = count(db, "Movie", items / 2).await?;
-    let few = films < items / 2;
-    if few {
+    let budget = 4 * WALK;
+    let films = count(db, "Movie", (items / 2).min(budget)).await?;
+    let try_walk = films < items / 2;
+    if try_walk {
         if let Some(end) = walk_end(db, films).await? {
             let mut sql = walk(query, user, Projection::LatestWalk, end);
             sql.push(" LIMIT ").push_bind(limit as i64);
@@ -280,14 +281,15 @@ async fn newest_films(
                 return Ok(Some(newest));
             }
         }
-        if films < items / 4 {
+        // At the budget the count is only a lower bound. Keep the indexed fallback.
+        if films < budget && films < items / 4 {
             return Ok(None);
         }
     }
     // Newer episodes hide the films, so this walk has no end. `filtered` asks for the same parent,
     // so every film gets its turn and a short answer is complete.
     let mut sql = filtered(query, &Page::Latest, user, Projection::LatestWalk);
-    if few {
+    if try_walk {
         // Skips the many episodes inside the index. Without the `+`, SQLite looks up each film and
         // sorts them all.
         sql.push(" AND +items.id IN (SELECT id FROM entries WHERE parent_id=")
