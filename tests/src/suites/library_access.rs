@@ -498,6 +498,51 @@ pub fn run(directory: &Path) {
     let kid = api.token("kid");
     assert_eq!(api.get(&kid, "/Users/Me").1["Policy"]["BlockedTags"], ["family"]);
     assert_eq!(api.get(&kid, &format!("/Items/{cartoon}")).0, 404);
+    edited_titles(&directory.join("edited"));
+}
+
+/// An edit of a rating or a tag counts from the next request on, also when it is the first of its
+/// kind on the server, and both before and after the server has collected query statistics.
+fn edited_titles(directory: &Path) {
+    fixture(&directory.join("media"));
+    let password = secret();
+    let server = Launch::new(directory, &password).admin().start();
+    let admin = server.login("viewer", &password);
+    let account = admin.post("/Users/New", json!({"Name":"kid","Password":password}), 200).json();
+    let kid = server.login("kid", &password);
+    let titles = admin.get(EVERYTHING);
+    let film = format!("/Items/{}", titles["Items"].find("Name", "Seven")["Id"].str());
+    let films = "/Items?recursive=true&includeItemTypes=Movie";
+    let latest = "/Items/Latest?includeItemTypes=Movie&limit=50";
+    for statistics in [false, true] {
+        if statistics {
+            let task = "/ScheduledTasks/31de9ce83b9223d338c77b1a635e144b";
+            admin.call("POST", task.replace("Tasks/", "Tasks/Running/"), 204);
+            wait_until(secs(30), "the statistics", || admin.get(task).has("LastExecutionResult"));
+        }
+        for (limits, edit) in [
+            (json!({"MaxParentalRating":10}), json!({"CustomRating":"R"})),
+            (json!({"MaxParentalRating":10}), json!({"OfficialRating":"R"})),
+            (json!({"BlockUnratedItems":["Movie"]}), json!({"CustomRating":"Odd"})),
+            (json!({"BlockedTags":["new"]}), json!({"Tags":["new"]})),
+        ] {
+            let policy = account["Policy"].merged(open()).merged(limits);
+            admin.post(format!("/Users/{}/Policy", account["Id"].str()), policy, 204);
+            // An edit without a field keeps its value, so clearing the rating takes an empty one.
+            let before = admin.get(&film).with("CustomRating", "");
+            let shown = |shown: bool| {
+                kid.call("GET", &film, if shown { 200 } else { 404 });
+                for rows in [&kid.get(films)["Items"], &kid.get(latest)] {
+                    assert_eq!(rows.iter().any(|row| row["Name"] == "Seven"), shown, "{edit}");
+                }
+            };
+            shown(true);
+            admin.post(&film, before.merged(edit.clone()), 204);
+            shown(false);
+            admin.post(&film, before, 204);
+            shown(true);
+        }
+    }
 }
 
 fn upstream_answers(binary: &Path, directory: &Path) -> Json {

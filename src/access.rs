@@ -136,6 +136,9 @@ impl Limits {
 // The entries hidden by the document bound between HEAD and TAIL. `x.chain` lists the entry, the
 // extra's owner, the season and the series, whose tags the entry inherits. `x.rating` is the first
 // custom rating along that chain, else the first official one.
+//
+// Until ANALYZE has run, SQLite would find the tags and ratings of a title by their kind, which reads
+// those of every title. The `ORDER BY` and the `CROSS JOIN` make it look them up by owner.
 const HEAD: &str = "SELECT x.id FROM (SELECT e.id, p.doc, coalesce(o.kind,e.kind) subject,
     CASE WHEN ex.kind='Trailer' THEN 'Trailer' WHEN ex.child IS NOT NULL THEN 'Other'
         WHEN e.kind IN ('Series','Season','Episode') THEN 'Series'
@@ -143,23 +146,35 @@ const HEAD: &str = "SELECT x.id FROM (SELECT e.id, p.doc, coalesce(o.kind,e.kind
     json_array(e.id, o.id,
         CASE WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END,
         coalesce(o.series_id,e.series_id)) chain,
-    coalesce((SELECT name FROM facets WHERE owner=e.id AND kind='CustomRating'),
-        (SELECT name FROM facets WHERE owner=o.id AND kind='CustomRating'),
+    coalesce(CASE WHEN EXISTS(SELECT 1 FROM facets WHERE kind='CustomRating') THEN coalesce(
+        (SELECT name FROM facets WHERE owner=e.id AND kind='CustomRating' ORDER BY entity_id LIMIT 1),
+        (SELECT name FROM facets WHERE owner=o.id AND kind='CustomRating' ORDER BY entity_id LIMIT 1),
         (SELECT name FROM facets WHERE kind='CustomRating' AND owner=CASE
-            WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END),
-        (SELECT name FROM facets WHERE owner=coalesce(o.series_id,e.series_id) AND kind='CustomRating'),
-        (SELECT name FROM facets WHERE owner=e.id AND kind='OfficialRating'),
-        (SELECT name FROM facets WHERE owner=o.id AND kind='OfficialRating'),
+            WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END ORDER BY entity_id LIMIT 1),
+        (SELECT name FROM facets WHERE owner=coalesce(o.series_id,e.series_id) AND kind='CustomRating' ORDER BY entity_id LIMIT 1)) END,
+        (SELECT name FROM facets WHERE owner=e.id AND kind='OfficialRating' ORDER BY entity_id LIMIT 1),
+        (SELECT name FROM facets WHERE owner=o.id AND kind='OfficialRating' ORDER BY entity_id LIMIT 1),
         (SELECT name FROM facets WHERE kind='OfficialRating' AND owner=CASE
-            WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END),
-        (SELECT name FROM facets WHERE owner=coalesce(o.series_id,e.series_id) AND kind='OfficialRating')) rating
-    FROM entries e LEFT JOIN extras ex ON ex.child=e.id LEFT JOIN entries o ON o.id=ex.owner,
-    (SELECT ";
+            WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END ORDER BY entity_id LIMIT 1),
+        (SELECT name FROM facets WHERE owner=coalesce(o.series_id,e.series_id) AND kind='OfficialRating' ORDER BY entity_id LIMIT 1)) rating
+    FROM (SELECT ";
+
+const ENTRIES: &str = ") p CROSS JOIN entries e LEFT JOIN extras ex ON ex.child=e.id LEFT JOIN entries o ON o.id=ex.owner) x";
 
 static TAIL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        " AS doc) p) x WHERE (
-    (json_type(x.doc,'$.folders')='array'
+        " AS doc{ENTRIES} WHERE (
+    json_array_length(x.doc,'$.blocked')>0 AND EXISTS(SELECT 1 FROM json_each(x.chain) c CROSS JOIN facets t ON t.owner=c.value AND t.kind='Tag'
+        WHERE t.entity_id IN (SELECT value FROM json_each(x.doc,'$.blocked')))
+    OR {})",
+        RULES.as_str()
+    )
+});
+
+// Every rule of `HIDDEN` except the blocked tags.
+static RULES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "(json_type(x.doc,'$.folders')='array'
         AND CASE x.subject WHEN 'Movie' THEN '{MOVIES}' WHEN 'Video' THEN '' WHEN 'Audio' THEN '{MUSIC}' ELSE '{TV}' END
             NOT IN (SELECT value FROM json_each(x.doc,'$.folders'))
         AND NOT EXISTS(SELECT 1 FROM virtual_folders f JOIN json_each(f.paths) path
@@ -169,22 +184,52 @@ static TAIL: LazyLock<String> = LazyLock::new(|| {
             AND (f.kind='unknown' OR f.kind='movies' AND m.kind='Movie'
                 OR f.kind='homevideos' AND m.kind='Video'
                 OR f.kind='music' AND m.kind='Audio' OR f.kind='tvshows' AND m.kind='Episode')))
-    OR EXISTS(SELECT 1 FROM json_each(x.chain) c JOIN facets t ON t.owner=c.value AND t.kind='Tag'
-        WHERE t.entity_id IN (SELECT value FROM json_each(x.doc,'$.blocked')))
     OR (json_array_length(x.doc,'$.tags')>0 AND NOT EXISTS(SELECT 1 FROM json_each(x.chain) c
-        JOIN facets t ON t.owner=c.value AND t.kind='Tag'
+        CROSS JOIN facets t ON t.owner=c.value AND t.kind='Tag'
         WHERE t.entity_id IN (SELECT value FROM json_each(x.doc,'$.tags'))))
-    OR CASE WHEN x.rating IS NULL OR x.rating IN (SELECT value FROM json_each(x.doc,'$.unrated'))
+    OR (json_type(x.doc,'$.allowed')='array' OR json_array_length(x.doc,'$.block')>0)
+        AND CASE WHEN x.rating IS NULL OR x.rating IN (SELECT value FROM json_each(x.doc,'$.unrated'))
         THEN x.unrated IN (SELECT value FROM json_each(x.doc,'$.block'))
         ELSE json_type(x.doc,'$.allowed')='array'
-            AND x.rating NOT IN (SELECT value FROM json_each(x.doc,'$.allowed')) END)"
+            AND x.rating NOT IN (SELECT value FROM json_each(x.doc,'$.allowed')) END"
+    )
+});
+
+// The same entries as HEAD and TAIL give, for a query that needs all of them. Blocked tags are
+// looked up from the tag: its titles, the seasons and episodes below them, and the extras of both.
+// An extra can have a season of its own. Check the candidates against the owner first, as in HEAD.
+// Only the other rules have to walk every entry, so an account without them skips that.
+const LIST_HEAD: &str = "WITH limits(doc) AS NOT MATERIALIZED (SELECT ";
+
+static LIST_TAIL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        ") SELECT e.id FROM limits
+        CROSS JOIN json_each(limits.doc,'$.blocked') tag
+        CROSS JOIN facets t ON t.entity_id=tag.value AND t.kind='Tag'
+        CROSS JOIN entries tagged ON tagged.id=t.owner
+        CROSS JOIN entries title ON title.id=tagged.id OR title.parent_id=tagged.id OR title.series_id=tagged.id
+        CROSS JOIN entries e ON e.id=title.id
+            OR e.id IN (SELECT child FROM extras WHERE owner=title.id)
+        LEFT JOIN extras ex ON ex.child=e.id
+        LEFT JOIN entries o ON o.id=ex.owner
+        WHERE tagged.id IN (e.id, o.id,
+            CASE WHEN coalesce(o.kind,e.kind) IN ('Season','Episode') THEN coalesce(o.parent_id,e.parent_id) END,
+            coalesce(o.series_id,e.series_id))
+        UNION ALL {HEAD}doc FROM limits
+            WHERE json_type(doc,'$.folders')='array' OR json_type(doc,'$.allowed')='array'
+                OR json_array_length(doc,'$.tags')>0 OR json_array_length(doc,'$.block')>0{ENTRIES}
+        WHERE {}",
+        RULES.as_str()
     )
 });
 
 /// `AND column NOT IN (hidden entries)` for queries written as text, reading the document from
 /// `parameter`, such as `?` or `?5`.
 pub fn clause(column: &str, parameter: &str) -> String {
-    format!(" AND {column} NOT IN ({HEAD}{parameter}{})", TAIL.as_str())
+    format!(
+        " AND {column} NOT IN ({LIST_HEAD}{parameter}{})",
+        LIST_TAIL.as_str()
+    )
 }
 
 /// Adds `AND column NOT IN (hidden entries)` when the account has limits.
@@ -193,9 +238,9 @@ pub fn restrict(sql: &mut QueryBuilder<Sqlite>, hidden: Option<&Arc<str>>, colum
         sql.push(" AND ")
             .push(column)
             .push(" NOT IN (")
-            .push(HEAD)
+            .push(LIST_HEAD)
             .push_bind(document.to_string())
-            .push(TAIL.as_str())
+            .push(LIST_TAIL.as_str())
             .push(")");
     }
 }
@@ -314,6 +359,72 @@ mod tests {
         sql.push(" ORDER BY id");
         let shown: Vec<String> = sql.build_query_scalar().fetch_all(&mut db).await?;
         assert_eq!(shown, ["lenient", "plain"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_blocked_tag_hides_what_inherits_it() -> sqlx::Result<()> {
+        use sqlx::Connection;
+        let mut db = sqlx::SqliteConnection::connect(":memory:").await?;
+        sqlx::raw_sql(include_str!("schema.sql"))
+            .execute(&mut db)
+            .await?;
+        sqlx::raw_sql(
+            "INSERT INTO entries(id,name,search_name,kind,parent_id,series_id) VALUES
+                ('film','Film','','Movie','m',NULL), ('trailer','Trailer','','Video','m',NULL),
+                ('show','Show','','Series','t',NULL),
+                ('s1','Season 1','','Season','show','show'), ('s2','Season 2','','Season','show','show'),
+                ('e1','One','','Episode','s1','show'), ('e2','Two','','Episode','s2','show'),
+                ('scene','Scene','','Episode','s2','show');
+            INSERT INTO extras(child,owner,kind,position) VALUES
+                ('trailer','film','Trailer',0), ('scene','e1','Scene',0);
+            INSERT INTO metadata(owner,fingerprint,fallback,summary,details)
+                SELECT id,'','','{}','{}' FROM entries;
+            CREATE TABLE collections(id TEXT);
+            CREATE TABLE collection_items(collection_id TEXT, entry_id TEXT)",
+        )
+        .execute(&mut db)
+        .await?;
+        let all = ["e1", "e2", "film", "s1", "s2", "scene", "show", "trailer"];
+        let tag = crate::metadata::facet_id("Tag", "secret");
+        for (tagged, hidden) in [
+            ("film", &["film", "trailer"][..]),
+            ("trailer", &["trailer"]),
+            ("show", &["e1", "e2", "s1", "s2", "scene", "show"]),
+            ("s1", &["e1", "s1", "scene"]),
+            ("s2", &["e2", "s2"]),
+            ("e1", &["e1", "scene"]),
+            ("nothing", &[]),
+        ] {
+            sqlx::raw_sql("DELETE FROM facets").execute(&mut db).await?;
+            sqlx::query(
+                "INSERT INTO facets(owner,kind,name,entity_id,person_type)
+                 SELECT id,'Tag','secret',?,'' FROM entries WHERE id=?",
+            )
+            .bind(&tag)
+            .bind(tagged)
+            .execute(&mut db)
+            .await?;
+            // A rating limit that hides nothing here makes the query walk every entry as well.
+            for max_parental_rating in [None, Some(10)] {
+                let limits = Limits {
+                    max_parental_rating,
+                    blocked_tags: vec!["Secret".into()],
+                    ..Limits::default()
+                };
+                let document = limits.document(&mut db).await?;
+                let mut sql = QueryBuilder::new("SELECT id FROM entries WHERE 1");
+                restrict(&mut sql, document.as_ref(), "id");
+                sql.push(" ORDER BY id");
+                let shown: Vec<String> = sql.build_query_scalar().fetch_all(&mut db).await?;
+                for id in all {
+                    let listed = shown.iter().any(|shown| shown == id);
+                    assert_eq!(listed, !hidden.contains(&id), "{tagged}: {id}");
+                    let found = check(&mut db, document.as_ref(), id).await.is_ok();
+                    assert_eq!(found, listed, "{tagged}: {id}");
+                }
+            }
+        }
         Ok(())
     }
 }
