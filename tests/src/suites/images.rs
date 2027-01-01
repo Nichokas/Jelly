@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::harness::media::{ffmpeg, fixture, pixel, png_size, poster};
+use crate::harness::media::{decode, ffmpeg, fixture, make, picture, pixel, png_size, poster};
 use crate::harness::*;
 use crate::json;
 
@@ -11,6 +11,8 @@ pub fn run(directory: &Path) {
     variants(directory);
     crowds(&directory.join("crowds"));
     local_extractors(&directory.join("extractors"));
+    library_pictures(&directory.join("libraries"));
+    limited_library_pictures(&directory.join("limited"));
     super::episode_images::run(&directory.join("episodes"));
 }
 
@@ -127,6 +129,95 @@ fn variants(directory: &Path) {
         remove(source);
         client.call("GET", format!("{url}?format=Png"), 404);
     }
+}
+
+/// A library shows the first backdrop of its titles, then the first thumb, then the first poster.
+fn library_pictures(directory: &Path) {
+    let clip = mkdir(directory).join("clip.mp4");
+    make("-f lavfi -i color=s=32x32 -frames:v 1 -c:v libx264", &clip);
+    let film = |title: &str| {
+        let folder = mkdir(directory.join("media").join(title));
+        copy(&clip, folder.join(format!("{title}.mp4")));
+        folder
+    };
+    picture(film("First poster").join("poster.png"), "red", "64x96");
+    picture(film("Second poster").join("poster.png"), "lime", "64x96");
+    let thumb = film("Thumb").join("thumb.png");
+    picture(&thumb, "blue", "160x90");
+    let backdrop = film("Backdrop").join("backdrop.png");
+    picture(&backdrop, "yellow", "160x90");
+    film("Plain");
+    let password = secret();
+    let server = Launch::new(directory, &password).start();
+    let client = server.login("viewer", &password);
+    // Which of red, green and blue the card of the library has.
+    let shown = || {
+        let views = client.get("/UserViews");
+        let view = views["Items"].find("Name", "Movies");
+        assert_eq!(view["ChildCount"], 5);
+        assert!(view["ImageTags"].has("Primary"), "{view}");
+        let card = client.fetch(format!("/Items/{}/Images/Primary", view["Id"].str()));
+        let (_, _, rgb) = decode(&card.body);
+        [rgb[0], rgb[1], rgb[2]].map(|channel| channel > 60)
+    };
+    assert_eq!(shown(), [true, true, false]);
+    remove(&backdrop);
+    client.refresh();
+    assert_eq!(shown(), [false, false, true]);
+    remove(&thumb);
+    client.refresh();
+    let films = client.get("/Items?includeItemTypes=Movie&recursive=true");
+    let id = |name: &str| films["Items"].find("Name", name)["Id"].str();
+    let first = id("First poster") < id("Second poster");
+    assert_eq!(shown(), [first, !first, false]);
+}
+
+/// An account with limits gets the first picture among the titles it sees, however many come before.
+fn limited_library_pictures(directory: &Path) {
+    let clip = mkdir(directory).join("clip.mp4");
+    make("-f lavfi -i color=s=32x32 -frames:v 1 -c:v libx264", &clip);
+    let red = directory.join("red.png");
+    picture(&red, "red", "160x90");
+    // The server looks at the first 200 pictures before it asks for all of them.
+    let titles: Vec<String> = (0..203).map(|index| format!("Film {index:03}")).collect();
+    let folder = |title: &str| directory.join("media").join(title);
+    for title in &titles {
+        mkdir(folder(title));
+        copy(&clip, folder(title).join(format!("{title}.mp4")));
+        copy(&red, folder(title).join("backdrop.png"));
+    }
+    let password = secret();
+    let server = Launch::new(directory, &password).admin().start();
+    let client = server.login("viewer", &password);
+    let films = client.get("/Items?includeItemTypes=Movie&recursive=true");
+    let mut films: Vec<_> = films["Items"].iter().map(|film| (film["Id"].str(), film["Name"].str())).collect();
+    films.sort();
+    let (_, last) = films.pop().unwrap();
+    for (_, title) in films {
+        write(folder(title).join("movie.nfo"), format!("<movie><title>{title}</title><tag>secret</tag></movie>"));
+    }
+    let backdrop = folder(last).join("backdrop.png");
+    picture(&backdrop, "lime", "160x90");
+    picture(folder(last).join("poster.png"), "blue", "64x96");
+    client.refresh();
+
+    let kid = client.post("/Users/New", json!({"Name": "kid", "Password": password}), 200).json();
+    let policy = kid["Policy"].merged(json!({"BlockedTags": ["secret"]}));
+    client.post(format!("/Users/{}/Policy", kid["Id"].str()), policy, 204);
+    let kid = server.login("kid", &password);
+    let shown = |client: &Client| {
+        let views = client.get("/UserViews");
+        let view = views["Items"].find("Name", "Movies");
+        let card = client.fetch(format!("/Items/{}/Images/Primary", view["Id"].str()));
+        let (_, _, rgb) = decode(&card.body);
+        (view["ChildCount"].clone(), [rgb[0], rgb[1], rgb[2]].map(|channel| channel > 60))
+    };
+    assert_eq!(shown(&client), (203.into(), [true, false, false]));
+    assert_eq!(shown(&kid), (1.into(), [false, true, false]));
+    remove(&backdrop);
+    client.refresh();
+    assert_eq!(shown(&kid), (1.into(), [false, false, true]));
+    assert_eq!(shown(&client), (203.into(), [true, false, false]));
 }
 
 /// Explicit library fetchers override defaults. Changing them invalidates the cache.
