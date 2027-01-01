@@ -301,6 +301,8 @@ CREATE TABLE IF NOT EXISTS artwork(
     position INTEGER NOT NULL,
     PRIMARY KEY(owner,image_type,position)
 );
+-- Nearly every picture is a poster. Finds the others, or that there are none, without reading those.
+CREATE INDEX IF NOT EXISTS artwork_other ON artwork(image_type,owner) WHERE image_type<>'Primary';
 CREATE TRIGGER IF NOT EXISTS artwork_delete AFTER DELETE ON entries BEGIN
     DELETE FROM artwork WHERE owner=old.id;
 END;

@@ -180,15 +180,32 @@ async fn library_children(app: &App, user: &User, library: &str) -> ApiResult<i6
 }
 
 async fn library_count(app: &App, user: &User, library: &str, unplayed: bool) -> ApiResult<i64> {
-    let mut sql = QueryBuilder::new("SELECT count(*) FROM entries WHERE parent_id=");
-    sql.push_bind(library.to_owned()).push(
-        " AND id NOT IN (SELECT child FROM extras) AND id NOT IN (SELECT alternate FROM video_versions)",
-    );
+    // Counting all entries reads one index. Few of them are left out and get looked up, unless the
+    // account has limits that can hide most of the library.
+    let (parent, id) = if user.tests_every_entry() {
+        ("parent_id", "+id")
+    } else {
+        ("+parent_id", "id")
+    };
+    let mut sql = QueryBuilder::new("SELECT (SELECT count(*) FROM entries WHERE parent_id=");
+    sql.push_bind(library.to_owned())
+        .push(") - (SELECT count(*) FROM entries WHERE ")
+        .push(parent)
+        .push("=")
+        .push_bind(library.to_owned())
+        .push(" AND ")
+        .push(id)
+        .push(" IN (SELECT child FROM extras UNION SELECT alternate FROM video_versions");
     if unplayed {
-        sql.push(" AND NOT EXISTS (SELECT 1 FROM progress WHERE item_id=entries.id AND played AND user_id=")
-            .push_bind(&user.id).push(")");
+        sql.push(" UNION SELECT item_id FROM progress WHERE played AND user_id=")
+            .push_bind(&user.id);
     }
-    crate::access::restrict(&mut sql, user.hidden(), "id");
+    if let Some(hidden) = user.hidden() {
+        sql.push(" UNION SELECT * FROM (");
+        crate::access::list(&mut sql, hidden);
+        sql.push(")");
+    }
+    sql.push("))");
     Ok(sql.build_query_scalar().fetch_one(&app.db).await?)
 }
 
