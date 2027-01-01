@@ -41,4 +41,10 @@ pub fn run(directory: &Path) {
         }
         client.call("GET", format!("/{route}/{missing}/Similar"), 404);
     }
+    // A page that leaves titles out still counts them all.
+    let song = format!("/Items/{}/Similar", ids["First Song"]);
+    for (query, shown, total) in [("limit=1", 1, 2), ("limit=0", 0, 2)] {
+        let page = client.get(format!("{song}?{query}"));
+        assert!(page["Items"].len() == shown && page["TotalRecordCount"] == total, "{query} {page}");
+    }
 }

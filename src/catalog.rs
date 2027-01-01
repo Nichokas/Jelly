@@ -2149,6 +2149,10 @@ fn filtered(
         }
         Projection::FacetCount => "SELECT count(DISTINCT lower(facet.name))",
     });
+    if matches!(page, Page::Similar { .. }) && matches!(projection, Projection::PageIds { .. }) {
+        // Ranking reads every match anyway, and counting them later would rank them again.
+        sql.push(",count(*) OVER ()");
+    }
     let items = matches!(projection, Projection::Items);
     if items {
         favorite_value(&mut sql, user);
@@ -2897,7 +2901,7 @@ async fn select(
             .filter(|s| !s.is_empty());
         let anchored = adjacent.is_some() || start.is_some();
         let two_phase = !anchored
-            && matches!(page, Page::Library | Page::Hints)
+            && matches!(page, Page::Library | Page::Hints | Page::Similar { .. })
             && query.ids.is_empty()
             && query.grouped.is_none()
             && !query.hierarchy.suggestion_facets;
@@ -3006,7 +3010,13 @@ async fn select(
                     .push_bind(page_limit)
                     .push(" OFFSET ")
                     .push_bind(query.start_index);
-                Matches::Ids(sql.build_query_scalar().fetch_all(&mut *tx).await?)
+                if matches!(page, Page::Similar { .. }) {
+                    let rows: Vec<(String, i64)> = sql.build_query_as().fetch_all(&mut *tx).await?;
+                    known_total = rows.first().map(|(_, total)| *total);
+                    Matches::Ids(rows.into_iter().map(|(id, _)| id).collect())
+                } else {
+                    Matches::Ids(sql.build_query_scalar().fetch_all(&mut *tx).await?)
+                }
             } else {
                 sql.push(" LIMIT ")
                     .push_bind(page_limit)
