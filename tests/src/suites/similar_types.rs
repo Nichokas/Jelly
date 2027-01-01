@@ -41,4 +41,11 @@ pub fn run(directory: &Path) {
         }
         client.call("GET", format!("/{route}/{missing}/Similar"), 404);
     }
+    // A page that leaves titles out still counts them all. Songs are ranked by another query.
+    for title in ["Alpha River", "First Song"] {
+        for (limit, shown) in [(1, 1), (0, 0)] {
+            let page = client.get(format!("/Items/{}/Similar?limit={limit}", ids[title]));
+            assert!(page["Items"].len() == shown && page["TotalRecordCount"] == 2, "{title} {limit} {page}");
+        }
+    }
 }
