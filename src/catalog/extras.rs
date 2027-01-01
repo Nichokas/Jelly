@@ -1,4 +1,4 @@
-use super::{Browse, COLUMNS, Item, Page, STREAMS, browse};
+use super::{Browse, COLUMNS, DETAILS, Item, Page, STREAMS, browse};
 use crate::{ApiError, ApiResult, App, artwork, auth::User};
 use axum::{
     Extension, Json, Router,
@@ -162,7 +162,7 @@ async fn related(
     let hidden = user.visible("entry.id", "?3");
     let sql = format!("{COLUMNS}coalesce(progress.favorite,0) AS favorite,link.kind extra_kind,link.owner extra_owner,
         (SELECT json_object('PremiereDate',m.summary->>'PremiereDate','ProductionYear',coalesce(m.summary->>'ProductionYear',e.year))
-            FROM entries e LEFT JOIN metadata m ON m.owner=e.id WHERE e.id=link.owner) extra_dates,metadata.details metadata,{STREAMS}
+            FROM entries e LEFT JOIN metadata m ON m.owner=e.id WHERE e.id=link.owner) extra_dates,{DETAILS}{STREAMS}
         FROM (SELECT child,owner,kind,position part_order FROM extras WHERE owner IN (SELECT value FROM json_each(?1)) AND {condition}) link
         JOIN entries entry ON entry.id=link.child JOIN items ON items.id=entry.id
         LEFT JOIN metadata ON metadata.owner=entry.id
