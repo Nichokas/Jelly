@@ -2075,6 +2075,11 @@ enum Projection {
     LatestFast,
     /// `LatestFast` for a reader that stops early, so it must not sort the library first.
     LatestWalk,
+    /// `LatestWalk` as the innermost of three queries, which the reader closes: the newest episode
+    /// of each show with its place in the walk, and how many episodes of the show were read.
+    LatestShows,
+    /// How many episodes and seasons of each show a grouped `Latest` finds.
+    LatestCounts,
     /// Cutoff `(added, mtime_ns)` for bounding `LatestFast` tie-breaking.
     LatestCutoff,
     Count,
@@ -2169,6 +2174,17 @@ fn filtered(
                 CASE entry.kind WHEN 'Episode' THEN entry.parent_id END season,
                 CASE WHEN entry.kind='Audio' THEN (SELECT album_id FROM music_tracks WHERE item_id=entry.id AND album_id IS NOT NULL) END album"
         }
+        // With a single `min`, SQLite takes the other columns from the row that has it.
+        Projection::LatestShows => {
+            "SELECT id,series,added,season,album,min(place) place,count(*) episodes FROM (
+                SELECT *,row_number() OVER (ORDER BY added DESC,mtime_ns DESC,sort_name DESC,entry_row) place FROM (
+                SELECT entry.id,entry.series_id series,items.added,
+                CASE entry.kind WHEN 'Episode' THEN entry.parent_id END season,NULL album,
+                items.mtime_ns,entry.sort_name,entry.rowid entry_row"
+        }
+        Projection::LatestCounts => {
+            "SELECT entry.series_id,count(*),count(DISTINCT entry.parent_id),min(entry.parent_id)"
+        }
         Projection::LatestCutoff => "SELECT items.added, items.mtime_ns",
         Projection::Languages => "SELECT DISTINCT tracks.kind, tracks.language",
         Projection::Facets => "SELECT facet.kind,min(facet.entity_id),min(facet.name)",
@@ -2209,7 +2225,7 @@ fn filtered(
         Projection::LatestFast | Projection::LatestCutoff
     ) {
         sql.push(" FROM items JOIN entries entry ON entry.id=items.id");
-    } else if matches!(projection, Projection::LatestWalk) {
+    } else if matches!(projection, Projection::LatestWalk | Projection::LatestShows) {
         // Without CROSS, SQLite starts from `entries` and sorts every episode of the library.
         sql.push(" FROM items CROSS JOIN entries entry ON entry.id=items.id");
     } else {
@@ -2223,8 +2239,13 @@ fn filtered(
         Projection::Items => sql.push(
             " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id",
         ),
-        Projection::Latest => sql.push(" LEFT JOIN items ON items.id=entry.id"),
-        Projection::LatestFast | Projection::LatestWalk | Projection::LatestCutoff => &mut sql,
+        Projection::Latest | Projection::LatestCounts => {
+            sql.push(" LEFT JOIN items ON items.id=entry.id")
+        }
+        Projection::LatestFast
+        | Projection::LatestWalk
+        | Projection::LatestShows
+        | Projection::LatestCutoff => &mut sql,
         Projection::PageIds {
             needs_items,
             needs_metadata,
