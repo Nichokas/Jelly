@@ -466,10 +466,11 @@ async fn library_picture(
     );
     // A larger one nearly always owns one of the first pictures.
     let first = format!(
-        "WITH first(owner) AS ({pictures} ORDER BY 1 LIMIT {FIRST})
-         SELECT (SELECT min(owner) FROM first WHERE EXISTS(SELECT 1 FROM entries e
-             WHERE e.id=first.owner AND e.parent_id=?1 {visible})),
-             (SELECT count(*) FROM first)"
+        "WITH first(owner) AS MATERIALIZED ({pictures} ORDER BY 1 LIMIT {FIRST})
+         SELECT (SELECT owner FROM first WHERE EXISTS(SELECT 1 FROM entries e
+             WHERE e.id=first.owner AND e.parent_id=?1) {} ORDER BY owner LIMIT 1),
+             (SELECT count(*) FROM first)",
+        user.visible_each("first.owner", "?3")
     );
     // Reads only indexes, whereas looking up every title would read all over the disk.
     let every = format!(
@@ -490,8 +491,15 @@ async fn library_picture(
             .fetch_one(&app.db)
             .await
     };
+    let limited = user.hidden().is_some();
     for kind in ["Backdrop", "Thumb", "Primary"] {
-        let owner = if titles < SMALL {
+        let owner = if limited {
+            match find(&first, kind).await? {
+                // Finding every hidden title is the costly part, so this does it once for all types.
+                (None, FIRST) => return limited_library_picture(app, user, library).await,
+                (owner, _) => owner,
+            }
+        } else if titles < SMALL {
             find(&own, kind).await?.0
         } else {
             match find(&first, kind).await? {
@@ -505,6 +513,25 @@ async fn library_picture(
         }
     }
     Ok(None)
+}
+
+/// `library_picture` for an account with limits that sees none of the first pictures.
+async fn limited_library_picture(
+    app: &App,
+    user: &User,
+    library: &str,
+) -> ApiResult<Option<(String, String)>> {
+    let sql = format!(
+        "SELECT entries.id, c.image_type FROM catalog_images c JOIN entries ON entries.id=c.owner
+         WHERE entries.parent_id=?1 AND c.image_type IN ('Backdrop','Thumb','Primary') {}
+         ORDER BY CASE c.image_type WHEN 'Backdrop' THEN 0 WHEN 'Thumb' THEN 1 ELSE 2 END, entries.id LIMIT 1",
+        user.visible("entries.id", "?2")
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(library)
+        .bind(user.visibility())
+        .fetch_optional(&app.db)
+        .await?)
 }
 
 /// `library_picture` for a server with edited pictures, where a title can have lost its own.

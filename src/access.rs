@@ -251,6 +251,15 @@ pub fn clause(column: &str, parameter: &str) -> String {
     )
 }
 
+/// `clause` for a query that stops at the first visible entry. It looks at one entry at a time,
+/// while `clause` finds every hidden entry of the server first.
+pub fn clause_each(column: &str, parameter: &str) -> String {
+    format!(
+        " AND NOT EXISTS(SELECT 1 FROM ({HEAD}{parameter}{}) hidden WHERE hidden.id={column})",
+        TAIL.as_str()
+    )
+}
+
 /// Adds `AND column NOT IN (hidden entries)` when the account has limits.
 pub fn restrict(sql: &mut QueryBuilder<Sqlite>, hidden: Option<&Arc<str>>, column: &str) {
     if let Some(document) = hidden {
