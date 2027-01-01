@@ -471,10 +471,21 @@ async fn library_picture(
     const SMALL: i64 = 1000;
     const LARGE: i64 = 10_000;
     const FIRST: i64 = 200;
-    let pictures = "SELECT owner FROM artwork WHERE image_type=?2
-        UNION SELECT owner FROM downloaded_images WHERE image_type=?2
-        UNION SELECT entity_id FROM entity_images WHERE image_type=?2
-        UNION SELECT owner FROM extracted_images WHERE ?2='Primary'";
+    // `artwork_other` finds the pictures of a type that few titles or none have. SQLite uses it only
+    // for a query that repeats its condition.
+    let pictures = |kind: &str| {
+        let other = if kind == "Primary" {
+            ""
+        } else {
+            "AND image_type<>'Primary'"
+        };
+        format!(
+            "SELECT owner FROM artwork WHERE image_type=?2 {other}
+            UNION SELECT owner FROM downloaded_images WHERE image_type=?2
+            UNION SELECT entity_id FROM entity_images WHERE image_type=?2
+            UNION SELECT owner FROM extracted_images WHERE ?2='Primary'"
+        )
+    };
     let visible = user.visible("e.id", "?3");
     // A small library asks for the pictures of each title, however many the others have.
     let own = format!(
@@ -485,46 +496,56 @@ async fn library_picture(
             OR ?2='Primary' AND EXISTS(SELECT 1 FROM extracted_images WHERE owner=e.id))"
     );
     // A larger one nearly always owns one of the first pictures.
-    let first = format!(
-        "WITH first(owner) AS MATERIALIZED ({pictures} ORDER BY 1 LIMIT {FIRST})
-         SELECT (SELECT owner FROM first WHERE EXISTS(SELECT 1 FROM entries e
-             WHERE e.id=first.owner AND e.parent_id=?1) {} ORDER BY owner LIMIT 1),
-             (SELECT count(*) FROM first)",
-        user.visible_each("first.owner", "?3")
-    );
+    let first = |kind: &str| {
+        format!(
+            "WITH first(owner) AS MATERIALIZED ({} ORDER BY 1 LIMIT {FIRST})
+             SELECT (SELECT owner FROM first WHERE EXISTS(SELECT 1 FROM entries e
+                 WHERE e.id=first.owner AND e.parent_id=?1) {} ORDER BY owner LIMIT 1),
+                 (SELECT count(*) FROM first)",
+            pictures(kind),
+            user.visible_each("first.owner", "?3")
+        )
+    };
     // Reads only indexes, whereas looking up every title would read all over the disk.
-    let every = format!(
-        "SELECT min(e.id),0 FROM entries e WHERE e.parent_id=?1 {visible} AND +e.id IN ({pictures})"
-    );
-    let titles: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM (SELECT 1 FROM entries WHERE parent_id=? LIMIT ?)",
-    )
-    .bind(library)
-    .bind(LARGE)
-    .fetch_one(&mut *db)
-    .await?;
-    let mut find = async |sql: &str, kind: &str| {
+    let every = |kind: &str| {
+        format!(
+            "SELECT min(e.id),0 FROM entries e WHERE e.parent_id=?1 {visible} AND +e.id IN ({})",
+            pictures(kind)
+        )
+    };
+    let find = async |db: &mut sqlx::SqliteConnection, sql: &str, kind: &str| {
         sqlx::query_as::<_, (Option<String>, i64)>(sqlx::AssertSqlSafe(sql))
             .bind(library)
             .bind(kind)
             .bind(user.visibility())
-            .fetch_one(&mut *db)
+            .fetch_one(db)
             .await
     };
     let limited = user.hidden().is_some();
+    let small = !limited && !holds(db, library, SMALL).await?;
+    let mut large = None;
     for kind in ["Backdrop", "Thumb", "Primary"] {
         let owner = if limited {
-            match find(&first, kind).await? {
+            match find(db, &first(kind), kind).await? {
                 // Finding every hidden title is the costly part, so this does it once for all types.
                 (None, FIRST) => return limited_library_picture(db, user, library).await,
                 (owner, _) => owner,
             }
-        } else if titles < SMALL {
-            find(&own, kind).await?.0
+        } else if small {
+            find(db, &own, kind).await?.0
         } else {
-            match find(&first, kind).await? {
-                (None, FIRST) if titles < LARGE => find(&own, kind).await?.0,
-                (None, FIRST) => find(&every, kind).await?.0,
+            match find(db, &first(kind), kind).await? {
+                (None, FIRST) => {
+                    let is_large = match large {
+                        Some(value) => value,
+                        None => *large.insert(holds(db, library, LARGE).await?),
+                    };
+                    if is_large {
+                        find(db, &every(kind), kind).await?.0
+                    } else {
+                        find(db, &own, kind).await?.0
+                    }
+                }
                 (owner, _) => owner,
             }
         };
@@ -533,6 +554,15 @@ async fn library_picture(
         }
     }
     Ok(None)
+}
+
+/// Whether a library has at least `titles` titles.
+async fn holds(db: &mut sqlx::SqliteConnection, library: &str, titles: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM entries WHERE parent_id=? LIMIT 1 OFFSET ?)")
+        .bind(library)
+        .bind(titles - 1)
+        .fetch_one(db)
+        .await
 }
 
 /// `library_picture` for an account with limits that sees none of the first pictures.
