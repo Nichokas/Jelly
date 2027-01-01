@@ -64,16 +64,23 @@ CREATE VIEW item_images AS
     FROM catalog_images c
     WHERE NOT EXISTS (SELECT 1 FROM ordered_images e WHERE e.owner = c.owner AND e.image_type = c.image_type)
     UNION ALL
-    SELECT e.owner, e.image_type,
-        row_number() OVER (PARTITION BY e.owner, e.image_type ORDER BY s.key) - 1,
-        coalesce(b.path, c.path), coalesce(b.tag, c.tag), coalesce(b.size, c.size),
-        iif(b.tag IS NULL, c.downloaded, 2)
-    FROM ordered_images e
-    JOIN json_each(e.slots) s
-    LEFT JOIN image_blobs b ON s.type = 'text' AND b.tag = s.value
-    LEFT JOIN catalog_images c ON s.type IN ('null','integer') AND c.position = coalesce(s.value,0)
-        AND c.owner = e.owner AND c.image_type = e.image_type
-    WHERE b.tag IS NOT NULL OR c.tag IS NOT NULL;
+    -- SQLite passes a filter on the owner into a compound view only while none of its parts has a
+    -- window function, and never into the right side of a left join. Without that, asking for the
+    -- pictures of one title would read those of every title.
+    SELECT * FROM (
+        SELECT owner, image_type, row_number() OVER (PARTITION BY owner, image_type ORDER BY key) - 1,
+            path, tag, size, origin
+        FROM (
+            SELECT e.owner, e.image_type, s.key, b.path, b.tag, b.size, 2 AS origin
+            FROM ordered_images e JOIN json_each(e.slots) s JOIN image_blobs b ON b.tag = s.value
+            WHERE s.type = 'text'
+            UNION ALL
+            SELECT c.owner, c.image_type, s.key, c.path, c.tag, c.size, c.downloaded
+            FROM catalog_images c
+            JOIN ordered_images e ON e.owner = c.owner AND e.image_type = c.image_type
+            JOIN json_each(e.slots) s ON s.type IN ('null','integer') AND c.position = coalesce(s.value,0)
+        )
+    );
 ";
 
 /// Creates the overlay tables and the `item_images` view. Run at startup after `schema.sql`,

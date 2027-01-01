@@ -17,6 +17,7 @@ use axum::{
 use cap_std::fs::Dir;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::QueryBuilder;
 use std::{
     collections::{HashMap, HashSet},
     sync::{LazyLock, Mutex},
@@ -362,24 +363,27 @@ pub(super) async fn attach(
     if wanted.is_empty() {
         return Ok(());
     }
-    let people: Vec<String> = items
+    let people: HashSet<&str> = items
         .iter()
         .flat_map(|item| item["People"].as_array().into_iter().flatten())
-        .filter_map(|person| person["Id"].as_str().map(String::from))
+        .filter_map(|person| person["Id"].as_str())
         .collect();
-    let downloaded: HashMap<String, String> = if people.is_empty() {
-        HashMap::new()
-    } else {
-        sqlx::query_as(
+    let people: Vec<&str> = people.into_iter().collect();
+    let mut downloaded = HashMap::<String, String>::new();
+    // A list of values reaches the indexes behind the view, and a subquery does not.
+    for people in people.chunks(1000) {
+        let mut query = QueryBuilder::new(
             "SELECT owner,tag FROM item_images WHERE image_type='Primary' AND image_index=0
-             AND owner IN (SELECT value FROM json_each(?))",
-        )
-        .bind(json!(people).to_string())
-        .fetch_all(&app.db)
-        .await?
-        .into_iter()
-        .collect()
-    };
+             AND owner IN (",
+        );
+        let mut params = query.separated(",");
+        for person in people {
+            params.push_bind(*person);
+        }
+        let rows: Vec<(String, String)> =
+            query.push(")").build_query_as().fetch_all(&app.db).await?;
+        downloaded.extend(rows);
+    }
     let media = app.media_dir.clone();
     let found = task::spawn_blocking(move || {
         wanted
