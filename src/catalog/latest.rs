@@ -57,8 +57,11 @@ pub(super) async fn load(
         && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM tmdb_virtual_episodes)")
             .fetch_one(&mut *db)
             .await?;
+    // An account with limits finds every hidden entry in each query, which costs more than reading
+    // all episodes in one.
     if fast
         && scope == TV
+        && user.hidden().is_none()
         && let Some(newest) = newest_shows(db, user, query, limit).await?
     {
         let shows = recent(db, user, query, newest).await?;
