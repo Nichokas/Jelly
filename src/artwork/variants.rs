@@ -1,12 +1,19 @@
 use super::ImageQuery;
-use crate::{ApiError, ApiResult, artwork::cards};
+use crate::{
+    ApiError, ApiResult,
+    artwork::{cards, resize::resize},
+};
 use axum::{body::Bytes, http::StatusCode};
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, codecs::jpeg::JpegEncoder,
-    imageops::FilterType,
 };
-use std::{collections::VecDeque, io::Cursor, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    io::Cursor,
+    sync::{Arc, Weak},
+};
 use tokio::{
+    runtime::Handle,
     sync::{Mutex, Semaphore},
     task,
 };
@@ -164,13 +171,13 @@ impl Variant {
         }
         let (w, h) = (image.width(), image.height());
         let (width, height) = self.dimensions((w, h));
-        let resize = (width, height) != (w, h);
-        if !resize && self.format == source && self.name.is_none() {
+        let resized = (width, height) != (w, h);
+        if !resized && self.format == source && self.name.is_none() {
             return Ok(input);
         }
         drop(input);
-        if resize {
-            image = image.resize_exact(width, height, FilterType::Triangle);
+        if resized {
+            image = resize(&image, width, height);
         }
         let mut output = Vec::new();
         if self.format == ImageFormat::Jpeg {
@@ -183,34 +190,70 @@ impl Variant {
     }
 }
 
-/// Rendered variants, newest last. Lookups take the short `entries` lock, so a
-/// cached variant is served while another variant renders. Renders take the
-/// `render` lock, so only one image is decoded and resized at a time, and a
-/// request that waited for it finds the variant if the render before it made one.
+/// Pictures decoded at the same time hold at most this many units of a million pixels. That is
+/// an ordinary poster of 1000x1500 in each slot, or one of 2000x3000. A larger picture takes all.
+const PIXEL_UNIT: u64 = 1_000_000;
+const PIXEL_UNITS: u64 = 2 * SLOTS as u64;
+/// Renders at the same time, each with its share of `MAX_INPUT`.
+const SLOTS: usize = 4;
+/// Requests that wait or render. More get 503.
+const REQUESTS: usize = 9;
+/// Two screens of new posters fit.
+const ARTWORK_REQUESTS: usize = 48;
+
+/// Rendered variants, newest last. Lookups take the short `entries` lock, so a cached variant is
+/// served while others render. `turns` holds a lock for each variant that is being made: a request
+/// that waited for it finds the variant if the render before it made one.
 #[derive(Clone)]
 pub(crate) struct Cache {
     entries: Arc<std::sync::Mutex<VecDeque<(Variant, Bytes)>>>,
-    render: Arc<Mutex<()>>,
-    waiters: Arc<Semaphore>,
+    turns: Arc<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>>,
+    requests: Arc<Semaphore>,
+    slots: Arc<Semaphore>,
+    slot_count: usize,
+    pixels: Arc<Semaphore>,
 }
 
 impl Default for Cache {
     fn default() -> Self {
-        Self {
-            entries: Arc::default(),
-            render: Arc::default(),
-            waiters: Arc::new(Semaphore::new(8)),
-        }
+        Self::with_requests(REQUESTS)
     }
 }
 
 impl Cache {
+    pub fn for_artwork() -> Self {
+        Self::with_requests(ARTWORK_REQUESTS)
+    }
+
+    fn with_requests(requests: usize) -> Self {
+        let slot_count = std::thread::available_parallelism().map_or(1, |n| n.get().min(SLOTS));
+        Self {
+            entries: Arc::default(),
+            turns: Arc::default(),
+            requests: Arc::new(Semaphore::new(requests)),
+            slots: Arc::new(Semaphore::new(slot_count)),
+            slot_count,
+            pixels: Arc::new(Semaphore::new(PIXEL_UNITS as usize)),
+        }
+    }
+
     fn get(&self, variant: &Variant) -> Option<Bytes> {
         let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries
             .iter()
             .find(|(key, _)| key == variant)
             .map(|(_, bytes)| bytes.clone())
+    }
+
+    fn turn(&self, variant: &Variant) -> Arc<Mutex<()>> {
+        let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        let turn = turns.entry(variant.etag()).or_default();
+        turn.upgrade().unwrap_or_else(|| {
+            let new = Arc::default();
+            *turn = Arc::downgrade(&new);
+            new
+        })
     }
 
     pub async fn render(
@@ -226,18 +269,31 @@ impl Cache {
         if let Some(bytes) = self.get(&variant) {
             return Ok(bytes);
         }
-        let waiting = self
-            .waiters
-            .try_acquire()
+        let request = (self.requests.clone())
+            .try_acquire_owned()
             .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE))?;
-        let turn = self.render.clone().lock_owned().await;
-        drop(waiting);
+        let turn = self.turn(&variant).lock_owned().await;
         if let Some(bytes) = self.get(&variant) {
             return Ok(bytes);
         }
+        let failed = |_| ApiError(StatusCode::INTERNAL_SERVER_ERROR);
+        let share = (length.div_ceil(MAX_INPUT / SLOTS as u64)).clamp(1, self.slot_count as u64);
+        let slot = (self.slots.clone())
+            .acquire_many_owned(share as u32)
+            .await
+            .map_err(failed)?;
         let input = input.await?;
         task::spawn_blocking(move || {
-            let _turn = turn;
+            let _held = (request, turn, slot);
+            let (Image::Transient(data) | Image::Cacheable(data)) = &input;
+            let (width, height) = ImageReader::with_format(Cursor::new(data), source)
+                .into_dimensions()
+                .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+            // Whoever holds pixels waits for nothing else, so this wait always ends.
+            let units = (u64::from(width) * u64::from(height)).div_ceil(PIXEL_UNIT);
+            let _pixels = Handle::current()
+                .block_on(self.pixels.acquire_many(units.clamp(1, PIXEL_UNITS) as u32))
+                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
             let bytes = match variant.encode(source, input)? {
                 Image::Transient(bytes) => return Ok(bytes),
                 Image::Cacheable(bytes) => bytes,
@@ -330,7 +386,7 @@ mod tests {
         tokio::task::yield_now().await;
 
         let mut queued = Vec::new();
-        for width in 10..18 {
+        for width in 10..9 + REQUESTS as u32 {
             let mut request = Box::pin(cache.clone().render(
                 variant(width),
                 ImageFormat::Png,
