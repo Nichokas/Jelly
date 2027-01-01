@@ -76,6 +76,25 @@ impl Limits {
             && self.allowed_tags.is_empty()
     }
 
+    /// Whether a query has to test every entry to find the hidden ones. Blocked tags alone are
+    /// looked up from the tag.
+    pub fn tests_every_entry(&self) -> bool {
+        // Names every field, so that a new limit does not compile until it is decided here.
+        let Self {
+            all_folders,
+            enabled_folders: _,
+            max_parental_rating,
+            max_parental_sub_rating: _,
+            block_unrated_items,
+            blocked_tags: _,
+            allowed_tags,
+        } = self;
+        !all_folders
+            || max_parental_rating.is_some()
+            || !block_unrated_items.is_empty()
+            || !allowed_tags.is_empty()
+    }
+
     /// Whether a library view, the Collections folder included, is open to the account. Playlists
     /// have rights of their own, so their folder always is.
     pub fn folder(&self, id: &str) -> bool {

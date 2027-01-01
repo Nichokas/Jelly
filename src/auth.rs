@@ -1453,6 +1453,12 @@ impl User {
         self.hidden.as_deref()
     }
 
+    /// Whether each query of this account tests every entry of the server, which makes one more
+    /// query expensive.
+    pub fn tests_every_entry(&self) -> bool {
+        self.limits.tests_every_entry()
+    }
+
     /// Unrated, untagged content must satisfy both policies.
     pub fn sees_unrated(&self, kind: &str) -> bool {
         self.limits.allowed_tags.is_empty()

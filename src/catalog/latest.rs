@@ -57,6 +57,17 @@ pub(super) async fn load(
         && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM tmdb_virtual_episodes)")
             .fetch_one(&mut *db)
             .await?;
+    // Most limits make each query test every entry, which costs more than reading all episodes in
+    // one.
+    if fast
+        && scope == TV
+        && !user.tests_every_entry()
+        && let Some(newest) = newest_shows(db, user, query, limit).await?
+    {
+        let shows = recent(db, user, query, newest).await?;
+        let cards = show_cards(db, user, shows).await?;
+        return hydrate(db, user, query, &scope, cards).await;
+    }
     let window =
         (!show && scope != MUSIC).then_some(if scope.is_empty() { 2 * limit } else { limit });
     // Walk `items_latest(added DESC, mtime_ns DESC, id)` to bound the tie-breaking sort to only
@@ -148,6 +159,98 @@ pub(super) async fn load(
         cards
     };
     hydrate(db, user, query, &scope, cards).await
+}
+
+/// The newest episode of each of the `limit` newest shows, if they are among the newest items.
+///
+/// One scan often adds a whole library, and then reading back to a day before the last show reads
+/// every episode. This walk costs at most a quarter of that, also when newer films hide the shows
+/// or there are too few of them.
+async fn newest_shows(
+    db: &mut SqliteConnection,
+    user: &User,
+    query: &Browse,
+    limit: usize,
+) -> ApiResult<Option<Vec<Leaf>>> {
+    const MOST: i64 = 2000;
+    let episodes: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT 1 FROM entries WHERE kind='Episode' LIMIT ?)",
+    )
+    .bind(4 * MOST)
+    .fetch_one(&mut *db)
+    .await?;
+    let end: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT added,mtime_ns FROM items ORDER BY added DESC,mtime_ns DESC LIMIT 1 OFFSET ?",
+    )
+    .bind(episodes / 4)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some((added, mtime_ns)) = end else {
+        return Ok(None);
+    };
+    let mut sql = filtered(query, &Page::Latest, user, Projection::LatestShows);
+    // Items as old as the last one can be cut off anywhere, so none of them counts.
+    sql.push(" AND (items.added,items.mtime_ns) > (")
+        .push_bind(added)
+        .push(",")
+        .push_bind(mtime_ns)
+        .push(") ORDER BY ")
+        .push(FAST_ORDER)
+        .push(",entry.rowid");
+    let mut leaves = sql.build_query_as::<Leaf>().fetch(&mut *db);
+    let mut newest = Vec::new();
+    let mut known = HashSet::new();
+    while let Some(leaf) = leaves.try_next().await? {
+        if known.insert(leaf.series.clone().unwrap_or_else(|| leaf.id.clone())) {
+            newest.push(leaf);
+            if newest.len() == limit {
+                return Ok(Some(newest));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The episodes that arrived within a day of the newest one of their show, newest first.
+async fn recent(
+    db: &mut SqliteConnection,
+    user: &User,
+    query: &Browse,
+    newest: Vec<Leaf>,
+) -> ApiResult<Vec<Vec<Leaf>>> {
+    let ids: Vec<&str> = newest
+        .iter()
+        .filter_map(|leaf| leaf.series.as_deref())
+        .collect();
+    let mut sql = filtered(query, &Page::Latest, user, Projection::Latest);
+    sql.push(" AND entry.series_id IN (SELECT value FROM json_each(")
+        .push_bind(serde_json::to_string(&ids).expect("ids serialize"))
+        .push(")) ORDER BY ")
+        .push(ORDER)
+        .push(",entry.rowid");
+    let mut episodes = HashMap::<String, Vec<Leaf>>::new();
+    let mut leaves = sql.build_query_as::<Leaf>().fetch(&mut *db);
+    while let Some(leaf) = leaves.try_next().await? {
+        let Some(series) = leaf.series.clone() else {
+            continue;
+        };
+        let show = episodes.entry(series).or_default();
+        if show
+            .first()
+            .is_none_or(|first| leaf.added >= first.added - RECENT_SECONDS)
+        {
+            show.push(leaf);
+        }
+    }
+    Ok(newest
+        .into_iter()
+        .map(|leaf| {
+            leaf.series
+                .as_ref()
+                .and_then(|series| episodes.remove(series))
+                .unwrap_or_else(|| vec![leaf])
+        })
+        .collect())
 }
 
 /// Chooses between episode, season and series, as `BaseItemRepository.GetLatestTvShowItems` does.

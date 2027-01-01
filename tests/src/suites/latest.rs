@@ -91,4 +91,26 @@ pub fn run(directory: &Path) {
     assert_eq!(Json::from(counts), json!([["Episode", null], ["Series", 2], ["Episode", null]]));
     assert_eq!(latest("limit=0"), json!([]));
     assert_eq!(latest("groupItems=false&limit=50").len(), EPISODES.len());
+
+    // Newer films hide the episodes, and fewer shows than the limit are found.
+    let tv = tv.to_string();
+    server.stop();
+    for index in 0..30 {
+        copy(&clip, directory.join(format!("media/Film {index}.mp4")));
+    }
+    let server = launch.start();
+    server.login("viewer", &password);
+    server.stop();
+    let db = database(directory.join("test.db"));
+    let changed = db.execute("UPDATE items SET added=1800000000 WHERE path LIKE 'Film %'", []);
+    assert_eq!(changed.unwrap(), 30);
+    drop(db);
+    let server = launch.start();
+    let client = server.login("viewer", &password);
+    for limit in [1, 3, 5, 16] {
+        let shown = client.get(format!("/Items/Latest?parentId={tv}&limit={limit}"));
+        assert_eq!(cards(&shown), expected.arr()[..limit.min(5)], "{limit}");
+    }
+    let films = client.get("/Items/Latest?includeItemTypes=Movie&limit=16");
+    assert!(films.len() == 16 && films.iter().all(|row| row["Type"] == "Movie"), "{films}");
 }
