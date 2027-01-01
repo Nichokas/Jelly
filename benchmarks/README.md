@@ -4,6 +4,31 @@ For recent HTTP measurements at 1, 4, and 8 concurrent clients, see the [latency
 
 For a slow hard disk with 256 MB of memory, see [Jelly on a small server](lowspec.md).
 
+## Results on 2027-01-01
+
+The [benchmark](../tests/src/tools/benchmark.rs) measured commit [41baae3](https://github.com/Nichokas/Jelly/commit/41baae3d875e3378e2d680eee9f50d37e853161e) against `Jellyfin.Server 12.4.0.0` on January 1, 2027. The sources were clean, and the Jelly binary had SHA-256 `1247360c82b737cc9117bf3fb2de4f9aab7f47f90e96d42ea42af5d9b6ca02cc`. The run used the 44-movie library and the cgroup caps described below. Small has 1 GB of RAM and 25% CPU. Big has 8 GiB of RAM and 400% CPU. See the [generated summary](2027-01-01/summary.md), [summary JSON](2027-01-01/summary.json), and [raw samples](2027-01-01/samples.jsonl).
+
+Each cell is the median from [summary.json](2027-01-01/summary.json).
+
+| Metric | Small Jelly | Small Jellyfin | Big Jelly | Big Jellyfin |
+| --- | ---: | ---: | ---: | ---: |
+| Restart to `/health` (n=5), s | 0.143 | 15.9 | 0.080 | 4.24 |
+| Fresh start with 44-movie scan (n=1), s | 7.00 | 43.8 | 0.548 | 10.6 |
+| Unchanged rescan (n=5), ms | 3.56 | 703 | 2.87 | 124.0 |
+| Idle anonymous memory (n=1), MiB | 9.32 | 157.8 | 9.53 | 137.7 |
+| Warm API sequence CPU time (n=1), s | 0.214 | 2.48 | 0.222 | 2.27 |
+| Warm item detail (n=7), ms | 0.757 | 95.3 | 0.743 | 9.92 |
+| Warm search (n=7), ms | 0.751 | 90.7 | 0.803 | 12.0 |
+| Warm `PlaybackInfo` (n=7), ms | 0.515 | 82.6 | 0.555 | 8.77 |
+| Direct-play TTFF warm (n=7, local 34.8 and 32.9), ms | 39.2 | 55.1 | 34.5 | 40.7 |
+| Direct-play TTFF cold (n=5), ms | 36.7 | 191.1 | 35.1 | 80.5 |
+| First byte direct play warm (n=7), ms | 0.895 | 11.0 | 0.786 | 6.13 |
+| First byte direct play cold (n=5), ms | 1.32 | 154.3 | 1.18 | 44.9 |
+| 8-stream aggregate throughput (n=5), MB/s | 461 | 336 | 7,536 | 5,671 |
+| Server CPU per GB, 8 streams (n=5), s/GB | 0.541 | 0.744 | 0.589 | 0.739 |
+
+This run recorded 1,860 samples with 0 errors. Values near the CPU quota limit vary between runs. On small, Jellyfin's warm item detail ranged between 10 and 103 ms, and Jelly's restart between 0.07 and 0.21 s.
+
 ## Results on 2026-12-27
 
 The [benchmark script](../tests/src/tools/benchmark.rs) measured commit [d43b2bd](https://github.com/Nichokas/Jelly/commit/d43b2bd264ed5356c18f24536820013148fae9b1) against `Jellyfin.Server 12.4.0.0` on December 27, 2026. The sources were clean, and the Jelly binary had SHA-256 `24328862f44d09caaccd432494e569a41d538389601b46efa76583e7c7c1dc98`. The run used the 44-movie library and the cgroup caps described below. Small has 1 GB of RAM and 25% CPU. Big has 8 GiB of RAM and 400% CPU. See the [generated summary](2026-12-27/summary.md), [summary JSON](2026-12-27/summary.json), and [raw samples](2026-12-27/samples.jsonl).
