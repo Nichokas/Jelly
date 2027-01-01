@@ -95,22 +95,57 @@ pub fn run(directory: &Path) {
     // Newer films hide the episodes, and fewer shows than the limit are found.
     let tv = tv.to_string();
     server.stop();
-    for index in 0..30 {
-        copy(&clip, directory.join(format!("media/Film {index}.mp4")));
+    let scanned = std::time::UNIX_EPOCH + secs(1_700_000_000);
+    for index in 0..40 {
+        let film = directory.join(format!("media/Film {index}.mp4"));
+        copy(&clip, &film);
+        std::fs::File::options().write(true).open(film).unwrap().set_modified(scanned).unwrap();
     }
     let server = launch.start();
     server.login("viewer", &password);
     server.stop();
+    // Equal dates at the end of a page and, with a walk over ten items for forty films, at its end.
+    let films = [(0..3, 30), (3..8, 20), (8..12, 10), (12..40, 0)];
     let db = database(directory.join("test.db"));
-    let changed = db.execute("UPDATE items SET added=1800000000 WHERE path LIKE 'Film %'", []);
-    assert_eq!(changed.unwrap(), 30);
-    drop(db);
-    let server = launch.start();
-    let client = server.login("viewer", &password);
-    for limit in [1, 3, 5, 16] {
-        let shown = client.get(format!("/Items/Latest?parentId={tv}&limit={limit}"));
-        assert_eq!(cards(&shown), expected.arr()[..limit.min(5)], "{limit}");
+    for (group, newer) in films.clone() {
+        for index in group {
+            let (added, path) = (1_800_000_000 + newer, format!("Film {index}.mp4"));
+            let changed = db.execute("UPDATE items SET added=? WHERE path=?", rusqlite::params![added, path]);
+            assert_eq!(changed.unwrap(), 1, "{path}");
+        }
     }
-    let films = client.get("/Items/Latest?includeItemTypes=Movie&limit=16");
-    assert!(films.len() == 16 && films.iter().all(|row| row["Type"] == "Movie"), "{films}");
+    drop(db);
+    let newest: Vec<_> = films.into_iter().flat_map(|(group, _)| group.rev()).map(|n| format!("Film {n}")).collect();
+    // In the end, newer episodes hide the films.
+    for hidden in [false, true] {
+        if hidden {
+            let db = database(directory.join("test.db"));
+            let changed = db.execute("UPDATE items SET added=added+1000000000 WHERE path LIKE '%/%'", []);
+            assert_eq!(changed.unwrap(), EPISODES.len());
+        }
+        let server = launch.start();
+        let client = server.login("viewer", &password);
+        let views = client.get("/UserViews");
+        let movies = views["Items"].sole("Name", "Movies")["Id"].str();
+        let names = |query: &str| {
+            let rows = client.get(format!("/Items/Latest?parentId={movies}&{query}"));
+            rows.col("Name").iter().map(|name| name.str().to_owned()).collect::<Vec<_>>()
+        };
+        for limit in (1..14).chain([40, 50]) {
+            assert_eq!(names(&format!("limit={limit}")), newest[..limit.min(40)], "{limit}");
+        }
+        let second = client.get("/Items?recursive=true&includeItemTypes=Movie");
+        let second = second["Items"].sole("Name", newest[1].as_str())["Id"].str().to_owned();
+        client.post(format!("/UserPlayedItems/{second}"), json!({}), 200);
+        assert_eq!(names("limit=3&isPlayed=false"), [&newest[..1], &newest[2..4]].concat());
+        assert_eq!(names("limit=3&isPlayed=true"), newest[1..2]);
+        client.call("DELETE", format!("/UserPlayedItems/{second}"), 200);
+        for limit in [1, 3, 5, 16] {
+            let shown = client.get(format!("/Items/Latest?parentId={tv}&limit={limit}"));
+            assert_eq!(cards(&shown), expected.arr()[..limit.min(5)], "{limit}");
+        }
+        let films = client.get("/Items/Latest?includeItemTypes=Movie&limit=16");
+        assert!(films.len() == 16 && films.iter().all(|row| row["Type"] == "Movie"), "{films}");
+        server.stop();
+    }
 }

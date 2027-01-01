@@ -34,6 +34,7 @@ pub(crate) mod chapters;
 mod edits;
 mod entities;
 pub(crate) mod local;
+mod resize;
 mod users;
 pub(crate) mod variants;
 
@@ -140,7 +141,7 @@ pub fn routes() -> Router<App> {
             "/Items/{id}/Images/{imageType}/{imageIndex}/{tag}/{format}/{maxWidth}/{maxHeight}/{percentPlayed}/{unplayedCount}",
             get(image),
         )
-        .layer(Extension(variants::Cache::default()))
+        .layer(Extension(variants::Cache::for_artwork()))
 }
 
 #[derive(Clone)]

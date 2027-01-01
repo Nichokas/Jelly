@@ -9,6 +9,7 @@ use crate::json;
 
 pub fn run(directory: &Path) {
     variants(directory);
+    crowds(&directory.join("crowds"));
     local_extractors(&directory.join("extractors"));
     library_pictures(&directory.join("libraries"));
     limited_library_pictures(&directory.join("limited"));
@@ -300,4 +301,28 @@ fn local_extractors(directory: &Path) {
         assert!(!has_images(&clip));
     }
     assert_eq!(listdir(&media), ["Movie.mp4", "Other", "Series", "Track.mp3"]);
+}
+
+/// Two people opening a grid of new posters get every one.
+fn crowds(directory: &Path) {
+    let (movie, _) = fixture(directory.join("media"));
+    crate::harness::media::picture(movie.with_extension("jpg"), "blue", "2000x3000");
+    let password = secret();
+    let server = Launch::new(directory, &password).start();
+    let films = server.login("viewer", &password).get("/Items?includeItemTypes=Movie");
+    let url = format!("/Items/{}/Images/Primary", films["Items"].only()["Id"].str());
+    let guest = server.anonymous();
+    // Each request asks for a size of its own, so none is answered from the cache.
+    let barrier = std::sync::Barrier::new(48);
+    std::thread::scope(|scope| {
+        for width in 100..148 {
+            let (barrier, guest, url) = (&barrier, &guest, &url);
+            scope.spawn(move || {
+                barrier.wait();
+                let reply =
+                    guest.request("GET", format!("{url}?width={width}&format=jpg")).timeout(secs(60)).send().unwrap();
+                assert_eq!(reply.status, 200);
+            });
+        }
+    });
 }
