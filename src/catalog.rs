@@ -2741,19 +2741,34 @@ async fn hydrate_ids(
         },
     );
     sql.push(metadata).push(streams);
-    sql.push(if groups {
-        " FROM catalog entry"
+    // Metadata is the largest part of a page, and ids are random. A disk reads it faster in the
+    // order of its rows, which the two indexes know. SQLite drops an ORDER BY without a LIMIT here.
+    if groups {
+        sql.push(
+            " FROM catalog entry LEFT JOIN items ON items.id=entry.id
+              LEFT JOIN metadata ON metadata.owner=entry.id",
+        );
     } else {
-        " FROM entries entry"
-    });
-    sql.push(
-        " LEFT JOIN items ON items.id=entry.id LEFT JOIN metadata ON metadata.owner=entry.id
-          LEFT JOIN progress ON item_id=entry.id AND user_id=",
-    )
-    .push_bind(user.id.clone())
-    .push(" WHERE entry.id IN (SELECT value FROM json_each(")
-    .push_bind(page_ids)
-    .push("))");
+        sql.push(
+            " FROM (SELECT e.rowid entry_row,m.rowid metadata_row
+                FROM entries e LEFT JOIN metadata m ON m.owner=e.id
+                WHERE e.id IN (SELECT value FROM json_each(",
+        )
+        .push_bind(page_ids.clone())
+        .push(
+            ")) ORDER BY m.rowid LIMIT -1) page
+              CROSS JOIN entries entry ON entry.rowid=page.entry_row
+              LEFT JOIN items ON items.id=entry.id
+              LEFT JOIN metadata ON metadata.rowid=page.metadata_row",
+        );
+    }
+    sql.push(" LEFT JOIN progress ON item_id=entry.id AND user_id=")
+        .push_bind(user.id.clone());
+    if groups {
+        sql.push(" WHERE entry.id IN (SELECT value FROM json_each(")
+            .push_bind(page_ids)
+            .push("))");
+    }
     let mut by_id: std::collections::HashMap<String, Item> = sql
         .build_query_as::<Item>()
         .fetch_all(&mut *db)
