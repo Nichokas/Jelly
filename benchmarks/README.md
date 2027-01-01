@@ -6,13 +6,13 @@ For a slow hard disk with 256 MB of memory, see [Jelly on a small server](lowspe
 
 ## Results on 2027-01-01
 
-The [benchmark](../tests/src/tools/benchmark.rs) measured commit [41baae3](https://github.com/Nichokas/Jelly/commit/41baae3d875e3378e2d680eee9f50d37e853161e) against `Jellyfin.Server 12.4.0.0` on January 1, 2027. The sources were clean, and the Jelly binary had SHA-256 `1247360c82b737cc9117bf3fb2de4f9aab7f47f90e96d42ea42af5d9b6ca02cc`. The run used the 44-movie library and the cgroup caps described below. Small has 1 GB of RAM and 25% CPU. Big has 8 GiB of RAM and 400% CPU. See the [generated summary](2027-01-01/summary.md), [summary JSON](2027-01-01/summary.json), and [raw samples](2027-01-01/samples.jsonl).
+The [benchmark](../tests/src/tools/benchmark.rs) measured commit [41baae3](https://github.com/Nichokas/Jelly/commit/41baae3d875e3378e2d680eee9f50d37e853161e) against `Jellyfin.Server 12.4.0.0` on January 1, 2027. Jelly's `src`, `Cargo.toml` and `Cargo.lock` had no local changes, and the Jelly binary had SHA-256 `1247360c82b737cc9117bf3fb2de4f9aab7f47f90e96d42ea42af5d9b6ca02cc`. The run used the 44-movie library and the cgroup caps described below. Small has 1 GB of RAM and 25% CPU. Big has 8 GiB of RAM and 400% CPU. See the [generated summary](2027-01-01/summary.md), [summary JSON](2027-01-01/summary.json), and [raw samples](2027-01-01/samples.jsonl).
 
 Each cell is the median from [summary.json](2027-01-01/summary.json).
 
 | Metric | Small Jelly | Small Jellyfin | Big Jelly | Big Jellyfin |
 | --- | ---: | ---: | ---: | ---: |
-| Restart to `/health` (n=5), s | 0.143 | 15.9 | 0.080 | 4.24 |
+| Start to `/health` after a stop (n=5), s | 0.143 | 15.9 | 0.080 | 4.24 |
 | Fresh start with 44-movie scan (n=1), s | 7.00 | 43.8 | 0.548 | 10.6 |
 | Unchanged rescan (n=5), ms | 3.56 | 703 | 2.87 | 124.0 |
 | Idle anonymous memory (n=1), MiB | 9.32 | 157.8 | 9.53 | 137.7 |
@@ -27,7 +27,7 @@ Each cell is the median from [summary.json](2027-01-01/summary.json).
 | 8-stream aggregate throughput (n=5), MB/s | 461 | 336 | 7,536 | 5,671 |
 | Server CPU per GB, 8 streams (n=5), s/GB | 0.541 | 0.744 | 0.589 | 0.739 |
 
-This run recorded 1,860 samples with 0 errors. Values near the CPU quota limit vary between runs. On small, Jellyfin's warm item detail ranged between 10 and 103 ms, and Jelly's restart between 0.07 and 0.21 s.
+This run recorded 1,860 samples with 0 errors. Values near the CPU quota limit vary between runs. On small, Jellyfin's warm item detail ranged between 10 and 103 ms, and Jelly's start between 0.07 and 0.21 s.
 
 ## Results on 2026-12-27
 

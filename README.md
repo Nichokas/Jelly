@@ -12,16 +12,16 @@ I don't have access to Claude CVP or ChatGPT Daybreak. If you do, could you revi
 
 ## Jelly vs. Jellyfin 12.4.0
 
-In our tests, Jelly searched titles **17× faster** (P95, eight clients). On a simulated small server with 1 GB of RAM and a quarter of a CPU core, it used **9 MiB vs. 158 MiB** at idle and restarted in **0.14 s vs. 15.9 s**.
+In our tests, Jelly searched titles **17× faster** (P95, eight clients). On a simulated small server with 1 GB of RAM and a quarter of a CPU core, it used **9 MiB vs. 158 MiB** of anonymous memory at idle and started in **0.14 s vs. 15.9 s** with its library already scanned.
 
 <a href="benchmarks/clients.md">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="benchmarks/showcase-dark.svg">
-    <img alt="Four bar charts with Jelly in solid orange and Jellyfin 12.4.0 in hatched bars. Jelly is 17x faster on title search, 111x faster to restart, 17x lower in idle memory, and 12x lower in API CPU time." src="benchmarks/showcase-light.svg" width="100%">
+    <img alt="Four bar charts with Jelly in solid orange and Jellyfin 12.4.0 in hatched bars. Jelly is 17x faster on title search, 111x faster to start, 17x lower in idle anonymous memory, and 12x lower in API CPU time." src="benchmarks/showcase-light.svg" width="100%">
   </picture>
 </a>
 
-Orange is Jelly. Hatched bars are Jellyfin. [Search tests · 24 titles](benchmarks/clients.md) · [Restart, memory and CPU · 44 movies, ¼ core](benchmarks/README.md) · Measured on January 1, 2027 at commit [41baae3](https://github.com/Nichokas/Jelly/commit/41baae3d875e3378e2d680eee9f50d37e853161e)
+Orange is Jelly. Hatched bars are Jellyfin. [Search tests · 24 titles](benchmarks/clients.md) · [Startup, memory and CPU · 44 movies, ¼ core](benchmarks/README.md) · Measured on January 1, 2027 at commit [41baae3](https://github.com/Nichokas/Jelly/commit/41baae3d875e3378e2d680eee9f50d37e853161e)
 
 ## Set up
 
