@@ -27,6 +27,30 @@ struct Leaf {
     added: i64,
 }
 
+/// What arrived within a day of the newest episode of a show.
+struct Show {
+    newest: Leaf,
+    episodes: i64,
+    seasons: i64,
+    /// One of those seasons, and the only one if `seasons` is 1.
+    season: Option<String>,
+}
+
+impl Show {
+    fn new(episodes: Vec<Leaf>) -> Option<Self> {
+        let seasons: HashSet<&str> = episodes
+            .iter()
+            .filter_map(|leaf| leaf.season.as_deref())
+            .collect();
+        Some(Self {
+            episodes: episodes.len() as i64,
+            seasons: seasons.len() as i64,
+            season: seasons.into_iter().next().map(str::to_owned),
+            newest: episodes.into_iter().next()?,
+        })
+    }
+}
+
 /// One entry of the row: the newest item, and the container that replaces it.
 struct Card {
     leaf: String,
@@ -141,7 +165,7 @@ pub(super) async fn load(
             }
         }
         drop(leaves);
-        show_cards(db, user, shows).await?
+        show_cards(db, user, shows.into_iter().filter_map(Show::new).collect()).await?
     } else {
         item_cards(leaves, limit).await?
     };
@@ -181,51 +205,98 @@ async fn item_cards(
 /// The most items a walk reads.
 const WALK: i64 = 2000;
 
+/// New episodes per show that a walk first expects.
+const EPISODES: usize = 32;
+
+/// The newest episode of a show, and how many of its episodes a walk read.
+#[derive(sqlx::FromRow)]
+struct Newest {
+    #[sqlx(flatten)]
+    leaf: Leaf,
+    episodes: i64,
+}
+
+/// The number of entries of `kind`, counted only up to `most`.
+async fn count(db: &mut SqliteConnection, kind: &str, most: i64) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM (SELECT 1 FROM entries WHERE kind=? LIMIT ?)")
+        .bind(kind)
+        .bind(most)
+        .fetch_one(db)
+        .await
+}
+
 /// Where a walk over the newest items ends, so that it reads at most a quarter as many items as
-/// there are entries of `kind`.
-async fn walk_end(db: &mut SqliteConnection, kind: &str) -> sqlx::Result<Option<(i64, i64)>> {
-    let entries: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM (SELECT 1 FROM entries WHERE kind=? LIMIT ?)")
-            .bind(kind)
-            .bind(4 * WALK)
-            .fetch_one(&mut *db)
-            .await?;
+/// there are `entries`, and never more than `WALK`.
+async fn walk_end(db: &mut SqliteConnection, entries: i64) -> sqlx::Result<Option<(i64, i64)>> {
     sqlx::query_as(
         "SELECT added,mtime_ns FROM items ORDER BY added DESC,mtime_ns DESC LIMIT 1 OFFSET ?",
     )
-    .bind(entries / 4)
+    .bind((entries / 4).min(WALK))
     .fetch_optional(db)
     .await
 }
 
 /// The items newer than `end`, newest first, read from the newest on.
-fn walk(query: &Browse, user: &User, end: (i64, i64)) -> QueryBuilder<Sqlite> {
-    let mut sql = filtered(query, &Page::Latest, user, Projection::LatestWalk);
+fn walk(
+    query: &Browse,
+    user: &User,
+    projection: Projection,
+    end: (i64, i64),
+) -> QueryBuilder<Sqlite> {
+    let mut sql = filtered(query, &Page::Latest, user, projection);
     // Items as old as the last one can be cut off anywhere, so none of them counts.
     sql.push(" AND (items.added,items.mtime_ns) > (")
         .push_bind(end.0)
         .push(",")
         .push_bind(end.1)
-        .push(") ORDER BY ")
-        .push(FAST_ORDER)
-        .push(",entry.rowid");
+        .push(")");
+    newest_first(&mut sql);
     sql
 }
 
-/// The `limit` newest films, if they are among the newest items. Otherwise every film is read.
+fn newest_first(sql: &mut QueryBuilder<Sqlite>) {
+    sql.push(" ORDER BY ").push(FAST_ORDER).push(",entry.rowid");
+}
+
+/// The `limit` newest films. `None` if finding them that way can cost more than reading all films.
 async fn newest_films(
     db: &mut SqliteConnection,
     user: &User,
     query: &Browse,
     limit: usize,
 ) -> ApiResult<Option<Vec<Leaf>>> {
-    let Some(end) = walk_end(db, "Movie").await? else {
-        return Ok(None);
-    };
-    let mut sql = walk(query, user, end);
+    // The highest row number is at least the number of items.
+    let items: i64 = sqlx::query_scalar("SELECT coalesce(max(rowid),0) FROM items")
+        .fetch_one(&mut *db)
+        .await?;
+    let films = count(db, "Movie", items / 2).await?;
+    let few = films < items / 2;
+    if few {
+        if let Some(end) = walk_end(db, films).await? {
+            let mut sql = walk(query, user, Projection::LatestWalk, end);
+            sql.push(" LIMIT ").push_bind(limit as i64);
+            let newest = sql.build_query_as::<Leaf>().fetch_all(&mut *db).await?;
+            if newest.len() == limit {
+                return Ok(Some(newest));
+            }
+        }
+        if films < items / 4 {
+            return Ok(None);
+        }
+    }
+    // Newer episodes hide the films, so this walk has no end. `filtered` asks for the same parent,
+    // so every film gets its turn and a short answer is complete.
+    let mut sql = filtered(query, &Page::Latest, user, Projection::LatestWalk);
+    if few {
+        // Skips the many episodes inside the index. Without the `+`, SQLite looks up each film and
+        // sorts them all.
+        sql.push(" AND +items.id IN (SELECT id FROM entries WHERE parent_id=")
+            .push_bind(MOVIES)
+            .push(")");
+    }
+    newest_first(&mut sql);
     sql.push(" LIMIT ").push_bind(limit as i64);
-    let films = sql.build_query_as::<Leaf>().fetch_all(db).await?;
-    Ok((films.len() == limit).then_some(films))
+    Ok(Some(sql.build_query_as().fetch_all(db).await?))
 }
 
 /// The newest episode of each of the `limit` newest shows, if they are among the newest items.
@@ -239,62 +310,66 @@ async fn newest_shows(
     query: &Browse,
     limit: usize,
 ) -> ApiResult<Option<Vec<Leaf>>> {
-    let Some(end) = walk_end(db, "Episode").await? else {
+    let count = count(db, "Episode", 4 * WALK).await?;
+    let Some(end) = walk_end(db, count).await? else {
         return Ok(None);
     };
-    let mut sql = walk(query, user, end);
-    let mut leaves = sql.build_query_as::<Leaf>().fetch(&mut *db);
-    let mut newest = Vec::new();
-    let mut known = HashSet::new();
-    while let Some(leaf) = leaves.try_next().await? {
-        if known.insert(leaf.series.clone().unwrap_or_else(|| leaf.id.clone())) {
-            newest.push(leaf);
-            if newest.len() == limit {
-                return Ok(Some(newest));
-            }
+    // SQLite picks the shows, because handing each episode over takes about as long as reading it. It
+    // cannot stop at the last show, so the first try reads what usually holds enough of them.
+    for most in [(EPISODES * limit) as i64, WALK] {
+        let mut sql = walk(query, user, Projection::LatestShows, end);
+        sql.push(" LIMIT ")
+            .push_bind(most)
+            .push(")) GROUP BY coalesce(series,id) ORDER BY place LIMIT ")
+            .push_bind(limit as i64);
+        let shows: Vec<Newest> = sql.build_query_as().fetch_all(&mut *db).await?;
+        if shows.len() == limit {
+            return Ok(Some(shows.into_iter().map(|show| show.leaf).collect()));
+        }
+        if shows.iter().map(|show| show.episodes).sum::<i64>() < most {
+            break;
         }
     }
     Ok(None)
 }
 
-/// The episodes that arrived within a day of the newest one of their show, newest first.
+/// Counts the episodes that arrived within a day of the newest one of their show.
 async fn recent(
     db: &mut SqliteConnection,
     user: &User,
     query: &Browse,
     newest: Vec<Leaf>,
-) -> ApiResult<Vec<Vec<Leaf>>> {
-    let ids: Vec<&str> = newest
+) -> ApiResult<Vec<Show>> {
+    let since: HashMap<&str, i64> = newest
         .iter()
-        .filter_map(|leaf| leaf.series.as_deref())
+        .filter_map(|leaf| Some((leaf.series.as_deref()?, leaf.added - RECENT_SECONDS)))
         .collect();
-    let mut sql = filtered(query, &Page::Latest, user, Projection::Latest);
-    sql.push(" AND entry.series_id IN (SELECT value FROM json_each(")
-        .push_bind(serde_json::to_string(&ids).expect("ids serialize"))
-        .push(")) ORDER BY ")
-        .push(ORDER)
-        .push(",entry.rowid");
-    let mut episodes = HashMap::<String, Vec<Leaf>>::new();
-    let mut leaves = sql.build_query_as::<Leaf>().fetch(&mut *db);
-    while let Some(leaf) = leaves.try_next().await? {
-        let Some(series) = leaf.series.clone() else {
-            continue;
-        };
-        let show = episodes.entry(series).or_default();
-        if show
-            .first()
-            .is_none_or(|first| leaf.added >= first.added - RECENT_SECONDS)
-        {
-            show.push(leaf);
-        }
-    }
+    let since = serde_json::to_string(&since).expect("dates serialize");
+    let mut sql = filtered(query, &Page::Latest, user, Projection::LatestCounts);
+    sql.push(" AND entry.series_id IN (SELECT key FROM json_each(")
+        .push_bind(since.clone())
+        .push(")) AND coalesce(items.added,0) >= (")
+        .push_bind(since)
+        .push(" ->> entry.series_id) GROUP BY entry.series_id");
+    let counts: Vec<(String, i64, i64, Option<String>)> =
+        sql.build_query_as().fetch_all(db).await?;
+    let mut counts: HashMap<_, _> = counts
+        .into_iter()
+        .map(|(series, episodes, seasons, season)| (series, (episodes, seasons, season)))
+        .collect();
     Ok(newest
         .into_iter()
-        .map(|leaf| {
-            leaf.series
-                .as_ref()
-                .and_then(|series| episodes.remove(series))
-                .unwrap_or_else(|| vec![leaf])
+        .filter_map(|leaf| {
+            let counted = leaf.series.as_ref().and_then(|id| counts.remove(id));
+            let Some((episodes, seasons, season)) = counted else {
+                return Show::new(vec![leaf]);
+            };
+            Some(Show {
+                newest: leaf,
+                episodes,
+                seasons,
+                season,
+            })
         })
         .collect())
 }
@@ -303,38 +378,29 @@ async fn recent(
 async fn show_cards(
     db: &mut SqliteConnection,
     user: &User,
-    shows: Vec<Vec<Leaf>>,
+    shows: Vec<Show>,
 ) -> ApiResult<Vec<Card>> {
     let ids: HashSet<&str> = shows
         .iter()
-        .flatten()
-        .flat_map(|leaf| [leaf.season.as_deref(), leaf.series.as_deref()])
+        .flat_map(|show| [show.season.as_deref(), show.newest.series.as_deref()])
         .flatten()
         .collect();
     let sizes = super::child_counts(db, user, ids.into_iter()).await?;
     let size = |id: &str| sizes.get(id).copied().unwrap_or(0);
     Ok(shows
-        .iter()
-        .map(|episodes| {
-            let newest = &episodes[0];
-            let seasons: HashSet<&str> = episodes
-                .iter()
-                .filter_map(|leaf| leaf.season.as_deref())
-                .collect();
-            let container = if seasons.len() > 1 {
-                newest.series.clone()
-            } else if let Some(&season) = seasons.iter().next()
-                && (episodes.len() > 1 || size(season) == 1)
-            {
-                match &newest.series {
-                    Some(series) if size(series) <= 1 => Some(series.clone()),
-                    _ => Some(season.to_owned()),
-                }
-            } else {
-                None
+        .into_iter()
+        .map(|show| {
+            let series = show.newest.series;
+            let container = match show.season {
+                _ if show.seasons > 1 => series,
+                Some(season) if show.episodes > 1 || size(&season) == 1 => match series {
+                    Some(series) if size(&series) <= 1 => Some(series),
+                    _ => Some(season),
+                },
+                _ => None,
             };
             Card {
-                leaf: newest.id.clone(),
+                leaf: show.newest.id,
                 container,
                 count: None,
             }
