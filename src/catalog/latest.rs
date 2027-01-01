@@ -1,9 +1,10 @@
 //! Latest media, following `UserViewManager.GetLatestItems` in Jellyfin 12.4. Playable items are
 //! ranked first. Albums, seasons and series then stand in for the items that belong to them.
 use super::{
-    ApiResult, Browse, Item, MOVIES, MUSIC, Page, Projection, SqliteConnection, TV, User, filtered,
+    ApiResult, Browse, Item, MOVIES, MUSIC, Page, Projection, QueryBuilder, Sqlite,
+    SqliteConnection, TV, User, filtered,
 };
-use futures_util::TryStreamExt;
+use futures_util::{Stream, TryStreamExt, stream};
 use std::collections::{HashMap, HashSet};
 
 /// Jellyfin sorts equal dates by descending sort name, including the season and episode prefix.
@@ -70,9 +71,18 @@ pub(super) async fn load(
     }
     let window =
         (!show && scope != MUSIC).then_some(if scope.is_empty() { 2 * limit } else { limit });
+    if fast
+        && scope == MOVIES
+        && let Some(films) = newest_films(db, user, query, limit).await?
+    {
+        let cards = item_cards(stream::iter(films.into_iter().map(Ok)), limit).await?;
+        return hydrate(db, user, query, &scope, cards).await;
+    }
     // Walk `items_latest(added DESC, mtime_ns DESC, id)` to bound the tie-breaking sort to only
-    // items at or newer than the `window`-th newest matching row.
+    // items at or newer than the `window`-th newest matching row. Films are found by their library
+    // and not by that index, so a cutoff would only read each of them twice.
     let cutoff: Option<(i64, i64)> = if fast
+        && scope != MOVIES
         && let Some(window) = window
         && window > 0
     {
@@ -133,32 +143,89 @@ pub(super) async fn load(
         drop(leaves);
         show_cards(db, user, shows).await?
     } else {
-        let mut cards = Vec::<Card>::new();
-        let mut known = HashMap::<String, usize>::new();
-        while let Some(leaf) = leaves.try_next().await? {
-            let container = leaf.series.or(leaf.album);
-            match container.as_ref().and_then(|id| known.get(id)) {
-                Some(&index) => *cards[index].count.get_or_insert(0) += 1,
-                None => {
-                    if let Some(id) = &container {
-                        known.insert(id.clone(), cards.len());
-                    }
-                    cards.push(Card {
-                        leaf: leaf.id,
-                        count: container.is_some().then_some(1),
-                        container,
-                    });
-                }
-            }
-            // Jellyfin stops as soon as the page is full, so the last card holds one item.
-            if cards.len() == limit {
-                break;
-            }
-        }
-        drop(leaves);
-        cards
+        item_cards(leaves, limit).await?
     };
     hydrate(db, user, query, &scope, cards).await
+}
+
+/// One card for each item, or for the series or album that several of them belong to.
+async fn item_cards(
+    mut leaves: impl Stream<Item = sqlx::Result<Leaf>> + Unpin,
+    limit: usize,
+) -> sqlx::Result<Vec<Card>> {
+    let mut cards = Vec::<Card>::new();
+    let mut known = HashMap::<String, usize>::new();
+    while let Some(leaf) = leaves.try_next().await? {
+        let container = leaf.series.or(leaf.album);
+        match container.as_ref().and_then(|id| known.get(id)) {
+            Some(&index) => *cards[index].count.get_or_insert(0) += 1,
+            None => {
+                if let Some(id) = &container {
+                    known.insert(id.clone(), cards.len());
+                }
+                cards.push(Card {
+                    leaf: leaf.id,
+                    count: container.is_some().then_some(1),
+                    container,
+                });
+            }
+        }
+        // Jellyfin stops as soon as the page is full, so the last card holds one item.
+        if cards.len() == limit {
+            break;
+        }
+    }
+    Ok(cards)
+}
+
+/// The most items a walk reads.
+const WALK: i64 = 2000;
+
+/// Where a walk over the newest items ends, so that it reads at most a quarter as many items as
+/// there are entries of `kind`.
+async fn walk_end(db: &mut SqliteConnection, kind: &str) -> sqlx::Result<Option<(i64, i64)>> {
+    let entries: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM (SELECT 1 FROM entries WHERE kind=? LIMIT ?)")
+            .bind(kind)
+            .bind(4 * WALK)
+            .fetch_one(&mut *db)
+            .await?;
+    sqlx::query_as(
+        "SELECT added,mtime_ns FROM items ORDER BY added DESC,mtime_ns DESC LIMIT 1 OFFSET ?",
+    )
+    .bind(entries / 4)
+    .fetch_optional(db)
+    .await
+}
+
+/// The items newer than `end`, newest first, read from the newest on.
+fn walk(query: &Browse, user: &User, end: (i64, i64)) -> QueryBuilder<Sqlite> {
+    let mut sql = filtered(query, &Page::Latest, user, Projection::LatestWalk);
+    // Items as old as the last one can be cut off anywhere, so none of them counts.
+    sql.push(" AND (items.added,items.mtime_ns) > (")
+        .push_bind(end.0)
+        .push(",")
+        .push_bind(end.1)
+        .push(") ORDER BY ")
+        .push(FAST_ORDER)
+        .push(",entry.rowid");
+    sql
+}
+
+/// The `limit` newest films, if they are among the newest items. Otherwise every film is read.
+async fn newest_films(
+    db: &mut SqliteConnection,
+    user: &User,
+    query: &Browse,
+    limit: usize,
+) -> ApiResult<Option<Vec<Leaf>>> {
+    let Some(end) = walk_end(db, "Movie").await? else {
+        return Ok(None);
+    };
+    let mut sql = walk(query, user, end);
+    sql.push(" LIMIT ").push_bind(limit as i64);
+    let films = sql.build_query_as::<Leaf>().fetch_all(db).await?;
+    Ok((films.len() == limit).then_some(films))
 }
 
 /// The newest episode of each of the `limit` newest shows, if they are among the newest items.
@@ -172,31 +239,10 @@ async fn newest_shows(
     query: &Browse,
     limit: usize,
 ) -> ApiResult<Option<Vec<Leaf>>> {
-    const MOST: i64 = 2000;
-    let episodes: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM (SELECT 1 FROM entries WHERE kind='Episode' LIMIT ?)",
-    )
-    .bind(4 * MOST)
-    .fetch_one(&mut *db)
-    .await?;
-    let end: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT added,mtime_ns FROM items ORDER BY added DESC,mtime_ns DESC LIMIT 1 OFFSET ?",
-    )
-    .bind(episodes / 4)
-    .fetch_optional(&mut *db)
-    .await?;
-    let Some((added, mtime_ns)) = end else {
+    let Some(end) = walk_end(db, "Episode").await? else {
         return Ok(None);
     };
-    let mut sql = filtered(query, &Page::Latest, user, Projection::LatestShows);
-    // Items as old as the last one can be cut off anywhere, so none of them counts.
-    sql.push(" AND (items.added,items.mtime_ns) > (")
-        .push_bind(added)
-        .push(",")
-        .push_bind(mtime_ns)
-        .push(") ORDER BY ")
-        .push(FAST_ORDER)
-        .push(",entry.rowid");
+    let mut sql = walk(query, user, end);
     let mut leaves = sql.build_query_as::<Leaf>().fetch(&mut *db);
     let mut newest = Vec::new();
     let mut known = HashSet::new();
