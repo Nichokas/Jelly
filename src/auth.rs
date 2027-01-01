@@ -1448,6 +1448,13 @@ impl User {
             .map_or(String::new(), |_| crate::access::clause(column, parameter))
     }
 
+    /// `visible` for a query that stops at the first entry the account sees.
+    pub fn visible_each(&self, column: &str, parameter: &str) -> String {
+        self.hidden.as_ref().map_or(String::new(), |_| {
+            crate::access::clause_each(column, parameter)
+        })
+    }
+
     /// The document `visible` reads.
     pub fn visibility(&self) -> Option<&str> {
         self.hidden.as_deref()
