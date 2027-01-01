@@ -1,5 +1,6 @@
 //! Library cards as Jellyfin 12.4 draws them: a title's backdrop, darkened, with the library's
 //! name in the middle. The measurements come from its `StripCollageBuilder`.
+use super::resize::resize;
 use ab_glyph_rasterizer::{Point, Rasterizer, point};
 use image::{DynamicImage, Rgb, RgbImage, imageops};
 use skrifa::{
@@ -34,11 +35,10 @@ pub(crate) fn draw(backdrop: &DynamicImage, name: &str) -> DynamicImage {
     // Only the top of a tall picture shows, so the rest need not be resized.
     let shown = if height > HEIGHT {
         let rows = (u64::from(backdrop.width()) * u64::from(HEIGHT)).div_ceil(u64::from(WIDTH));
-        backdrop
-            .crop_imm(0, 0, backdrop.width(), rows as u32)
-            .resize_exact(WIDTH, HEIGHT, imageops::FilterType::Triangle)
+        let top = backdrop.crop_imm(0, 0, backdrop.width(), rows as u32);
+        resize(&top, WIDTH, HEIGHT)
     } else {
-        backdrop.resize_exact(WIDTH, height, imageops::FilterType::Triangle)
+        resize(backdrop, WIDTH, height)
     };
     let mut card = RgbImage::new(WIDTH, HEIGHT);
     imageops::replace(&mut card, &shown.to_rgb8(), 0, 0);
