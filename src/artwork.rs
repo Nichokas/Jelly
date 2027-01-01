@@ -523,6 +523,7 @@ async fn library_picture(
     };
     let limited = user.hidden().is_some();
     let small = !limited && !holds(db, library, SMALL).await?;
+    let mut large = None;
     for kind in ["Backdrop", "Thumb", "Primary"] {
         let owner = if limited {
             match find(db, &first(kind), kind).await? {
@@ -534,10 +535,17 @@ async fn library_picture(
             find(db, &own, kind).await?.0
         } else {
             match find(db, &first(kind), kind).await? {
-                (None, FIRST) if holds(db, library, LARGE).await? => {
-                    find(db, &every(kind), kind).await?.0
+                (None, FIRST) => {
+                    let is_large = match large {
+                        Some(value) => value,
+                        None => *large.insert(holds(db, library, LARGE).await?),
+                    };
+                    if is_large {
+                        find(db, &every(kind), kind).await?.0
+                    } else {
+                        find(db, &own, kind).await?.0
+                    }
                 }
-                (None, FIRST) => find(db, &own, kind).await?.0,
                 (owner, _) => owner,
             }
         };
