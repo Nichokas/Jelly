@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Source of social-preview.png, the 1280x640 card uploaded in the GitHub repository settings.
      Keep text and logo 80 px from every edge, because sites crop the card.
-     Memory figures come from benchmarks/2026-12-27/summary.json (small library, idle_anon_MiB).
+     Memory figures come from benchmarks/2027-01-01/summary.json (small library, idle_anon_MiB).
      Nothing copies them here, so change both the label and --mib of each server.
      Rebuild from the repository root, online, or the Rajdhani font is silently replaced:
      chromium --headless --hide-scrollbars --window-size=1280,640 --virtual-time-budget=5000 \
@@ -30,8 +30,8 @@
 <img src="logo/banner-dark.svg" alt="Jelly">
 <h1>A Rust media server for Jellyfin clients</h1>
 <div class="chart">
-  <p>Idle memory with 44 movies</p>
-  <span>Jelly</span><div class="row"><div class="bar jelly" style="--mib: 10"></div>10 MiB</div>
-  <span>Jellyfin</span><div class="row"><div class="bar jellyfin" style="--mib: 181"></div>181 MiB</div>
+  <p>Idle anonymous memory with 44 movies</p>
+  <span>Jelly</span><div class="row"><div class="bar jelly" style="--mib: 9"></div>9 MiB</div>
+  <span>Jellyfin</span><div class="row"><div class="bar jellyfin" style="--mib: 158"></div>158 MiB</div>
 </div>
 </html>
