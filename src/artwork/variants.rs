@@ -151,7 +151,7 @@ impl Variant {
         (fitted(w, original.0), fitted(h, original.1))
     }
 
-    fn encode(&self, source: ImageFormat, input: Image) -> ApiResult<Image> {
+    fn encode(&self, source: ImageFormat, input: Image, pixels: &Semaphore) -> ApiResult<Image> {
         let mut limits = Limits::default();
         limits.max_image_width = Some(MAX_EDGE);
         limits.max_image_height = Some(MAX_EDGE);
@@ -165,6 +165,11 @@ impl Variant {
         if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
             return Err(ApiError(StatusCode::NOT_FOUND));
         }
+        // Whoever holds pixels waits for nothing else, so this wait always ends.
+        let units = (u64::from(w) * u64::from(h)).div_ceil(PIXEL_UNIT);
+        let _pixels = Handle::current()
+            .block_on(pixels.acquire_many(units.min(PIXEL_UNITS) as u32))
+            .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
         let mut image = DynamicImage::from_decoder(decoder).map_err(invalid)?;
         if let Some(name) = self.name {
             image = cards::draw(&image, name);
@@ -285,16 +290,7 @@ impl Cache {
         let input = input.await?;
         task::spawn_blocking(move || {
             let _held = (request, turn, slot);
-            let (Image::Transient(data) | Image::Cacheable(data)) = &input;
-            let (width, height) = ImageReader::with_format(Cursor::new(data), source)
-                .into_dimensions()
-                .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-            // Whoever holds pixels waits for nothing else, so this wait always ends.
-            let units = (u64::from(width) * u64::from(height)).div_ceil(PIXEL_UNIT);
-            let _pixels = Handle::current()
-                .block_on(self.pixels.acquire_many(units.clamp(1, PIXEL_UNITS) as u32))
-                .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR))?;
-            let bytes = match variant.encode(source, input)? {
+            let bytes = match variant.encode(source, input, &self.pixels)? {
                 Image::Transient(bytes) => return Ok(bytes),
                 Image::Cacheable(bytes) => bytes,
             };
@@ -341,6 +337,26 @@ mod tests {
         output
     }
 
+    #[tokio::test]
+    async fn oversized_image_is_rejected_before_waiting_for_pixels() {
+        let cache = Cache::for_artwork();
+        cache.pixels.close();
+        let mut input = Vec::new();
+        DynamicImage::new_rgb8(MAX_EDGE + 1, 1)
+            .write_to(&mut Cursor::new(&mut input), ImageFormat::Png)
+            .unwrap();
+        let length = input.len() as u64;
+        let result = cache
+            .render(
+                variant(4),
+                ImageFormat::Png,
+                async { Ok(Image::Cacheable(input.into())) },
+                length,
+            )
+            .await;
+        assert!(matches!(result, Err(ApiError(StatusCode::NOT_FOUND))));
+    }
+
     #[test]
     fn sizes_follow_jellyfin() {
         // Posters and backdrops as the Android TV, Streamyfin and Roku apps ask for them.
@@ -359,7 +375,11 @@ mod tests {
 
     #[tokio::test]
     async fn cached_variant_is_served_while_another_renders() {
-        let cache = Cache::default();
+        check_queue(Cache::default(), REQUESTS).await;
+        check_queue(Cache::for_artwork(), ARTWORK_REQUESTS).await;
+    }
+
+    async fn check_queue(cache: Cache, capacity: usize) {
         let input = png();
         let length = input.len() as u64;
         let first = cache
@@ -374,19 +394,19 @@ mod tests {
             .unwrap();
 
         let (release, wait) = tokio::sync::oneshot::channel::<()>();
-        let slow = tokio::spawn(cache.clone().render(
+        let mut slow = Box::pin(cache.clone().render(
             variant(2),
             ImageFormat::Png,
-            async move {
-                let _ = wait.await;
+            async {
+                wait.await.unwrap();
                 Ok(Image::Cacheable(png().into()))
             },
             length,
         ));
-        tokio::task::yield_now().await;
+        assert!(futures_util::poll!(&mut slow).is_pending());
 
         let mut queued = Vec::new();
-        for width in 10..9 + REQUESTS as u32 {
+        for width in 10..9 + capacity as u32 {
             let mut request = Box::pin(cache.clone().render(
                 variant(width),
                 ImageFormat::Png,
@@ -420,6 +440,6 @@ mod tests {
 
         drop(queued);
         release.send(()).unwrap();
-        slow.await.unwrap().unwrap();
+        slow.await.unwrap();
     }
 }

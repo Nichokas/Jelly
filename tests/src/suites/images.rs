@@ -212,8 +212,7 @@ fn local_extractors(directory: &Path) {
     assert_eq!(listdir(&media), ["Movie.mp4", "Other", "Series", "Track.mp3"]);
 }
 
-/// Two people opening a grid of new posters get every one. A flood is refused, and leaves the
-/// server able to make pictures.
+/// Two people opening a grid of new posters get every one.
 fn crowds(directory: &Path) {
     let (movie, _) = fixture(directory.join("media"));
     crate::harness::media::picture(movie.with_extension("jpg"), "blue", "2000x3000");
@@ -223,28 +222,16 @@ fn crowds(directory: &Path) {
     let url = format!("/Items/{}/Images/Primary", films["Items"].only()["Id"].str());
     let guest = server.anonymous();
     // Each request asks for a size of its own, so none is answered from the cache.
-    let ask = |count: u32, first: u32| -> Vec<Response> {
-        let barrier = std::sync::Barrier::new(count as usize);
-        let one = |width| {
-            barrier.wait();
-            guest.request("GET", format!("{url}?width={width}&format=jpg")).timeout(secs(60)).send().unwrap()
-        };
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..count)
-                .map(|index| {
-                    scope.spawn({
-                        let one = &one;
-                        move || one(first + index)
-                    })
-                })
-                .collect();
-            workers.into_iter().map(|worker| worker.join().unwrap()).collect()
-        })
-    };
-    let grid = ask(48, 100);
-    assert!(grid.iter().all(|reply| reply.status == 200), "{:?}", grid.iter().map(|r| r.status).collect::<Vec<_>>());
-    let flood = ask(60, 200);
-    assert!(flood.iter().all(|reply| matches!(reply.status, 200 | 503)));
-    assert!(flood.iter().any(|reply| reply.status == 503));
-    assert_eq!(guest.fetch(format!("{url}?width=300&format=jpg")).header("Content-Type"), Some("image/jpeg"));
+    let barrier = std::sync::Barrier::new(48);
+    std::thread::scope(|scope| {
+        for width in 100..148 {
+            let (barrier, guest, url) = (&barrier, &guest, &url);
+            scope.spawn(move || {
+                barrier.wait();
+                let reply =
+                    guest.request("GET", format!("{url}?width={width}&format=jpg")).timeout(secs(60)).send().unwrap();
+                assert_eq!(reply.status, 200);
+            });
+        }
+    });
 }
