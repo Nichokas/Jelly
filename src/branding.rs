@@ -1,6 +1,9 @@
 use crate::{
     ApiError, ApiResult, App,
-    artwork::{ImageQuery, variants},
+    artwork::{
+        ImageQuery,
+        variants::{self, Image::Transient},
+    },
     auth::User,
 };
 use argon2::password_hash::Encoding;
@@ -15,21 +18,77 @@ use axum::{
 use image::ImageFormat;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{io::Cursor, sync::OnceLock};
+use std::{
+    io::Cursor,
+    sync::{Arc, OnceLock, Weak},
+};
 
 const BAD_REQUEST: ApiError = ApiError(StatusCode::BAD_REQUEST);
 const MAX_IMAGE: usize = 16 * 1024 * 1024;
 
-pub fn public_routes() -> Router<App> {
+#[derive(Clone, Default)]
+pub struct Splashscreen(Arc<tokio::sync::Mutex<Weak<Picture>>>);
+
+struct Picture {
+    data: Vec<u8>,
+    source: ImageFormat,
+    tag: String,
+}
+
+struct SharedPicture(Arc<Picture>);
+
+impl AsRef<[u8]> for SharedPicture {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.data
+    }
+}
+
+impl Splashscreen {
+    async fn store(&self, db: &sqlx::SqlitePool, data: Option<&[u8]>) -> ApiResult<()> {
+        let mut current = self.0.lock().await;
+        *current = Weak::new();
+        if let Some(data) = data {
+            sqlx::query("INSERT OR REPLACE INTO settings VALUES ('splashscreen', ?)")
+                .bind(data)
+                .execute(db)
+                .await?;
+        } else {
+            sqlx::query("DELETE FROM settings WHERE key='splashscreen'")
+                .execute(db)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn load(&self, db: &sqlx::SqlitePool) -> ApiResult<Arc<Picture>> {
+        let mut current = self.0.lock().await;
+        if let Some(picture) = current.upgrade() {
+            return Ok(picture);
+        }
+        let data: Vec<u8> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key='splashscreen'")
+                .fetch_optional(db)
+                .await?
+                .unwrap_or_else(background);
+        let source = image::guess_format(&data).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
+        let tag = format!("{:x}", Sha256::digest(&data));
+        let picture = Arc::new(Picture { data, source, tag });
+        *current = Arc::downgrade(&picture);
+        Ok(picture)
+    }
+}
+
+pub fn public_routes(splash: Splashscreen) -> Router<App> {
     Router::new()
         .route("/Branding/Configuration", get(configuration))
         .route("/Branding/Css", get(css))
         .route("/Branding/Css.css", get(css))
         .route("/Branding/Splashscreen", get(splashscreen))
         .layer(Extension(variants::Cache::default()))
+        .layer(Extension(splash))
 }
 
-pub fn routes() -> Router<App> {
+pub fn routes(splash: Splashscreen) -> Router<App> {
     Router::new()
         .route(
             "/System/Configuration/Branding",
@@ -42,6 +101,7 @@ pub fn routes() -> Router<App> {
                 .layer(DefaultBodyLimit::max(MAX_IMAGE.div_ceil(3) * 4)),
         )
         .layer(Extension(variants::Cache::default()))
+        .layer(Extension(splash))
 }
 
 struct Admin;
@@ -149,6 +209,7 @@ async fn upload(
     _: Admin,
     State(app): State<App>,
     Extension(cache): Extension<variants::Cache>,
+    Extension(splash): Extension<Splashscreen>,
     headers: HeaderMap,
     body: Bytes,
 ) -> ApiResult<StatusCode> {
@@ -159,7 +220,7 @@ async fn upload(
         _ => return Err(BAD_REQUEST),
     };
     let input = if image::guess_format(&body).ok() == Some(source) {
-        body.to_vec()
+        body
     } else {
         let encoded = std::str::from_utf8(&body).map_err(|_| BAD_REQUEST)?.trim();
         let raw = encoded.trim_end_matches('=');
@@ -172,7 +233,7 @@ async fn upload(
             .map_err(|_| BAD_REQUEST)?
             .len();
         decoded.truncate(len);
-        decoded
+        Bytes::from(decoded)
     };
     // A nonzero bound forces the artwork decoder to validate even original-format uploads.
     let query = ImageQuery {
@@ -186,20 +247,19 @@ async fn upload(
     let variant = variants::Variant::new(&tag, source, query, None).ok_or(BAD_REQUEST)?;
     let length = input.len() as u64;
     let bytes = cache
-        .render(variant, source, async { Ok(input) }, length)
+        .render(variant, source, async { Ok(Transient(input)) }, length)
         .await
         .map_err(|_| BAD_REQUEST)?;
-    sqlx::query("INSERT OR REPLACE INTO settings VALUES ('splashscreen', ?)")
-        .bind(bytes.as_ref())
-        .execute(&app.db)
-        .await?;
+    splash.store(&app.db, Some(&bytes)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn remove(_: Admin, State(app): State<App>) -> ApiResult<StatusCode> {
-    sqlx::query("DELETE FROM settings WHERE key='splashscreen'")
-        .execute(&app.db)
-        .await?;
+async fn remove(
+    _: Admin,
+    State(app): State<App>,
+    Extension(splash): Extension<Splashscreen>,
+) -> ApiResult<StatusCode> {
+    splash.store(&app.db, None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -226,32 +286,37 @@ fn background() -> Vec<u8> {
 async fn splashscreen(
     State(app): State<App>,
     Extension(cache): Extension<variants::Cache>,
+    Extension(splash): Extension<Splashscreen>,
     Query(query): Query<ImageQuery>,
 ) -> ApiResult<Response> {
-    let input: Option<Vec<u8>> =
-        sqlx::query_scalar("SELECT value FROM settings WHERE key='splashscreen'")
-            .fetch_optional(&app.db)
-            .await?;
-    let input = input.unwrap_or_else(background);
-    let source = image::guess_format(&input).map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-    let tag = format!("{:x}", Sha256::digest(&input));
+    serve(splash.load(&app.db).await?, cache, query).await
+}
+
+async fn serve(
+    picture: Arc<Picture>,
+    cache: variants::Cache,
+    query: ImageQuery,
+) -> ApiResult<Response> {
+    let source = picture.source;
+    let tag = &picture.tag;
+    let input = Bytes::from_owner(SharedPicture(picture.clone()));
     let policy = if query.tag.as_deref().is_some_and(|t| !t.is_empty()) {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
     };
     let (format, etag, bytes) =
-        if let Some(variant) = variants::Variant::new(&tag, source, query, None) {
+        if let Some(variant) = variants::Variant::new(tag, source, query, None) {
             let length = input.len() as u64;
             (
                 variant.format,
                 variant.etag(),
                 cache
-                    .render(variant, source, async { Ok(input) }, length)
+                    .render(variant, source, async { Ok(Transient(input)) }, length)
                     .await?,
             )
         } else {
-            (source, format!("\"{tag}\""), Bytes::from(input))
+            (source, format!("\"{tag}\""), input)
         };
     Ok((
         [
@@ -263,4 +328,40 @@ async fn splashscreen(
         bytes,
     )
         .into_response())
+}
+
+#[tokio::test]
+async fn overlapping_requests_share_only_the_current_picture() -> ApiResult<()> {
+    let db = sqlx::SqlitePool::connect("sqlite::memory:").await?;
+    sqlx::query("CREATE TABLE settings (key TEXT PRIMARY KEY, value BLOB)")
+        .execute(&db)
+        .await?;
+    let splash = Splashscreen::default();
+    let default = splash.load(&db).await?;
+    let mut png = background();
+    png.push(1);
+    splash.store(&db, Some(&png)).await?;
+    let (first, second) = tokio::try_join!(splash.load(&db), splash.load(&db))?;
+    assert_eq!(first.data, png);
+    assert!(Arc::ptr_eq(&first, &second));
+    let weak = Arc::downgrade(&first);
+    drop(first);
+    let cache = variants::Cache::default();
+    let query = ImageQuery {
+        max_width: Some(8192),
+        ..Default::default()
+    };
+    let response = serve(second, cache.clone(), query).await?;
+    let body = axum::body::to_bytes(response.into_body(), MAX_IMAGE)
+        .await
+        .unwrap();
+    assert_eq!(body, png);
+    drop(body);
+    assert!(weak.upgrade().is_none());
+
+    let uploaded = splash.load(&db).await?;
+    splash.store(&db, None).await?;
+    assert_eq!(splash.load(&db).await?.data, default.data);
+    assert_eq!(uploaded.data, png);
+    Ok(())
 }

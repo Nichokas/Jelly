@@ -337,12 +337,13 @@ fn router(
     address: SocketAddr,
     control: tokio::sync::watch::Sender<lifecycle::Action>,
 ) -> Router {
+    let splash = branding::Splashscreen::default();
     let protected = auth::routes()
         .merge(artwork::routes())
         .merge(attachments::routes())
         .merge(trickplay::routes())
         .merge(backup::routes())
-        .merge(branding::routes())
+        .merge(branding::routes(splash.clone()))
         .merge(catalog::routes())
         .merge(configuration::routes())
         .merge(diagnostics::routes())
@@ -378,7 +379,7 @@ fn router(
         .route_layer(middleware::from_fn_with_state(app.clone(), body::bind))
         .route_layer(middleware::from_fn_with_state(app.clone(), auth::require));
     let public = auth::public_routes()
-        .merge(branding::public_routes())
+        .merge(branding::public_routes(splash))
         .route_layer(middleware::from_fn_with_state(app.clone(), body::bind));
     Router::new()
         .merge(public)

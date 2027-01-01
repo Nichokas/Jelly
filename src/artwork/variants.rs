@@ -34,6 +34,11 @@ pub(crate) struct Variant {
     name: Option<&'static str>,
 }
 
+pub enum Image {
+    Transient(Bytes),
+    Cacheable(Bytes),
+}
+
 impl Variant {
     pub fn new(
         tag: &str,
@@ -139,12 +144,13 @@ impl Variant {
         (fitted(w, original.0), fitted(h, original.1))
     }
 
-    fn encode(&self, source: ImageFormat, input: Vec<u8>) -> ApiResult<Bytes> {
+    fn encode(&self, source: ImageFormat, input: Image) -> ApiResult<Image> {
         let mut limits = Limits::default();
         limits.max_image_width = Some(MAX_EDGE);
         limits.max_image_height = Some(MAX_EDGE);
         limits.max_alloc = Some(96 * 1024 * 1024);
-        let mut reader = ImageReader::with_format(Cursor::new(&input), source);
+        let (Image::Transient(data) | Image::Cacheable(data)) = &input;
+        let mut reader = ImageReader::with_format(Cursor::new(data), source);
         reader.limits(limits);
         let invalid = |_| ApiError(StatusCode::NOT_FOUND);
         let decoder = reader.into_decoder().map_err(invalid)?;
@@ -160,7 +166,7 @@ impl Variant {
         let (width, height) = self.dimensions((w, h));
         let resize = (width, height) != (w, h);
         if !resize && self.format == source && self.name.is_none() {
-            return Ok(input.into());
+            return Ok(input);
         }
         drop(input);
         if resize {
@@ -173,7 +179,7 @@ impl Variant {
             image.write_to(&mut Cursor::new(&mut output), self.format)
         }
         .map_err(invalid)?;
-        Ok(output.into_boxed_slice().into())
+        Ok(Image::Cacheable(output.into_boxed_slice().into()))
     }
 }
 
@@ -211,7 +217,7 @@ impl Cache {
         self,
         variant: Variant,
         source: ImageFormat,
-        input: impl Future<Output = ApiResult<Vec<u8>>>,
+        input: impl Future<Output = ApiResult<Image>>,
         length: u64,
     ) -> ApiResult<Bytes> {
         if length > MAX_INPUT {
@@ -232,7 +238,10 @@ impl Cache {
         let input = input.await?;
         task::spawn_blocking(move || {
             let _turn = turn;
-            let bytes = variant.encode(source, input)?;
+            let bytes = match variant.encode(source, input)? {
+                Image::Transient(bytes) => return Ok(bytes),
+                Image::Cacheable(bytes) => bytes,
+            };
             if bytes.len() <= CACHE_BYTES {
                 let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
                 let mut total = entries.iter().map(|(_, b)| b.len()).sum::<usize>() + bytes.len();
@@ -299,7 +308,12 @@ mod tests {
         let length = input.len() as u64;
         let first = cache
             .clone()
-            .render(variant(4), ImageFormat::Png, async { Ok(input) }, length)
+            .render(
+                variant(4),
+                ImageFormat::Png,
+                async { Ok(Image::Cacheable(input.into())) },
+                length,
+            )
             .await
             .unwrap();
 
@@ -309,7 +323,7 @@ mod tests {
             ImageFormat::Png,
             async move {
                 let _ = wait.await;
-                Ok(png())
+                Ok(Image::Cacheable(png().into()))
             },
             length,
         ));
@@ -326,9 +340,12 @@ mod tests {
             assert!(futures_util::poll!(&mut request).is_pending());
             queued.push(request);
         }
-        let busy = cache
-            .clone()
-            .render(variant(3), ImageFormat::Png, async { Ok(png()) }, length);
+        let busy = cache.clone().render(
+            variant(3),
+            ImageFormat::Png,
+            async { Ok(Image::Cacheable(png().into())) },
+            length,
+        );
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(5), busy).await,
             Ok(Err(ApiError(StatusCode::SERVICE_UNAVAILABLE)))

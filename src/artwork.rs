@@ -1287,16 +1287,17 @@ async fn serve(
     let (format, length, body) = if let Some(variant) = variant {
         let format = variant.format;
         let input = async {
-            if let Some(mut reader) = local {
+            let bytes = if let Some(mut reader) = local {
                 let mut bytes = vec![0; length as usize];
                 reader
                     .read_exact(&mut bytes)
                     .await
                     .map_err(|_| ApiError(StatusCode::NOT_FOUND))?;
-                Ok(bytes)
+                bytes
             } else {
-                stored.await
-            }
+                stored.await?
+            };
+            Ok(variants::Image::Cacheable(bytes.into()))
         };
         let bytes = cache.render(variant, source, input, length).await?;
         (format, bytes.len() as u64, Body::from(bytes))
